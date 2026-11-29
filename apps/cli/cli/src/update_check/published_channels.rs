@@ -21,7 +21,7 @@ pub fn component_version_is_dev(version: &str) -> Option<bool> {
     }
 }
 
-const MAX_LIST_BYTES: usize = 512 * 1024;
+const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
 
 fn parse(reader: impl Read) -> Option<[String; 2]> {
     let mut bytes = Vec::new();
@@ -49,7 +49,7 @@ fn parse(reader: impl Read) -> Option<[String; 2]> {
 pub(super) fn lookup(custom_registry: bool) -> [String; 2] {
     if custom_registry { return Default::default(); }
     // Probe recent releases only. Missing channels retain their legacy lookup.
-    ureq::get("https://api.github.com/repos/risense-ai/respire/releases?per_page=20")
+    ureq::get("https://api.github.com/repos/risense-ai/respire/releases?per_page=100")
         .set("User-Agent", "rsrs-cli-update")
         .timeout(Duration::from_secs(1))
         .call().ok().and_then(|r| parse(r.into_reader())).unwrap_or_default()

@@ -45,8 +45,8 @@ if [[ -n "${FETCH_FIXTURES_DIR:-}" ]]; then
     cli_list="$FETCH_FIXTURES_DIR/cli-releases.json"
     [[ -f "$runtime_list" && -f "$cli_list" ]] || { echo "fixtures need runtime-releases.json and cli-releases.json" >&2; exit 1; }
 else
-    runtime_list="https://api.github.com/repos/risense-ai/respire-runtime/releases?per_page=20"
-    cli_list="https://api.github.com/repos/risense-ai/respire-cli/releases?per_page=20"
+    runtime_list="https://api.github.com/repos/risense-ai/respire/releases?per_page=100"
+    cli_list="https://api.github.com/repos/risense-ai/respire/releases?per_page=100"
 fi
 
 mkdir -p "$out" "$cache"

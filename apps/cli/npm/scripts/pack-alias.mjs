@@ -24,7 +24,7 @@ writeFileSync(path.join(output, 'package.json'), JSON.stringify({
   name: 'rsrs-cli', version,
   description: 'Short install entry for the Respire CLI',
   license: 'SEE LICENSE IN LICENSE',
-  repository: { type: 'git', url: 'git+https://github.com/risense-ai/respire-cli.git' },
+  repository: { type: 'git', url: 'git+https://github.com/risense-ai/respire.git' },
   bin: { rsrs: './bin/cli.js' },
   files: ['bin', 'README.md', 'LICENSE', 'COMMERCIAL-LICENSE.md'],
   engines: { node: '>=16' },

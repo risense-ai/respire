@@ -40,7 +40,7 @@ fn host_cpu_container(path: &Path) -> Result<respire_protocol::AssetRequirement>
         "unset RSRS_CPU_OWNED_ORT_FILE before preparing pinned weights");
     host_asset("bge-m3-cpu-ort", "bge-m3-cpu-ort-v1", path.to_owned(), 569654128,
         "7ff152e912bc234f5c90e4012f99897a7b2ce180f016db2321304057756b64ff",
-        "https://github.com/risense-ai/respire-cli/releases/download/model-bge-m3-ort-v1/model_quantized.cpu-v1.ort".to_owned())
+        "https://github.com/risense-ai/respire/releases/download/model-bge-m3-ort-v1/model_quantized.cpu-v1.ort".to_owned())
 }
 
 fn same_asset_pin(core: &respire_protocol::AssetRequirement, host: &respire_protocol::AssetRequirement) -> bool {
@@ -145,7 +145,9 @@ fn local_model_sources(intent: &ModelInstallIntent, plan: &AssetsStatus) -> Resu
             return Ok(Vec::new());
         }
         if asset.name == "bge-m3-cpu-ort" {
-            anyhow::ensure!(official.starts_with("https://github.com/risense-ai/respire-cli/releases/download/"),
+            anyhow::ensure!(
+                official.starts_with("https://github.com/risense-ai/respire/releases/download/")
+                    || official.starts_with("https://github.com/risense-ai/respire-cli/releases/download/"),
                 "CPU artifact lacks its official pinned source");
             return match cpu_mirror.trim() {
                 "auto" => Ok(vec![format!("https://gh-proxy.org/{official}"), official.clone()]),

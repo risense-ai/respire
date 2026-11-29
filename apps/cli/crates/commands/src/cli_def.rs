@@ -53,8 +53,20 @@ pub enum ModelAction {
     Progress,
     /// Resume the library's last pending immutable profile snapshot.
     Resume,
-    /// Download or verify BGE-M3 without rebuilding the index.
-    #[command(name = "install", visible_alias = "install-m3")]
+    /// Download or verify the default Granite 311M R2 (quint8_avx2) model without rebuilding the index.
+    #[command(name = "install")]
+    Install {
+        #[arg(long)]
+        mirror: Option<String>,
+        /// Target model (default: granite-311m-r2) or BGE-M3 onnx variant when paired with --for-engine.
+        #[arg(long)]
+        model: Option<String>,
+        /// Predownload dependencies for this engine without changing the active selection.
+        #[arg(long, value_parser = ["npu", "gpu", "cpu"])]
+        for_engine: Option<String>,
+    },
+    /// Download or verify legacy BGE-M3 without rebuilding the index.
+    #[command(name = "install-m3")]
     InstallM3 {
         #[arg(long)]
         mirror: Option<String>,

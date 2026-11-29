@@ -5,7 +5,7 @@ source scripts/locales/zh-CN/release-notes.sh
 
 current="${1:?Usage: release-notes.sh <tag> [output] [source-ref]}"
 output="${2:-RELEASE_NOTES.md}"
-repository="${GITHUB_REPOSITORY:-risense-ai/respire-client2}"
+repository="${GITHUB_REPOSITORY:-risense-ai/respire}"
 [[ "$current" == v* ]] || { echo "Release tag must start with v: $current" >&2; exit 1; }
 
 current_version="${current#v}"

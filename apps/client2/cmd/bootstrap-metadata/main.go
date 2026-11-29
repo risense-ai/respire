@@ -87,6 +87,32 @@ func assetURL(r host.ReleaseInfo, repo, name string, fixtures bool) (string, err
 	return "", fmt.Errorf("%s release does not carry %s", r.Tag, name)
 }
 
+func selectComponentRelease(list []host.ReleaseInfo, component, legacyRepo, channel string, fixtures bool) (host.ReleaseInfo, string, string, error) {
+	prefix := component + "-v"
+	var filtered []host.ReleaseInfo
+	for _, r := range list {
+		if strings.HasPrefix(r.Tag, prefix) {
+			copyRelease := r
+			copyRelease.Tag = "v" + strings.TrimPrefix(r.Tag, prefix)
+			filtered = append(filtered, copyRelease)
+		}
+	}
+	if len(filtered) > 0 {
+		chosen, err := host.SelectRelease(filtered, channel)
+		if err != nil {
+			return host.ReleaseInfo{}, "", "", err
+		}
+		metaTag := chosen.Tag
+		chosen.Tag = component + "-" + metaTag
+		return chosen, "respire", metaTag, nil
+	}
+	if !fixtures {
+		return host.ReleaseInfo{}, "", "", fmt.Errorf("no %s release found in risense-ai/respire", component)
+	}
+	chosen, err := host.SelectRelease(list, channel)
+	return chosen, legacyRepo, chosen.Tag, err
+}
+
 func main() {
 	channel := flag.String("channel", "stable", "release channel: stable or dev")
 	target := flag.String("target", "", "runtime target triple, e.g. aarch64-apple-darwin")
@@ -116,22 +142,22 @@ func main() {
 		}
 	}
 
-	runtimeLatest, err := host.SelectRelease(runtimeList, *channel)
+	runtimeLatest, runtimeRepo, runtimeMetaTag, err := selectComponentRelease(runtimeList, "runtime", host.RuntimeRepo, *channel, *fixtures)
 	if err != nil {
 		fail("no published Runtime release on the %s channel", *channel)
 	}
-	cliLatest, err := host.SelectRelease(cliList, *channel)
+	cliLatest, cliRepo, cliMetaTag, err := selectComponentRelease(cliList, "cli", host.CLIRepo, *channel, *fixtures)
 	if err != nil {
 		fail("no published CLI release on the %s channel", *channel)
 	}
 
 	// The build metadata rides on the chosen release as an asset; resolve it
 	// through the same canonical-URL rule the client enforces.
-	runtimeBuildURL, err := assetURL(runtimeLatest, host.RuntimeRepo, "runtime-build-"+*target+".json", *fixtures)
+	runtimeBuildURL, err := assetURL(runtimeLatest, runtimeRepo, "runtime-build-"+*target+".json", *fixtures)
 	if err != nil {
 		fail("Runtime %s: %v", runtimeLatest.Tag, err)
 	}
-	cliBuildURL, err := assetURL(cliLatest, host.CLIRepo, "cli-build-"+*target+".json", *fixtures)
+	cliBuildURL, err := assetURL(cliLatest, cliRepo, "cli-build-"+*target+".json", *fixtures)
 	if err != nil {
 		fail("CLI %s: %v", cliLatest.Tag, err)
 	}
@@ -148,22 +174,22 @@ func main() {
 	if err != nil {
 		fail("normalize Runtime metadata: %v", err)
 	}
-	if err := host.CheckRuntimeMetadata(meta, runtimeLatest.Tag, *target); err != nil {
+	if err := host.CheckRuntimeMetadata(meta, runtimeMetaTag, *target); err != nil {
 		fail("Runtime metadata: %v", err)
 	}
-	cliMeta, err := host.NormalizeCLIMetadata(cliBuild, cliLatest.Tag, *target)
+	cliMeta, err := host.NormalizeCLIMetadata(cliBuild, cliMetaTag, *target)
 	if err != nil {
 		fail("CLI metadata: %v", err)
 	}
-	runtimeBinaryURL, err := assetURL(runtimeLatest, host.RuntimeRepo, meta.Binary, *fixtures)
+	runtimeBinaryURL, err := assetURL(runtimeLatest, runtimeRepo, meta.Binary, *fixtures)
 	if err != nil {
 		fail("Runtime %s: %v", runtimeLatest.Tag, err)
 	}
-	runtimeArchiveURL, err := assetURL(runtimeLatest, host.RuntimeRepo, meta.ArchiveFile, *fixtures)
+	runtimeArchiveURL, err := assetURL(runtimeLatest, runtimeRepo, meta.ArchiveFile, *fixtures)
 	if err != nil {
 		fail("Runtime %s: %v", runtimeLatest.Tag, err)
 	}
-	cliBinaryURL, err := assetURL(cliLatest, host.CLIRepo, cliMeta.Binary, *fixtures)
+	cliBinaryURL, err := assetURL(cliLatest, cliRepo, cliMeta.Binary, *fixtures)
 	if err != nil {
 		fail("CLI %s: %v", cliLatest.Tag, err)
 	}

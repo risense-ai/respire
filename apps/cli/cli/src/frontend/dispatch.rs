@@ -288,6 +288,67 @@ pub(super) fn run(args: Cli) -> Result<()> {
     }
     if let Some(Command::Model {
         action:
+            ModelAction::Install {
+                mirror,
+                model,
+                for_engine,
+            },
+    }) = args.command.as_ref()
+    {
+        set_json_mode(
+            args.json
+                || respire_client_host::env::var("RSRS_JSON")
+                    .is_ok_and(|value| value == "1" || value == "true"),
+        );
+        let _task = respire_commands::model_progress::TaskScope::new(args.model_task_id.clone());
+        let selected_granite = match (for_engine.as_deref(), model.as_deref()) {
+            (None, None) => Some("311m"),
+            (None, Some(target @ ("311m" | "granite-311m-r2" | "97m" | "granite-97m-r2"))) => {
+                Some(target)
+            }
+            _ => None,
+        };
+        if let Some(target) = selected_granite {
+            let report =
+                respire_commands::model_granite::install_granite(target, mirror.as_deref())?;
+            let configuration = report.configuration()?;
+            let variant = if report.model == "97m" {
+                "standard"
+            } else {
+                "quint8_avx2"
+            };
+            let result = ResultEnvelope::new(
+                "model install",
+                OutputStatus::Ok,
+                serde_json::json!({
+                    "dir": report.dir,
+                    "profile": report.profile,
+                    "model": report.model,
+                    "variant": variant,
+                    "skipped": report.skipped,
+                    "activated": false,
+                    "configuration": configuration,
+                }),
+                vec![OutputItem::new(
+                    "model",
+                    OutputStatus::Ok,
+                    format!(
+                        "{} ({variant}) files verified. Use the JSON configuration with rsrs model configure, then run rsrs model switch.",
+                        report.profile
+                    ),
+                )],
+            );
+            return emit_result(result);
+        }
+        let intent = respire_protocol::ModelInstallIntent {
+            mirror: mirror.clone(),
+            model: model.clone(),
+            for_engine: for_engine.clone(),
+        };
+        return emit_result(autostart::control_prepare_model(&intent)?);
+    }
+    if let Some(Command::Model {
+        action:
             ModelAction::InstallM3 {
                 mirror,
                 model,

@@ -22,7 +22,7 @@ fn model_body(app: &App) -> Vec<Line<'static>> {
     lines.extend([
         choice(
             app.cursor == 0,
-            t("\u{5b89}\u{88c5}\u{6216}\u{6821}\u{9a8c} BGE-M3 \u{91cf}\u{5316}\u{6a21}\u{578b}\u{ff08}543 MiB\u{ff09}", "Install or verify BGE-M3 quantized (543 MiB)"),
+            t("\u{5b89}\u{88c5}\u{6216}\u{6821}\u{9a8c} Granite 311M R2 (quint8_avx2, 331 MiB)", "Install or verify Granite 311M R2 (quint8_avx2, 331 MiB)"),
         ),
         choice(
             app.cursor == 1,

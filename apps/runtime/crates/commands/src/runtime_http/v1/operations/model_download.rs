@@ -256,6 +256,33 @@ fn valid(resource: &Resource, check: &impl Fn() -> Result<()>) -> Result<bool> {
     Ok(format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&resource.sha256))
 }
 
+const GRANITE_311M_RELEASE_BASE: &str =
+    "https://github.com/risense-ai/respire/releases/download/model-granite-311m-r2-quint8-avx2-v1";
+const GRANITE_311M_QUINT8_SHA256: &str =
+    "f1fdd44e7e1ac51f12ab7957c7bd092e064d596c288513bf9d326842f669edee";
+const GRANITE_311M_TOKENIZER_SHA256: &str =
+    "0087c868b33bad550a78a08d19798cfd7f713cde4f020803b8f51f405503e15f";
+
+fn candidate_urls(resource: &Resource, origins: &[String], relative: &str) -> Vec<String> {
+    let mut urls = Vec::with_capacity(origins.len() + 2);
+    let release_asset = if resource.sha256.eq_ignore_ascii_case(GRANITE_311M_QUINT8_SHA256) {
+        Some("model_quint8_avx2.onnx")
+    } else if resource.sha256.eq_ignore_ascii_case(GRANITE_311M_TOKENIZER_SHA256) {
+        Some("tokenizer.json")
+    } else {
+        None
+    };
+    if let Some(asset) = release_asset.filter(|_| origins.iter().any(|o| o == "https://huggingface.co")) {
+        let direct = format!("{GRANITE_311M_RELEASE_BASE}/{asset}");
+        urls.push(format!("https://gh-proxy.com/{direct}"));
+        urls.push(direct);
+    }
+    for origin in origins {
+        urls.push(format!("{origin}{relative}"));
+    }
+    urls
+}
+
 fn run(job: &Job, resources: &[Resource], origins: &[String], fetch: &Fetch) -> Result<()> {
     checkpoint(job)?;
     if !job
@@ -288,7 +315,7 @@ fn run(job: &Job, resources: &[Resource], origins: &[String], fetch: &Fetch) -> 
             .strip_prefix("https://huggingface.co")
             .context("catalog source origin")?;
         let mut transferred = false;
-        for origin in origins {
+        for url in candidate_urls(resource, origins, relative) {
             check()?;
             temp.as_file_mut().set_len(0)?;
             use std::io::{Seek, SeekFrom};
@@ -312,7 +339,7 @@ fn run(job: &Job, resources: &[Resource], origins: &[String], fetch: &Fetch) -> 
                 .map_err(|_| anyhow::anyhow!("operation state unavailable"))
             };
             match fetch(
-                &format!("{origin}{relative}"),
+                &url,
                 temp.as_file_mut(),
                 resource,
                 &progress,
@@ -323,7 +350,7 @@ fn run(job: &Job, resources: &[Resource], origins: &[String], fetch: &Fetch) -> 
                 }
                 Err(error) if error.is::<SourceFailure>() => {
                     check()?;
-                    eprintln!("command=model_download status=source_failed origin={origin} error={error:#}");
+                    eprintln!("command=model_download status=source_failed url={url} error={error:#}");
                 }
                 Err(error) => return Err(error),
             }
@@ -427,6 +454,10 @@ fn response(agent: &ureq::Agent, url: &str, check: &impl Fn() -> Result<()>) -> 
                             | "cdn-lfs.hf.co"
                             | "cdn-lfs-us-1.hf.co"
                             | "cas-bridge.xethub.hf.co"
+                            | "github.com"
+                            | "gh-proxy.com"
+                            | "objects.githubusercontent.com"
+                            | "release-assets.githubusercontent.com"
                     ),
                 SourceFailure
             );
