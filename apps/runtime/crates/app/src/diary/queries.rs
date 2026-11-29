@@ -94,6 +94,7 @@ pub fn search(
         )
         .unwrap_or(false)
     {
+        request_deep_repair();
         pending += snapshots.len();
         snapshots.clear();
     }

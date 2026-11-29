@@ -282,3 +282,59 @@ fn rebuild_incremental_skips_unchanged_diaries_and_noop_prune_commits() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn hybrid_search_requests_deep_repair_when_on_disk_diary_artifact_is_missing() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
+    let keys = SessionKeys::from_urk([47; 32])?;
+    let provider = CountingEmbedder::new();
+    let active_gen = core_sdk::generation_key(&store.retrieval_model()?)?;
+
+    let entry = make_diary_entry(
+        "diary-repair",
+        "repairable needle entry".into(),
+        "2026-10-27T09:00:00Z",
+    );
+    put_diary(&store, &keys, &entry)?;
+    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    {
+        let db = writable_cache(&cache_path())?;
+        db.execute(
+            "UPDATE diary_artifacts SET generation=?1",
+            params![active_gen],
+        )?;
+    }
+
+    // Drain any pre-existing repair token from sibling tests before asserting transitions.
+    if let Some(token) = deep_repair_token() {
+        mark_deep_repair_completed(token);
+    }
+    assert!(deep_repair_token().is_none());
+
+    // Delete on-disk core-index file while leaving SQLite rows intact.
+    let removed = remove_source_core_index_files(isolate.path(), "diary-repair")?;
+    assert!(removed > 0);
+    assert!(!index_missing(&store)?);
+
+    // Hybrid search detects missing artifact, falls back cleanly, and arms a deep repair token.
+    let result = search(&store, &keys, "needle", 5, 4000, true)?;
+    assert_eq!(result.items.len(), 1);
+    assert!(!result.semantic_ready);
+    assert!(result.pending_fragments > 0);
+    let token = deep_repair_token().context("expected deep repair token after missing artifact")?;
+
+    // Completing deep rebuild restores the on-disk file and clears the token.
+    rebuild_with_progress(&store, &keys, &provider, || Ok(()), |action| action(), |_| Ok(()))?;
+    {
+        let db = writable_cache(&cache_path())?;
+        db.execute(
+            "UPDATE diary_artifacts SET generation=?1",
+            params![active_gen],
+        )?;
+    }
+    mark_deep_repair_completed(token);
+    assert!(deep_repair_token().is_none());
+    assert!(!needs_rebuild(&store)?);
+    Ok(())
+}

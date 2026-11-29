@@ -93,7 +93,8 @@ pub fn index_loop_inner() -> Result<()> {
             let store = respire_app::service::open_store()?;
             let model = store.retrieval_model()?;
             let pending = store.index_missing(&model)?;
-            let diary_pending = respire_app::diary::index_missing(&store)?;
+            let diary_repair = respire_app::diary::deep_repair_token();
+            let diary_pending = diary_repair.is_some() || respire_app::diary::index_missing(&store)?;
             // An indexed library still needs the CPU container for its next query.
             // Missing assets are reported; only the CLI may install them.
             let active_profile = store.active_selection()?;
@@ -166,7 +167,23 @@ pub fn index_loop_inner() -> Result<()> {
                     Err(error) => return Err(error),
                 }
             }
-            if diary_pending || respire_app::diary::index_missing(&store)? {
+            let repair_token = diary_repair.or_else(respire_app::diary::deep_repair_token);
+            if let Some(token) = repair_token {
+                respire_app::diary::rebuild_with_progress(
+                    &store,
+                    &keys,
+                    &embedder,
+                    || {
+                        index_yield_to_foreground(generation)?;
+                        crate::model_progress::check()
+                    },
+                    |action| diary_commit(generation, action),
+                    |done| {
+                        crate::model_progress::update("index", "diary-fragments", done as u64, None)
+                    },
+                )?;
+                respire_app::diary::mark_deep_repair_completed(token);
+            } else if diary_pending || respire_app::diary::index_missing(&store)? {
                 respire_app::diary::rebuild_incremental_with_progress(
                     &store,
                     &keys,

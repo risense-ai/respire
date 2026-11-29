@@ -8,6 +8,27 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DEEP_REPAIR_EPOCH: AtomicU64 = AtomicU64::new(0);
+static DEEP_REPAIR_COMPLETED: AtomicU64 = AtomicU64::new(0);
+
+/// Request one deep on-disk diary artifact verification/repair pass on the next background index run.
+pub fn request_deep_repair() {
+    DEEP_REPAIR_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Returns a pending repair token when a caller observed missing/corrupt on-disk diary artifacts.
+pub fn deep_repair_token() -> Option<u64> {
+    let requested = DEEP_REPAIR_EPOCH.load(Ordering::Acquire);
+    let completed = DEEP_REPAIR_COMPLETED.load(Ordering::Acquire);
+    (requested > completed).then_some(requested)
+}
+
+/// Marks deep diary repair complete up through `token` without losing newer repair requests.
+pub fn mark_deep_repair_completed(token: u64) {
+    DEEP_REPAIR_COMPLETED.fetch_max(token, Ordering::AcqRel);
+}
 
 #[cfg(test)]
 #[path = "diary_tests.rs"]
