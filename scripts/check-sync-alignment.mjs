@@ -12,7 +12,7 @@ const fenceLine = /(?:~{3,}[^\n]*|`{3,}[^`\n]*)$/.source;
 const blockBoundary = /^[ \t]*(?:$|<!--)/.source;
 const withinParagraph = `(?!${blockBoundary}|${fencePrefix}${fenceLine})`;
 const fencedCode = /(?<fence>(?<marker>`|~)\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^[ \t]*\k<fence>\k<marker>*[ \t]*$|(?![\s\S]))/.source;
-const indentedCode = /(?:(?:(?<![\s\S])|(?<=(?:(?<![\s\S])|\n)[ \t]*\n))(?: {4,}|\t)[^\n]*(?:\n(?:[ \t]*\n)*(?: {4,}|\t)[^\n]*)*|^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {5,}|[ \t]*\t)[^\n]*)/.source;
+const indentedCode = /(?:(?:(?<![\s\S])|(?<=(?:(?<![\s\S])|\n)[ \t]*\n))(?: {4,}| {0,3}\t)[^\n]*(?:\n(?:[ \t]*\n)*(?: {4,}| {0,3}\t)[^\n]*)*|^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {5,}|[ \t]*\t)[^\n]*)/.source;
 const inlineCode = /(?<!`)(?<ticks>`+)(?!`)/.source + String.raw`(?:${withinParagraph}[\s\S])*?${withinParagraph}` + /(?<!`)\k<ticks>(?!`)/.source;
 const htmlComment = /<!--[\s\S]*?(?:-->|(?![\s\S]))/.source;
 const hiddenMarkdown = new RegExp(`${fencePrefix}${fencedCode}|${indentedCode}|${inlineCode}|${htmlComment}`, 'gm');
