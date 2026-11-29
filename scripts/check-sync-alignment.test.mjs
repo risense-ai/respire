@@ -150,6 +150,9 @@ test('accepts waivers after escaped openers, code spans, and blank HTML block bo
     `\\[notlink](dest(part)\n"\n${waiver}\n")`,
     `\`[\` ](dest(part)\n"\n${waiver}\n")`,
     `[outer [inner](url)\n](dest "\n${waiver}\n")`,
+    `[inner]: /url\n\n[outer [inner]\n](dest "\n${waiver}\n")`,
+    `[outer [inner]\n](dest "\n${waiver}\n")\n\n[inner]: /url`,
+    `[inner]: /url\n\n[outer [text][inner]\n](dest "\n${waiver}\n")`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.equal(result.ok, true, prBody);
@@ -236,6 +239,8 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `[label](dest(part)\n"\n${waiver}\n")` },
     { prBody: `[label](dest(a(b))\n"\n${waiver}\n")` },
     { prBody: `![outer [inner](url)\n](dest "\n${waiver}\n")` },
+    { prBody: `![<https://example.com/a]>](dest "\n${waiver}\n")` },
+    { prBody: `[inner]: /url\n\n![outer [inner]\n](dest "\n${waiver}\n")` },
     { prBody: `[ref]: https://example.com "\n${waiver}\n"` },
     { prBody: `[ref]: dest(part)\n"\n${waiver}\n"` },
     { prBody: `<pre>\n${waiver}\n</pre>` },
