@@ -458,6 +458,8 @@ test('a waiver requires a complete, standalone reason on every declaration line'
     '(abcd&NonBreakingSpace;)', '(abcd&Tab;)', '(abcd&ZeroWidthSpace;)', '(abcd&#x200b;)', '(abcd\u200b)',
     '(abcd\u034f)', '(abcd&#xFE0F;)', '(~~x~~)', '(~x~)',
     '(\u0915\u093e\u0915\u093ex)', '(\u0915&#x093E;\u0915&#x093E;x)', '(abcd&#x093E;)', '(abcd &#x093E;)',
+    '(abc&#x1F469;&#x200D;&#x1F4BB;)', '(abc&#x1F469;&zwj;&#x1F4BB;)', '(abc\u{1F469}\u200d\u{1F4BB})',
+    '(abc&#x2764;&#xFE0F;&#x200D;&#x1F525;)', '(abcd&zwj;)', '(abcd &zwj;)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {

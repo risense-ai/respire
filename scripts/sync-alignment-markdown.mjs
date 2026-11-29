@@ -491,7 +491,7 @@ const blankEntities = new Set([
   '&Tab;', '&NewLine;', '&nbsp;', '&NonBreakingSpace;', '&ensp;', '&emsp;', '&emsp13;', '&emsp14;',
   '&numsp;', '&puncsp;', '&thinsp;', '&ThinSpace;', '&hairsp;', '&VeryThinSpace;', '&MediumSpace;', '&ThickSpace;',
   '&shy;', '&ZeroWidthSpace;', '&NegativeVeryThinSpace;', '&NegativeThinSpace;', '&NegativeMediumSpace;', '&NegativeThickSpace;',
-  '&zwnj;', '&zwj;', '&lrm;', '&rlm;', '&NoBreak;', '&ApplyFunction;', '&af;', '&InvisibleTimes;', '&it;', '&InvisibleComma;', '&ic;',
+  '&zwnj;', '&lrm;', '&rlm;', '&NoBreak;', '&ApplyFunction;', '&af;', '&InvisibleTimes;', '&it;', '&InvisibleComma;', '&ic;',
 ]);
 
 function renderInlineVisibleText(rawInner, refLabels) {
@@ -530,7 +530,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
         const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
         const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
           ? String.fromCodePoint(code) : '\ufffd';
-        parts.push(blankEntities.has(match[0]) || /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/u.test(char) ? ' ' : decimal || hex ? char : 'x');
+        parts.push(blankEntities.has(match[0]) ? ' ' : match[0] === '&zwj;' ? '\u200d' : decimal || hex ? (/\s/u.test(char) ? ' ' : char) : 'x');
         pos = entity.lastIndex;
       }
     } else if (rawInner[pos] === '*' || rawInner[pos] === '_' || rawInner[pos] === '~') {
