@@ -75,6 +75,21 @@ function parseFenceOpener(rest) {
   return { type: 'fence', marker: fence[0], length: fence.length };
 }
 
+function parseHtmlBlockOpener(rest, inParagraph) {
+  if (/^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i.test(rest)) return { type: 'html', end: /<\/(?:pre|script|style|textarea)>/i };
+  if (rest.startsWith('<!--')) return { type: 'html', end: /-->/ };
+  if (rest.startsWith('<?')) return { type: 'html', end: /\?>/ };
+  if (/^<![A-Za-z]/.test(rest)) return { type: 'html', end: />/ };
+  if (rest.startsWith('<![CDATA[')) return { type: 'html', end: /\]\]>/ };
+  if (/^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t>]|\/?>|$)/i.test(rest)) {
+    return { type: 'html', end: null };
+  }
+  if (!inParagraph && /^<(?:[a-z][a-z0-9-]*(?:[ \t]+[a-z_:][a-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?|\/[a-z][a-z0-9-]*[ \t]*)>[ \t]*$/i.test(rest)) {
+    return { type: 'html', end: null };
+  }
+  return null;
+}
+
 function isThematicBreak(rest) {
   return /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest);
 }
@@ -140,8 +155,12 @@ function parseParagraphs(prBody) {
           && rest.length >= leaf.length && !rest.replaceAll(leaf.marker, '')) closeLeaf();
         continue;
       } else if (leaf.type === 'html') {
-        if (rawLine.includes('-->', state.pos)) closeLeaf();
-        continue;
+        if (leaf.end === null) {
+          if (!indent.blank) continue;
+        } else {
+          if (leaf.end.test(rawLine.slice(state.pos))) closeLeaf();
+          continue;
+        }
       } else if (indent.blank || indent.col - state.col >= 4) {
         continue;
       } else {
@@ -184,10 +203,11 @@ function parseParagraphs(prBody) {
         break;
       }
       const fence = parseFenceOpener(rest);
-      if (fence || rest.startsWith('<!--')) {
+      const html = !fence && parseHtmlBlockOpener(rest, inParagraph);
+      if (fence || html) {
         closeLeaf();
         containers.length = matched;
-        leaf = fence ?? (rest.includes('-->') ? null : { type: 'html' });
+        leaf = fence ?? (html.end?.test(rest) ? null : html);
         consumedLine = true;
         break;
       }
@@ -232,6 +252,12 @@ function extractVisibleWaiverBody(prBody) {
     let masked = '';
     let cursor = 0;
     for (let token; (token = tokens.exec(content));) {
+      let backslashes = 0;
+      while (content[token.index - backslashes - 1] === '\\') backslashes++;
+      if (backslashes % 2 === 1) {
+        tokens.lastIndex = token.index + 1;
+        continue;
+      }
       let end;
       if (token[0] === '<!--') {
         const close = content.indexOf('-->', tokens.lastIndex);

@@ -133,6 +133,19 @@ test('accepts a visible waiver outside an earlier HTML comment', () => {
   }
 });
 
+test('accepts waivers after escaped openers, code spans, and blank HTML block boundaries', () => {
+  for (const prBody of [
+    `Intro \\\`\n${waiver}\n\``,
+    `Intro \\<!--\n${waiver}`,
+    `Intro \`foo\\\`\n${waiver}`,
+    `<details>\n<summary>Info</summary>\n\n${waiver}\n\n</details>`,
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+    assert.equal(result.ok, true, prBody);
+    assert.equal(result.waived, true, prBody);
+  }
+});
+
 test('preserves the boundaries of comments and fenced code blocks', () => {
   const stub = 'No-Drift: internal-bugfix (TODO)';
   for (const hidden of [`<!--\n\`\n~~~\n${stub}\n-->`, `~~~\n<!--\n${stub}\n~~~`]) {
@@ -206,6 +219,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `-     code\n    <!--\n  ${waiver}\n  -->` },
     { prBody: `<!-- comment -->${waiver}` },
     { prBody: `<!--\n${waiver}\n-->` },
+    { prBody: `<pre>\n${waiver}\n</pre>` },
+    { prBody: `<pre>\n\n${waiver}\n</pre>` },
+    { prBody: `<div>\n${waiver}\n</div>` },
+    { prBody: `Intro \\\\\`\n${waiver}\n\`` },
     { prBody: `Intro\n    <!--\n${waiver}\n-->` },
     { prBody: `Intro\n \t<!--\n${waiver}\n-->` },
     { prBody: `<!--\n${waiver}` },
