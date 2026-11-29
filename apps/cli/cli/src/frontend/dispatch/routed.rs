@@ -64,6 +64,19 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
                     &serde_json::json!({"model":model,"backend":backend,"engine":engine,"variant":variant}),
                 )?],
             )),
+            ModelAction::Probe {
+                model: Some(model),
+                variant,
+                engine,
+                ..
+            } => Some((
+                "model.probe",
+                vec![serde_json::to_string(&serde_json::json!({
+                    "model": model,
+                    "variant": variant,
+                    "engine": engine.as_deref().unwrap_or("cpu"),
+                }))?],
+            )),
             ModelAction::Progress => Some(("model.progress", Vec::new())),
             ModelAction::Resume => Some(("model.resume", Vec::new())),
             _ => None,
@@ -74,7 +87,17 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
                 "model profiles require the resident runtime; omit --direct"
             );
             let value = rpc::profile_request(method, values)?;
-            return emit_result(serde_json::from_value(value)?);
+            let failed = method == "model.probe" && value["summary"]["ok"] == false;
+            emit_result(serde_json::from_value(value.clone())?)?;
+            if failed {
+                anyhow::bail!(
+                    "{}",
+                    value["summary"]["error"]
+                        .as_str()
+                        .unwrap_or("model probe failed")
+                );
+            }
+            return Ok(());
         }
     }
     if matches!(args.command, Some(Command::MemoryRevision)) {

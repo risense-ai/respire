@@ -221,7 +221,13 @@ fn dispatch_validated(request: RpcRequest, tx: &Sender<Job>) -> RpcResponse {
             match result {
                 Ok(response) => response,
                 Err(error) => {
-                    error_response(&request, "model_profile_failed", &format!("{error:#}"))
+                    let message = format!("{error:#}");
+                    let code = if message.starts_with("probe_required:") {
+                        "probe_required"
+                    } else {
+                        "model_profile_failed"
+                    };
+                    error_response(&request, code, &message)
                 }
             }
         }

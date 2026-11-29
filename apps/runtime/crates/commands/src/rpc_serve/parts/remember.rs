@@ -32,11 +32,39 @@ fn model_switch_blocks(request: &RpcRequest) -> bool {
 }
 
 fn model_switch_blocks_args(args: &[String]) -> bool {
-    PROFILE_SWITCH_RUNNING.load(Ordering::Acquire) && !is_status(args)
-        && !(SHADOW_SERVING.load(Ordering::Acquire)
-            && matches!(command_name(args), Some("recall" | "list" | "show" | "diary-search"
-                | "diary-fragment" | "memory-revision" | "remember" | "update" | "delete"
-                | "classify" | "sync")))
+    if !PROFILE_SWITCH_RUNNING.load(Ordering::Acquire) || is_status(args) {
+        return false;
+    }
+    if !SHADOW_SERVING.load(Ordering::Acquire) {
+        return true;
+    }
+    let cmd = command_name(args);
+    let context_mutator = !is_context_query(args)
+        && matches!(
+            cmd,
+            Some(
+                "login"
+                    | "logout"
+                    | "register"
+                    | "keygen"
+                    | "config"
+                    | "session"
+                    | "agent-config"
+                    | "sync-reset"
+                    | "account"
+                    | "space"
+                    | "fivekeys"
+                    | "super-reset"
+            )
+        );
+    let model_mutator = cmd == Some("model") && !is_readonly_model_query(args);
+    let doctor_mutator = cmd == Some("doctor") && !is_readonly_doctor(args);
+    let share_import_write = cmd == Some("share-import") && args.iter().any(|arg| arg == "--go");
+    context_mutator
+        || model_mutator
+        || doctor_mutator
+        || share_import_write
+        || matches!(cmd, Some("reembed" | "import" | "repack" | "backup" | "snapshot"))
 }
 
 fn model_switch_busy() -> (String, String) {

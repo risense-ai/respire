@@ -423,14 +423,32 @@ pub fn is_readonly_doctor(args: &[String]) -> bool {
     })
 }
 
+fn parse_cli(args: &[String]) -> Option<crate::cli_def::Command> {
+    use clap::Parser;
+    crate::cli_def::Cli::try_parse_from(std::iter::once("rsrs").chain(args.iter().map(String::as_str)))
+        .ok()?.command
+}
+
+pub fn is_readonly_query_log(args: &[String]) -> bool {
+    command_name(args) == Some("query-log")
+        && matches!(parse_cli(args), Some(crate::cli_def::Command::QueryLog { cmd: None, .. }))
+}
+
+pub fn is_readonly_model_query(args: &[String]) -> bool {
+    use crate::cli_def::{Command::Model, ModelAction::{Catalog, Engine, Probe, Progress}};
+    command_name(args) == Some("model") && matches!(
+        parse_cli(args),
+        Some(Model { action: Engine { engine: None, model: None, .. } | Probe { .. } | Catalog | Progress })
+    )
+}
+
 pub fn is_exclusive(args: &[String]) -> bool {
-    if is_context_query(args) {
-        return false;
-    }
-    if command_name(args) == Some("update") {
-        return false;
-    }
-    if is_readonly_doctor(args) {
+    if is_context_query(args)
+        || command_name(args) == Some("update")
+        || is_readonly_doctor(args)
+        || is_readonly_query_log(args)
+        || is_readonly_model_query(args)
+    {
         return false;
     }
     if command_name(args) == Some("remember")

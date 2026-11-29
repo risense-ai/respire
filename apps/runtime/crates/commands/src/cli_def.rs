@@ -72,10 +72,16 @@ pub enum ModelAction {
         #[arg(long)]
         model: String,
     },
-    /// Run real inference with the active embedding profile and report its backend.
+    /// Run load and trial inference verification for the active or candidate embedding profile.
     Probe {
         #[arg(long)]
         model: Option<String>,
+        /// Quantized variant name when probing a candidate model.
+        #[arg(long)]
+        variant: Option<String>,
+        /// Inference engine to probe (cpu, gpu, npu).
+        #[arg(long, value_parser = ["cpu", "gpu", "npu"])]
+        engine: Option<String>,
         /// Text to compare against the CPU baseline, including long-input checks.
         #[arg(
             long,

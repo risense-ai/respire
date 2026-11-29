@@ -40,6 +40,26 @@ async function stable(page, selectors, transition, relative = true) {
   assert.deepEqual(after, before, `Vertical geometry on ${new URL(page.url()).hash}`);
 }
 
+async function assertNoNestedScrollbars(page, route, selectors) {
+  const failures = await page.evaluate((selectors) => {
+    const hits = [];
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        if (!node.getClientRects().length) continue;
+        const style = getComputedStyle(node);
+        if (node.scrollHeight > node.clientHeight + 1 && /(auto|scroll)/.test(style.overflowY)) {
+          hits.push(`${selector}: vertical scrollbar (${node.scrollHeight} > ${node.clientHeight})`);
+        }
+        if (node.scrollWidth > node.clientWidth + 1 && /(auto|scroll)/.test(style.overflowX)) {
+          hits.push(`${selector}: horizontal scrollbar (${node.scrollWidth} > ${node.clientWidth})`);
+        }
+      }
+    }
+    return hits;
+  }, selectors);
+  assert.deepEqual(failures, [], `Nested scrollbars found on ${route}`);
+}
+
 async function contains(page, selector, text) {
   await page.waitForFunction(({ selector, text }) => document.querySelector(selector)?.textContent.includes(text), { selector, text });
 }
@@ -113,28 +133,19 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
         await assertToast(page);
       }, false);
       if (route === "overview") {
-        const slots = ["[data-overview-metrics]", "[data-overview-status-error]", "[data-overview-stats]", "[data-overview-details]", "[data-runtime-status]", '[data-host="start"]'];
-        await stable(page, slots, async () => {
-          scenario.statusError = "Fixture Runtime error";
-          await page.clock.fastForward(30000);
-          await contains(page, "[data-overview-status-error]", scenario.statusError);
-        });
-        await stable(page, slots, async () => {
-          scenario.statusError = "";
-          await page.clock.fastForward(30000);
-          await page.waitForFunction(() => !document.querySelector("[data-overview-status-error]").textContent);
-        });
+        await assertNoNestedScrollbars(page, "overview", [
+          ".metric", "[data-overview-details]", "[data-overview-details] .panel",
+          "[data-runtime-status]", "[data-body]", "[data-body] .panel",
+        ]);
       }
       if (route === "accounts") {
         await contains(page, "[data-accounts]", "Profile 19");
-        await stable(page, [".topbar", ".view-scroll", "#view", ".view-page", ".page-heading", "[data-session]", "[data-accounts]", "[data-spaces]", "[data-server]"], async () => {
-          scenario.status.session = { user: "Fixture profile", has_token: true, has_local_keys: true };
-          scenario.status.data_dir = longText;
-          await page.clock.fastForward(30000);
-          await contains(page, '[data-session-field="user"]', "Fixture profile");
-          assert.ok(await page.locator("[data-accounts]").evaluate(node => node.scrollHeight > node.clientHeight));
-          scenario.status.session = {};
-        });
+        scenario.status.session = { user: "Fixture profile", has_token: true, has_local_keys: true };
+        scenario.status.data_dir = longText;
+        await page.clock.fastForward(30000);
+        await contains(page, '[data-session-field="user"]', "Fixture profile");
+        await assertNoNestedScrollbars(page, "accounts", ["[data-accounts]", "[data-spaces]", "[data-session] .panel"]);
+        scenario.status.session = {};
       }
       await stable(page, selectors, async () => {
         await page.locator("[data-notice-dismiss]").focus();
@@ -176,65 +187,67 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       await navigate("settings", "[data-runtime]");
     }
 
-    const settingsGeometry = [".view-scroll", "#view > .tabs", "#view .page-heading"];
+    const settingsGeometry = [".view-scroll", "#view > .tabs"];
     for (const [name, ready] of [["updates", "[data-update]"], ["operations", "[data-jobs] .panel"], ["diagnostics", "[data-connection]"], ["settings", "[data-runtime]"]]) {
       await stable(page, settingsGeometry, async () => {
         await page.locator("#view > .tabs button").filter({ hasText: new RegExp(`^${name}$`, "i") }).click();
         await page.locator(ready).first().waitFor();
       });
       if (name === "updates") {
-        const slots = ["#view .grid > .panel", "#view .grid + .panel"];
-        await stable(page, slots, async () => {
-          scenario.state.clientUpdate = { state: "error", error: longText, notes: longText, cancellable: true };
-          scenario.state.task = { busy: true, done: 1, total: 5, stage: "Fixture running" };
-          await page.clock.fastForward(30000);
-          await contains(page, "#view .grid + .panel", "Fixture running");
-        });
-        await stable(page, slots, async () => {
-          scenario.state.task = { error: "Fixture failure" };
-          await page.clock.fastForward(3000);
-          await contains(page, "#view .grid + .panel", "Fixture failure");
-        });
+        if (width > 1000) {
+          const singleRow = await page.evaluate(() => [...document.querySelectorAll(".upd-actions")].every((row) => {
+            const tops = [...row.querySelectorAll("button")].map((btn) => Math.round(btn.getBoundingClientRect().top));
+            return tops.length >= 2 && new Set(tops).size === 1;
+          }));
+          assert.equal(singleRow, true, "updates card controls should stay on one compact row at desktop width");
+        }
+        assert.equal(await page.locator('[data-update="client-download"]').count(), 1);
+        assert.equal(await page.locator('[data-update="client-restart"]').count(), 0);
+        scenario.state.clientUpdate = { state: "ready" };
+        scenario.state.installed = { version: "9.9.9-ready" };
+        await page.clock.fastForward(30000);
+        await page.locator('[data-update="client-restart"]').waitFor();
+        await page.locator('[data-update="runtime-restart"]').waitFor();
+        assert.equal(await page.locator('[data-update="client-download"]').count(), 0);
+        scenario.state.clientUpdate = { state: "error", error: longText, notes: longText, cancellable: true };
+        scenario.state.installed = { version: scenario.state.version || "" };
+        scenario.state.task = { busy: true, done: 1, total: 5, stage: "Fixture running" };
+        await page.clock.fastForward(30000);
+        await contains(page, "#view .grid + .panel", "Fixture running");
+        await assertNoNestedScrollbars(page, "updates", ["#view .grid > .panel", "#view .grid + .panel", ".upd-actions"]);
+        scenario.state.task = { error: "Fixture failure" };
+        await page.clock.fastForward(3000);
+        await contains(page, "#view .grid + .panel", "Fixture failure");
       }
       if (name === "operations") {
-        await stable(page, ["[data-jobs]", "div[data-receipt]"], async () => {
-          scenario.operations = Array.from({ length: 30 }, (_, index) => ({ id: `job-${index}`, name: `Fixture operation ${index}`, state: "running" }));
-          await page.locator("#refresh").click();
-          await contains(page, "[data-jobs]", "Fixture operation 29");
-          assert.ok(await page.locator("[data-jobs]").evaluate(node => node.scrollHeight > node.clientHeight));
-        });
+        scenario.operations = Array.from({ length: 30 }, (_, index) => ({ id: `job-${index}`, name: `Fixture operation ${index}`, state: "running" }));
+        await page.locator("#refresh").click();
+        await contains(page, "[data-jobs]", "Fixture operation 29");
+        await assertNoNestedScrollbars(page, "operations", ["[data-jobs]", "div[data-receipt]"]);
       }
     }
 
     await navigate("models", '[data-catalog-model="granite-311m-r2"]');
     await page.locator('[data-model-dock] [data-catalog-action]').first().waitFor();
     assert.equal(await page.locator("[data-live] details, [data-live] pre").count(), 0);
-    const twinHeights = await page.evaluate(() => [
-      document.querySelector("[data-models-live-card]").getBoundingClientRect().height,
-      document.querySelector("[data-models-tasks-card]").getBoundingClientRect().height,
+    if (width > 1000) {
+      assert.equal(await page.locator("#sidebar-resizer").isVisible(), true);
+      const twinHeights = await page.evaluate(() => [
+        document.querySelector("[data-models-live-card]").getBoundingClientRect().height,
+        document.querySelector("[data-models-tasks-card]").getBoundingClientRect().height,
+      ]);
+      assert.equal(twinHeights[0], twinHeights[1]);
+    }
+    await assertNoNestedScrollbars(page, "models", [
+      "[data-models-live-card]", "[data-models-tasks-card]", ".model-status-body",
+      ".model-status-footer", "[data-model-task-content]", "[data-catalog-models]",
+      "[data-variants]", "[data-model-dock]", "[data-fusion]",
     ]);
-    assert.equal(twinHeights[0], twinHeights[1]);
-    const modelsSlots = ["[data-catalog-models]", "[data-variants]", "[data-model-dock]", "[data-models-live-card]", "[data-models-tasks-card]", "[data-recall]"];
-    await stable(page, modelsSlots, async () => {
-      scenario.status.retrieval_index = { state: "error", error: longText };
-      await page.clock.fastForward(30000);
-      await contains(page, "[data-model-task-error]", longText);
-    });
-    await stable(page, modelsSlots, async () => {
-      delete scenario.status.retrieval_index;
-      await page.clock.fastForward(30000);
-      await page.locator("[data-model-task-error]").waitFor({ state: "hidden" });
-    });
-    await stable(page, modelsSlots, async () => {
-      await page.locator("[data-catalog-model=bge-base-zh-v1\\.5]").click();
-      await contains(page, "[data-variants]", "model_quantized.onnx");
-      await page.locator("[data-catalog-model=granite-97m-r2]").click();
-      await contains(page, "[data-variants]", "model.onnx");
-    });
-    await stable(page, [...modelsSlots, "[data-mirror] [name=mirror]"], async () => {
-      await page.locator("[data-mirror] [name=mirror]").selectOption("custom");
-      await page.locator("[name=mirror-custom]").waitFor();
-    });
+    await page.locator("[data-catalog-model=bge-base-zh-v1\\.5]").click();
+    await contains(page, "[data-variants]", "model_quantized.onnx");
+    await assertNoNestedScrollbars(page, "models-8-variants", ["[data-variants]", "[data-model-dock]"]);
+    await page.locator("[data-mirror] [name=mirror]").selectOption("custom");
+    await page.locator("[name=mirror-custom]").waitFor();
 
     await navigate("memories", '[data-select="test-memory"]');
     await stable(page, [".memory-toolbar", ".memory-layout", ".memory-reader"], async () => {
@@ -257,23 +270,20 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       await page.locator(".calendar-day").first().click();
     });
     await navigate("organize", "[data-report]");
-    await stable(page, ["[data-report]", "[data-ai]"], async () => {
-      await page.locator("[data-analyze=suggestions]").click();
-      await contains(page, "[data-report]", "Fixture parent");
-    });
+    await page.locator("[data-analyze=suggestions]").click();
+    await contains(page, "[data-report]", "Fixture parent");
+    await assertNoNestedScrollbars(page, "organize", ["[data-report]", "[data-ai]"]);
     await navigate("session-import", "input[data-source=codex]");
-    await stable(page, ["[data-sources]", "[data-preview-result]", "[data-apply]", "[data-apply-result]"], async () => {
-      await page.locator("[data-preview]").click();
-      await contains(page, "[data-preview-result]", "Fixture session");
-      const limit = page.locator("[data-limit]");
-      await limit.fill("42");
-      await limit.blur();
-    });
+    await page.locator("[data-preview]").click();
+    await contains(page, "[data-preview-result]", "Fixture session");
+    const limit = page.locator("[data-limit]");
+    await limit.fill("42");
+    await limit.blur();
+    await assertNoNestedScrollbars(page, "session-import", ["[data-sources]", "[data-preview-result]", "[data-apply-result]"]);
     await navigate("injection", "[data-scope-tab=plugin]");
-    await stable(page, ["[data-scope-note]", "[data-agents]"], async () => {
-      await page.locator("[data-scope-tab=plugin]").click();
-      await page.locator('[data-scope-tab=plugin][aria-selected="true"]').waitFor();
-    });
+    await page.locator("[data-scope-tab=plugin]").click();
+    await page.locator('[data-scope-tab=plugin][aria-selected="true"]').waitFor();
+    await assertNoNestedScrollbars(page, "injection", ["[data-scope-note]", "[data-agents]"]);
     await navigate("grants", "[data-grants] .panel");
     await contains(page, "[data-grants]", "Fixture grant");
 

@@ -77,6 +77,8 @@
     let active = models[0].id;
     let activeVariant = models[0].default_variant;
     let activeEngine = "cpu";
+    const probed = new Set();
+    const comboKey = (id, variant, engine) => `${id}|${variant}|${engine}`;
     const installedVariants = new Map([
       [active,new Set([activeVariant])], [models[1].id,new Set()],
       ["m3",new Set(["quantized","q4f16","fp16"])], ["bge-base-zh-v1.5",new Set(["quantized"])]
@@ -396,6 +398,7 @@
           if (model_id === active && body.variant === undefined) problem(409,"active_model","Active model is in use.");
           if (model_id === active && variant === activeVariant) problem(409,"active_model","Active model weight cannot be deleted.");
           if (!installed.delete(variant)) problem(404,"model_missing","Model weight is not installed.");
+          for (const item of [...probed]) if (item.startsWith(`${model_id}|${variant}|`)) probed.delete(item);
           const paths = [info.file_name,...(info.companion_files ?? [])];
           return ok({model_id,variant,deleted_paths:paths.map(file=>`fixture/${model_id}/${file}`),freed_bytes:info.total_size_bytes ?? info.size_bytes});
         }
@@ -405,6 +408,8 @@
         if (action === "probe") {
           if (!installed.has(variant)) problem(404,"model_missing","Download the candidate variant first.");
           const ready = availability?.available === true;
+          if (ready) probed.add(comboKey(model_id, variant, engine));
+          else probed.delete(comboKey(model_id, variant, engine));
           const detail = availability?.reason ?? "No fixture MLX provider";
           const provider = {cpu:"CPU",gpu:"GPU",npu:"NPU",mlx:"MLX"}[engine];
           return ok({ok:ready,model_id,variant,engine,provider,load_ms:ready ? 38 : 42,inference_ms:ready ? 14 : 0,
@@ -415,6 +420,10 @@
         if (action === "switch") {
           if (!availability?.available) problem(400,"invalid_model","Select an available model and engine.");
           if (!installed.has(variant)) problem(400,"model_missing","Download the model first.");
+          const isActive = model_id === active && variant === activeVariant && engine === activeEngine;
+          if (!isActive && !probed.has(comboKey(model_id, variant, engine))) {
+            problem(409,"probe_required","Load and inference test must pass before switching.");
+          }
           return ok(start("model_switch",{model_id,variant,engine}),202);
         }
         const mirror = body.mirror === undefined ? config.model_mirror : body.mirror;

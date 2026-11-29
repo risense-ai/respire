@@ -103,6 +103,14 @@ pub(super) async fn check_routes(app: &Router) -> Result<()> {
         StatusCode::FORBIDDEN
     );
     service::set_workspace_mode("normal")?;
+    let unprobed = post(Some(TOKEN), json!({"model_id":MODEL})).await?;
+    assert_eq!(unprobed.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_response(unprobed, StatusCode::CONFLICT).await?["code"],
+        "probe_required"
+    );
+    probe_model(MODEL, "quantized", "cpu")?;
+    probe_model(CANCELLED_MODEL, "quantized", "cpu")?;
     let operation = accept(app, MODEL).await?;
     finish(app, &operation, "completed").await?;
     let active = request(app, "GET", "/v1/models/active-assets", Some(TOKEN)).await?;
@@ -151,14 +159,32 @@ pub(super) async fn check_routes(app: &Router) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("fixture model gate panicked"))??;
     finish(app, &operation, "cancelled").await?;
 
-    let operation = accept(app, BAD_MODEL).await?;
-    finish(app, &operation, "failed").await?;
+    let bad_probe = run_probe_rpc(json!({"model":BAD_MODEL,"variant":"quantized","engine":"cpu","dimensions":384}))?;
+    assert_eq!(bad_probe["ok"], false);
+    let rejected = post(Some(TOKEN), json!({"model_id":BAD_MODEL})).await?;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_response(rejected, StatusCode::CONFLICT).await?["code"],
+        "probe_required"
+    );
     let active = request(app, "GET", "/v1/models/active-assets", Some(TOKEN)).await?;
     assert_eq!(
         json_response(active, StatusCode::OK).await?["active_model_id"],
         MODEL
     );
     shadow::check_live_shadow(app).await?;
+    Ok(())
+}
+
+pub(super) fn run_probe_rpc(input: Value) -> Result<Value> {
+    let reply = crate::rpc_serve::legacy_model_fixture("model.probe", vec![input.to_string()])?;
+    anyhow::ensure!(reply.ok, "probe RPC failed: {reply:?}");
+    Ok(reply.envelope.context("probe result")?.summary)
+}
+
+pub(super) fn probe_model(model: &str, variant: &str, engine: &str) -> Result<()> {
+    let summary = run_probe_rpc(json!({"model":model,"variant":variant,"engine":engine}))?;
+    anyhow::ensure!(summary["ok"] == true, "expected probe pass for {model}: {summary}");
     Ok(())
 }
 
@@ -173,23 +199,18 @@ fn check_model_probe() -> Result<()> {
         "model":"granite-311m-r2", "variant":"standard", "engine":"gpu",
         "weights_path":root.join("synthetic.onnx"), "tokenizer_path":root.join("fixture-tokenizer.json"),
     });
-    let run = |input: &Value| -> Result<Value> {
-        let reply = crate::rpc_serve::legacy_model_fixture("model.probe", vec![input.to_string()])?;
-        anyhow::ensure!(reply.ok, "probe RPC failed: {reply:?}");
-        Ok(reply.envelope.context("probe result")?.summary)
-    };
-    let result = run(&input)?;
+    let result = run_probe_rpc(input.clone())?;
     assert_eq!(result["ok"], true);
     assert_eq!(result["engine"], "gpu");
     assert_eq!(result["execution_provider"], "deterministic_test");
     assert_eq!(result["dimensions"], 768);
     assert!((result["vector_norm"].as_f64().context("vector norm")? - 1.0).abs() < 1e-6);
     input["dimensions"] = json!(384);
-    let result = run(&input)?;
+    let result = run_probe_rpc(input.clone())?;
     assert_eq!(result["ok"], false);
     assert_eq!(result["error_code"], "invalid_embedding");
     input["weights_path"] = json!(root.join("missing.onnx"));
-    let result = run(&input)?;
+    let result = run_probe_rpc(input)?;
     assert_eq!(result["error_code"], "asset_verification_failed");
     assert!(result["diagnostic_log"].as_str().is_some_and(|log| log.contains("missing.onnx")));
     assert_eq!(serde_json::to_value(store.active_selection()?)?, incumbent);

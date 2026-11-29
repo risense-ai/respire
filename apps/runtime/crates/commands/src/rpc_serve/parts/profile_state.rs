@@ -46,6 +46,8 @@ fn start_profile_switch_target(
         "model switching is paused by service mode"
     );
     target.validate()?;
+    let store = respire_app::service::open_store()?;
+    ensure_switch_probed(store.active_selection()?.as_ref(), &target)?;
     let task_id = identity.operation_id.clone();
     let scope = identity.scope.clone();
     let epoch = scope_generation(&scope).map_err(anyhow::Error::msg)?;
@@ -59,6 +61,7 @@ fn start_profile_switch_target(
     anyhow::ensure!(!model_switch_running(), "another model switch is running");
     let operation = crate::model_progress::Operation::reserve_task(task_id.clone())?;
     let pending = record_switch_pending(&task_id, &target.model);
+    SHADOW_SERVING.store(target.backend_profile.backend == "onnx", Ordering::Release);
     PROFILE_SWITCH_RUNNING.store(true, Ordering::Release);
     let queued = (|| -> Result<_> {
         check_sync_context(epoch)?;
@@ -75,6 +78,7 @@ fn start_profile_switch_target(
         Ok(database) => database,
         Err(error) => {
             record_switch_result(&task_id, Err(&error));
+            SHADOW_SERVING.store(false, Ordering::Release);
             PROFILE_SWITCH_RUNNING.store(false, Ordering::Release);
             return Err(error);
         }
@@ -93,7 +97,12 @@ fn start_profile_switch_target(
     let worker_database = database.clone();
     let spawn = std::thread::Builder::new().name("respire-model-switch".into()).stack_size(16 * 1024 * 1024).spawn(move || {
         struct Finish;
-        impl Drop for Finish { fn drop(&mut self) { PROFILE_SWITCH_RUNNING.store(false,Ordering::Release); } }
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                SHADOW_SERVING.store(false, Ordering::Release);
+                PROFILE_SWITCH_RUNNING.store(false, Ordering::Release);
+            }
+        }
         let _finish = Finish;
         operation.enter_thread();
         let _operation = operation;
@@ -126,6 +135,7 @@ fn start_profile_switch_target(
                         .context("verified model switch authority unavailable")
                 }, |_, _, _| Ok(()), commit);
             }
+            pause_shadow_serving()?;
             drain_model_switch_requests(&check)?;
             switch_store_fence(&check, || {
                 validate_job_scope(&scope).map_err(anyhow::Error::msg)?;
@@ -153,6 +163,7 @@ fn start_profile_switch_target(
             .with_context(|| format!("{error}; pending cleanup failed"))
             .and(Err(error.into()));
         record_switch_result(&task_id, result.as_ref());
+        SHADOW_SERVING.store(false, Ordering::Release);
         PROFILE_SWITCH_RUNNING.store(false, Ordering::Release);
         return result.map(|_| response);
     }

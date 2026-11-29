@@ -298,6 +298,16 @@ export function updates(root, ctx) {
       currentLanguage() === "zh"
         ? `<button data-open-releases="${h(target)}${i18nMessages.m6db88eefd5afef8f}`
         : "";
+    const clientDownloading = ["downloading", "verifying", "installing"].includes(u.state);
+    const clientPrimary = u.state === "ready"
+      ? `<button class="primary" data-update="client-restart">${h(i18nMessages.updateRestartApply)}</button>`
+      : `<button class="primary" data-update="client-download"${clientDownloading ? " disabled" : ""}>${h(u.error ? i18nMessages.m87dd9db3387c472b : i18nMessages.ma78b542de2824eb2)}</button>`;
+    const runtimeReady = Boolean(state.installed?.version && state.installed.version !== (state.health?.bin || ""));
+    const runtimePrimary = runtimeReady
+      ? `<button class="primary" data-update="runtime-restart"${task.busy ? " disabled" : ""}>${h(i18nMessages.updateRestartApply)}</button>`
+      : `<button class="primary" data-update="runtime-update"${task.busy ? " disabled" : ""}>${h(i18nMessages.updateInstallRuntime)}</button>`;
+    const actionBar = (ops, releaseTarget) =>
+      `<div class="panel-body upd-actions"><div class="upd-action-group">${ops}</div><div class="upd-action-group upd-links"><button data-open-releases="${h(releaseTarget)}">GitHub Releases</button>${mirrorButton(`${releaseTarget}-mirror`)}</div></div>`;
     root.innerHTML =
       heading(
         i18nMessages.m18b7eb9a19d1092c,
@@ -315,7 +325,11 @@ export function updates(root, ctx) {
           [i18nMessages.m2c4a7f77e6ffede6, u.latest || "—"],
           [i18nMessages.mde0e6877cfcba3c6, u.source || "—"],
         ]) +
-          `${i18nMessages.m1b5627a1afaf9dbb}${u.state === "ready" ? "disabled" : ""}>${u.error ? i18nMessages.m87dd9db3387c472b : i18nMessages.ma78b542de2824eb2}</button><button data-update="client-restart" ${u.state !== "ready" ? "disabled" : ""}${i18nMessages.m923d39dbdbdf3627}${u.cancellable ? `${i18nMessages.m21ae538897c283fe}` : ""}</div><div class="panel-body upd-actions upd-links"><button data-open-releases="client">GitHub Releases</button>${mirrorButton("client-mirror")}</div>${u.error ? `<div class="panel-body form-error">${h(u.error)}</div>` : ""}${u.notes ? `${i18nMessages.m24d0107830848728}${h(u.notes)}</pre></details>` : ""}`,
+          actionBar(
+            `<button data-update="client-check">${h(i18nMessages.updateCheck)}</button>${clientPrimary}${u.cancellable ? i18nMessages.m21ae538897c283fe : ""}`,
+            "client",
+          ) +
+          `${u.error ? `<div class="panel-body form-error">${h(u.error)}</div>` : ""}${u.notes ? `${i18nMessages.m24d0107830848728}${h(u.notes)}</pre></details>` : ""}`,
       )}
       ${panel(
         "CLI / Runtime",
@@ -329,7 +343,10 @@ export function updates(root, ctx) {
           [i18nMessages.m2c4a7f77e6ffede6, latest?.version || i18nMessages.mcdbc0434f568fc9e],
           [i18nMessages.mde0e6877cfcba3c6, latest?.channel || "—"],
         ]) +
-          `${i18nMessages.m3ea346554149d615}${task.busy ? "disabled" : ""}${i18nMessages.m91cd5717ac029e69}${task.busy || !state.installed?.version || state.installed.version === (state.health?.bin || "") ? "disabled" : ""}${i18nMessages.m8b10605c11d78b75}${mirrorButton("cli-mirror")}</div>`,
+          actionBar(
+            `<button data-cli-check>${h(i18nMessages.updateCheck)}</button>${runtimePrimary}`,
+            "cli",
+          ),
       )}</div>` +
       panel(
         i18nMessages.ma0e76ee2479a3bd7,

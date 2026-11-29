@@ -13,7 +13,7 @@ use axum::{
     Router,
 };
 use respire_app::{
-    core_sdk::{model_probe, onnx::Engine, profiles::{ModelProfile, Selection}},
+    core_sdk::{onnx::Engine, profiles::{ModelProfile, Selection}},
     embedding::{self, Choice},
 };
 use serde::Deserialize;
@@ -259,7 +259,7 @@ async fn probe(scope: transport::RestScope, input: ProbeRequest) -> V1Result<Res
     let probe_selection = selection.clone();
     let raw = tokio::time::timeout(
         Duration::from_secs(180),
-        tokio::task::spawn_blocking(move || model_probe::run(&probe_selection, dimensions)),
+        tokio::task::spawn_blocking(move || crate::rpc_serve::probe_candidate_selection(&probe_selection, dimensions)),
     )
     .await
     .map_err(|_| transport::unavailable())?

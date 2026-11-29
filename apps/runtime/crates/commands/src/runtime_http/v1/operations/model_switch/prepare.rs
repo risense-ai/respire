@@ -77,6 +77,7 @@ impl PendingSwitch {
                 commit,
             )
         } else {
+            rpc_serve::pause_shadow_serving()?;
             rpc_serve::drain_model_switch_requests(&check)?;
             rpc_serve::switch_store_fence(&check, || {
                 let vault = with_authority(scope, |library| Ok(library.model_switch_vault()))?;

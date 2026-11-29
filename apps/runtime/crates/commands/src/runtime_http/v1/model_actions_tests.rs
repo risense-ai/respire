@@ -268,6 +268,7 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         std::fs::write(&w_path, b"candidate-weights")?;
         std::fs::write(&t_path, b"{}")?;
 
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_err());
         let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
         assert_eq!(s, 200);
         assert_eq!(b["ok"], true);
@@ -277,6 +278,7 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         assert_eq!(b["provider"], "deterministic_test");
         assert_eq!(b["dimensions"], 768);
         assert_eq!(b["error"], Value::Null);
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_ok());
 
         let cat_url = format!("http://{addr}/v1/models/catalog");
         let cat: Value = ureq::get(&cat_url).timeout(WAIT).set("Authorization", &format!("Bearer {TOKEN}")).call()?.into_json()?;

@@ -74,3 +74,11 @@
 - **Root Cause**: Partial or single-point checks allowed identity, target profile, generation, or pending operation state to drift between admission, merge offer, live health verification, and maintenance handoff without permanent regression coverage in CI.
 - **Guardrail Target**: Enforce Runtime `target_identity`, `merge_offer`, and `registration` failure-mode tests alongside CLI `autostart::supervise::launch_authorization::identity_write_control::tests::` executed unconditionally in `.github/workflows/ci.yml` (`cli-ci`) and asserted by `apps/cli/scripts/test-account-rejection-source.py`.
 - **Status**: Active across Runtime test suites, CLI regression suites, and `cli-ci`.
+
+### L-011: Nested Card Scrollbars, Unprobed Switch Admission, and Narrow Shadow-Serving Allowlists
+<!-- respire-lessons-audit: category=desktop-nested-scrollbars-and-shadow-switch -->
+
+- **Symptom**: Desktop cards clipped content behind internal scrollbars (`Updates`, `Models`, `Overview`), unprobed model/engine switches entered stalled candidate builds, `Overview` mislabeled `scheduled` indexing as `Shadow Indexing`, and shadow switches blocked `query-log` / `diary` / `forget` with `model_switch_busy`.
+- **Root Cause**: Fixed `block-size` + `overflow: auto` was applied to inner panels instead of expanding cards naturally inside `.view-scroll`; switch admission lacked a probe verification gate; and shadow-serving admission used a narrow allowlist rather than blocking only lifecycle-conflicting commands.
+- **Guardrail Target**: Assert zero nested card scrollbars and probe-before-enable enforcement in `test-layout-stability-e2e.mjs`, `test-models-e2e.mjs`, `test-models-page.cjs`, `test-client-refresh.cjs`, and Runtime `model_switch` / `shadow_switch` suites.
+- **Status**: Active across Runtime and Client2 regression suites (`#144`, `#145`, `#146`).

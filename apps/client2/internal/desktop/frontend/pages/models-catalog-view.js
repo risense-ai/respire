@@ -130,18 +130,23 @@ export function renderCatalog(root, ctx, view, active, busy) {
   const tags = backends[platform?.split("-")[0]];
   const engineDisabled = !engineAvailable(platform, engine);
   const actionDisabled = busy || !ctx.desktop?.connected || !variant;
-  const button = (action, label, unavailable, className = "") =>
-    `<button type="button" class="${className}" data-catalog-action="${action}"${disabled(unavailable)}>${label}</button>`;
-  const probe = button("probe", h(i18nMessages.modelProbe), actionDisabled || engineDisabled);
+  const button = (action, label, unavailable, className = "", title = "") =>
+    `<button type="button" class="${className}" data-catalog-action="${action}"${title ? ` title="${h(title)}"` : ""}${disabled(unavailable)}>${label}</button>`;
   const known = view.activeKnown();
+  const probed = activeCombo || (installed && Boolean(view.isProbed?.(modelID, variantID, engine, variant)));
+  const probe = button("probe", h(i18nMessages.modelProbe), actionDisabled || engineDisabled,
+    installed && !activeCombo && !probed ? "primary" : "");
   const actions = activeCombo
     ? button("enabled", h(i18nMessages.modelEnabled), true) + probe + button("open", h(i18nMessages.modelOpenFolder), !variant?.path)
     : installed
-      ? button("enable", h(i18nMessages.modelEnable), actionDisabled || engineDisabled || !known, "primary") + probe +
+      ? button("enable", h(i18nMessages.modelEnable), actionDisabled || engineDisabled || !known || !probed,
+          probed ? "primary" : "", probed ? "" : i18nMessages.modelProbeRequired) + probe +
         button("delete", h(i18nMessages.modelDelete), actionDisabled || activeVariant || !known, "danger")
       : button("download", `<span>${h(i18nMessages.modelDownload)}</span>${variant ? ` (${h(bytes(variant.size))})` : ""}`, actionDisabled, "primary");
   const combo = `${model.title} · ${variantID} · ${engine.toUpperCase()}`;
-  setMarkup($("[data-model-dock]", root), `<strong class="model-combo" title="${h(combo)}">${h(combo)}</strong>
+  const probeHint = installed && !activeCombo && !probed
+    ? `<small class="model-dock-hint">${h(i18nMessages.modelProbeRequired)}</small>` : "";
+  setMarkup($("[data-model-dock]", root), `<div class="model-combo-wrap"><strong class="model-combo" title="${h(combo)}">${h(combo)}</strong>${probeHint}</div>
     <div class="model-engine-picker" role="group" aria-label="${h(i18nMessages.modelEngine)}">${engines.map((id) =>
       `<button type="button" data-catalog-engine="${id}" ${pressed(id === engine)}${disabled(!engineAvailable(platform, id))}>${id.toUpperCase()} <small>${id === "cpu" ? "ORT" : tags?.[id] || "—"}</small></button>`).join("")}</div>
     <div class="model-dock-actions">${actions}</div>`);

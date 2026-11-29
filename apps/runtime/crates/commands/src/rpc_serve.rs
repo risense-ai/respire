@@ -579,6 +579,7 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/job.rs"));
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/dispatch_validated.rs"));
 #[path = "rpc_serve/parts/model_probe.rs"]
 mod model_probe;
+pub(crate) use model_probe::probe_candidate_selection;
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/deferred_reply.rs"));
 

@@ -6,7 +6,7 @@ import { recallChecks } from "./recall.js";
 import {
   activeDownloadSession, activeModelScope, activeVariantSelection, CURATED_MODELS, DEFAULT_MODEL,
   defaultVariantForModel, engineAvailable, fetchProfileState, marksActiveVariant, openDownloadModal,
-  profileStateSettled, readProfileState, submitProfileSwitch,
+  probeComboKey, profileStateSettled, readProfileState, submitProfileSwitch,
 } from "./model-kit.js";
 import { bindDownloadMirror, catalogMarkup, curatedModel, downloadedVariant, renderCatalog } from "./models-catalog-view.js";
 import { openModelProbeModal } from "./model-probe-modal.js";
@@ -24,8 +24,12 @@ export function models(root, ctx) {
     variantID: defaultVariantForModel(savedModel?.id || DEFAULT_MODEL),
     engine: "cpu",
     inventoryErrors: new Set(),
+    probed: new Set(),
     get inventory() { return ctx.modelInventory.get(this.modelID); },
     activeKnown: () => Boolean(scope() && view.runtimeActiveScope === scope() && view.runtimeActive !== undefined),
+    isProbed(model, variant, engine, meta) {
+      return view.probed.has(probeComboKey(scope(), model, variant, engine, meta));
+    },
   };
   const fusion = { runtime: null, draft: null, checked: false, loadFailed: false, requestId: null };
   let loading = false, loadedScope, disposed = false, selectionTouched = false;
@@ -33,7 +37,11 @@ export function models(root, ctx) {
   let switchProgress = { key: "", ticks: 0 };
   const scope = () => ctx.desktop?.connected ? activeModelScope(ctx.desktop.health) : null;
   const isCurrent = (owner) => !disposed && owner === scope();
-  const activeSelection = () => view.activeKnown() ? activeVariantSelection(view.runtimeActive, view.legacyEngineState) : null;
+  const fallbackLegacy = () => {
+    const engine = ctx.desktop?.engine;
+    return engine?.engine ? { model: engine.variant || engine.model || "quantized", engine: engine.engine } : null;
+  };
+  const activeSelection = () => view.activeKnown() ? activeVariantSelection(view.runtimeActive, view.legacyEngineState || fallbackLegacy()) : null;
   const busy = () => view.mutating || view.switchInFlight || view.indexInFlight || liveModelOperation(view, ctx.status).active ||
     activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
   let snapshot, downloadCancel;
@@ -172,6 +180,7 @@ export function models(root, ctx) {
       view.profileSwitchPending = view.switchInFlight = false;
       view.rebuildJobID = null;
       view.indexInFlight = false;
+      view.probed.clear();
     }
     const inventory = Promise.all(CURATED_MODELS.map(({ id }) => loadInventory(id, owner)));
     try {
@@ -300,7 +309,15 @@ export function models(root, ctx) {
     if (busy()) return;
     if (operation === "probe" && (installed || marksActiveVariant(active, model, variantID, engine)) &&
         engineAvailable(ctx.desktop.platform, engine)) {
-      openModelProbeModal(selection, ctx.desktop, variant.path);
+      const key = probeComboKey(owner, model, variantID, engine, variant);
+      openModelProbeModal(selection, ctx.desktop, variant.path, {
+        onResult: ({ passed }) => {
+          if (!isCurrent(owner)) return;
+          if (passed) view.probed.add(key);
+          else view.probed.delete(key);
+          update();
+        },
+      });
       return;
     }
     if (operation === "download" && !installed) {
@@ -330,13 +347,16 @@ export function models(root, ctx) {
       update();
       try {
         await api("model-delete", { model, variant: variantID });
+        for (const kind of ["cpu", "gpu", "npu"]) {
+          view.probed.delete(probeComboKey(owner, model, variantID, kind, variant));
+        }
         if (isCurrent(owner)) await loadInventory(model, owner);
       } finally {
         view.mutating = false;
         update();
       }
     } else if (operation === "enable" && !marksActiveVariant(active, model, variantID, engine) &&
-        engineAvailable(ctx.desktop.platform, engine)) {
+        engineAvailable(ctx.desktop.platform, engine) && view.isProbed(model, variantID, engine, variant)) {
       view.switchInFlight = true;
       update();
       try {
@@ -346,6 +366,9 @@ export function models(root, ctx) {
           switchProgress = { key: "", ticks: 0 };
           if (receipt?.settled) notify(i18nMessages.modelEnabled);
         }
+      } catch (error) {
+        view.probed.delete(probeComboKey(owner, model, variantID, engine, variant));
+        throw error;
       } finally {
         view.switchInFlight = Boolean(view.profileSwitchPending);
         if (isCurrent(owner)) {

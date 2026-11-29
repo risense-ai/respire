@@ -63,6 +63,7 @@ export const translations3 = [
   ["正在测试…", "Testing…"],
   ["通过", "Pass"],
   ["测试失败", "Fail"],
+  ["请先通过加载与推理测试", "Run and pass Load & Inference Test first"],
   ["复制日志", "Copy Log"],
   ["已复制日志。", "Log copied."],
   ["提交问题", "Submit Issue"],

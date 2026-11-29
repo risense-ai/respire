@@ -26,6 +26,8 @@ test("all five seeds replay identically, including cancellation and rollback",()
         assert.equal(f.tick("op-1").state,"cancelled");
       }
       const before = read("/v1/models/catalog").active_model_id;
+      assert.throws(()=>f.request("POST","/v1/models/switch",{model_id:"m3",engine:"cpu"}),e=>e.problem.status === 409 && e.problem.code === "probe_required");
+      assert.equal(f.request("POST","/v1/models/probe",{model_id:"m3",engine:"cpu"}).status,200);
       const {data,status} = f.request("POST","/v1/models/switch",{model_id:"m3",engine:"cpu"});
       assert.equal(status,202);
       const frames = [1,2,3,4].map(()=>f.tick(data.operation_id));
@@ -69,6 +71,7 @@ test("HTTP adapter routes and SSE framing in process",async()=>{
       assert.equal(response.status,200);
       assert.match(response.text,/src="screens.js"/);
     }
+    assert.equal((await dispatch("POST","/v1/models/probe?scenario=switch-rollback-error",{model_id:"m3"},auth)).status,200);
     const start = await dispatch("POST","/v1/models/switch?scenario=switch-rollback-error",{model_id:"m3"},auth);
     assert.equal(start.status,202);
     const id = JSON.parse(start.text).operation_id;
@@ -86,6 +89,7 @@ test("model deletion protects running switch targets and releases cancelled weig
   const target = {model_id:"m3",variant:"q4f16"};
   const del = body => h.call("POST","/v1/models/delete",body);
   try {
+    assert.equal((await h.call("POST","/v1/models/probe",target)).status,200);
     const start = await h.call("POST","/v1/models/switch",target);
     assert.equal(start.status,202);
     for (const body of [target,{model_id:target.model_id}]) {
@@ -239,6 +243,7 @@ test("deterministic loopback walkthroughs",async t=>{
     ["rich-1k","switch","granite-97m-r2","completed"],
     ["switch-rollback-error","switch","m3","failed"]
   ]) {
+    if (action === "switch") assert.equal((await call("/v1/models/probe",seed,"POST",{model_id:target,engine:"cpu"})).status,200);
     const start = await call("/v1/models/"+action,seed,"POST",{model_id:target,engine:"cpu"});
     assert.equal(start.status,202);
     const {operation_id,status} = await start.json();
