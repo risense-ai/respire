@@ -7,7 +7,7 @@ import path from "node:path";
 const root = process.cwd();
 const errors = [];
 const governanceDirs = ["openspec", "contracts", "prototypes", "test-cases", "process"];
-const governanceDocs = ["AGENTS.md", "LESSONS.md", "README.md", ".github/ISSUE_TEMPLATE/openspec-task.md"];
+const governanceDocs = ["AGENTS.md", "LESSONS.md", "README.md", ".github/ISSUE_TEMPLATE/openspec-task.md", ".github/PULL_REQUEST_TEMPLATE.md"];
 
 const CJK_REGEX = /[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
 const I18N_EXEMPT_REGEXES = [

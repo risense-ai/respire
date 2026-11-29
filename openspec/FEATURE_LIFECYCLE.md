@@ -25,14 +25,16 @@ For Change `008` and later, obtain `spec:approved` on the `openspec/` design and
 
 ## 2. Change, Bugfix & Review Recipes
 
+Recipes A through D follow the **Monorepo No-Drift Rule**. Land changes to behavior, contracts, the catalog, the UI, or the CLI with the affected specs, contracts and generated SDKs, prototypes, and acceptance cases in the same PR.
+
 ### Recipe A: Adjusting a Client2 UI Screen or Interaction
 
 - **Example**: Redesigning the Models card layout or adding a filter bar on `workspace.html`.
 - **Execution Chain**:
   1. **Spec + Prototype First**: Draft `openspec/changes/NNN-<slug>/` and update `prototypes/pages/<page>.html` and `prototypes/mock-api/` deterministic fixtures (using fluid `rem` tokens and isolated `i18n` keys for `en` + `zh`).
   2. **Front-Gate Approval**: Maintainer opens `prototypes/pages/<page>.html` directly in a browser, confirms look/states, and sets `spec:approved`.
-  3. **Isolated Implementation (`risense-ai/respire`)**: Implementer edits strictly inside `apps/client2/` (consuming existing `packages/runtime-sdk-go` / SSE streams—never importing `go-sqlite3` or adding Go state machines) and updates `test-cases/client2-e2e/`.
-  4. **Path-Filtered CI & Visual Verification**: `ci.yml` runs ONLY `client2-ci`, `guardrails`, and `ui-preview.yml` (`core-ci`, `runtime-ci`, and `cli-ci` skip in 0s). `ui-preview.yml` posts fresh `en` and `zh` Playwright screenshots + MP4 recording onto the PR.
+  3. **Isolated Implementation (`risense-ai/respire`)**. Keep product changes in `apps/client2/` and use the existing `packages/runtime-sdk-go` and SSE streams. Keep `go-sqlite3` and Go state machines out of Client2. Include the approved specs, prototypes, and `test-cases/client2-e2e/` updates in the implementation PR.
+  4. **Path-Filtered CI & Visual Verification**. `ci.yml` runs the applicable Client2 and guardrail checks. For eligible PRs, `e2e.yml` publishes fresh `en` and `zh` Playwright screenshots and recordings for review.
   5. **Visual Sign-Off & Independent Release**: Maintainer reviews PR screenshots/MP4 + Verifier `PASS` -> merges -> Release Manager ships `client2-vX.Y.Z` independently of CLI/Runtime.
 
 ### Recipe B: Adjusting a CLI Subcommand or TUI Screen
@@ -41,8 +43,9 @@ For Change `008` and later, obtain `spec:approved` on the `openspec/` design and
 - **Execution Chain**:
   1. **Contract Check First**: Check if `contracts/runtime-api/openapi.yaml` supports the capability. If an additive API change is needed, include it, the regenerated SDKs, and the implementation in the same PR. Run `oasdiff breaking`.
   2. **Thin Client Implementation (`risense-ai/respire`)**: Implementer modifies `apps/cli/` (`<= 600` lines/file), negotiates capability flags via `GET /v1/health` (fallback cleanly if connected to an older Runtime), and adds black-box tests in `test-cases/cli-e2e/`.
+     Include the updated CLI spec and black-box tests in the implementation PR.
   3. **Prohibited Shortcuts**: NEVER pull server/storage crates into `apps/cli/Cargo.toml`, NEVER compare version strings, and NEVER add stop-Runtime/`Paused` logic.
-  4. **CI & Release**: `ci.yml` executes ONLY `cli-ci` + `guardrails`; Release Manager ships `cli-vX.Y.Z` (including NPM `@rsrsai/*` + legacy `respire-cli` mirror).
+  4. **CI & Release**. `ci.yml` runs CLI and guardrail checks plus contract, OpenSpec, and component checks triggered by the changed paths. The Release Manager ships `cli-vX.Y.Z` (including the NPM `@rsrsai/*` packages and the legacy `respire-cli` mirror).
 
 ### Recipe C: Supporting a New Embedding Model or Hardware Engine in Runtime
 
@@ -54,21 +57,22 @@ For Change `008` and later, obtain `spec:approved` on the `openspec/` design and
      - Register the model entry inside `apps/runtime/` single authoritative catalog (`GET /v1/models/catalog`), obeying **1x streaming SHA-256**, foreground preemption, non-blocking `model.switch`, and clean `pending` rollback.
   3. **Zero Client Hardcoding**: `apps/cli` and `apps/client2` MUST discover the new model dynamically via `/v1/models/catalog` and `/v1/models/active-assets` with zero hardcoded model lists or client-side downloaders.
   4. **Verification & Release**: Verifier runs `test-cases/scenarios/` model switch, cancel, and concurrent `recall` tests; Release Manager ships `runtime-vX.Y.Z`.
+     Land the catalog entry, delta spec, and scenario updates in the same PR, together with OpenAPI and regenerated SDKs if the API changes.
 
 ### Recipe D: Fixing a Bug (Regression-First Bugfix Workflow)
 
 - **Case 1 — Lightweight Bugfix (Existing Spec Already Defines Correct Behavior)**:
   1. **Bug Card (`respire-card`)**: Open or claim an Issue citing the exact violated `openspec/specs/<domain>/spec.md` § section and reproduction steps (no new 4-file OpenSpec Change needed when contracts and UX do not change). Wait for Maintainer `spec:approved`.
   2. **Fail-First Regression Test**: Inside `../.worktrees/<card-id>/respire`, write a failing unit test or `test-cases/` reproduction scenario FIRST, confirm it fails before patching, then apply the minimal English-only fix (`<= 600` lines/file, preserving all 4-layer boundaries).
-  3. **Local Gates & Hand-Off**: Verify the new regression test + `check-guardrails.mjs` + path-filtered component tests pass, open a Milestone-linked PR with `Fixes <repo>#<num>` and pasted failure->pass evidence, and run `respire-process.mjs mark-verify <CARD>`.
-  4. **`LESSONS.md` 3-Strike Audit**: Scribe logs non-trivial root causes in `LESSONS.md`; if the failure pattern reaches **>= 3 occurrences**, file a `guardrail` Issue to add an automated static or CI parity check.
+  3. **No-Drift Waiver & Hand-Off**. Use `No-Drift: internal-bugfix (<reason>)` in the PR description only when specs, contracts, and UI stay unchanged. Include the fail-first regression test in that PR and record its failure before the fix and its pass after. Run `check-guardrails.mjs` and the affected component tests, link the Milestone and `Fixes <repo>#<num>`, and run `respire-process.mjs mark-verify <CARD>`.
+  4. **`LESSONS.md` 3-Strike Audit**. Record non-trivial or recurring root causes in `LESSONS.md` in the same PR. If the failure pattern reaches three occurrences, file a `guardrail` Issue to add an automated static or CI parity check.
 - **Case 2 — Spec-Changing Bugfix (Contract, Behavior, or UI Flow Changes)**:
-  - Treat as a standard Change (`openspec/changes/NNN-<slug>/` with delta spec + `oasdiff` / prototype update) through the 8-step loop above.
+  - Follow the eight-step loop for a standard Change. Land the fix with its delta spec, applicable contract and SDK or prototype updates, and regression coverage in the same PR. Run `oasdiff` for OpenAPI changes.
 
 ### Recipe E: Self-Dispatching Task & Review Discovery
 
 Any agent session can self-dispatch cleanly with zero external orchestration:
 1. **Implementer / Bugfixer Loop**: `respire-process.mjs sync` -> `next` (exit `2` = stop) -> `claim <CARD>` -> `.worktrees/` fix/feature + tests -> PR -> `mark-verify <CARD>`.
-2. **Independent Reviewer / Verifier Loop**: `respire-process.mjs review-next` (exit `2` = stop) -> read-only diff, CI, OpenSpec, UI Preview, & `test-cases/` audit -> `post-verdict <owner/repo#pr> --verdict <PASS|CONDITIONAL|REJECT> --summary "..."`.
+2. **Independent Reviewer / Verifier Loop**: `respire-process.mjs review-next` (exit `2` = stop) -> read-only diff, CI, OpenSpec, UI Preview, & `test-cases/` audit -> `post-verdict <owner/repo#pr> --head-sha <head-sha> --verdict <PASS|CONDITIONAL|REJECT> --summary "..."`.
 3. **Maintainer Merge Loop**: Approve the PR after CI and verdict gates pass. Evidence registration records the merge, closes the active card, and unlocks downstream cards. Use `complete <CARD> --pr <PR_URL>` when manual completion is needed.
 4. **Scribe & Release Loop**: `respire-process.mjs archive-next` -> archive finished Change; `respire-process.mjs release-check <component> <X.Y.Z>` -> tag & ship independently.
