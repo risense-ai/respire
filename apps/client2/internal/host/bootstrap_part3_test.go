@@ -107,22 +107,23 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 			t.Fatal(err)
 		}
 		stubCLIProbe(t, cliProbeFixture{tmpVersion: "2.0.0-dev.1", destAbsent: true})
-		prefix := "https://github.com/risense-ai/respire-runtime/releases/download/" + meta.Tag + "/"
+		runtimeTag := "runtime-" + meta.Tag
+		prefix := "https://github.com/risense-ai/respire/releases/download/" + runtimeTag + "/"
 		assets := []map[string]string{
 			{"name": "runtime-build-" + target + ".json", "browser_download_url": prefix + "runtime-build-" + target + ".json"},
 			{"name": meta.Binary, "browser_download_url": prefix + meta.Binary},
 			{"name": meta.ArchiveFile, "browser_download_url": prefix + meta.ArchiveFile},
 		}
-		list, err := json.Marshal([]map[string]any{{"tag_name": meta.Tag, "draft": false, "prerelease": true, "assets": assets}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cliPrefix := "https://github.com/risense-ai/respire-cli/releases/download/v2.0.0-dev.1/"
+		cliTag := "cli-v2.0.0-dev.1"
+		cliPrefix := "https://github.com/risense-ai/respire/releases/download/" + cliTag + "/"
 		cliAssets := []map[string]string{
 			{"name": "cli-build-" + target + ".json", "browser_download_url": cliPrefix + "cli-build-" + target + ".json"},
 			{"name": cliMeta["binary_file"].(string), "browser_download_url": cliPrefix + cliMeta["binary_file"].(string)},
 		}
-		cliList, err := json.Marshal([]map[string]any{{"tag_name": "v2.0.0-dev.1", "prerelease": true, "assets": cliAssets}})
+		monoList, err := json.Marshal([]map[string]any{
+			{"tag_name": runtimeTag, "draft": false, "prerelease": true, "published_at": "2026-11-29T00:00:00Z", "assets": assets},
+			{"tag_name": cliTag, "draft": false, "prerelease": true, "published_at": "2026-11-29T00:00:00Z", "assets": cliAssets},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,12 +135,7 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 			t.Fatal(err)
 		}
 		retainedMetadataName := "runtime-build-" + target + ".json"
-		retainedMetadataPath := "/risense-ai/respire-runtime/releases/download/" + retainedMeta.Tag + "/" + retainedMetadataName
-		retainedReleaseJSON, err := json.Marshal(ReleaseInfo{Tag: retainedMeta.Tag, Prerelease: true,
-			Assets: []ReleaseAsset{{Name: retainedMetadataName, URL: "https://github.com" + retainedMetadataPath}}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		retainedMetadataPath := "/risense-ai/respire/releases/download/runtime-" + retainedMeta.Tag + "/" + retainedMetadataName
 		var denyCLI atomic.Bool
 		var runtimeQueries atomic.Int32
 		denyCLI.Store(true)
@@ -147,22 +143,16 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 			name := r.URL.Path
 			switch {
 			case name == "/repos/risense-ai/respire/releases" && r.URL.Query().Get("per_page") == "100" && r.URL.Query().Get("page") == "1":
-				_, _ = io.WriteString(w, "[]")
-			case name == "/repos/risense-ai/respire-cli/releases" && r.URL.Query().Get("per_page") == "20":
+				runtimeQueries.Add(1)
+				_, _ = w.Write(monoList)
+			case name == retainedMetadataPath:
+				_, _ = w.Write(retainedJSON)
+			case strings.HasSuffix(name, "cli-build-"+target+".json"):
 				if denyCLI.Load() {
 					t.Error("Runtime installation queried a CLI release")
 					http.Error(w, "CLI release discovery unavailable", http.StatusServiceUnavailable)
 					return
 				}
-				_, _ = w.Write(cliList)
-			case name == "/repos/risense-ai/respire-runtime/releases" && r.URL.Query().Get("per_page") == "20":
-				runtimeQueries.Add(1)
-				_, _ = w.Write(list)
-			case name == "/repos/risense-ai/respire-runtime/releases/tags/"+retainedMeta.Tag:
-				_, _ = w.Write(retainedReleaseJSON)
-			case name == retainedMetadataPath:
-				_, _ = w.Write(retainedJSON)
-			case strings.HasSuffix(name, "cli-build-"+target+".json"):
 				_, _ = w.Write(cliJSON)
 			case strings.HasSuffix(name, cliMeta["binary_file"].(string)):
 				_, _ = w.Write(cliBytes)

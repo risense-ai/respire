@@ -27,9 +27,8 @@ FILES = ASSETS | {"SHA256SUMS", "LICENSE.txt", "THIRD_PARTY_NOTICES.txt",
                   "client-updates.json", "release-notes.md"}
 IMMUTABLE_FILES = FILES - {"client-updates.json"}
 SCOPE = "package_checks"
-# The mirrored update index is byte-identical in both repositories. Its URLs
-# describe the legacy release location, not the job that built the candidate.
-LEGACY_UPDATE_REPOSITORY = "risense-ai/respire-client2"
+# Update manifests bind directly to the unified risense-ai/respire release assets.
+UPDATE_REPOSITORY = "risense-ai/respire"
 SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")
 
@@ -62,7 +61,7 @@ def record_digest(value):
 
 
 def update_url(version, filename):
-    return f"https://github.com/{LEGACY_UPDATE_REPOSITORY}/releases/download/v{version}/{filename}"
+    return f"https://github.com/{UPDATE_REPOSITORY}/releases/download/client2-v{version}/{filename}"
 
 
 def discovery_index(root, version):
@@ -261,14 +260,14 @@ def self_check():
                 f"{digest(root / name)}  {name}\n" for name in sorted(ASSETS)), encoding="utf-8")
             stable = {"version": "1.0.0", "notes": (root / "release-notes.md").read_text(),
                 "publishedAt": "2026-01-01T00:00:00Z", "artifacts": [{"filename": names[0],
-                "url": f"https://github.com/risense-ai/respire-client2/releases/download/v1.0.0/{names[0]}",
+                "url": f"https://github.com/risense-ai/respire/releases/download/client2-v1.0.0/{names[0]}",
                 "sha256": base64.b64encode(bytes.fromhex(digest(root / names[0]))).decode(),
                 "size": (root / names[0]).stat().st_size} for names in TARGETS.values()]}
             write(root / "client-updates.json", {"schemaVersion": 1, "stable": stable, "dev": stable})
             create_manifest(root)
             manifest = read(root / "candidate.json")
             require(manifest["producer"]["repository"] == "risense-ai/respire",
-                    "Legacy locator changed the actual candidate producer")
+                    "Candidate producer must stay bound to risense-ai/respire")
             os.environ["GITHUB_REPOSITORY"] = "risense-ai/respire-client2"
             rejected(lambda: verify(root), "Candidate source/version/producer/six-target binding differs")
             os.environ["GITHUB_REPOSITORY"] = env["GITHUB_REPOSITORY"]
@@ -281,15 +280,15 @@ def self_check():
             update = read(root / "client-updates.json")
             update["dev"]["version"] = "2.0.0-dev.1"
             for asset in update["dev"]["artifacts"]:
-                asset["url"] = asset["url"].replace("/v1.0.0/", "/v2.0.0-dev.1/")
+                asset["url"] = asset["url"].replace("/client2-v1.0.0/", "/client2-v2.0.0-dev.1/")
             write(root / "client-updates.json", update)
             rejected(lambda: verify(root, True))  # Promotion still requires initial bytes.
             verify(root, True, True)  # Existing clients' stable URL can discover DEV.
-            legacy_url = update["dev"]["artifacts"][0]["url"]
-            update["dev"]["artifacts"][0]["url"] = legacy_url.replace("/respire-client2/", "/respire/")
+            monorepo_url = update["dev"]["artifacts"][0]["url"]
+            update["dev"]["artifacts"][0]["url"] = monorepo_url.replace("/respire/", "/respire-client2/")
             write(root / "client-updates.json", update)
             rejected(lambda: verify(root, True, True), "DEV discovery asset identity differs")
-            update["dev"]["artifacts"][0]["url"] = legacy_url
+            update["dev"]["artifacts"][0]["url"] = monorepo_url
             update["stable"]["notes"] += "changed"
             write(root / "client-updates.json", update)
             rejected(lambda: verify(root, True, True))
@@ -318,13 +317,13 @@ def self_check():
                 (dev_root / name).write_bytes((root / name).read_bytes())
             os.environ["CANDIDATE_VERSION"] = "2.0.0-dev.1"
             subprocess.run([sys.executable, str(Path(__file__).with_name("update-manifest.py")),
-                            "v2.0.0-dev.1", str(dev_root), str(dev_root / "release-notes.md"),
+                            "client2-v2.0.0-dev.1", str(dev_root), str(dev_root / "release-notes.md"),
                             str(dev_root / "client-updates.json"), "6"], check=True)
             create_manifest(dev_root)
             rejected(lambda: verify(dev_root, published_discovery=True))
             wrong_update = read(dev_root / "client-updates.json")
             asset = wrong_update["dev"]["artifacts"][0]
-            asset["url"] = asset["url"].replace("/respire-client2/", "/respire/")
+            asset["url"] = asset["url"].replace("/respire/", "/respire-client2/")
             write(dev_root / "client-updates.json", wrong_update)
             wrong_candidate = read(dev_root / "candidate.json")
             wrong_candidate["discovery_index"] = discovery_index(dev_root, wrong_candidate["version"])
@@ -336,7 +335,7 @@ def self_check():
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    print("PASS stable-to-DEV discovery; strict initial bytes, six targets, products, producer and legacy URLs")
+    print("PASS stable-to-DEV discovery; strict initial bytes, six targets, products, producer and monorepo URLs")
 
 
 def main():

@@ -110,7 +110,9 @@ func TestLatestCLIBuildFrontendMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "cli-build-" + target + ".json"
-	url := "https://github.com/risense-ai/respire-cli/releases/download/v2.0.0-dev.1/" + name
+	binName := "rsrs-" + target + binaryExtension()
+	url := "https://github.com/risense-ai/respire/releases/download/cli-v2.0.0-dev.1/" + name
+	binURL := "https://github.com/risense-ai/respire/releases/download/cli-v2.0.0-dev.1/" + binName
 	for _, foreign := range []bool{false, true} {
 		assetURL := url
 		if foreign {
@@ -121,12 +123,15 @@ func TestLatestCLIBuildFrontendMetadata(t *testing.T) {
 			var data []byte
 			switch r.URL.String() {
 			case "https://api.github.com/repos/risense-ai/respire/releases?per_page=100&page=1":
-				data = []byte("[]")
-			case "https://api.github.com/repos/risense-ai/respire-cli/releases?per_page=20":
-				data, _ = json.Marshal([]ReleaseInfo{{
-					Tag:        "v2.0.0-dev.1",
-					Prerelease: true,
-					Assets:     []ReleaseAsset{{Name: name, URL: assetURL}},
+				data, _ = json.Marshal([]map[string]any{{
+					"tag_name":     "cli-v2.0.0-dev.1",
+					"draft":        false,
+					"prerelease":   true,
+					"published_at": "2026-11-29T00:00:00Z",
+					"assets": []ReleaseAsset{
+						{Name: name, URL: assetURL},
+						{Name: binName, URL: binURL},
+					},
 				}})
 			case url:
 				metadataReads++

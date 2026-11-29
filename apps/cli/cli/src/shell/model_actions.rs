@@ -68,8 +68,8 @@ fn try_model_key(app: &mut App, code: KeyCode) -> Result<()> {
         0 => ask(
             app,
             t(
-                "\u{5b89}\u{88c5}\u{6216}\u{6821}\u{9a8c} BGE-M3 \u{91cf}\u{5316}\u{6a21}\u{578b}\u{ff08}543 MiB\u{ff09}\u{ff1f}\u{6821}\u{9a8c}\u{901a}\u{8fc7}\u{5219}\u{8df3}\u{8fc7}\u{3002}",
-                "Install or verify BGE-M3 quantized (543 MiB model)? Verified files are skipped.",
+                "\u{5b89}\u{88c5}\u{6216}\u{6821}\u{9a8c} Granite 311M R2 (quint8_avx2, 331 MiB)\u{ff1f}\u{6821}\u{9a8c}\u{901a}\u{8fc7}\u{5219}\u{8df3}\u{8fc7}\u{3002}",
+                "Install or verify Granite 311M R2 (quint8_avx2, 331 MiB)? Verified files are skipped.",
             ),
             ConfirmKind::InstallM3,
         ),
@@ -379,7 +379,7 @@ fn run_confirm(app: &mut App, kind: ConfirmKind) {
         ),
         ConfirmKind::Migrate(_, _) => t("\u{6b63}\u{5728}\u{8fc1}\u{79fb}\u{6240}\u{9009}\u{65e7}\u{8d26}\u{6237}", "Migrating selected legacy account"),
         ConfirmKind::Sync => t("\u{6b63}\u{5728}\u{540c}\u{6b65}", "Syncing"),
-        ConfirmKind::InstallM3 => t("\u{6b63}\u{5728}\u{5b89}\u{88c5}\u{6216}\u{6821}\u{9a8c} BGE-M3", "Installing or verifying BGE-M3"),
+        ConfirmKind::InstallM3 => t("\u{6b63}\u{5728}\u{5b89}\u{88c5}\u{6216}\u{6821}\u{9a8c} Granite 311M R2 (quint8_avx2)", "Installing or verifying Granite 311M R2 (quint8_avx2)"),
         ConfirmKind::UninstallM3 => t("\u{6b63}\u{5728}\u{5378}\u{8f7d} BGE-M3", "Uninstalling BGE-M3"),
         ConfirmKind::CancelModel(_) => t("\u{6b63}\u{5728}\u{7b49}\u{5f85} Runtime \u{505c}\u{6b62}\u{6a21}\u{578b}\u{4efb}\u{52a1}", "Waiting for Runtime to stop the model task"),
         ConfirmKind::RestartM3(_, _) => t("\u{6b63}\u{5728}\u{53d6}\u{6d88}\u{65e7}\u{4efb}\u{52a1}\u{5e76}\u{91cd}\u{65b0}\u{5b89}\u{6392}\u{4e0b}\u{8f7d}", "Cancelling the old task and scheduling a new download"),
@@ -417,8 +417,8 @@ fn run_confirm(app: &mut App, kind: ConfirmKind) {
                 .map(|_| t("\u{8fc1}\u{79fb}\u{5b8c}\u{6210}\u{ff1b}\u{53ef}\u{5728}\u{8d26}\u{6237}\u{9875}\u{9762}\u{5207}\u{6362}", "Migration complete; select it on the Accounts page")),
             ConfirmKind::Sync => rpc(&["sync"]).map(|value| sync_notice(&value)),
             ConfirmKind::InstallM3 => selected_model_mirror().map_err(|error| format!("{error:#}"))
-                .and_then(|mirror| host_command(&["model", "install-m3", "--mirror", &mirror]))
-                .map(|_| t("BGE-M3 \u{5904}\u{7406}\u{7ed3}\u{675f}", "BGE-M3 step finished")),
+                .and_then(|mirror| host_command(&["model", "install", "--mirror", &mirror]))
+                .map(|_| t("Granite 311M R2 (quint8_avx2) \u{5904}\u{7406}\u{7ed3}\u{675f}", "Granite 311M R2 (quint8_avx2) step finished")),
             ConfirmKind::CancelModel(id) => cancel_model(&id)
                 .map(|_| t("\u{6a21}\u{578b}\u{4efb}\u{52a1}\u{5df2}\u{505c}\u{6b62}", "Model task stopped")),
             ConfirmKind::RestartM3(id, mirror) => cancel_model(&id)

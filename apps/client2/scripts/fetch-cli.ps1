@@ -78,24 +78,20 @@ function Compare-Semver([string]$Left, [string]$Right) {
 
 Push-Location $repoRoot
 try {
-    if ($Channel -eq 'stable') {
-        $release = Invoke-GitHubJson 'https://api.github.com/repos/risense-ai/respire-cli/releases/latest'
-        if (-not $release.tag_name) { throw 'releases/latest returned no tag' }
-        if ($release.prerelease -or $release.tag_name -match '-') {
-            throw "stable channel returned a prerelease: $($release.tag_name)"
+    $list = Invoke-GitHubJson 'https://api.github.com/repos/risense-ai/respire/releases?per_page=100'
+    $release = $null
+    $selectedVer = $null
+    foreach ($r in $list) {
+        if ($r.draft -or -not $r.tag_name -or -not $r.tag_name.StartsWith('cli-v')) { continue }
+        $v = $r.tag_name.Substring(5)
+        if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { continue }
+        if ($Channel -eq 'stable' -and ($r.prerelease -or $v -match '-')) { continue }
+        if (-not $release -or ((Compare-Semver $v $selectedVer) -gt 0)) {
+            $release = $r
+            $selectedVer = $v
         }
-    } else {
-        # Dev channel mirrors the client: recent releases, no drafts, highest semver.
-        $list = Invoke-GitHubJson 'https://api.github.com/repos/risense-ai/respire-cli/releases?per_page=20'
-        $release = $null
-        foreach ($r in $list) {
-            if ($r.draft -or -not $r.tag_name) { continue }
-            $v = $r.tag_name -replace '^v', ''
-            if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { continue }
-            if (-not $release -or ((Compare-Semver $v ($release.tag_name -replace '^v', '')) -gt 0)) { $release = $r }
-        }
-        if (-not $release) { throw 'dev channel returned no usable release' }
     }
+    if (-not $release) { throw "$Channel channel returned no usable CLI release from risense-ai/respire" }
 
     $metaAsset = $release.assets | Where-Object { $_.name -eq "cli-build-$target.json" } | Select-Object -First 1
     if (-not $metaAsset) { throw "cli-build-$target.json not found in $($release.tag_name) assets" }
@@ -114,7 +110,7 @@ try {
         $meta = Get-Content $metaPath -Raw | ConvertFrom-Json
         if ($meta.target -ne $target) { throw "metadata target mismatch: $($meta.target) != $target" }
         if (-not $meta.version -or -not $meta.binary_file) { throw 'metadata missing version/binary_file' }
-        if ($meta.version -ne ($release.tag_name -replace '^v', '')) { throw 'CLI metadata version does not match release tag' }
+        if ($meta.version -ne $selectedVer) { throw 'CLI metadata version does not match release tag' }
         if ($meta.binary_sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'CLI metadata hash invalid' }
         if ($meta.binary_file -ne "rsrs-$target.exe") { throw "metadata binary_file mismatch: $($meta.binary_file)" }
         $expectedHash = $meta.binary_sha256.ToLowerInvariant()

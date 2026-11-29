@@ -235,14 +235,18 @@ fn check_plan_source(asset: &respire_protocol::AssetRequirement, filename: &str)
     // or turn profile metadata into a general-purpose URL download surface.
     let source = &asset.suggested_source;
     let cpu = asset.name == "bge-m3-cpu-ort";
-    let prefix = if cpu {
-        "https://github.com/risense-ai/respire-cli/releases/download/"
+    let relative = if cpu {
+        source
+            .strip_prefix("https://github.com/risense-ai/respire/releases/download/")
+            .or_else(|| {
+                source.strip_prefix("https://github.com/risense-ai/respire-cli/releases/download/")
+            })
+            .context("model source must use its official HTTPS origin")?
     } else {
-        "https://huggingface.co/"
+        source
+            .strip_prefix("https://huggingface.co/")
+            .context("model source must use its official HTTPS origin")?
     };
-    let relative = source
-        .strip_prefix(prefix)
-        .context("model source must use its official HTTPS origin")?;
     let path: Vec<_> = relative.split('/').collect();
     anyhow::ensure!(
         path.iter().all(|part| !part.is_empty()

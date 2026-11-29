@@ -315,7 +315,7 @@ fn local_mirror_policy_has_explicit_environment_config_and_default_precedence() 
     let _restore = isolate(&root);
     let official = "https://huggingface.co/fixture/model/resolve/fixed/model.onnx";
     let profile_official = "https://huggingface.co/fixture/profile/resolve/fixed/config.json";
-    let cpu = "https://github.com/risense-ai/respire-cli/releases/download/synthetic/ort.tgz";
+    let cpu = "https://github.com/risense-ai/respire/releases/download/synthetic/ort.tgz";
     let plan = assets(&[
         ("model", official),
         ("profile-config", profile_official),
@@ -395,7 +395,7 @@ fn source_selection_rejects_unpinned_sources_and_malformed_cpu_origins() -> Resu
     }
     let plan = assets(&[(
         "bge-m3-cpu-ort",
-        "https://github.com/risense-ai/respire-cli/releases/download/synthetic/ort.tgz",
+        "https://github.com/risense-ai/respire/releases/download/synthetic/ort.tgz",
     )])?;
     for mirror in [
         "ftp://example.invalid",

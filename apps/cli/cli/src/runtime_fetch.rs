@@ -46,7 +46,7 @@ use respire_commands::autostart::RuntimeChannel;
 use respire_commands::rpc_client::PROTOCOL_V;
 
 /// Release repository that publishes the runtime artifacts.
-pub const RUNTIME_REPO: &str = "risense-ai/respire-runtime";
+pub const RUNTIME_REPO: &str = "risense-ai/respire";
 const RELEASE_BASE: &str = "https://github.com";
 const MIRROR_PREFIX: &str = "https://gh-proxy.com";
 
