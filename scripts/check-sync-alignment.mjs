@@ -320,12 +320,20 @@ function matchLinkReferenceDef(content, start) {
   return content[afterDest] === '\n' || afterDest === content.length ? afterDest : -1;
 }
 
+function hasUnescapedBangBefore(content, index) {
+  if (index === 0 || content[index - 1] !== '!') return false;
+  let backslashes = 0;
+  while (content[index - backslashes - 2] === '\\') backslashes++;
+  return backslashes % 2 === 0;
+}
+
 function extractVisibleWaiverBody(prBody) {
   const visible = [];
   for (const paragraph of parseParagraphs(prBody)) {
     if (paragraph.inQuote) continue;
     const content = paragraph.lines.map((line) => line.content).join('\n');
-    const tokens = /<!--|`+|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\]\(/g;
+    const brackets = [];
+    const tokens = /<!--|`+|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\]\(|\[|\]/g;
     const ticks = /`+/g;
     let masked = '';
     let cursor = 0;
@@ -345,6 +353,14 @@ function extractVisibleWaiverBody(prBody) {
         tokens.lastIndex = token.index + 1;
         continue;
       }
+      if (token[0] === '[') {
+        brackets.push({ isImage: hasUnescapedBangBefore(content, token.index), active: true });
+        continue;
+      }
+      if (token[0] === ']') {
+        brackets.pop();
+        continue;
+      }
       let end = tokens.lastIndex;
       if (token[0] === '<!--') {
         const close = content.indexOf('-->', tokens.lastIndex);
@@ -362,17 +378,25 @@ function extractVisibleWaiverBody(prBody) {
         if (!run) continue;
         end = ticks.lastIndex;
       } else if (token[0] === '](') {
+        const opener = brackets.pop();
+        if (!opener || !opener.active) {
+          tokens.lastIndex = token.index + 1;
+          continue;
+        }
         const linkEnd = findInlineLinkEnd(content, tokens.lastIndex);
         if (linkEnd === -1) {
           tokens.lastIndex = token.index + 1;
           continue;
+        }
+        if (!opener.isImage) {
+          for (const entry of brackets) if (!entry.isImage) entry.active = false;
         }
         end = linkEnd;
       }
       const span = content.slice(token.index, end);
       if (!span.includes('\n')) {
         if (span.startsWith('](')) {
-          tokens.lastIndex = token.index + 1;
+          tokens.lastIndex = end;
           continue;
         }
         if (/^<\/?[A-Za-z]/.test(span)) {
@@ -407,11 +431,21 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
         const wrappedReason = declaration.replaceAll('\0', '').trim();
         if (!wrappedReason.startsWith('(') || !wrappedReason.endsWith(')')) return false;
         const reason = wrappedReason.slice(1, -1);
+        let openBrackets = 0;
         for (let index = 0; index < reason.length; index++) {
+          if (reason[index] === '\\') {
+            index++;
+            continue;
+          }
           if (reason[index] === ')') return false;
-          if (reason.startsWith('](', index)) {
-            const linkEnd = findInlineLinkEnd(reason, index + 2);
-            if (linkEnd !== -1) index = linkEnd - 1;
+          if (reason[index] === '[') {
+            openBrackets++;
+          } else if (reason[index] === ']' && openBrackets > 0) {
+            openBrackets--;
+            if (reason[index + 1] === '(') {
+              const linkEnd = findInlineLinkEnd(reason, index + 2);
+              if (linkEnd !== -1) index = linkEnd - 1;
+            }
           }
         }
         return [...reason.replace(/\s/g, '')].length >= 5 && !placeholderReason.test(reason);

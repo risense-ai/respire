@@ -146,6 +146,10 @@ test('accepts waivers after escaped openers, code spans, and blank HTML block bo
     `Intro <!--\n${waiver}`,
     `Intro \`foo\\\`\n${waiver}`,
     `<details>\n<summary>Info</summary>\n\n${waiver}\n\n</details>`,
+    `Example ](dest(part)\n"\n${waiver}\n")`,
+    `\\[notlink](dest(part)\n"\n${waiver}\n")`,
+    `\`[\` ](dest(part)\n"\n${waiver}\n")`,
+    `[outer [inner](url)\n](dest "\n${waiver}\n")`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.equal(result.ok, true, prBody);
@@ -231,6 +235,7 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `[see](https://example.com "\n${waiver}\n")` },
     { prBody: `[label](dest(part)\n"\n${waiver}\n")` },
     { prBody: `[label](dest(a(b))\n"\n${waiver}\n")` },
+    { prBody: `![outer [inner](url)\n](dest "\n${waiver}\n")` },
     { prBody: `[ref]: https://example.com "\n${waiver}\n"` },
     { prBody: `[ref]: dest(part)\n"\n${waiver}\n"` },
     { prBody: `<pre>\n${waiver}\n</pre>` },
@@ -293,7 +298,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
   for (const reason of [
     '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
     '(Fix <insert reason>)', '(Explain <reason> clearly)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)',
-    '(Replace this Placeholder)',
+    '(Replace this Placeholder)', '(Fix ) trailing)', '(Example ](bad))',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
