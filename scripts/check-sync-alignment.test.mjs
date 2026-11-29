@@ -137,6 +137,7 @@ test('accepts waivers after escaped openers, code spans, and blank HTML block bo
   for (const prBody of [
     `Intro \\\`\n${waiver}\n\``,
     `Intro \\<!--\n${waiver}`,
+    `Intro <!--\n${waiver}`,
     `Intro \`foo\\\`\n${waiver}`,
     `<details>\n<summary>Info</summary>\n\n${waiver}\n\n</details>`,
   ]) {
@@ -219,6 +220,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `-     code\n    <!--\n  ${waiver}\n  -->` },
     { prBody: `<!-- comment -->${waiver}` },
     { prBody: `<!--\n${waiver}\n-->` },
+    { prBody: `Intro <span data-example="\n${waiver}\n">example</span>` },
+    { prBody: `<span>${waiver}</span>` },
+    { prBody: `[see](https://example.com "\n${waiver}\n")` },
+    { prBody: `[ref]: https://example.com "\n${waiver}\n"` },
     { prBody: `<pre>\n${waiver}\n</pre>` },
     { prBody: `<pre>\n\n${waiver}\n</pre>` },
     { prBody: `<div>\n${waiver}\n</div>` },
@@ -278,7 +283,8 @@ test('a declared waiver without a regression test fails even with governance cha
 test('a waiver requires a complete, standalone reason on every declaration line', () => {
   for (const reason of [
     '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
-    '(Fix <insert reason>)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)', '(Replace this Placeholder)',
+    '(Fix <insert reason>)', '(Explain <reason> clearly)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)',
+    '(Replace this Placeholder)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {

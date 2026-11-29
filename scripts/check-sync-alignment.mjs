@@ -247,10 +247,20 @@ function extractVisibleWaiverBody(prBody) {
   for (const paragraph of parseParagraphs(prBody)) {
     if (paragraph.inQuote) continue;
     const content = paragraph.lines.map((line) => line.content).join('\n');
-    const tokens = /<!--|`+/g;
+    const reference = /^ {0,3}\[(?:\\[\s\S]|[^\]\\])+\]:[ \t]*(?:\n[ \t]*)?(?:<[^<>\n]*>|[^\s<>]+)(?:[ \t]*(?:\n[ \t]*)?(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t]*(?=\n|$)/;
+    const tokens = /<!--|`+|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\]\([ \t\n]*(?:<[^<>\n]*>|[^\s()<>]*)(?:[ \t\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\n]*\)/g;
     const ticks = /`+/g;
     let masked = '';
     let cursor = 0;
+    for (let definition; (definition = reference.exec(content.slice(cursor)));) {
+      masked += definition[0].split('\n').map(() => ' \0').join('\n');
+      cursor += definition[0].length;
+      if (content[cursor] === '\n') {
+        masked += '\n';
+        cursor++;
+      }
+    }
+    tokens.lastIndex = cursor;
     for (let token; (token = tokens.exec(content));) {
       let backslashes = 0;
       while (content[token.index - backslashes - 1] === '\\') backslashes++;
@@ -258,11 +268,15 @@ function extractVisibleWaiverBody(prBody) {
         tokens.lastIndex = token.index + 1;
         continue;
       }
-      let end;
+      let end = tokens.lastIndex;
       if (token[0] === '<!--') {
         const close = content.indexOf('-->', tokens.lastIndex);
-        end = close === -1 ? content.length : close + 3;
-      } else {
+        if (close === -1) {
+          tokens.lastIndex = token.index + 1;
+          continue;
+        }
+        end = close + 3;
+      } else if (token[0].startsWith('`')) {
         ticks.lastIndex = tokens.lastIndex;
         let run;
         do {
@@ -272,6 +286,16 @@ function extractVisibleWaiverBody(prBody) {
         end = ticks.lastIndex;
       }
       const span = content.slice(token.index, end);
+      if (!span.includes('\n')) {
+        if (span.startsWith('](')) {
+          tokens.lastIndex = token.index + 1;
+          continue;
+        }
+        if (/^<\/?[A-Za-z]/.test(span)) {
+          const lineStart = content.lastIndexOf('\n', token.index - 1) + 1;
+          if (!/^ {0,3}$/.test(content.slice(lineStart, token.index))) continue;
+        }
+      }
       masked += content.slice(cursor, token.index) + span.split('\n').map(() => ' \0').join('\n');
       cursor = end;
       tokens.lastIndex = end;
