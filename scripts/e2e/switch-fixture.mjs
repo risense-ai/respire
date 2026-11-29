@@ -2,7 +2,7 @@
 // 65ad0ffcfee97b15e828a0be4a5b65291d0d1800. Distributed under the root LICENSE.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, realpath, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {probeReadiness} from '../../test-cases/targets.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -28,7 +28,7 @@ export function prepareRecall(runtime) {
 }
 
 async function prepareModel(runtime, rollback, seed) {
-  const root = runtime.env.RSRS_DATA_DIR;
+  const root = await realpath(runtime.env.RSRS_DATA_DIR);
   const assets = join(root, 'qualification-models');
   await mkdir(assets, {mode: 0o700});
   async function resource(name, bytes) {
