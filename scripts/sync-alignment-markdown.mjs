@@ -497,7 +497,7 @@ const blankEntities = new Set([
 function renderInlineVisibleText(rawInner, refLabels) {
   const spans = collectInlineSpans(rawInner, refLabels);
   const entity = /&(?:nbsp|#([0-9]+)|#[xX]([0-9A-Fa-f]+)|[A-Za-z][A-Za-z0-9]{1,31});/y;
-  const emphasis = /\*+|_+/y;
+  const emphasis = /\*+|_+|~+/y;
   const isSpace = (char) => !char || /[\p{Zs}\t\r\n\f]/u.test(char);
   const isPunctuation = (char) => asciiPunctuation.test(char) || /[\p{P}\p{S}]/u.test(char);
 
@@ -530,10 +530,10 @@ function renderInlineVisibleText(rawInner, refLabels) {
         const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
         const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
           ? String.fromCodePoint(code) : '\ufffd';
-        parts.push(blankEntities.has(match[0]) || /[\s\p{Cf}\p{Cc}]/u.test(char) ? ' ' : decimal || hex ? char : 'x');
+        parts.push(blankEntities.has(match[0]) || /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/u.test(char) ? ' ' : decimal || hex ? char : 'x');
         pos = entity.lastIndex;
       }
-    } else if (rawInner[pos] === '*' || rawInner[pos] === '_') {
+    } else if (rawInner[pos] === '*' || rawInner[pos] === '_' || rawInner[pos] === '~') {
       const run = emphasis.exec(rawInner)[0];
       const before = [...rawInner.slice(Math.max(start, pos - 2), pos)].at(-1) ?? '';
       pos = emphasis.lastIndex;
@@ -541,13 +541,13 @@ function renderInlineVisibleText(rawInner, refLabels) {
       const left = !isSpace(after) && (!isPunctuation(after) || isSpace(before) || isPunctuation(before));
       const right = !isSpace(before) && (!isPunctuation(before) || isSpace(after) || isPunctuation(after));
       const marker = run[0];
-      const canOpen = left && (marker === '*' || !right || isPunctuation(before));
-      const canClose = right && (marker === '*' || !left || isPunctuation(after));
+      const canOpen = left && (marker === '~' ? run.length <= 2 : marker === '*' || !right || isPunctuation(before));
+      const canClose = right && (marker === '~' ? run.length <= 2 : marker === '*' || !left || isPunctuation(after));
       let remaining = run.length;
       if (canClose) {
         for (let index = openers.length - 1; index >= 0 && remaining > 0; index--) {
           const opener = openers[index];
-          if (opener.marker !== marker || ((opener.canClose || canOpen)
+          if (opener.marker !== marker || (marker === '~' ? opener.length !== run.length : (opener.canClose || canOpen)
             && (opener.length + run.length) % 3 === 0 && (opener.length % 3 !== 0 || run.length % 3 !== 0))) continue;
           const used = Math.min(opener.remaining, remaining);
           remaining -= used;

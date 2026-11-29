@@ -9,8 +9,8 @@ const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
-const hasHiddenSegment = (file) => /(?:^|\/)\./.test(file);
-const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !hasHiddenSegment(file);
+const hasExcludedSegment = (file) => /(?:^|\/)(?:\.|archive(?:\/|$))/i.test(file);
+const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !hasExcludedSegment(file);
 const isOpenSpecArtifact = (file) => /^(?:openspec\/specs\/[^./][^/]*\/spec\.md|openspec\/changes\/(?!archive\/)[^./][^/]*\/(?:proposal\.md|design\.md|tasks\.md|specs\/[^./][^/]*\/spec\.md))$/.test(file);
 const isScenarioFile = (file) => /^test-cases\/scenarios\/[^./][^/]*\.ya?ml$/i.test(file);
 const isOpenApi = (file) => file === 'contracts/runtime-api/openapi.yaml';
@@ -57,10 +57,12 @@ function isWaiverBlockingGovernanceFile(file) {
   return /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
 }
 
-export function checkSyncAlignment({ changedFiles, prBody = '' }) {
-  const paths = changedFiles.filter(Boolean).map((file) => file.replaceAll('\\', '/'));
+export function checkSyncAlignment({ changedFiles, deletedFiles = [], prBody = '' }) {
+  const activePaths = changedFiles.filter(Boolean).map((file) => file.replaceAll('\\', '/'));
+  const deletedPaths = deletedFiles.filter(Boolean).map((file) => file.replaceAll('\\', '/'));
+  const allPaths = [...activePaths, ...deletedPaths];
   const triggered = rules.filter(({ source, test }) =>
-    paths.some((file) => source.test(file) && !test.test(file))
+    allPaths.some((file) => source.test(file) && !test.test(file))
   );
   const triggeredRules = triggered.map(({ id }) => id);
   const violations = [];
@@ -75,11 +77,11 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
         if (maskedMatch[1].includes('\x01')) return false;
         const rawMatch = line.raw.match(waiverDeclaration);
         const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
-        return reasonInfo && [...reasonInfo.visibleText.replace(/[\s\p{Cf}\p{Cc}]/gu, '')].length >= 5
+        return reasonInfo && [...reasonInfo.visibleText.replace(/[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu, '')].length >= 5
           && !placeholderReason.test(reasonInfo.rawInner);
       });
-      const hasRegressionTest = paths.some((file) => !hasHiddenSegment(file) && regressionTest.test(file));
-      const hasGovernanceChanges = paths.some(isWaiverBlockingGovernanceFile);
+      const hasRegressionTest = activePaths.some((file) => !hasExcludedSegment(file) && regressionTest.test(file));
+      const hasGovernanceChanges = allPaths.some(isWaiverBlockingGovernanceFile);
       if (!hasReason) {
         violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters without placeholders.');
       }
@@ -94,7 +96,7 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
 
     if (!waived) {
       for (const { id, supporting, supportPaths } of triggered) {
-        if (!paths.some((file) => supporting(file))) {
+        if (!activePaths.some((file) => supporting(file))) {
           violations.push(`${id} requires a change in ${supportPaths}.`);
         }
       }
@@ -126,8 +128,14 @@ function main(args) {
   const prBodyFile = options.get('--pr-body-file');
   const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
   const mergeBase = execFileSync('git', ['merge-base', base, head], { encoding: 'utf8' }).trim();
-  const changedFiles = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', mergeBase, head, '--'], { encoding: 'utf8' }).split('\0');
-  const result = checkSyncAlignment({ changedFiles, prBody });
+  const entries = execFileSync('git', ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--'], { encoding: 'utf8' }).split('\0');
+  const changedFiles = [];
+  const deletedFiles = [];
+  for (let index = 0; index < entries.length; index += 2) {
+    const [status, file] = [entries[index], entries[index + 1]];
+    if (status && file) (status === 'D' ? deletedFiles : changedFiles).push(file);
+  }
+  const result = checkSyncAlignment({ changedFiles, deletedFiles, prBody });
 
   if (!result.ok) {
     for (const violation of result.violations) {

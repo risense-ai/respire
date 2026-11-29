@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -47,6 +47,32 @@ test('CLI ignores changes unique to the base branch', (context) => {
   assert.match(output, /no governed surfaces changed/);
 });
 
+test('CLI rejects a waiver when the regression test was deleted', (context) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'check-sync-alignment-'));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--object-format=sha1');
+  git('config', 'user.name', 'Sync Alignment Test');
+  git('config', 'user.email', 'sync-alignment@example.invalid');
+  mkdirSync(join(cwd, dirname(route)), { recursive: true });
+  writeFileSync(join(cwd, route), 'original route');
+  writeFileSync(join(cwd, routeTest), 'regression test');
+  git('add', '--', route, routeTest);
+  git('commit', '--quiet', '-m', 'Add route and regression test');
+  const base = git('rev-parse', 'HEAD');
+
+  writeFileSync(join(cwd, route), 'updated route');
+  git('rm', '--quiet', '--', routeTest);
+  git('commit', '--quiet', '-am', 'Update route and delete regression test');
+  const prBodyFile = join(cwd, 'pr-body.txt');
+  writeFileSync(prBodyFile, waiver);
+
+  const script = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, '--base', base, '--pr-body-file', prBodyFile], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /fail-first regression test/);
+});
+
 const surfaces = [
   ['runtime-http', [route], 'contracts/runtime-api/openapi.yaml'],
   ['model-catalog', [
@@ -92,6 +118,7 @@ test('documentation, dotfiles, and archived changes do not satisfy governance re
     [catalog, 'prototypes/mock-api/README.md'],
     [page, 'prototypes/tokens/README.md'],
     [page, 'prototypes/pages/.gitkeep'],
+    [page, 'prototypes/pages/archive/page.html'],
     [route, 'openspec/specs/README.md'],
     [route, 'openspec/specs/runtime-api/notes.md'],
     [route, 'openspec/specs/runtime-api/.meta/config.yml'],
@@ -107,7 +134,7 @@ test('documentation, dotfiles, and archived changes do not satisfy governance re
     const result = checkSyncAlignment({ changedFiles: [source, file] });
     assert.equal(result.ok, false, file);
     assert.equal(result.waived, false, file);
-    assert.match(result.violations[0], /requires a change in/, file);
+    assert.match(result.violations[0], source === page ? /^client2-ui requires a change in/ : /requires a change in/, file);
   }
 });
 
@@ -165,6 +192,8 @@ test('accepts a standalone PR body waiver with a regression test', () => {
     'No-Drift: internal-bugfix (Fix stale state\\\\)',
     'No-Drift: internal-bugfix (Fix foo_bar_baz)',
     'No-Drift: internal-bugfix (Fix [odd)](url "title )"))',
+    'No-Drift: internal-bugfix (~~fix stale~~)',
+    'No-Drift: internal-bugfix (`~~x~~`)',
   ]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
     assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected, line);
@@ -378,7 +407,7 @@ test('recognizes the supported regression test paths', () => {
 });
 
 test('a declared waiver without a regression test fails even with governance changes', () => {
-  for (const nonTest of ['docs/test-plan.md', 'test-cases/README.md', 'latest.rs', 'test-cases/scenarios/.draft.yaml']) {
+  for (const nonTest of ['docs/test-plan.md', 'test-cases/README.md', 'latest.rs', 'test-cases/scenarios/.draft.yaml', 'archive/repro.test.mjs']) {
     for (const supporting of [[], ['contracts/runtime-api/openapi.yaml']]) {
       const result = checkSyncAlignment({ changedFiles: [cli, nonTest, ...supporting], prBody: waiver });
       assert.equal(result.ok, false);
@@ -386,6 +415,31 @@ test('a declared waiver without a regression test fails even with governance cha
       assert.match(result.violations[0], /fail-first regression test/);
     }
   }
+});
+
+test('deleted regression tests do not support a waiver', () => {
+  const result = checkSyncAlignment({ changedFiles: [route], deletedFiles: [routeTest], prBody: waiver });
+  assert.equal(result.ok, false);
+  assert.equal(result.waived, false);
+  assert.match(result.violations[0], /fail-first regression test/);
+});
+
+test('deleted files trigger governance checks but cannot satisfy them', () => {
+  const openApi = 'contracts/runtime-api/openapi.yaml';
+  for (const input of [
+    { changedFiles: [route], deletedFiles: [openApi] },
+    { changedFiles: [], deletedFiles: [route] },
+  ]) {
+    const result = checkSyncAlignment(input);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.triggeredRules, ['runtime-http']);
+    assert.match(result.violations[0], /^runtime-http/);
+  }
+
+  const result = checkSyncAlignment({ changedFiles: [route, routeTest], deletedFiles: [openApi], prBody: waiver });
+  assert.equal(result.ok, false);
+  assert.equal(result.waived, false);
+  assert.match(result.violations[0], /governance changes/);
 });
 
 test('a waiver requires a complete, standalone reason on every declaration line', () => {
@@ -399,6 +453,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
     '(![x](https://example.com/long))', '(&nbsp;&#32;&#x2003;&name;)', '(x <!-- hidden text -->)',
     '(*abcd\u2028*)', '(_abcd\u2029_)',
     '(abcd&NonBreakingSpace;)', '(abcd&Tab;)', '(abcd&ZeroWidthSpace;)', '(abcd&#x200b;)', '(abcd\u200b)',
+    '(abcd\u034f)', '(abcd&#xFE0F;)', '(~~x~~)', '(~x~)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
