@@ -584,6 +584,7 @@ pub(crate) use model_probe::probe_candidate_selection;
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/deferred_reply.rs"));
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/endpoint_identity.rs"));
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/index_kick.rs"));
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/dispatch_loop_inner.rs"));
 

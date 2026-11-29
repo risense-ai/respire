@@ -26,6 +26,19 @@ Model download and cold loading MUST execute at most 1 full-file byte-level SHA-
 - **WHEN** the user uninstalls inactive model `bge-small` via CLI or Client2
 - **THEN** the client SHALL verify safety via `GET /v1/models/active-assets` and remove the directory online without stopping Runtime or writing `Paused`
 
+### Requirement: Quiet-Idle Status Polling, Incremental Diary Indexing & Bounded Background CPU
+Read-only status and inspection RPCs (`status`, `memory-revision`, context queries, and read-only `doctor`, `query-log`, and `model` queries) MUST NOT wake background indexing or flip `retrieval_index` into `scheduled`/`running`. Routine background diary readiness checks MUST use fail-closed SQL/metadata checks (`diary::index_missing`) without reading or SHA-256 hashing every on-disk `core-index` artifact, and background diary updates MUST skip unchanged historical diary sources and no-op prune write transactions. Default background CPU inference threads MUST stay bounded to `(cores / 2).clamp(1, 6)` so high-core hosts retain foreground headroom while preserving explicit `RSRS_INTRA_THREADS` overrides (`1..=16`) and single-threaded foreground inference.
+
+#### Scenario: Idle desktop status polling does not trigger a background SHA-256 loop
+- **GIVEN** Runtime is serving a populated library whose diary cache metadata matches the active generation
+- **WHEN** a client repeatedly polls read-only `status` or inspection RPCs
+- **THEN** Runtime MUST NOT invoke `kick_index()` on read-only inspection RPCs, and routine `diary::index_missing` checks SHALL perform zero on-disk `core-index` artifact reads while still failing closed on corrupt or mismatched caches
+
+#### Scenario: Single diary append performs incremental work under bounded background CPU threads
+- **GIVEN** a multi-diary library where one diary entry is updated on a 20-logical-core CPU host without `RSRS_INTRA_THREADS` set
+- **WHEN** the background index worker runs `diary::rebuild_incremental_with_progress`
+- **THEN** unchanged historical diaries SHALL skip decryption, `index_ready` hashing, and redundant write transactions, no-op prune transactions SHALL be skipped, and default background intra-op threads SHALL resolve to `6` while foreground inference remains `1`
+
 ### Requirement: Lossless SQLite Backward Compatibility & Atomic Migration
 `apps/runtime` MUST remain 100% backward compatible with existing 1.x SQLite databases: authoritative tables (`memories`, `meta`, `sync_*`, `review_history`, `access_grants`, `query_log`, `skill_runs`, `entry_audit`) MUST evolve expand-only, upgrades MUST create an atomic SQLite online backup before running single-transaction migrations and `PRAGMA quick_check`, unversioned 1.x databases (`user_version = 0`) MUST bridge seamlessly to monotonic `PRAGMA user_version`, and opening a database with a newer `user_version` MUST fail closed.
 

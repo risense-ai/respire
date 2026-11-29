@@ -16,7 +16,7 @@ pub(crate) fn background_threads(value: Option<&str>, cores: usize) -> Result<us
             .parse::<usize>()
             .context("RSRS_INTRA_THREADS must be a nonnegative integer")?
             .clamp(1, 16)),
-        None => Ok(cores.saturating_sub(1).clamp(1, 16)),
+        None => Ok((cores / 2).clamp(1, 6)),
     }
 }
 
@@ -33,7 +33,16 @@ mod tests {
     use super::*;
     #[test]
     fn background_threads_are_bounded_without_changing_foreground_configuration() -> Result<()> {
-        for (cores, expected) in [(0, 1), (1, 1), (2, 1), (6, 5), (17, 16), (64, 16)] {
+        for (cores, expected) in [
+            (0, 1),
+            (1, 1),
+            (2, 1),
+            (4, 2),
+            (6, 3),
+            (12, 6),
+            (20, 6),
+            (64, 6),
+        ] {
             assert_eq!(background_threads(None, cores)?, expected);
         }
         for (value, expected) in [("0", 1), ("1", 1), (" 4 ", 4), ("16", 16), ("64", 16)] {

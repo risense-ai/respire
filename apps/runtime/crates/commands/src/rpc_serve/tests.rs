@@ -591,3 +591,5 @@ fn stop_target_rejects_stale_instance_account_and_generation() -> Result<()> {
 }
 #[path = "doctor_lock_tests.rs"]
 mod doctor_lock_tests;
+#[path = "index_kick_tests.rs"]
+mod index_kick_tests;

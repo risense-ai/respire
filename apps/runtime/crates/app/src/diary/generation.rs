@@ -34,14 +34,39 @@ pub fn rebuild<E: Embedder>(
     rebuild_with_progress(store, keys, provider, check, commit, |_| Ok(()))
 }
 
+/// Incremental background rebuild: skips decryption, full-file artifact hashing, and redundant
+/// write transactions for historical diary sources whose recorded version and generation match.
+pub fn rebuild_incremental_with_progress<E: Embedder>(
+    store: &LocalStore,
+    keys: &SessionKeys,
+    provider: &E,
+    check: impl FnMut() -> Result<()>,
+    commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    progress: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    rebuild_inner(store, keys, provider, check, commit, progress, false)
+}
+
 /// Report completed fragment work so cancellation/idle accounting reflects actual progress.
 pub fn rebuild_with_progress<E: Embedder>(
+    store: &LocalStore,
+    keys: &SessionKeys,
+    provider: &E,
+    check: impl FnMut() -> Result<()>,
+    commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    progress: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    rebuild_inner(store, keys, provider, check, commit, progress, true)
+}
+
+fn rebuild_inner<E: Embedder>(
     store: &LocalStore,
     keys: &SessionKeys,
     provider: &E,
     mut check: impl FnMut() -> Result<()>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     mut progress: impl FnMut(usize) -> Result<()>,
+    verify_unchanged: bool,
 ) -> Result<()> {
     let mut completed = 0;
     progress(completed)?;
@@ -58,11 +83,53 @@ pub fn rebuild_with_progress<E: Embedder>(
     })?;
     let mut db = db.context("diary commit guard did not initialize cache")?;
     let generation = core_sdk::generation_key(provider.model_name())?;
+    let recorded_sources: HashMap<String, String> = {
+        let mut stmt = db.prepare("SELECT id,source FROM diary_sources")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        rows
+    };
+    let artifact_stats: HashMap<String, (usize, bool)> = {
+        let mut stmt = db.prepare("SELECT source_id,generation,length(artifact) FROM diary_artifacts")?;
+        let mut stats: HashMap<String, (usize, bool)> = HashMap::new();
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (source_id, row_gen, len) = row?;
+            let entry = stats.entry(source_id).or_insert((0, false));
+            if row_gen == generation && len > 0 {
+                entry.0 += 1;
+            } else {
+                entry.1 = true;
+            }
+        }
+        stats
+    };
     let mut live_sources = HashSet::new();
     for source in sources {
         check()?;
         live_sources.insert(source.id.clone());
         let current_version = version(&source);
+        let source_unchanged =
+            recorded_sources.get(&source.id).map(String::as_str) == Some(current_version.as_str());
+        let (cached_count, has_invalid) = artifact_stats
+            .get(&source.id)
+            .copied()
+            .unwrap_or((0, false));
+        if !verify_unchanged && source_unchanged && !has_invalid {
+            for _ in 0..cached_count {
+                check()?;
+                completed += 1;
+                progress(completed)?;
+            }
+            continue;
+        }
         let entry = MemoryEngine::open(keys, &source)
             .with_context(|| format!("cannot decode diary {}", source.id))?;
         let cached = {
@@ -117,22 +184,25 @@ pub fn rebuild_with_progress<E: Embedder>(
         })?;
     }
     check()?;
+    let stale_ids: Vec<String> = {
+        let mut stmt = db.prepare(
+            "SELECT id FROM diary_sources UNION SELECT source_id FROM diary_artifacts",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .filter(|id| !live_sources.contains(id))
+            .collect()
+    };
+    if stale_ids.is_empty() {
+        return Ok(());
+    }
     guarded(store, &revision, &mut commit, || {
         let tx = db.transaction()?;
-        let ids = {
-            let mut stmt = tx.prepare(
-                "SELECT id FROM diary_sources UNION SELECT source_id FROM diary_artifacts",
-            )?;
-            let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        for id in ids {
-            if !live_sources.contains(&id) {
-                tx.execute("DELETE FROM diary_artifacts WHERE source_id=?1", [&id])?;
-                tx.execute("DELETE FROM diary_sources WHERE id=?1", [&id])?;
-            }
+        for id in &stale_ids {
+            tx.execute("DELETE FROM diary_artifacts WHERE source_id=?1", [id])?;
+            tx.execute("DELETE FROM diary_sources WHERE id=?1", [id])?;
         }
         tx.commit()?;
         Ok(())

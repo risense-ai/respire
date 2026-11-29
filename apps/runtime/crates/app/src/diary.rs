@@ -8,10 +8,34 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DEEP_REPAIR_EPOCH: AtomicU64 = AtomicU64::new(0);
+static DEEP_REPAIR_COMPLETED: AtomicU64 = AtomicU64::new(0);
+
+/// Request one deep on-disk diary artifact verification/repair pass on the next background index run.
+pub fn request_deep_repair() {
+    DEEP_REPAIR_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Returns a pending repair token when a caller observed missing/corrupt on-disk diary artifacts.
+pub fn deep_repair_token() -> Option<u64> {
+    let requested = DEEP_REPAIR_EPOCH.load(Ordering::Acquire);
+    let completed = DEEP_REPAIR_COMPLETED.load(Ordering::Acquire);
+    (requested > completed).then_some(requested)
+}
+
+/// Marks deep diary repair complete up through `token` without losing newer repair requests.
+pub fn mark_deep_repair_completed(token: u64) {
+    DEEP_REPAIR_COMPLETED.fetch_max(token, Ordering::AcqRel);
+}
 
 #[cfg(test)]
 #[path = "diary_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "diary_incremental_tests.rs"]
+mod incremental_tests;
 
 #[path = "diary_fragments.rs"]
 mod fragments;
@@ -361,14 +385,26 @@ fn select(mut hits: Vec<Fragment>, limit: usize) -> Vec<Fragment> {
     selected
 }
 
+/// Fast SQL/metadata check for routine background polling (mirrors `LocalStore::index_missing`).
+/// Avoids reading and hashing every `core-index` file on disk during idle wake-ups while failing
+/// closed (`true`) on corrupt, missing, or mismatched derived caches.
+pub fn index_missing(store: &LocalStore) -> Result<bool> {
+    check_rebuild_mode(store, false)
+}
+
+/// Deep cache readiness check including on-disk artifact verification via Core `index_status`.
 pub fn needs_rebuild(store: &LocalStore) -> Result<bool> {
+    check_rebuild_mode(store, true)
+}
+
+fn check_rebuild_mode(store: &LocalStore, deep_verify: bool) -> Result<bool> {
     let sources = diaries(store)?;
     let result = (|| -> Result<bool> {
         let model = core_sdk::profiles::current()?.map(|s| s.model).unwrap_or(store.retrieval_model()?);
         let Some(db) = model_cache(&model, true)? else {
             return Ok(!sources.is_empty());
         };
-        cache_needs_rebuild(&db, &sources, || core_sdk::generation_key(&model))
+        cache_needs_rebuild_mode(&db, &sources, || core_sdk::generation_key(&model), deep_verify)
     })();
     // Broken or incompatible derived state requests rebuild, never blocks original text.
     Ok(result.unwrap_or(true))
@@ -378,6 +414,15 @@ fn cache_needs_rebuild(
     db: &Connection,
     sources: &[StoredMemory],
     generation: impl FnOnce() -> Result<String>,
+) -> Result<bool> {
+    cache_needs_rebuild_mode(db, sources, generation, true)
+}
+
+fn cache_needs_rebuild_mode(
+    db: &Connection,
+    sources: &[StoredMemory],
+    generation: impl FnOnce() -> Result<String>,
+    deep_verify: bool,
 ) -> Result<bool> {
     let tx = db.unchecked_transaction()?;
     let cached = {
@@ -391,6 +436,28 @@ fn cache_needs_rebuild(
         || sources.iter().any(|source| cached.get(&source.id) != Some(&version(source)))
     {
         return Ok(true);
+    }
+    if !deep_verify {
+        let rows = {
+            let mut statement =
+                tx.prepare("SELECT source_id,generation,length(artifact) FROM diary_artifacts")?;
+            let mapped = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.commit()?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let generation = generation()?;
+        return Ok(rows
+            .iter()
+            .any(|(id, key, len)| !cached.contains_key(id) || key != &generation || *len <= 0));
     }
     let artifacts = {
         let mut statement = tx.prepare("SELECT source_id,generation,artifact FROM diary_artifacts")?;
@@ -408,7 +475,10 @@ fn cache_needs_rebuild(
         return Ok(false);
     }
     let generation = generation()?;
-    if artifacts.iter().any(|(id, key, _)| !cached.contains_key(id) || key != &generation) {
+    if artifacts
+        .iter()
+        .any(|(id, key, artifact)| !cached.contains_key(id) || key != &generation || artifact.is_empty())
+    {
         return Ok(true);
     }
     let artifacts: Vec<_> = artifacts.into_iter().map(|(_, _, artifact)| artifact).collect();

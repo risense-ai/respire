@@ -225,6 +225,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                     "index", &model, done as u64, Some(total as u64),
                 ),
             )?;
+            respire_app::diary::request_deep_repair();
             let dims = embedder!().dims();
             emit_result(ResultEnvelope::new(
                 "reembed",

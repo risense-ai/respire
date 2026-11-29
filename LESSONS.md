@@ -82,3 +82,11 @@
 - **Root Cause**: Fixed `block-size` + `overflow: auto` was applied to inner panels instead of expanding cards naturally inside `.view-scroll`; switch admission lacked a probe verification gate; and shadow-serving admission used a narrow allowlist rather than blocking only lifecycle-conflicting commands.
 - **Guardrail Target**: Assert zero nested card scrollbars and probe-before-enable enforcement in `test-layout-stability-e2e.mjs`, `test-models-e2e.mjs`, `test-models-page.cjs`, `test-client-refresh.cjs`, and Runtime `model_switch` / `shadow_switch` suites.
 - **Status**: Active across Runtime and Client2 regression suites (`#144`, `#145`, `#146`).
+
+### L-012: Idle Status Polling Self-Exciting Full-Disk Diary SHA-256 Scans & Unbounded CPU Background Threads
+<!-- respire-lessons-audit: category=runtime-idle-cpu-and-diary-index-loop -->
+
+- **Symptom**: While inference was idle, `rsrs-runtime` spun one worker core at ~100% and read ~152 MB per 3 seconds (1.69 TB in 4.5 hours), while background CPU indexing spiked a 20-core laptop to ~67.5% total CPU and repeatedly failed with `diary source changed while indexing; retry`.
+- **Root Cause**: Non-exclusive RPC dispatch called `kick_index()` on read-only `status` polls (keeping `client2` on its 3s active poll cadence); the background loop ran full-disk SHA-256 `diary::needs_rebuild()` on every wake-up and unconditionally invoked `diary::rebuild_with_progress()` even when no diary changed; `rebuild_with_progress` re-decrypted and write-committed every unchanged historical diary; and default `background_threads` used `(cores - 1).clamp(1, 16)`.
+- **Guardrail Target**: Enforce quiet-idle read dispatch (`index_kick_tests`), SQL/metadata-only `diary::index_missing` and incremental `diary::rebuild_incremental_with_progress` (`diary::incremental_tests`), and bounded default `(cores / 2).clamp(1, 6)` background threads (`inference_policy::tests`) in Runtime CI and `openspec/specs/architecture-guardrails/spec.md`.
+- **Status**: Active in Runtime regression suites and canonical guardrails (`#150`).
