@@ -2,6 +2,30 @@ use super::*;
 use anyhow::Context;
 
 #[test]
+fn foreground_operation_active_requires_live_foreground_progress() -> Result<()> {
+    let _serial = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    assert!(!foreground_operation_active());
+    let background = Operation::try_begin_background_index()?.context("background not admitted")?;
+    assert!(!foreground_operation_active());
+    drop(background);
+
+    let task = "foreground-activity";
+    let foreground = Operation::reserve_task(task.to_owned())?;
+    assert!(foreground_operation_active());
+    control(task, true)?;
+    assert!(!foreground_operation_active());
+    drop(foreground);
+
+    let _foreground = Operation::reserve_task(task.to_owned())?;
+    CURRENT.lock().unwrap().as_mut().unwrap().updated =
+        Instant::now() - std::time::Duration::from_secs(1800);
+    assert!(!foreground_operation_active());
+    Ok(())
+}
+
+#[test]
 fn foreground_preempts_background_without_releasing_its_replacement() -> Result<()> {
     let _serial = crate::TEST_ENV_LOCK
         .lock()

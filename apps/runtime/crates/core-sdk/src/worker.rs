@@ -244,6 +244,10 @@ impl Process {
     }
 
     fn retire(&self, reason: &str) -> Result<()> {
+        self.retire_with_grace(reason, Duration::ZERO)
+    }
+
+    fn retire_with_grace(&self, reason: &str, grace: Duration) -> Result<()> {
         // The Child handle, rather than an endpoint PID, identifies the owned process.
         {
             let mut pending = self
@@ -265,6 +269,13 @@ impl Process {
             .map_err(|_| anyhow::anyhow!("Core worker child poisoned"))?;
         if self.reaped.load(Ordering::Acquire) {
             return Ok(());
+        }
+        if !grace.is_zero() {
+            self.input.lock().map_err(|_| anyhow::anyhow!("Core worker input poisoned"))?.take();
+            let deadline = Instant::now() + grace;
+            while child.try_wait()?.is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())));
+            }
         }
         #[cfg(feature = "native-fault-tests")]
         if TEST_CLEANUP_FAILURE.load(Ordering::Acquire) == 1 {
@@ -340,11 +351,11 @@ fn process() -> Result<Arc<Process>> {
 
 fn start_process(
     slot: &mut Option<Arc<Process>>,
-    candidate_root: Option<&std::path::Path>,
+    scratch_root: Option<&std::path::Path>,
     fixture_executable: Option<&std::path::Path>,
 ) -> Result<Arc<Process>> {
-    let foreground = candidate_root.is_none();
-    let mut command = spawn_config::command(candidate_root, fixture_executable)?;
+    let foreground = scratch_root.is_none();
+    let mut command = spawn_config::command(scratch_root, fixture_executable)?;
     let mut child = command.spawn().context("start owned Core worker")?;
     let input = child.stdin.take().context("missing Core worker stdin")?;
     let mut output = child.stdout.take().context("missing Core worker stdout")?;

@@ -19,8 +19,11 @@ fn set_profile_state(value: Value) {
         *slot = value;
     }
 }
-pub(crate) fn record_switch_pending(task_id: &str, target: &str) -> Value {
-    let pending = json!({"id":task_id,"state":"pending","target":target,"active_changed":false,"semantic":"incumbent_ready"});
+pub(crate) fn record_switch_pending(task_id: &str, target: &Selection) -> Value {
+    let pending = json!({
+        "id":task_id,"state":"pending","target":target.model,"variant":target.variant,
+        "engine":target.engine,"active_changed":false,"semantic":"incumbent_ready"
+    });
     set_profile_state(pending.clone());
     pending
 }
@@ -60,7 +63,7 @@ fn start_profile_switch_target(
     // The RPC still holds the write gate. Releasing it wakes waiters before rebuilding.
     anyhow::ensure!(!model_switch_running(), "another model switch is running");
     let operation = crate::model_progress::Operation::reserve_task(task_id.clone())?;
-    let pending = record_switch_pending(&task_id, &target.model);
+    let pending = record_switch_pending(&task_id, &target);
     SHADOW_SERVING.store(target.backend_profile.backend == "onnx", Ordering::Release);
     PROFILE_SWITCH_RUNNING.store(true, Ordering::Release);
     let queued = (|| -> Result<_> {

@@ -164,6 +164,16 @@ impl Operation {
     }
 }
 
+pub fn foreground_operation_active() -> bool {
+    CURRENT.lock().is_ok_and(|slot| {
+        slot.as_ref().is_some_and(|progress| {
+            !progress.background
+                && !progress.cancelled
+                && check_progress_at(progress, Instant::now()).is_ok()
+        })
+    })
+}
+
 pub fn status() -> Result<Value> {
     let slot = CURRENT
         .lock()

@@ -5,10 +5,10 @@ use std::{
 };
 
 pub(super) fn command(
-    candidate_root: Option<&Path>,
+    scratch_root: Option<&Path>,
     fixture_executable: Option<&Path>,
 ) -> Result<Command> {
-    let foreground = candidate_root.is_none();
+    let foreground = scratch_root.is_none();
     let executable = match fixture_executable {
         Some(path) => path.to_path_buf(),
         None => std::env::current_exe()?,
@@ -61,7 +61,7 @@ pub(super) fn command(
             command.env(name, value);
         }
     }
-    if let Some(root) = candidate_root {
+    if let Some(root) = scratch_root {
         command
             .current_dir(root)
             .env("RESPIRE_PRIVATE_CORE_CANDIDATE", "1");
@@ -84,6 +84,8 @@ pub(super) fn command(
             "XDG_CACHE_HOME",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR",
         ] {
             command.env(name, root);
         }

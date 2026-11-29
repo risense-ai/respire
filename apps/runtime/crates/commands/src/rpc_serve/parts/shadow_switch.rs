@@ -116,32 +116,21 @@ pub(crate) fn run_shadow_switch(
     })?;
     let database = store.backup_target()?;
     report("switch-load", 0, None)?;
-    let root = ModelJobRoot::create(database.parent().context("model switch library missing")?)
+    let base = database.parent().context("model switch library missing")?;
+    CandidateWorker::ensure_retired().context("previous candidate Core worker has not exited")?;
+    ModelJobRoot::reclaim_stale_slots(base).context("cannot reclaim private candidate slots")?;
+    let root = ModelJobRoot::create(base)
         .context("cannot create private candidate directory")?;
-    let paths = root
-        .root()
-        .and_then(|path| root.index_root().map(|index| (path.to_owned(), index)));
-    let (data_root, index_root) = match paths {
-        Ok(paths) => paths,
-        Err(error) => {
-            root.remove_empty()?;
-            return Err(error.into());
-        }
-    };
-    let mut root = Some(root);
-    let mut worker = Some(match CandidateWorker::start(&data_root, &index_root, target.clone()) {
+    let start = || CandidateWorker::start(root.root()?, &root.index_root()?, &root.scratch_root()?, target.clone());
+    let mut worker = match start() {
         Ok(worker) => worker,
         Err(error) => {
-            root.take().context("candidate directory unavailable")?.remove_empty()
-                .with_context(|| format!("candidate directory cleanup after worker start failed: {error:#}"))?;
+            cleanup_candidate_root(root);
             return Err(error).context("cannot start candidate Core worker");
         }
-    });
+    };
     let result = (|| {
-        worker
-            .as_mut()
-            .context("candidate worker unavailable")?
-            .probe(check)?;
+        worker.probe(check)?;
         const BATCH: usize = 32;
         const FINAL_BATCH: usize = 16;
         let counts = || store.pending_candidate_counts(&target.generation);
@@ -171,7 +160,7 @@ pub(crate) fn run_shadow_switch(
                 let batch_base = indexed;
                 let batch_total = total;
                 let artifacts = prepare_batch(
-                    worker.as_mut().context("candidate worker unavailable")?,
+                    &mut worker,
                     &rows,
                     &decode_scoped,
                     &check,
@@ -201,7 +190,6 @@ pub(crate) fn run_shadow_switch(
                 continue;
             }
             if !reuse_generation && diary_pending()? {
-                let worker = worker.as_mut().context("candidate worker unavailable")?;
                 diary::rebuild_candidate_with_progress(
                     store,
                     &target.generation,
@@ -235,7 +223,7 @@ pub(crate) fn run_shadow_switch(
                         if !reuse_generation && indexed != total {
                             let rows = fetch(FINAL_BATCH)?;
                             let artifacts = prepare_batch(
-                                worker.as_mut().context("candidate worker unavailable")?,
+                                &mut worker,
                                 &rows,
                                 &decode,
                                 &check,
@@ -251,13 +239,7 @@ pub(crate) fn run_shadow_switch(
                             "candidate index is incomplete"
                         );
                         report("switch-index", indexed as u64, Some(total as u64))?;
-                        worker
-                            .take()
-                            .context("candidate worker unavailable")?
-                            .close()?;
-                        root.take()
-                            .context("candidate directory unavailable")?
-                            .remove_empty()?;
+                        worker.close()?;
                         check()?;
                         commit(true, &mut || {
                             let mut embedder = crate::engine::EMBEDDER_SLOT
@@ -303,16 +285,20 @@ pub(crate) fn run_shadow_switch(
         }
         anyhow::bail!("candidate did not catch up with the serving library; resume the switch")
     })();
-    if let Some(worker) = worker {
-        worker
-            .close()
-            .with_context(|| format!("candidate worker cleanup after {result:?}"))?;
-        if let Some(root) = root {
-            root.remove_empty()
-                .with_context(|| format!("candidate directory cleanup after {result:?}"))?;
+    if result.is_err() {
+        if let Err(error) = worker.retire() {
+            eprintln!("candidate worker cleanup failed; private candidate directory retained: {error:#}");
+            return result;
         }
     }
+    cleanup_candidate_root(root);
     result
+}
+
+fn cleanup_candidate_root(root: ModelJobRoot) {
+    if let Err(error) = root.remove_empty() {
+        eprintln!("private candidate directory cleanup failed: {error:#}");
+    }
 }
 
 fn prepare_batch(

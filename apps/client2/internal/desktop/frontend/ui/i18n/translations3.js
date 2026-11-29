@@ -27,6 +27,7 @@ export const translations3 = [
   ["验证", "Verify"],
   ["探测", "Probe"],
   ["影子索引", "Shadow Index"],
+  ["日记影子索引（片段）", "Diary Shadow Index (fragments)"],
   ["切换", "Switch"],
   ["最近活动", "Recent Activity"],
   ["暂无活动", "No recent activity"],

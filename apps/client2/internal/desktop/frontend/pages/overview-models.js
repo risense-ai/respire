@@ -56,7 +56,8 @@ export function overviewModelStatus(state, summary, active, op, operationProgres
   const failed = Boolean(index.error) || ["failed", "error"].includes(index.state);
   const paused = index.state === "paused";
   const shadow = Boolean(op.active && ["switch-index", "switch-diary"].includes(op.phase));
-  const indexing = !paused && !shadow && (index.running || (op.active && ["index", "index-load", "running"].includes(op.phase)));
+  const indexing = !paused && !shadow && (index.running || (op.active &&
+    (op.background === true || ["index", "index-load", "running"].includes(op.phase))));
   const queued = !failed && !paused && !shadow && !indexing && index.state === "pending" &&
     summary.local_alive > 0 && summary.indexed_count < summary.local_alive;
   const ready = state.connected && !shadow && !indexing && !queued && !paused && !failed && (

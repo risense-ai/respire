@@ -39,6 +39,26 @@ Read-only status and inspection RPCs (`status`, `memory-revision`, context queri
 - **WHEN** the background index worker runs `diary::rebuild_incremental_with_progress`
 - **THEN** unchanged historical diaries SHALL skip decryption, `index_ready` hashing, and redundant write transactions, no-op prune transactions SHALL be skipped, and default background intra-op threads SHALL resolve to `6` while foreground inference remains `1`
 
+### Requirement: Shadow Switch Scratch Cleanup, Stale Slot Reclamation, and Non-Blocking Background Indexing Wait
+Runtime MUST direct candidate worker cache and temporary paths (`TEMP`, `TMP`, `TMPDIR`, `LOCALAPPDATA`, `APPDATA`, and applicable `XDG_*` variables) into a dedicated, managed `scratch/` child of `ModelJobRoot`, separate from `index/`. Cleanup MUST sweep only verified owner-managed scratch entries and MUST neither traverse reparse points or symbolic links nor remove unknown files outside `scratch/`. Before creating a candidate job, Runtime MUST reclaim verified dead slots `.model-switch-slot-0` through `.model-switch-slot-3`, including legacy jobs without `scratch/`, without sweeping `index/`. On successful activation, Runtime MUST run scratch cleanup after `commit(true)` and preserve the committed switch if cleanup fails.
+
+Routine background indexing MUST stay in `waiting_model` while an active non-background model operation holds it, including beyond 1800 seconds. Runtime MUST clear stale indexing errors when background indexing re-enters `running` or `waiting_model`.
+
+#### Scenario: Reclaim a dead slot before starting another switch
+- **GIVEN** a dead candidate job with managed scratch data or a legacy job without `scratch/`, alongside a live slot or a slot containing unknown files
+- **WHEN** Runtime prepares a new candidate job
+- **THEN** Runtime MUST reclaim the dead slot where verified cleanup leaves it empty, removing `index/` only if verified and empty, while preserving live slots, index contents, and unknown files outside `scratch/`
+
+#### Scenario: Scratch cleanup fails after activation
+- **GIVEN** the candidate worker exits and activation succeeds with `commit(true)`
+- **WHEN** scratch cleanup encounters an unsafe or undeletable entry
+- **THEN** Runtime MUST leave the committed model serving and preserve the unsafe or undeletable entry
+
+#### Scenario: Background indexing waits through a long model operation
+- **GIVEN** routine background indexing has a stale error and a non-background model operation remains active for more than 1800 seconds
+- **WHEN** background indexing re-enters `waiting_model` and later resumes in `running`
+- **THEN** it MUST stay in `waiting_model` until the operation releases it, without timing out at 1800 seconds, and clear stale errors on both transitions
+
 ### Requirement: Lossless SQLite Backward Compatibility & Atomic Migration
 `apps/runtime` MUST remain 100% backward compatible with existing 1.x SQLite databases: authoritative tables (`memories`, `meta`, `sync_*`, `review_history`, `access_grants`, `query_log`, `skill_runs`, `entry_audit`) MUST evolve expand-only, upgrades MUST create an atomic SQLite online backup before running single-transaction migrations and `PRAGMA quick_check`, unversioned 1.x databases (`user_version = 0`) MUST bridge seamlessly to monotonic `PRAGMA user_version`, and opening a database with a newer `user_version` MUST fail closed.
 

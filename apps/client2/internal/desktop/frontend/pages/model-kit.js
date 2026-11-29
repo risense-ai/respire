@@ -165,6 +165,7 @@ export function readProfileState(state) {
   const catalog = catalogEnvelope.details || catalogEnvelope.summary || {};
   return {
     switchState: progress.switch || {},
+    pendingSelection: progress.pending_selection || null,
     operation: progress.operation || {},
     active: catalog.active || null,
     activeKnown: Object.hasOwn(catalog, "active"),

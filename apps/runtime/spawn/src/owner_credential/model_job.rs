@@ -24,6 +24,12 @@ pub(super) fn limit() -> io::Error {
     io::Error::other("too many retained private model jobs")
 }
 
+pub(super) fn is_job_name(name: &str) -> bool {
+    name.strip_prefix(PREFIX).is_some_and(|nonce| {
+        nonce.len() == 32 && nonce.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 #[cfg(all(test, feature = "test-private-space-root"))]
 mod tests {
     use super::*;
@@ -77,6 +83,14 @@ mod tests {
             prepared.write_all(b"opaque derived fixture bytes")?;
             assert!(one.create_prepared_spool().is_err());
         }
+        let cache = one.scratch_root()?.join("cache").join("nested");
+        std::fs::create_dir_all(&cache)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o775))?;
+        }
+        std::fs::write(cache.join("data"), b"worker scratch")?;
         one.remove_empty()?;
         assert!(!first.exists());
         let new = ModelJobRoot::create(&base)?;
@@ -84,17 +98,43 @@ mod tests {
         assert_ne!(first, new_path);
         let index = new.index_root()?;
         let unknown = index.join("unowned-marker");
+        let legacy = new_path.join("legacy.tmp");
+        std::fs::write(&legacy, b"retained until stale reclamation")?;
         std::fs::write(&unknown, b"must survive native job cleanup")?;
         assert!(new.remove_empty().is_err());
-        assert!(unknown.exists());
+        assert_eq!(std::fs::read(&unknown)?, b"must survive native job cleanup");
+        assert!(legacy.exists());
+        assert_eq!(ModelJobRoot::reclaim_stale_slots(&base)?, 0);
+        assert_eq!(std::fs::read(&unknown)?, b"must survive native job cleanup");
+        assert!(!legacy.exists());
         for job in jobs {
             job.remove_empty()?;
         }
         std::fs::remove_file(unknown)?;
-        std::fs::remove_dir(index)?;
-        let slot = new_path.parent().ok_or_else(limit)?.to_path_buf();
-        std::fs::remove_dir(new_path)?;
-        std::fs::remove_dir(slot)?;
+        assert_eq!(ModelJobRoot::reclaim_stale_slots(&base)?, 1);
+        std::fs::remove_dir(base)?;
+        std::fs::remove_dir(parent)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reclaims_all_four_dead_slots_with_legacy_worker_files() -> io::Result<()> {
+        let (parent, base) = fixture()?;
+        for _ in SLOTS {
+            let job = ModelJobRoot::create(&base)?;
+            let root = job.root()?.to_owned();
+            let scratch = job.scratch_root()?;
+            drop(job);
+            std::fs::remove_dir(scratch)?;
+            std::fs::write(root.join("scratch"), b"legacy scratch file")?;
+            let cache = root.join("D3DSCache");
+            std::fs::create_dir(&cache)?;
+            std::fs::write(cache.join("cache.bin"), b"legacy cache")?;
+            std::fs::write(root.join("worker.tmp"), b"legacy temp file")?;
+        }
+        assert!(ModelJobRoot::create(&base).is_err());
+        assert_eq!(ModelJobRoot::reclaim_stale_slots(&base)?, SLOTS.len());
+        ModelJobRoot::create(&base)?.remove_empty()?;
         std::fs::remove_dir(base)?;
         std::fs::remove_dir(parent)?;
         Ok(())

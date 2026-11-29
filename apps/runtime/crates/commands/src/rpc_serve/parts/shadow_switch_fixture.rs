@@ -5,7 +5,14 @@ pub(super) struct ModelJobRoot(tempfile::TempDir);
 
 impl ModelJobRoot {
     pub(super) fn create(base: &Path) -> std::io::Result<Self> {
-        Ok(Self(tempfile::tempdir_in(base)?))
+        let root = tempfile::Builder::new().prefix("candidate-fixture-").tempdir_in(base)?;
+        std::fs::create_dir(root.path().join("index"))?;
+        std::fs::create_dir(root.path().join("scratch"))?;
+        Ok(Self(root))
+    }
+
+    pub(super) fn reclaim_stale_slots(_: &Path) -> std::io::Result<usize> {
+        Ok(0)
     }
 
     pub(super) fn root(&self) -> std::io::Result<&Path> {
@@ -16,8 +23,15 @@ impl ModelJobRoot {
         Ok(self.0.path().join("index"))
     }
 
+    pub(super) fn scratch_root(&self) -> std::io::Result<std::path::PathBuf> {
+        Ok(self.0.path().join("scratch"))
+    }
+
     pub(super) fn remove_empty(self) -> std::io::Result<()> {
-        self.0.close()
+        let path = self.0.keep();
+        std::fs::remove_dir(path.join("scratch"))?;
+        std::fs::remove_dir(path.join("index"))?;
+        std::fs::remove_dir(path)
     }
 }
 
@@ -27,7 +41,11 @@ pub(super) struct CandidateWorker {
 }
 
 impl CandidateWorker {
-    pub(super) fn start(_: &Path, _: &Path, target: Selection) -> Result<Self> {
+    pub(super) fn ensure_retired() -> Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn start(_: &Path, _: &Path, _: &Path, target: Selection) -> Result<Self> {
         target.verify()?;
         let mut core = Core::new()?;
         let weights = target
@@ -69,8 +87,11 @@ impl CandidateWorker {
         Ok(serde_json::from_value(artifact)?)
     }
 
-    pub(super) fn close(self) -> Result<()> {
-        drop(self);
+    pub(super) fn close(&self) -> Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn retire(&self) -> Result<()> {
         Ok(())
     }
 }

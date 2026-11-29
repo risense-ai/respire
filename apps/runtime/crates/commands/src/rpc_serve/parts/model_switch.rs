@@ -41,13 +41,13 @@ impl ModelSwitchReservation {
         Self::reserve_inner(task_id, None, false)
     }
 
-    pub(crate) fn reserve_switch(task_id: String, target: &str) -> Result<Option<Self>> {
+    pub(crate) fn reserve_switch(task_id: String, target: &Selection) -> Result<Option<Self>> {
         Self::reserve_inner(task_id, Some(target), true)
     }
 
     fn reserve_inner(
         task_id: String,
-        target: Option<&str>,
+        target: Option<&Selection>,
         shadow_eligible: bool,
     ) -> Result<Option<Self>> {
         let admission = begin_admission(task_id.clone(), "model_switch")

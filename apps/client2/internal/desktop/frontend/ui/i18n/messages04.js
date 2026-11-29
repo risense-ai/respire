@@ -27,6 +27,7 @@ export const messages04 = {
   modelPipelineVerify: "验证",
   modelPipelineProbe: "探测",
   modelPipelineShadow: "影子索引",
+  modelDiaryShadowIndex: "日记影子索引（片段）",
   modelPipelineSwitch: "切换",
   modelRecentActivity: "最近活动",
   modelNoRecentActivity: "暂无活动",
