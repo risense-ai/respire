@@ -127,6 +127,10 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       ["accounts", "[data-session] > .panel"], ["settings", ".panel:has([data-proxy])"],
     ]) {
       await navigate(route, panel);
+      if (route === "models") {
+        await page.locator("[data-catalog-models] .model-badge.current").waitFor();
+        await page.locator("[data-catalog-variant]").first().waitFor();
+      }
       const selectors = [".topbar", ".view-scroll", "#view", "#view .page-heading", panel, ".statusbar"];
       await stable(page, selectors, async () => {
         await page.evaluate(async () => (await import("/ui/core.js")).notify("Fixture notice"));

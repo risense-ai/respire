@@ -65,18 +65,29 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
                 )?],
             )),
             ModelAction::Probe {
-                model: Some(model),
+                model,
                 variant,
                 engine,
-                ..
-            } => Some((
-                "model.probe",
-                vec![serde_json::to_string(&serde_json::json!({
-                    "model": model,
-                    "variant": variant,
-                    "engine": engine.as_deref().unwrap_or("cpu"),
-                }))?],
-            )),
+                text,
+            } if variant.is_some() || engine.is_some() => {
+                anyhow::ensure!(
+                    text.is_none(),
+                    "--text applies only to active-profile baseline probe; omit --variant and --engine"
+                );
+                let Some(model) = model else {
+                    anyhow::bail!(
+                        "candidate probe requires --model when --variant or --engine is specified"
+                    );
+                };
+                Some((
+                    "model.probe",
+                    vec![serde_json::to_string(&serde_json::json!({
+                        "model": model,
+                        "variant": variant,
+                        "engine": engine.as_deref().unwrap_or("cpu"),
+                    }))?],
+                ))
+            }
             ModelAction::Progress => Some(("model.progress", Vec::new())),
             ModelAction::Resume => Some(("model.resume", Vec::new())),
             _ => None,

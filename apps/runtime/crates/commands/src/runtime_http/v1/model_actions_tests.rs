@@ -280,6 +280,26 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         assert_eq!(b["error"], Value::Null);
         assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_ok());
 
+        let registry_file = respire_app::service::main_data_dir().join("embedding-profiles-v1.json");
+        let mut tuned = sel.profile.clone();
+        tuned.embedding["max_tokens"] = json!(128);
+        tuned.onnx["custom_probe_flag"] = json!(true);
+        std::fs::write(&registry_file, serde_json::to_vec(&json!({
+            "models": { "bge-base-zh-v1.5": tuned },
+            "backends": {},
+            "configured_variants": { "bge-base-zh-v1.5": { "quantized": tuned } }
+        }))?)?;
+        let local_reg = embedding::registry()?;
+        let local_target = embedding::select_from_registry(
+            Choice { model: "bge-base-zh-v1.5".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: Some("quantized".into()) },
+            &local_reg,
+        )?;
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_err());
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
+        assert_eq!((s, b["ok"].as_bool()), (200, Some(true)));
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_ok());
+        std::fs::remove_file(&registry_file)?;
+
         let cat_url = format!("http://{addr}/v1/models/catalog");
         let cat: Value = ureq::get(&cat_url).timeout(WAIT).set("Authorization", &format!("Bearer {TOKEN}")).call()?.into_json()?;
         assert_eq!(cat["active_model_id"], "granite-311m-r2");
@@ -289,7 +309,6 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         std::fs::write(&outside, b"must-not-delete")?;
         let mut hijacked = sel.profile.clone();
         if let Some(w) = hijacked.weights.as_mut() { w.path = outside.clone(); }
-        let registry_file = respire_app::service::main_data_dir().join("embedding-profiles-v1.json");
         std::fs::write(&registry_file, serde_json::to_vec(&json!({
             "models": { "bge-base-zh-v1.5": hijacked },
             "backends": {},

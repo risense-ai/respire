@@ -129,6 +129,8 @@ fn resolve_candidate(
         .ok_or_else(|| invalid_model("Invalid model, variant, or engine"))?;
     let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
     if let Ok(local) = embedding::select_from_registry(make_choice(), &local_registry) {
+        selection.profile.embedding = local.profile.embedding.clone();
+        selection.profile.onnx = local.profile.onnx.clone();
         if let (Some(target_w), Some(local_w)) = (selection.profile.weights.as_mut(), local.profile.weights.as_ref()) {
             if local_w.size == target_w.size && local_w.sha256.eq_ignore_ascii_case(&target_w.sha256) {
                 target_w.path = local_w.path.clone();

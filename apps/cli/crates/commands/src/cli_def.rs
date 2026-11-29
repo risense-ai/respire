@@ -108,12 +108,9 @@ pub enum ModelAction {
         /// Inference engine to probe (cpu, gpu, npu).
         #[arg(long, value_parser = ["cpu", "gpu", "npu"])]
         engine: Option<String>,
-        /// Text to compare against the CPU baseline, including long-input checks.
-        #[arg(
-            long,
-            default_value = "\u{672c}\u{5730}\u{63a8}\u{7406}\u{5f15}\u{64ce}\u{9a8c}\u{8bc1}\u{ff1a}\u{8bb0}\u{5fc6}\u{68c0}\u{7d22}"
-        )]
-        text: String,
+        /// Text to compare against the CPU baseline, including long-input checks (defaults to the runtime baseline sample when omitted).
+        #[arg(long)]
+        text: Option<String>,
     },
     /// Delete the user-installed BGE-M3 files.
     #[command(name = "uninstall", visible_alias = "uninstall-m3")]

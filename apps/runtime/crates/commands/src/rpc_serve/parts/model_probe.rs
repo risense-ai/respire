@@ -218,6 +218,10 @@ fn probe(input: Input) -> Result<Value> {
     };
     let configured = configured.as_ref().map(|selection| &selection.profile);
     let assets = &mut selection.profile;
+    if let Some(configured_profile) = configured {
+        assets.embedding = configured_profile.embedding.clone();
+        assets.onnx = configured_profile.onnx.clone();
+    }
     let weights = assets
         .weights
         .as_mut()
