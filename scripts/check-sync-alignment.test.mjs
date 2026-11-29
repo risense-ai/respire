@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkSyncAlignment } from './check-sync-alignment.mjs';
+import { extractVisibleWaiverBody, extractVisibleWaiverLines, extractWaiverReason } from './sync-alignment-markdown.mjs';
 
 const route = 'apps/runtime/crates/commands/src/runtime_http/v1/memories.rs';
 const routeTest = 'apps/runtime/crates/commands/src/runtime_http/v1/memories_tests.rs';
@@ -85,6 +86,27 @@ test('checks each triggered rule against its own allowed directories and normali
   assert.match(result.violations[0], /^client2-ui/);
 });
 
+test('documentation, dotfiles, and archived changes do not satisfy governance requirements', () => {
+  for (const [source, file] of [
+    [route, 'contracts/runtime-api/fixtures/README.md'],
+    [catalog, 'prototypes/mock-api/README.md'],
+    [page, 'prototypes/tokens/README.md'],
+    [page, 'prototypes/pages/.gitkeep'],
+    [route, 'openspec/specs/README.md'],
+    [route, 'openspec/changes/008/README.md'],
+    [route, 'openspec/changes/archive/2026-11-27-002-runtime-openapi-v1-migration/proposal.md'],
+    [page, 'test-cases/client2-e2e/compiled-webui/README.md'],
+    [cli, 'test-cases/cli-e2e/LEGACY-HELP-INVENTORY.md'],
+    [route, 'test-cases/scenarios/README.md'],
+    [catalog, 'test-cases/scenarios/nested/regression.yaml'],
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [source, file] });
+    assert.equal(result.ok, false, file);
+    assert.equal(result.waived, false, file);
+    assert.match(result.violations[0], /requires a change in/, file);
+  }
+});
+
 test('Rust source names ending in test or tests still trigger governance rules', () => {
   for (const file of ['latest.rs', 'attest.rs', 'manifest.rs']) {
     const httpResult = checkSyncAlignment({ changedFiles: [route.replace('memories.rs', file)] });
@@ -121,10 +143,48 @@ test('accepts a standalone PR body waiver with a regression test', () => {
     `   ${waiver}`,
     'No-Drift: internal-bugfix (See [doc](https://example.com/Foo_(bar)))',
     'No-Drift: internal-bugfix (Fix stale state (retry path))',
+    'No-Drift: internal-bugfix (Fix `stale()` panic)',
+    'No-Drift: internal-bugfix (Fix `)` token handling)',
+    'No-Drift: internal-bugfix (Fix stale state\\))',
+    'No-Drift: internal-bugfix (Fix stale state\\\\)',
+    'No-Drift: internal-bugfix (Fix foo_bar_baz)',
+    'No-Drift: internal-bugfix (Fix [odd)](url "title )"))',
   ]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
-    assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected);
+    assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected, line);
   }
+});
+
+test('preserves raw waiver text and marks the boundaries of masked spans', () => {
+  const prBody = '[ref]: /path\n\n- No-Drift: internal-bugfix (Fix `stale()` state)\n  Intro `first\n  next`';
+  const { lines, refLabels } = extractVisibleWaiverLines(prBody);
+  assert.deepEqual(refLabels, new Set(['ref']));
+  assert.deepEqual(lines, [
+    { raw: '[ref]: /path', masked: ' \x01' },
+    { raw: '- No-Drift: internal-bugfix (Fix `stale()` state)', masked: '- No-Drift: internal-bugfix (Fix  \0 state)' },
+    { raw: '  Intro `first', masked: '  Intro  \x01' },
+    { raw: '  next`', masked: '   \x01' },
+  ]);
+  assert.equal(extractVisibleWaiverBody(prBody), lines.map((line) => line.masked).join('\n'));
+});
+
+test('renders only visible reason text without interpreting escapes or entities inside code', () => {
+  for (const [rawInner, visibleText] of [
+    ['Fix ` &nbsp;\\* ` \\&nbsp;', 'Fix &nbsp;\\* &nbsp;'],
+    ['`   `', '   '],
+    ['`  x  `', ' x '],
+    ['Fix **bold _text_** foo_bar_baz *', 'Fix bold text foo_bar_baz *'],
+    ['[![**a**][ref]](/path) [b][ref] [ref][] [ref]', 'a b ref ref'],
+    ['&nbsp;&#32;&#x2003;&#65;&#x1f600;&other;', '   A\u{1F600}x'],
+    ['<!-- hidden --><?test x?><![CDATA[ hidden ]]><!DOCTYPE x><b>text</b>', 'text'],
+  ]) {
+    assert.deepEqual(extractWaiverReason(` \t(${rawInner})\t `, new Set(['ref'])), { rawInner, visibleText });
+  }
+});
+
+test('renders deeply nested image labels', () => {
+  const rawInner = `${'!['.repeat(8000)}stale${'](/x)'.repeat(8000)}`;
+  assert.deepEqual(extractWaiverReason(`(${rawInner})`), { rawInner, visibleText: 'stale' });
 });
 
 test('accepts a visible waiver outside an earlier HTML comment', () => {
@@ -250,6 +310,8 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `[inner]: </url>"text"\n\n[outer [inner]\n](dest "\n${waiver}\n")` },
     { prBody: `[ref]: https://example.com "\n${waiver}\n"` },
     { prBody: `[ref]: dest(part)\n"\n${waiver}\n"` },
+    { prBody: `[${waiver}]: /url\n\n[x][\n${waiver}\n]` },
+    { prBody: `[${waiver}]: /url\n\n![x][\n${waiver}\n]` },
     { prBody: `<pre>\n${waiver}\n</pre>` },
     { prBody: `<pre>\n\n${waiver}\n</pre>` },
     { prBody: `<div>\n${waiver}\n</div>` },
@@ -315,6 +377,11 @@ test('a waiver requires a complete, standalone reason on every declaration line'
     '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
     '(Fix <insert reason>)', '(Explain <reason> clearly)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)',
     '(Replace this Placeholder)', '(Fix ) trailing)', '(Fix stale state (retry path)', '(Fix stale state) (extra)',
+    '(Fix stale state\\)', '([x](https://example.com/long))', '(`a`)', '(**x**)',
+    '(Fix stale state) `trailing`', '(Fix stale state) <!-- note -->', '(Fix `unclosed)\nnext line`',
+    '([x][long])\n\n[long]: https://example.com/long-url',
+    '(![x](https://example.com/long))', '(&nbsp;&#32;&#x2003;&name;)', '(x <!-- hidden text -->)',
+    '(*abcd\u2028*)', '(_abcd\u2029_)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {

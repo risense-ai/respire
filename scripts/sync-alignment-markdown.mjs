@@ -319,7 +319,18 @@ function hasUnescapedBangBefore(content, index) {
   return backslashes % 2 === 0;
 }
 
-export function extractVisibleWaiverBody(prBody = '') {
+const inlineHtml = /<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>/;
+const autolink = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*>|<[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*>/;
+
+function findCodeSpanEnd(content, ticks, openerEnd, length) {
+  ticks.lastIndex = openerEnd;
+  for (let run; (run = ticks.exec(content));) {
+    if (run[0].length === length) return ticks.lastIndex;
+  }
+  return -1;
+}
+
+export function extractVisibleWaiverLines(prBody = '') {
   const refLabels = new Set();
   const paragraphs = parseParagraphs(prBody ?? '').map((paragraph) => {
     const content = paragraph.lines.map((line) => line.content).join('\n');
@@ -327,7 +338,7 @@ export function extractVisibleWaiverBody(prBody = '') {
     let cursor = 0;
     for (let definition; (definition = matchLinkReferenceDef(content, cursor));) {
       refLabels.add(definition.label);
-      masked += content.slice(cursor, definition.end).split('\n').map(() => ' \0').join('\n');
+      masked += content.slice(cursor, definition.end).split('\n').map(() => ' \x01').join('\n');
       cursor = definition.end;
       if (content[cursor] === '\n') {
         masked += '\n';
@@ -341,7 +352,7 @@ export function extractVisibleWaiverBody(prBody = '') {
   for (let { paragraph, content, cursor, masked } of paragraphs) {
     if (paragraph.inQuote) continue;
     const brackets = [];
-    const tokens = /<!--|`+|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|(<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*>|<[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*>)|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\]\(|\[|\]/g;
+    const tokens = new RegExp(/<!--|`+/.source + `|(${autolink.source})|${inlineHtml.source}|` + /\]\(|\[|\]/.source, 'g');
     const ticks = /`+/g;
     tokens.lastIndex = cursor;
     for (let token; (token = tokens.exec(content));) {
@@ -361,6 +372,12 @@ export function extractVisibleWaiverBody(prBody = '') {
           const ref = tryResolveRefLink(content, opener, token.index, refLabels);
           if (ref) {
             if (!opener.isImage) deactivateOuterLinks(brackets);
+            const labelStart = tokens.lastIndex;
+            const label = content.slice(labelStart, ref.nextPos);
+            if (label.includes('\n')) {
+              masked += content.slice(cursor, labelStart) + label.split('\n').map(() => ' \x01').join('\n');
+              cursor = ref.nextPos;
+            }
             tokens.lastIndex = ref.nextPos;
           }
         }
@@ -378,13 +395,8 @@ export function extractVisibleWaiverBody(prBody = '') {
         }
         end = close + 3;
       } else if (token[0].startsWith('`')) {
-        ticks.lastIndex = tokens.lastIndex;
-        let run;
-        do {
-          run = ticks.exec(content);
-        } while (run && run[0].length !== token[0].length);
-        if (!run) continue;
-        end = ticks.lastIndex;
+        end = findCodeSpanEnd(content, ticks, end, token[0].length);
+        if (end === -1) continue;
       } else if (token[0] === '](') {
         const opener = brackets.pop();
         if (!opener?.active) {
@@ -413,12 +425,159 @@ export function extractVisibleWaiverBody(prBody = '') {
           if (!/^ {0,3}$/.test(content.slice(lineStart, token.index))) continue;
         }
       }
-      masked += content.slice(cursor, token.index) + span.split('\n').map(() => ' \0').join('\n');
+      const mask = span.includes('\n') ? span.split('\n').map(() => ' \x01').join('\n') : ' \0';
+      masked += content.slice(cursor, token.index) + mask;
       cursor = end;
       tokens.lastIndex = end;
     }
     const maskedLines = (masked + content.slice(cursor)).split('\n');
-    visible.push(paragraph.lines.map((line, index) => `${line.prefix}${maskedLines[index]}`).join('\n'));
+    for (const [index, { prefix, content: raw }] of paragraph.lines.entries()) {
+      visible.push({ raw: prefix + raw, masked: prefix + maskedLines[index] });
+    }
   }
-  return visible.join('\n');
+  return { lines: visible, refLabels };
+}
+
+export function extractVisibleWaiverBody(prBody = '') {
+  return extractVisibleWaiverLines(prBody).lines.map((line) => line.masked).join('\n');
+}
+
+function collectInlineSpans(content, refLabels) {
+  const tokens = new RegExp(/\\|`+|<!--|\[|\]/.source + `|(${autolink.source})|${inlineHtml.source}`, 'g');
+  const ticks = /`+/g;
+  const brackets = [];
+  const spans = new Map();
+  for (let match; (match = tokens.exec(content));) {
+    const [token, auto] = match;
+    let start = match.index;
+    let end = tokens.lastIndex;
+    let visible = '';
+    let label;
+    if (token === '\\') {
+      if (!asciiPunctuation.test(content[end] ?? '')) continue;
+      visible = content[end++];
+    } else if (token.startsWith('`')) {
+      end = findCodeSpanEnd(content, ticks, end, token.length);
+      if (end === -1) continue;
+      visible = content.slice(start + token.length, end - token.length);
+      if (visible.startsWith(' ') && visible.endsWith(' ') && /[^ ]/.test(visible)) visible = visible.slice(1, -1);
+    } else if (token === '[') {
+      brackets.push({ index: start, isImage: hasUnescapedBangBefore(content, start), active: true });
+      continue;
+    } else if (token === ']') {
+      const opener = brackets.pop();
+      if (!opener?.active) continue;
+      const linkEnd = content[end] === '(' ? findInlineLinkEnd(content, end + 1) : -1;
+      const nextPos = linkEnd === -1 ? tryResolveRefLink(content, opener, start, refLabels)?.nextPos : linkEnd;
+      if (nextPos === undefined) continue;
+      if (!opener.isImage) deactivateOuterLinks(brackets);
+      label = [opener.index + 1, start];
+      start = opener.index - Number(opener.isImage);
+      end = nextPos;
+    } else if (token === '<!--') {
+      const close = content.indexOf('-->', end);
+      if (close === -1) continue;
+      end = close + 3;
+    } else if (auto) {
+      visible = auto.slice(1, -1);
+    }
+    spans.set(start, { end, visible, label });
+    tokens.lastIndex = end;
+  }
+  return spans;
+}
+
+function renderInlineVisibleText(rawInner, refLabels) {
+  const spans = collectInlineSpans(rawInner, refLabels);
+  const entity = /&(?:nbsp|#([0-9]+)|#[xX]([0-9A-Fa-f]+)|[A-Za-z][A-Za-z0-9]{1,31});/y;
+  const emphasis = /\*+|_+/y;
+  const isSpace = (char) => !char || /[\p{Zs}\t\r\n\f]/u.test(char);
+  const isPunctuation = (char) => asciiPunctuation.test(char) || /[\p{P}\p{S}]/u.test(char);
+
+  const parts = [];
+  const frames = [{ start: 0, end: rawInner.length, pos: 0, openers: [] }];
+  while (frames.length > 0) {
+    const frame = frames.at(-1);
+    const { start, end, openers } = frame;
+    let { pos } = frame;
+    if (pos === end) {
+      frames.pop();
+      continue;
+    }
+    const span = spans.get(pos);
+    emphasis.lastIndex = entity.lastIndex = pos;
+    if (span && span.end <= end) {
+      if (span.label) {
+        const [labelStart, labelEnd] = span.label;
+        frames.push({ start: labelStart, end: labelEnd, pos: labelStart, openers: [] });
+      } else {
+        parts.push(span.visible);
+      }
+      pos = span.end;
+    } else if (rawInner[pos] === '&') {
+      const match = entity.exec(rawInner);
+      if (!match || entity.lastIndex > end) {
+        parts.push(rawInner[pos++]);
+      } else {
+        const [, decimal, hex] = match;
+        const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
+        const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+          ? String.fromCodePoint(code) : '\ufffd';
+        parts.push(match[0] === '&nbsp;' || /\s/u.test(char) ? ' ' : decimal || hex ? char : 'x');
+        pos = entity.lastIndex;
+      }
+    } else if (rawInner[pos] === '*' || rawInner[pos] === '_') {
+      const run = emphasis.exec(rawInner)[0];
+      const before = [...rawInner.slice(Math.max(start, pos - 2), pos)].at(-1) ?? '';
+      pos = emphasis.lastIndex;
+      const after = [...rawInner.slice(pos, Math.min(end, pos + 2))][0] ?? '';
+      const left = !isSpace(after) && (!isPunctuation(after) || isSpace(before) || isPunctuation(before));
+      const right = !isSpace(before) && (!isPunctuation(before) || isSpace(after) || isPunctuation(after));
+      const marker = run[0];
+      const canOpen = left && (marker === '*' || !right || isPunctuation(before));
+      const canClose = right && (marker === '*' || !left || isPunctuation(after));
+      let remaining = run.length;
+      if (canClose) {
+        for (let index = openers.length - 1; index >= 0 && remaining > 0; index--) {
+          const opener = openers[index];
+          if (opener.marker !== marker || ((opener.canClose || canOpen)
+            && (opener.length + run.length) % 3 === 0 && (opener.length % 3 !== 0 || run.length % 3 !== 0))) continue;
+          const used = Math.min(opener.remaining, remaining);
+          remaining -= used;
+          opener.remaining -= used;
+          parts[opener.part] = marker.repeat(opener.remaining);
+          openers.length = index + Number(opener.remaining > 0);
+        }
+      }
+      if (canOpen && remaining > 0) openers.push({ marker, remaining, canClose, length: run.length, part: parts.length });
+      parts.push(marker.repeat(remaining));
+    } else {
+      parts.push(rawInner[pos++]);
+    }
+    frame.pos = pos;
+  }
+  return parts.join('');
+}
+
+export function extractWaiverReason(rawSuffix, refLabels = new Set()) {
+  if (/[\r\n]/.test(rawSuffix)) return null;
+  const trimmed = rawSuffix.replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!trimmed.startsWith('(')) return null;
+  const spans = collectInlineSpans(trimmed, refLabels);
+  let parenDepth = 1;
+  for (let pos = 1; pos < trimmed.length;) {
+    const span = spans.get(pos);
+    if (span) {
+      pos = span.end;
+      continue;
+    }
+    if (trimmed[pos] === '(') parenDepth++;
+    if (trimmed[pos] === ')' && --parenDepth === 0) {
+      if (pos !== trimmed.length - 1) return null;
+      const rawInner = trimmed.slice(1, pos);
+      return { rawInner, visibleText: renderInlineVisibleText(rawInner, refLabels) };
+    }
+    pos++;
+  }
+  return null;
 }

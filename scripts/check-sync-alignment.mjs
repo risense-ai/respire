@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { extractVisibleWaiverBody } from './sync-alignment-markdown.mjs';
+import { extractVisibleWaiverLines, extractWaiverReason } from './sync-alignment-markdown.mjs';
 
 const rustTest = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?)\.rs$/;
 const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)/;
@@ -9,34 +9,42 @@ const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
+const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !/(?:^|\/)\.[^/]+$/.test(file);
+const isOpenSpecArtifact = (file) => /^(?:openspec\/changes\/(?!archive\/)|openspec\/specs\/)/.test(file) && !/(?:^|\/)README\.md$/i.test(file) && !/(?:^|\/)\.[^/]+$/.test(file);
+const isScenarioFile = (file) => /^test-cases\/scenarios\/[^/]+\.ya?ml$/i.test(file);
+const isOpenApi = (file) => file === 'contracts/runtime-api/openapi.yaml';
+const supports = (...predicates) => (file) => predicates.some((predicate) => predicate(file));
 
 const rules = [
   {
     id: 'runtime-http',
     source: /^apps\/runtime\/crates\/commands\/src\/runtime_http\/v1\//,
     test: rustTest,
-    supporting: /^(?:contracts\/runtime-api\/(?:openapi\.yaml$|fixtures\/)|openspec\/(?:changes\/|specs\/)|test-cases\/scenarios\/)/,
+    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/'), isOpenSpecArtifact, isScenarioFile),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/scenarios/',
   },
   {
     id: 'model-catalog',
     source: /^(?:apps\/runtime\/crates\/app\/src\/embedding\/|apps\/runtime\/crates\/core-sdk\/src\/model_probe\/|apps\/client2\/internal\/host\/models_catalog\.go$)/,
     test: catalogTest,
-    supporting: /^(?:contracts\/runtime-api\/(?:openapi\.yaml$|fixtures\/)|openspec\/(?:changes\/|specs\/)|prototypes\/(?:mock-api\/|pages\/)|test-cases\/scenarios\/)/,
+    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/'), isOpenSpecArtifact,
+      isArtifact('prototypes/mock-api/'), isArtifact('prototypes/pages/'), isScenarioFile),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, prototypes/mock-api/, prototypes/pages/, or test-cases/scenarios/',
   },
   {
     id: 'client2-ui',
     source: /^apps\/client2\/internal\/desktop\/frontend\/(?:pages|onboarding|memory|styles|ui)\//,
     test: frontendTest,
-    supporting: /^(?:prototypes\/(?:pages\/|tokens\/|mock-api\/)|openspec\/(?:changes\/|specs\/)|test-cases\/client2-e2e\/)/,
+    supporting: supports(isArtifact('prototypes/pages/'), isArtifact('prototypes/tokens/'),
+      isArtifact('prototypes/mock-api/'), isOpenSpecArtifact, isArtifact('test-cases/client2-e2e/')),
     supportPaths: 'prototypes/pages/, prototypes/tokens/, prototypes/mock-api/, openspec/changes/, openspec/specs/, or test-cases/client2-e2e/',
   },
   {
     id: 'cli-surface',
     source: /^(?:apps\/cli\/cli\/src\/(?:main\.rs$|mcp\/)|apps\/cli\/crates\/commands\/src\/rpc\/)/,
     test: rustTest,
-    supporting: /^(?:contracts\/runtime-api\/(?:openapi\.yaml$|fixtures\/)|openspec\/(?:changes\/|specs\/)|test-cases\/cli-e2e\/)/,
+    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/'), isOpenSpecArtifact,
+      isArtifact('test-cases/cli-e2e/')),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/cli-e2e/',
   },
 ];
@@ -58,27 +66,16 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   let waived = false;
 
   if (triggered.length > 0) {
-    const visibleBody = extractVisibleWaiverBody(prBody ?? '');
-    const declarations = visibleBody.split('\n').map((line) => line.match(waiverDeclaration)).filter(Boolean);
+    const { lines, refLabels } = extractVisibleWaiverLines(prBody);
+    const declarations = lines.map((line) => ({ line, maskedMatch: line.masked.match(waiverDeclaration) }))
+      .filter(({ maskedMatch }) => maskedMatch);
     if (declarations.length > 0) {
-      const hasReason = declarations.every(([, declaration]) => {
-        const wrappedReason = declaration.replaceAll('\0', '').trim();
-        if (!wrappedReason.startsWith('(') || !wrappedReason.endsWith(')')) return false;
-        const reason = wrappedReason.slice(1, -1);
-        let parenDepth = 0;
-        for (let index = 0; index < reason.length; index++) {
-          if (reason[index] === '\\') {
-            index++;
-            continue;
-          }
-          if (reason[index] === '(') {
-            parenDepth++;
-          } else if (reason[index] === ')') {
-            if (parenDepth === 0) return false;
-            parenDepth--;
-          }
-        }
-        return parenDepth === 0 && [...reason.replace(/\s/g, '')].length >= 5 && !placeholderReason.test(reason);
+      const hasReason = declarations.every(({ line, maskedMatch }) => {
+        if (maskedMatch[1].includes('\x01')) return false;
+        const rawMatch = line.raw.match(waiverDeclaration);
+        const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
+        return reasonInfo && [...reasonInfo.visibleText.replace(/\s/g, '')].length >= 5
+          && !placeholderReason.test(reasonInfo.rawInner);
       });
       const hasRegressionTest = paths.some((file) => regressionTest.test(file));
       const hasGovernanceChanges = paths.some(isWaiverBlockingGovernanceFile);
@@ -96,7 +93,7 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
 
     if (!waived) {
       for (const { id, supporting, supportPaths } of triggered) {
-        if (!paths.some((file) => supporting.test(file))) {
+        if (!paths.some((file) => supporting(file))) {
           violations.push(`${id} requires a change in ${supportPaths}.`);
         }
       }
