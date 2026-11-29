@@ -47,189 +47,213 @@ function isWaiverBlockingGovernanceFile(file) {
   return /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
 }
 
-function countColumns(text, start = 0, initialCol = 0) {
-  let col = initialCol;
-  let index = start;
-  for (; text[index] === ' ' || text[index] === '\t'; index++) {
-    col += text[index] === '\t' ? 4 - (col % 4) : 1;
+function consumeColumns(line, state, needed) {
+  const targetCol = state.col + needed;
+  while (state.col < targetCol) {
+    if (state.virtualSpaces === 0) {
+      const char = line[state.pos];
+      if (char !== ' ' && char !== '\t') break;
+      state.virtualSpaces = char === '\t' ? 4 - (state.col % 4) : 1;
+      state.pos++;
+    }
+    const width = Math.min(state.virtualSpaces, targetCol - state.col);
+    state.virtualSpaces -= width;
+    state.col += width;
   }
-  return { col, index };
 }
 
-function parseFenceOpener(rest, minContentCol, maxCloseCol) {
+function peekIndent(line, state) {
+  const indent = { ...state };
+  consumeColumns(line, indent, Infinity);
+  return { col: indent.col, pos: indent.pos, blank: indent.pos === line.length };
+}
+
+function parseFenceOpener(rest) {
   const match = /^(`{3,}|~{3,})(.*)$/.exec(rest);
   if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
   const fence = match[1];
-  return { marker: fence[0], length: fence.length, minContentCol, maxCloseCol };
+  return { type: 'fence', marker: fence[0], length: fence.length };
 }
 
-function isFenceCloser(line, fence) {
-  const { col, index } = countColumns(line);
-  const rest = line.slice(index).trimEnd();
-  return col >= fence.minContentCol && col <= fence.maxCloseCol
-    && rest.length >= fence.length && !rest.replaceAll(fence.marker, '');
+function isThematicBreak(rest) {
+  return /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest);
 }
 
-function parseListPrefix(line, col, index, relCol = col) {
-  const match = relCol <= 3 && /^((?:[-+*]|(\d{1,9})[.)]))([ \t]+)(.*)$/.exec(line.slice(index));
+function isAtxHeading(rest) {
+  return /^#{1,6}(?:[ \t]|$)/.test(rest);
+}
+
+function parseListMarker(line, pos, startCol) {
+  const match = /^((?:[-+*]|(\d{1,9})[.)]))(?:([ \t]+)|$)/.exec(line.slice(pos));
   if (!match) return null;
-  const markerEndCol = col + match[1].length;
-  const { col: afterWsCol, index: restIdx } = countColumns(line, index + match[1].length, markerEndCol);
+  const markerLen = match[1].length;
+  const markerEndCol = startCol + markerLen;
+  const { col: afterWsCol, blank: empty } = peekIndent(line, {
+    col: markerEndCol, pos: pos + markerLen, virtualSpaces: 0,
+  });
   const gapCols = afterWsCol - markerEndCol;
-  const contentCol = gapCols >= 5 ? markerEndCol + 1 : afterWsCol;
-  return { marker: match[1], order: match[2] ?? null, isBullet: !match[2], markerEndCol, afterWsCol, restIdx, gapCols, contentCol };
+  const contentIndent = markerLen + (gapCols >= 5 || empty ? 1 : gapCols);
+  return { isBullet: !match[2], order: match[2], markerLen, contentIndent, empty };
 }
 
-function canInterruptParagraph(list, line) {
-  return Boolean(list && (list.isBullet || list.order === '1') && line.slice(list.restIdx).trim() !== '');
+function consumeQuoteMarker(line, state, { pos, col }) {
+  state.pos = pos + 1;
+  state.col = col + 1;
+  state.virtualSpaces = 0;
+  consumeColumns(line, state, 1);
 }
 
-function isParagraphBoundary(line) {
-  const { col, index } = countColumns(line);
-  const rest = line.slice(index);
-  if (!rest || rest.startsWith('<!--')) return true;
-  if (col > 3) return false;
-  const list = parseListPrefix(line, col, index);
-  return /^#{1,6}(?:[ \t]|$)/.test(rest)
-    || /^=+[ \t]*$/.test(rest)
-    || rest.startsWith('>')
-    || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)
-    || Boolean(parseFenceOpener(rest, 0, 3))
-    || canInterruptParagraph(list, line);
-}
+function parseParagraphs(prBody) {
+  const containers = [];
+  const paragraphs = [];
+  let leaf = null;
 
-function countQuoteDepth(line) {
-  let depth = 0;
-  for (let prefix; (prefix = /^ {0,3}> ?/.exec(line)); depth++) {
-    line = line.slice(prefix[0].length);
+  function closeLeaf() {
+    if (leaf?.type === 'paragraph') paragraphs.push(leaf);
+    leaf = null;
   }
-  return depth;
-}
 
-function stripQuotePrefix(line, maxDepth) {
-  for (let depth = 0; depth < maxDepth; depth++) {
-    const prefix = /^ {0,3}> ?/.exec(line);
-    if (!prefix) break;
-    line = line.slice(prefix[0].length);
-  }
-  return line;
-}
-
-function findClosingTicks(lines, startLine, startPos, tickLen, quoteDepth) {
-  const ticks = /`+/g;
-  for (let lineIndex = startLine; lineIndex < lines.length; lineIndex++) {
-    if (lineIndex > startLine) {
-      const checkLine = quoteDepth > 0 ? stripQuotePrefix(lines[lineIndex], quoteDepth) : lines[lineIndex];
-      if (isParagraphBoundary(checkLine)) break;
-    }
-    ticks.lastIndex = lineIndex === startLine ? startPos : 0;
-    for (let run; (run = ticks.exec(lines[lineIndex]));) {
-      if (run[0].length === tickLen) return { lineIndex, end: ticks.lastIndex };
-    }
-  }
-  return null;
-}
-
-function stripHiddenMarkdown(prBody) {
-  const lines = prBody.replace(/\r\n?/g, '\n').split('\n');
-  const out = Array(lines.length).fill('');
-  const listCols = [];
-  let fence = null;
-  let indentedMinCol = null;
-  let prevEndedBlock = true;
-  let comment = null;
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-    let line = lines[lineIndex];
-    if (comment && (!comment.inQuote || /^ {0,3}>/.test(line))) {
-      const end = line.indexOf('-->');
-      if (end === -1) continue;
-      if (line.slice(end + 3).trim() === '') {
-        comment = null;
-        prevEndedBlock = true;
-        continue;
-      }
-      line = ` \0${line.slice(end + 3)}`;
-    }
-    comment = null;
-    const { col, index } = countColumns(line);
-    if (fence) {
-      if (index < line.length && col < fence.minContentCol) {
-        while (listCols.length > 0 && listCols.at(-1) > col) listCols.pop();
-        fence = null;
-        prevEndedBlock = true;
+  for (const rawLine of prBody.replace(/\r\n?/g, '\n').split('\n')) {
+    const state = { pos: 0, col: 0, virtualSpaces: 0 };
+    let matched = 0;
+    for (const container of containers) {
+      const indent = peekIndent(rawLine, state);
+      const relCol = indent.col - state.col;
+      if (container.type === 'quote') {
+        if (indent.blank || relCol > 3 || rawLine[indent.pos] !== '>') break;
+        consumeQuoteMarker(rawLine, state, indent);
       } else {
-        if (isFenceCloser(line, fence)) {
-          fence = null;
-          prevEndedBlock = true;
-        }
-        continue;
+        if (!indent.blank && relCol < container.indent) break;
+        consumeColumns(rawLine, state, container.indent);
       }
+      matched++;
     }
-    if (index === line.length) {
-      prevEndedBlock = true;
-      continue;
-    }
-    if (indentedMinCol !== null && col >= indentedMinCol) {
-      prevEndedBlock = true;
-      continue;
-    }
-    const exitedIndented = indentedMinCol !== null;
-    indentedMinCol = null;
 
-    while (listCols.length > 0 && listCols.at(-1) > col) listCols.pop();
-    const baseCol = listCols.at(-1) ?? 0;
-    const relCol = col - baseCol;
-    const rest = line.slice(index);
-    let list = null;
-    if (!exitedIndented && prevEndedBlock && relCol >= 4) {
-      indentedMinCol = baseCol + 4;
-      prevEndedBlock = true;
-      continue;
-    } else if (relCol <= 3) {
-      const rawList = parseListPrefix(line, col, index, relCol);
-      list = rawList && (prevEndedBlock || canInterruptParagraph(rawList, line)) ? rawList : null;
-      if (list) {
-        listCols.push(list.contentCol);
-        if (list.gapCols >= 5) indentedMinCol = list.contentCol + 4;
-        else fence = parseFenceOpener(line.slice(list.restIdx), list.contentCol, list.contentCol + 3);
+    let indent = peekIndent(rawLine, state);
+    if (leaf && leaf.type !== 'paragraph') {
+      if (matched < containers.length) {
+        containers.length = matched;
+        closeLeaf();
+      } else if (leaf.type === 'fence') {
+        const rest = rawLine.slice(indent.pos).replace(/[ \t]+$/, '');
+        if (!indent.blank && indent.col - state.col <= 3
+          && rest.length >= leaf.length && !rest.replaceAll(leaf.marker, '')) closeLeaf();
+        continue;
+      } else if (leaf.type === 'html') {
+        if (rawLine.includes('-->', state.pos)) closeLeaf();
+        continue;
+      } else if (indent.blank || indent.col - state.col >= 4) {
+        continue;
       } else {
-        fence = parseFenceOpener(rest, baseCol, baseCol + 3);
-      }
-      if (fence !== null || indentedMinCol !== null) {
-        prevEndedBlock = true;
-        continue;
+        closeLeaf();
       }
     }
-    const endsLeafBlock = relCol <= 3 && !list && (/^#{1,6}(?:[ \t]|$)/.test(rest)
-      || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest) || (!prevEndedBlock && /^=+[ \t]*$/.test(rest)));
-    const startLine = lineIndex;
 
+    if (indent.blank) {
+      closeLeaf();
+      containers.length = matched;
+      continue;
+    }
+
+    let consumedLine = false;
+    while (!indent.blank) {
+      const relCol = indent.col - state.col;
+      const rest = rawLine.slice(indent.pos);
+      const inParagraph = leaf?.type === 'paragraph';
+      if (relCol >= 4) {
+        if (inParagraph) break;
+        containers.length = matched;
+        leaf = { type: 'indented' };
+        consumedLine = true;
+        break;
+      }
+      if (rest.startsWith('>')) {
+        closeLeaf();
+        containers.length = matched;
+        consumeQuoteMarker(rawLine, state, indent);
+        matched = containers.push({ type: 'quote' });
+        indent = peekIndent(rawLine, state);
+        continue;
+      }
+      if (isThematicBreak(rest)
+        || (inParagraph && matched === containers.length && /^=+[ \t]*$/.test(rest))
+        || isAtxHeading(rest)) {
+        closeLeaf();
+        containers.length = matched;
+        consumedLine = true;
+        break;
+      }
+      const fence = parseFenceOpener(rest);
+      if (fence || rest.startsWith('<!--')) {
+        closeLeaf();
+        containers.length = matched;
+        leaf = fence ?? (rest.includes('-->') ? null : { type: 'html' });
+        consumedLine = true;
+        break;
+      }
+      const marker = parseListMarker(rawLine, indent.pos, indent.col);
+      if (!marker || (inParagraph && (marker.empty || (!marker.isBullet && marker.order !== '1')))) break;
+
+      closeLeaf();
+      containers.length = matched;
+      if (marker.empty) {
+        consumedLine = true;
+        break;
+      }
+      state.pos = indent.pos + marker.markerLen;
+      state.col = indent.col + marker.markerLen;
+      state.virtualSpaces = 0;
+      consumeColumns(rawLine, state, marker.contentIndent - marker.markerLen);
+      matched = containers.push({ type: 'list', indent: relCol + marker.contentIndent });
+      indent = peekIndent(rawLine, state);
+    }
+
+    if (consumedLine || indent.blank) continue;
+    if (!leaf) {
+      containers.length = matched;
+      leaf = { type: 'paragraph', inQuote: containers.some((container) => container.type === 'quote'), lines: [] };
+    }
+    leaf.lines.push({
+      prefix: rawLine.slice(0, state.pos),
+      content: ' '.repeat(state.virtualSpaces) + rawLine.slice(state.pos),
+    });
+  }
+  closeLeaf();
+  return paragraphs;
+}
+
+function extractVisibleWaiverBody(prBody) {
+  const visible = [];
+  for (const paragraph of parseParagraphs(prBody)) {
+    if (paragraph.inQuote) continue;
+    const content = paragraph.lines.map((line) => line.content).join('\n');
     const tokens = /<!--|`+/g;
+    const ticks = /`+/g;
+    let masked = '';
     let cursor = 0;
-    for (let token; (token = tokens.exec(line));) {
-      let closing;
+    for (let token; (token = tokens.exec(content));) {
+      let end;
       if (token[0] === '<!--') {
-        const end = line.indexOf('-->', tokens.lastIndex);
-        if (end === -1) comment = { inQuote: /^ {0,3}>/.test(lines[lineIndex]) };
-        closing = { lineIndex, end: end === -1 ? line.length : end + 3 };
+        const close = content.indexOf('-->', tokens.lastIndex);
+        end = close === -1 ? content.length : close + 3;
       } else {
-        const quoteDepth = countQuoteDepth(lines[lineIndex]);
-        closing = findClosingTicks(lines, lineIndex, tokens.lastIndex, token[0].length, quoteDepth);
-        if (!closing) continue;
+        ticks.lastIndex = tokens.lastIndex;
+        let run;
+        do {
+          run = ticks.exec(content);
+        } while (run && run[0].length !== token[0].length);
+        if (!run) continue;
+        end = ticks.lastIndex;
       }
-      out[lineIndex] += line.slice(cursor, token.index);
-      if (closing.lineIndex !== lineIndex) {
-        lineIndex = closing.lineIndex;
-        line = lines[lineIndex];
-      }
-      out[lineIndex] += ' \0';
-      cursor = closing.end;
-      tokens.lastIndex = cursor;
+      const span = content.slice(token.index, end);
+      masked += content.slice(cursor, token.index) + span.split('\n').map(() => ' \0').join('\n');
+      cursor = end;
+      tokens.lastIndex = end;
     }
-    out[lineIndex] += line.slice(cursor);
-    prevEndedBlock = lineIndex === startLine ? endsLeafBlock : false;
+    const maskedLines = (masked + content.slice(cursor)).split('\n');
+    visible.push(paragraph.lines.map((line, index) => `${line.prefix}${maskedLines[index]}`).join('\n'));
   }
-  return out.join('\n');
+  return visible.join('\n');
 }
 
 export function checkSyncAlignment({ changedFiles, prBody = '' }) {
@@ -242,7 +266,7 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   let waived = false;
 
   if (triggered.length > 0) {
-    const visibleBody = stripHiddenMarkdown(prBody);
+    const visibleBody = extractVisibleWaiverBody(prBody);
     const declarations = [...visibleBody.matchAll(waiverDeclaration)];
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {

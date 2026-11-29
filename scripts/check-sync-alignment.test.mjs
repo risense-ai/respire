@@ -120,11 +120,13 @@ test('accepts a standalone PR body waiver with a regression test', () => {
   }
 });
 
-test('accepts a visible waiver after an inline HTML comment opener', () => {
+test('accepts a visible waiver outside an earlier HTML comment', () => {
   for (const prBody of [
     `The literal \`<!--\` opens a comment.\n\n${waiver}`,
     `The literal \`example\r\nwith <!--\` stays inline.\r\n\r\n${waiver}`,
     `> <!--\n\n${waiver}`,
+    `   -     code\n      <!--\n  ${waiver}\n  -->`,
+    `10.     code\n      <!--\n  ${waiver}\n  -->`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.deepEqual(result, { ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true });
@@ -143,6 +145,8 @@ test('preserves the boundaries of comments and fenced code blocks', () => {
 test('accepts a visible waiver after indented code containing Markdown openers', () => {
   for (const prBody of [
     `    <!--\n\n${waiver}`,
+    `<!-- note --> prose\n    <!--\n\n${waiver}`,
+    `- - -\n    <!--\n\n${waiver}`,
     `Intro\n\n    <!--\n\n${waiver}`,
     `Intro\n2. literal\n\n    <!--\n\n${waiver}`,
     `Intro\n1. \n\n    <!--\n\n${waiver}`,
@@ -177,7 +181,7 @@ test('accepts a visible waiver after a nested list fence closes', () => {
 test('accepts a visible waiver when a block interrupts an inline code span', () => {
   for (const prBody of [
     `Intro \`\n# Heading\n${waiver}\n\``,
-    `Intro \`\n> Quote\n${waiver}\n\``,
+    `Intro \`\n> Quote\n\n${waiver}\n\``,
     `Intro \`\n---\n${waiver}\n\``,
     `Intro \`\n1. Item\n${waiver}\n\``,
     `Intro \`\n- Item\n${waiver}\n\``,
@@ -200,8 +204,6 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `-\t${waiver}` },
     { prBody: `-${waiver}` },
     { prBody: `-     code\n    <!--\n  ${waiver}\n  -->` },
-    { prBody: `   -     code\n      <!--\n  ${waiver}\n  -->` },
-    { prBody: `10.     code\n      <!--\n  ${waiver}\n  -->` },
     { prBody: `<!-- comment -->${waiver}` },
     { prBody: `<!--\n${waiver}\n-->` },
     { prBody: `Intro\n    <!--\n${waiver}\n-->` },
@@ -223,6 +225,8 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `- item\n  ~~~\n  code\n~~~\n${waiver}\n~~~` },
     { prBody: `Intro \`\n${waiver}\n2. literal\`` },
     { prBody: `> Intro \`\n${waiver}\n> end \`` },
+    { prBody: `- > Intro \`\n  ${waiver}\n  > end \`` },
+    { prBody: `> Quote\n${waiver}` },
     { prBody: `- item\n\n    <!--\n  ${waiver}\n  -->` },
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], ...input });
