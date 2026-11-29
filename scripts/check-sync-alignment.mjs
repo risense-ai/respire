@@ -9,9 +9,11 @@ const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
+const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const nonVisibleChar = /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 const hasExcludedSegment = (file) => /(?:^|\/)(?:\.|archive(?:\/|$))/i.test(file);
 const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !hasExcludedSegment(file);
-const isOpenSpecArtifact = (file) => /^(?:openspec\/specs\/[^./][^/]*\/spec\.md|openspec\/changes\/(?!archive\/)[^./][^/]*\/(?:proposal\.md|design\.md|tasks\.md|specs\/[^./][^/]*\/spec\.md))$/.test(file);
+const isOpenSpecArtifact = (file) => !hasExcludedSegment(file) && /^(?:openspec\/specs\/[^/]+\/spec\.md|openspec\/changes\/[^/]+\/(?:proposal\.md|design\.md|tasks\.md|specs\/[^/]+\/spec\.md))$/.test(file);
 const isScenarioFile = (file) => /^test-cases\/scenarios\/[^./][^/]*\.ya?ml$/i.test(file);
 const isOpenApi = (file) => file === 'contracts/runtime-api/openapi.yaml';
 const supports = (...predicates) => (file) => predicates.some((predicate) => predicate(file));
@@ -77,7 +79,7 @@ export function checkSyncAlignment({ changedFiles, deletedFiles = [], prBody = '
         if (maskedMatch[1].includes('\x01')) return false;
         const rawMatch = line.raw.match(waiverDeclaration);
         const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
-        return reasonInfo && [...reasonInfo.visibleText.replace(/[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu, '')].length >= 5
+        return reasonInfo && [...graphemeSegmenter.segment(reasonInfo.visibleText)].filter(({ segment }) => segment.replace(nonVisibleChar, '')).length >= 5
           && !placeholderReason.test(reasonInfo.rawInner);
       });
       const hasRegressionTest = activePaths.some((file) => !hasExcludedSegment(file) && regressionTest.test(file));

@@ -124,6 +124,9 @@ test('documentation, dotfiles, and archived changes do not satisfy governance re
     [route, 'openspec/specs/runtime-api/.meta/config.yml'],
     [route, 'openspec/changes/008/README.md'],
     [route, 'openspec/changes/archive/2026-11-27-002-runtime-openapi-v1-migration/proposal.md'],
+    [route, 'openspec/changes/Archive/specs/api/spec.md'],
+    [route, 'openspec/specs/archive/spec.md'],
+    [route, 'openspec/changes/008-real/specs/archive/spec.md'],
     [page, 'prototypes/pages/.meta/model.html'],
     [page, 'test-cases/client2-e2e/compiled-webui/README.md'],
     [cli, 'test-cases/cli-e2e/LEGACY-HELP-INVENTORY.md'],
@@ -454,6 +457,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
     '(*abcd\u2028*)', '(_abcd\u2029_)',
     '(abcd&NonBreakingSpace;)', '(abcd&Tab;)', '(abcd&ZeroWidthSpace;)', '(abcd&#x200b;)', '(abcd\u200b)',
     '(abcd\u034f)', '(abcd&#xFE0F;)', '(~~x~~)', '(~x~)',
+    '(\u0915\u093e\u0915\u093ex)', '(\u0915&#x093E;\u0915&#x093E;x)', '(abcd&#x093E;)', '(abcd &#x093E;)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
