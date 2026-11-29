@@ -11,7 +11,7 @@ const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const nonVisibleChar = /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
-const invisibleChar = /[\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
+const invisibleChar = /[\p{Cf}\p{Mn}\p{Me}\p{Mc}\p{Cn}\x00-\x08\x0E-\x1F\x7F-\x9F\u115F\u1160\u2800\u3164\uFFA0]/gu;
 const hasExcludedSegment = (file) => /(?:^|\/)(?:\.|archive(?:\/|$))/i.test(file);
 const isArtifact = (prefix, ext) => (file) => file.startsWith(prefix) && !hasExcludedSegment(file) && ext.test(file);
 const fixtureExt = /\.(?:json|ya?ml)$/i;
@@ -58,7 +58,7 @@ const rules = [
   },
 ];
 
-const isPlainDoc = (file) => /\.(?:md|markdown|txt|rst|adoc)$/i.test(file) || /(?:^|\/)(?:README|CHANGELOG|LICENSE|NOTICE)(?:\.[^/]+)?$/i.test(file);
+const isPlainDoc = (file) => /\.(?:md|markdown|txt|rst|adoc)$/i.test(file) || /(?:^|\/)(?:README|CHANGELOG|LICENSE|NOTICE)$/i.test(file);
 
 function isWaiverBlockingGovernanceFile(file) {
   if (file === 'contracts/core-abi/README.md' || file === 'prototypes/UI_PREVIEW_SPEC.md' || file === 'openspec/config.yaml') return true;

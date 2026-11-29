@@ -354,6 +354,9 @@ export function extractVisibleWaiverLines(prBody = '') {
   for (let { paragraph, content, cursor, masked } of paragraphs) {
     if (paragraph.inQuote) continue;
     const brackets = [];
+    const maskRanges = [];
+    const atLineStart = (pos) => /^ {0,3}$/.test(content.slice(content.lastIndexOf('\n', pos - 1) + 1, pos));
+    const pushMask = (start, end) => maskRanges.push({ start, end });
     const tokens = new RegExp(/<!--|`+/.source + `|(${autolink.source})|${inlineHtml.source}|` + /\]\(|\[|\]/.source, 'g');
     const ticks = /`+/g;
     tokens.lastIndex = cursor;
@@ -368,28 +371,33 @@ export function extractVisibleWaiverLines(prBody = '') {
         brackets.push({ index: token.index, isImage: hasUnescapedBangBefore(content, token.index), active: true });
         continue;
       }
-      if (token[0] === ']') {
+      if (token[0] === ']' || token[0] === '](') {
         const opener = brackets.pop();
-        if (opener?.active) {
-          const ref = tryResolveRefLink(content, opener, token.index, refLabels);
-          if (ref) {
-            if (!opener.isImage) deactivateOuterLinks(brackets);
-            const labelStart = tokens.lastIndex;
-            const label = content.slice(labelStart, ref.nextPos);
-            if (label.includes('\n')) {
-              masked += content.slice(cursor, labelStart) + label.split('\n').map(() => ' \x01').join('\n');
-              cursor = ref.nextPos;
-            }
-            tokens.lastIndex = ref.nextPos;
-          }
+        if (!opener?.active) {
+          tokens.lastIndex = token.index + 1;
+          continue;
         }
+        let spanEnd = token[0] === '](' ? findInlineLinkEnd(content, tokens.lastIndex) : -1;
+        if (spanEnd === -1) {
+          const ref = tryResolveRefLink(content, opener, token.index, refLabels);
+          spanEnd = ref?.nextPos ?? -1;
+        }
+        if (spanEnd === -1) {
+          tokens.lastIndex = token.index + 1;
+          continue;
+        }
+
+        if (!opener.isImage) deactivateOuterLinks(brackets);
+        const spanStart = opener.index - Number(opener.isImage);
+        if (opener.isImage || content.slice(spanStart, spanEnd).includes('\n') || atLineStart(spanStart)) {
+          pushMask(spanStart, spanEnd);
+        }
+        tokens.lastIndex = spanEnd;
         continue;
       }
       let end = tokens.lastIndex;
-      if (token[1]) {
-        tokens.lastIndex = end;
-        continue;
-      } else if (token[0] === '<!--') {
+      if (token[1]) continue;
+      if (token[0] === '<!--') {
         const close = content.indexOf('-->', tokens.lastIndex);
         if (close === -1) {
           tokens.lastIndex = token.index + 1;
@@ -399,38 +407,28 @@ export function extractVisibleWaiverLines(prBody = '') {
       } else if (token[0].startsWith('`')) {
         end = findCodeSpanEnd(content, ticks, end, token[0].length);
         if (end === -1) continue;
-      } else if (token[0] === '](') {
-        const opener = brackets.pop();
-        if (!opener?.active) {
-          tokens.lastIndex = token.index + 1;
-          continue;
-        }
-        const linkEnd = findInlineLinkEnd(content, tokens.lastIndex);
-        if (linkEnd === -1) {
-          if (tryResolveRefLink(content, opener, token.index, refLabels) && !opener.isImage) {
-            deactivateOuterLinks(brackets);
-          }
-          tokens.lastIndex = token.index + 1;
-          continue;
-        }
-        if (!opener.isImage) deactivateOuterLinks(brackets);
-        end = linkEnd;
       }
       const span = content.slice(token.index, end);
-      if (!span.includes('\n')) {
-        if (span.startsWith('](')) {
-          tokens.lastIndex = end;
-          continue;
-        }
-        if (/^<\/?[A-Za-z]/.test(span)) {
-          const lineStart = content.lastIndexOf('\n', token.index - 1) + 1;
-          if (!/^ {0,3}$/.test(content.slice(lineStart, token.index))) continue;
-        }
-      }
-      const mask = span.includes('\n') ? span.split('\n').map(() => ' \x01').join('\n') : ' \0';
-      masked += content.slice(cursor, token.index) + mask;
-      cursor = end;
+      const singleLineTag = /^<\/?[A-Za-z]/.test(span) && !span.includes('\n');
+      if (!singleLineTag || atLineStart(token.index)) pushMask(token.index, end);
       tokens.lastIndex = end;
+    }
+
+    const merged = [];
+    maskRanges.sort((left, right) => left.start - right.start || right.end - left.end);
+    for (const range of maskRanges) {
+      const previous = merged.at(-1);
+      if (previous && range.start <= previous.end) {
+        previous.end = Math.max(previous.end, range.end);
+      } else {
+        merged.push(range);
+      }
+    }
+    for (const { start, end } of merged) {
+      const span = content.slice(start, end);
+      const mask = span.includes('\n') ? span.split('\n').map(() => ' \x01').join('\n') : ' \0';
+      masked += content.slice(cursor, start) + mask;
+      cursor = end;
     }
     const maskedLines = (masked + content.slice(cursor)).split('\n');
     for (const [index, { prefix, content: raw }] of paragraph.lines.entries()) {
