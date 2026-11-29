@@ -115,8 +115,12 @@ test('checks each triggered rule against its own allowed directories and normali
 test('documentation, dotfiles, and archived changes do not satisfy governance requirements', () => {
   for (const [source, file] of [
     [route, 'contracts/runtime-api/fixtures/README.md'],
+    [route, 'contracts/runtime-api/fixtures/notes.txt'],
+    [cli, 'contracts/runtime-api/fixtures/README'],
+    [cli, 'test-cases/cli-e2e/README'],
     [catalog, 'prototypes/mock-api/README.md'],
     [page, 'prototypes/tokens/README.md'],
+    [page, 'prototypes/pages/README'],
     [page, 'prototypes/pages/.gitkeep'],
     [page, 'prototypes/pages/archive/page.html'],
     [route, 'openspec/specs/README.md'],
@@ -197,6 +201,7 @@ test('accepts a standalone PR body waiver with a regression test', () => {
     'No-Drift: internal-bugfix (Fix [odd)](url "title )"))',
     'No-Drift: internal-bugfix (~~fix stale~~)',
     'No-Drift: internal-bugfix (`~~x~~`)',
+    'No-Drift: internal-bugfix (abc&fjlig;)',
   ]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
     assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected, line);
@@ -449,6 +454,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
   for (const reason of [
     '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
     '(Fix <insert reason>)', '(Explain <reason> clearly)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)',
+    '(T&#79;DO: explain the fix)', '(*TO*DO: explain the fix)', '(&lt;reason&gt;)', '(&#60;reason&#62;)',
     '(Replace this Placeholder)', '(Fix ) trailing)', '(Fix stale state (retry path)', '(Fix stale state) (extra)',
     '(Fix stale state\\)', '([x](https://example.com/long))', '(`a`)', '(**x**)',
     '(Fix stale state) `trailing`', '(Fix stale state) <!-- note -->', '(Fix `unclosed)\nnext line`',

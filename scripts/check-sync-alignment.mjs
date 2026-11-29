@@ -12,7 +12,12 @@ const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const nonVisibleChar = /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 const hasExcludedSegment = (file) => /(?:^|\/)(?:\.|archive(?:\/|$))/i.test(file);
-const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !hasExcludedSegment(file);
+const isArtifact = (prefix, ext) => (file) => file.startsWith(prefix) && !hasExcludedSegment(file) && ext.test(file);
+const fixtureExt = /\.(?:json|ya?ml)$/i;
+const mockApiExt = /\.(?:m?js|cjs|ts|json|ya?ml)$/i;
+const pageExt = /\.(?:html|css|m?js|svg)$/i;
+const tokenExt = /\.(?:css|json|ya?ml)$/i;
+const e2eExt = /\.(?:m?js|cjs|ts|py|go|rs|json|ya?ml|sh|ps1)$/i;
 const isOpenSpecArtifact = (file) => !hasExcludedSegment(file) && /^(?:openspec\/specs\/[^/]+\/spec\.md|openspec\/changes\/[^/]+\/(?:proposal\.md|design\.md|tasks\.md|specs\/[^/]+\/spec\.md))$/.test(file);
 const isScenarioFile = (file) => /^test-cases\/scenarios\/[^./][^/]*\.ya?ml$/i.test(file);
 const isOpenApi = (file) => file === 'contracts/runtime-api/openapi.yaml';
@@ -23,31 +28,31 @@ const rules = [
     id: 'runtime-http',
     source: /^apps\/runtime\/crates\/commands\/src\/runtime_http\/v1\//,
     test: rustTest,
-    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/'), isOpenSpecArtifact, isScenarioFile),
+    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/', fixtureExt), isOpenSpecArtifact, isScenarioFile),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/scenarios/',
   },
   {
     id: 'model-catalog',
     source: /^(?:apps\/runtime\/crates\/app\/src\/embedding\/|apps\/runtime\/crates\/core-sdk\/src\/model_probe\/|apps\/client2\/internal\/host\/models_catalog\.go$)/,
     test: catalogTest,
-    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/'), isOpenSpecArtifact,
-      isArtifact('prototypes/mock-api/'), isArtifact('prototypes/pages/'), isScenarioFile),
+    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/', fixtureExt), isOpenSpecArtifact,
+      isArtifact('prototypes/mock-api/', mockApiExt), isArtifact('prototypes/pages/', pageExt), isScenarioFile),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, prototypes/mock-api/, prototypes/pages/, or test-cases/scenarios/',
   },
   {
     id: 'client2-ui',
     source: /^apps\/client2\/internal\/desktop\/frontend\/(?:pages|onboarding|memory|styles|ui)\//,
     test: frontendTest,
-    supporting: supports(isArtifact('prototypes/pages/'), isArtifact('prototypes/tokens/'),
-      isArtifact('prototypes/mock-api/'), isOpenSpecArtifact, isArtifact('test-cases/client2-e2e/')),
+    supporting: supports(isArtifact('prototypes/pages/', pageExt), isArtifact('prototypes/tokens/', tokenExt),
+      isArtifact('prototypes/mock-api/', mockApiExt), isOpenSpecArtifact, isArtifact('test-cases/client2-e2e/', e2eExt)),
     supportPaths: 'prototypes/pages/, prototypes/tokens/, prototypes/mock-api/, openspec/changes/, openspec/specs/, or test-cases/client2-e2e/',
   },
   {
     id: 'cli-surface',
     source: /^(?:apps\/cli\/cli\/src\/(?:main\.rs$|mcp\/)|apps\/cli\/crates\/commands\/src\/rpc\/)/,
     test: rustTest,
-    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/'), isOpenSpecArtifact,
-      isArtifact('test-cases/cli-e2e/')),
+    supporting: supports(isOpenApi, isArtifact('contracts/runtime-api/fixtures/', fixtureExt), isOpenSpecArtifact,
+      isArtifact('test-cases/cli-e2e/', e2eExt)),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/cli-e2e/',
   },
 ];
@@ -80,7 +85,7 @@ export function checkSyncAlignment({ changedFiles, deletedFiles = [], prBody = '
         const rawMatch = line.raw.match(waiverDeclaration);
         const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
         return reasonInfo && [...graphemeSegmenter.segment(reasonInfo.visibleText)].filter(({ segment }) => segment.replace(nonVisibleChar, '')).length >= 5
-          && !placeholderReason.test(reasonInfo.rawInner);
+          && !placeholderReason.test(reasonInfo.rawInner) && !placeholderReason.test(reasonInfo.visibleText);
       });
       const hasRegressionTest = activePaths.some((file) => !hasExcludedSegment(file) && regressionTest.test(file));
       const hasGovernanceChanges = allPaths.some(isWaiverBlockingGovernanceFile);

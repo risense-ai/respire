@@ -493,6 +493,7 @@ const blankEntities = new Set([
   '&shy;', '&ZeroWidthSpace;', '&NegativeVeryThinSpace;', '&NegativeThinSpace;', '&NegativeMediumSpace;', '&NegativeThickSpace;',
   '&zwnj;', '&lrm;', '&rlm;', '&NoBreak;', '&ApplyFunction;', '&af;', '&InvisibleTimes;', '&it;', '&InvisibleComma;', '&ic;',
 ]);
+const specialEntities = new Map([['&zwj;', '\u200d'], ['&fjlig;', 'fj'], ['&lt;', '<'], ['&LT;', '<'], ['&gt;', '>'], ['&GT;', '>']]);
 
 function renderInlineVisibleText(rawInner, refLabels) {
   const spans = collectInlineSpans(rawInner, refLabels);
@@ -530,7 +531,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
         const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
         const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
           ? String.fromCodePoint(code) : '\ufffd';
-        parts.push(blankEntities.has(match[0]) ? ' ' : match[0] === '&zwj;' ? '\u200d' : decimal || hex ? (/\s/u.test(char) ? ' ' : char) : 'x');
+        parts.push(blankEntities.has(match[0]) ? ' ' : specialEntities.get(match[0]) ?? (decimal || hex ? (/\s/u.test(char) ? ' ' : char) : 'x'));
         pos = entity.lastIndex;
       }
     } else if (rawInner[pos] === '*' || rawInner[pos] === '_' || rawInner[pos] === '~') {
