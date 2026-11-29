@@ -167,7 +167,7 @@ impl ModelJobRoot {
                 return Err(io::Error::last_os_error());
             }
         }
-        clear_scratch(&self.scratch, self.scratch_identity.dev, None)?;
+        clear_scratch(&self.scratch, self.scratch_identity.dev, None, true)?;
         remove_checked_dir(&self.directory, c"scratch", &self.scratch)?;
         remove_checked_dir(&self.directory, c"index", &self.index)?;
         remove_checked_dir(&self.slot, &self.leaf, &self.directory)?;
@@ -176,48 +176,68 @@ impl ModelJobRoot {
 
     /// Caller serializes reclamation and job admission under the serving owner lock.
     pub fn reclaim_stale_slots(base: &Path) -> io::Result<usize> {
-        use crate::owner_credential::model_job::{is_job_name, SLOTS};
+        use crate::owner_credential::model_job::SLOTS;
         let base = open_base(base)?;
         let mut reclaimed = 0;
         for name in SLOTS {
-            let leaf = CString::new(name).map_err(|_| denied())?;
-            let Some(slot) = open_private_dir(&base, &leaf)? else {
-                continue;
-            };
-            match lock_slot(&slot) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                result => result?,
-            }
-            let result = (|| {
-                for name in directory_names(&slot)? {
-                    if !name.to_str().is_ok_and(is_job_name) {
-                        continue;
-                    }
-                    let Some(job) = open_private_dir(&slot, &name)? else {
-                        continue;
-                    };
-                    let index = open_private_dir(&job, c"index")?;
-                    let index_identity = index
-                        .as_ref()
-                        .map(File::metadata)
-                        .transpose()?
-                        .map(|metadata| (metadata.dev(), metadata.ino()));
-                    clear_scratch(&job, job.metadata()?.dev(), index_identity)?;
-                    if let Some(index) = index {
-                        remove_checked_dir(&job, c"index", &index)?;
-                    }
-                    remove_checked_dir(&slot, &name, &job)?;
+            match reclaim_slot(&base, name) {
+                Ok(true) => reclaimed += 1,
+                Ok(false) => {}
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(error) => {
+                    eprintln!("retaining private model switch slot {name}: {error}");
                 }
-                remove_checked_dir(&base, &leaf, &slot)
-            })();
-            match result {
-                Ok(()) => reclaimed += 1,
-                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => (),
-                Err(error) => return Err(error),
             }
         }
         Ok(reclaimed)
     }
+
+    #[cfg(all(test, feature = "test-private-space-root"))]
+    pub(in crate::owner_credential) fn make_non_private_slot_fixture(
+        base: &Path,
+        slot_name: &str,
+    ) -> io::Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = base.join(slot_name);
+        std::fs::create_dir(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+}
+
+fn reclaim_slot(base: &File, name: &str) -> io::Result<bool> {
+    use crate::owner_credential::model_job::is_job_name;
+    let leaf = CString::new(name).map_err(|_| denied())?;
+    let Some(slot) = open_private_dir(base, &leaf)? else {
+        return Ok(false);
+    };
+    match lock_slot(&slot) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        result => result?,
+    }
+    for job_name in directory_names(&slot)? {
+        if !job_name.to_str().is_ok_and(is_job_name) {
+            continue;
+        }
+        let Some(job) = open_private_dir(&slot, &job_name)? else {
+            continue;
+        };
+        let index = open_private_dir(&job, c"index")?;
+        let index_identity = index
+            .as_ref()
+            .map(File::metadata)
+            .transpose()?
+            .map(|metadata| (metadata.dev(), metadata.ino()));
+        let device = job.metadata()?.dev();
+        clear_scratch(&job, device, index_identity, false)?;
+        clear_scratch(&job, device, index_identity, true)?;
+        if let Some(index) = index {
+            remove_checked_dir(&job, c"index", &index)?;
+        }
+        remove_checked_dir(&slot, &job_name, &job)?;
+    }
+    remove_checked_dir(base, &leaf, &slot)?;
+    Ok(true)
 }
 
 fn lock_slot(slot: &File) -> io::Result<()> {
@@ -287,6 +307,7 @@ fn clear_scratch(
     directory: &File,
     device: u64,
     index_identity: Option<(u64, u64)>,
+    remove_entries: bool,
 ) -> io::Result<()> {
     for name in directory_names(directory)? {
         let parent = directory.as_raw_fd();
@@ -315,11 +336,13 @@ fn clear_scratch(
                     return Err(denied());
                 }
                 reject_extended_acl(&child)?;
-                clear_scratch(&child, device, None)?;
-                remove_checked_dir(directory, &name, &child)?;
+                clear_scratch(&child, device, None, remove_entries)?;
+                if remove_entries {
+                    remove_checked_dir(directory, &name, &child)?;
+                }
             }
             libc::S_IFREG if stat.st_nlink == 1 => {
-                if unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
+                if remove_entries && unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }

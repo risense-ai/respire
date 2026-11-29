@@ -144,6 +144,7 @@ impl ModelJobRoot {
             &CurrentUser::query_managed()?,
             false,
             None,
+            true,
         )?;
         remove(self.scratch)?;
         remove(self.index)?;
@@ -153,46 +154,77 @@ impl ModelJobRoot {
 
     /// Caller serializes reclamation and job admission under the serving owner lock.
     pub fn reclaim_stale_slots(base: &Path) -> io::Result<usize> {
-        use crate::owner_credential::model_job::{is_job_name, SLOTS};
+        use crate::owner_credential::model_job::SLOTS;
         let base = pinned_base_with_sharing(base, SHARE, true)?;
         let user = CurrentUser::query_managed()?;
         user.verify_legacy_profile_owner(base.as_raw_handle())?;
         let mut reclaimed = 0;
         for name in SLOTS {
-            let slot = match open_private_dir(base.as_raw_handle(), OsStr::new(name), &user) {
-                Ok(Some(slot)) => slot,
-                Ok(None) => continue,
-                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => continue,
-                Err(error) => return Err(error),
-            };
-            let result = (|| {
-                for name in directory_names(slot.as_raw_handle())? {
-                    if !name.to_str().is_some_and(is_job_name) {
-                        continue;
-                    }
-                    let Some(job) = open_private_dir(slot.as_raw_handle(), &name, &user)? else {
-                        continue;
-                    };
-                    let index_identity =
-                        open_private_dir(job.as_raw_handle(), OsStr::new("index"), &user)?
-                            .map(|index| model_stage::identity(index.as_raw_handle()))
-                            .transpose()?;
-                    clear_scratch(job.as_raw_handle(), &user, true, index_identity)?;
-                    if let Some(index) = open_private_dir(job.as_raw_handle(), OsStr::new("index"), &user)? {
-                        remove(index)?;
-                    }
-                    remove(job)?;
+            match reclaim_slot(base.as_raw_handle(), name, &user) {
+                Ok(true) => reclaimed += 1,
+                Ok(false) => {}
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(error) => {
+                    eprintln!("retaining private model switch slot {name}: {error}");
                 }
-                remove(slot)
-            })();
-            match result {
-                Ok(()) => reclaimed += 1,
-                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => (),
-                Err(error) => return Err(error),
             }
         }
         Ok(reclaimed)
     }
+
+    #[cfg(all(test, feature = "test-private-space-root"))]
+    pub(in crate::owner_credential) fn make_non_private_slot_fixture(
+        base: &Path,
+        slot_name: &str,
+    ) -> io::Result<PathBuf> {
+        let parent = pinned_base_with_sharing(base, SHARE, true)?;
+        let user = CurrentUser::query_managed()?;
+        user.verify_legacy_profile_owner(parent.as_raw_handle())?;
+        let descriptor = user.legacy_fixture_descriptor()?;
+        let directory = relative_open(
+            parent.as_raw_handle(),
+            OsStr::new(slot_name),
+            META | FILE_ADD_FILE | FILE_TRAVERSE | FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&descriptor),
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+        )?;
+        drop(directory);
+        Ok(base.join(slot_name))
+    }
+}
+
+fn reclaim_slot(base: HANDLE, name: &str, user: &CurrentUser) -> io::Result<bool> {
+    use crate::owner_credential::model_job::is_job_name;
+    let slot = match open_private_dir(base, OsStr::new(name), user) {
+        Ok(Some(slot)) => slot,
+        Ok(None) => return Ok(false),
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    for job_name in directory_names(slot.as_raw_handle())? {
+        if !job_name.to_str().is_some_and(is_job_name) {
+            continue;
+        }
+        let Some(job) = open_private_dir(slot.as_raw_handle(), &job_name, user)? else {
+            continue;
+        };
+        let index_identity =
+            open_private_dir(job.as_raw_handle(), OsStr::new("index"), user)?
+                .map(|index| model_stage::identity(index.as_raw_handle()))
+                .transpose()?;
+        clear_scratch(job.as_raw_handle(), user, true, index_identity, false)?;
+        clear_scratch(job.as_raw_handle(), user, true, index_identity, true)?;
+        if let Some(index) = open_private_dir(job.as_raw_handle(), OsStr::new("index"), user)? {
+            remove(index)?;
+        }
+        remove(job)?;
+    }
+    remove(slot)?;
+    Ok(true)
 }
 
 fn remove(handle: OwnedHandle) -> io::Result<()> {
@@ -258,6 +290,7 @@ fn clear_scratch(
     user: &CurrentUser,
     stale_job: bool,
     index_identity: Option<(u32, u32, u32)>,
+    remove_entries: bool,
 ) -> io::Result<()> {
     for name in directory_names(directory)? {
         if stale_job && name.eq_ignore_ascii_case("index") && index_identity.is_some() {
@@ -276,11 +309,13 @@ fn clear_scratch(
             user.verify_inherited_model_ace(handle)?;
         }
         if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            clear_scratch(handle, user, stale_job, None)?;
+            clear_scratch(handle, user, stale_job, None, remove_entries)?;
         } else {
             checked_file(handle, None)?;
         }
-        remove(child)?;
+        if remove_entries {
+            remove(child)?;
+        }
     }
     Ok(())
 }

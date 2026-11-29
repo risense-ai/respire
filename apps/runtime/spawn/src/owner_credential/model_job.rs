@@ -140,6 +140,71 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn reclaim_preserves_broken_slots_and_uses_healthy_slots() -> io::Result<()> {
+        let (parent, base) = fixture()?;
+        let slot0 = ModelJobRoot::make_non_private_slot_fixture(&base, SLOTS[0])?;
+        let slot0_keep = slot0.join("keep-bad-perm.txt");
+        std::fs::write(&slot0_keep, b"bad slot permissions")?;
+
+        let bad_file_job = ModelJobRoot::create(&base)?;
+        assert!(bad_file_job.root()?.starts_with(base.join(SLOTS[1])));
+        let bad_scratch = bad_file_job.scratch_root()?;
+        let bad_keep = bad_scratch.join("keep.tmp");
+        std::fs::write(&bad_keep, b"sibling scratch must stay untouched")?;
+        let outside = base.join("outside-target.bin");
+        std::fs::write(&outside, b"linked outside file")?;
+        let bad_hardlink = bad_scratch.join("hardlink.bin");
+        std::fs::hard_link(&outside, &bad_hardlink)?;
+        #[cfg(unix)]
+        let bad_symlink = {
+            let link = bad_scratch.join("link.bin");
+            std::os::unix::fs::symlink(&outside, &link)?;
+            link
+        };
+        drop(bad_file_job);
+
+        let healthy_dead = ModelJobRoot::create(&base)?;
+        assert!(healthy_dead.root()?.starts_with(base.join(SLOTS[2])));
+        std::fs::write(healthy_dead.scratch_root()?.join("cache.bin"), b"stale cache")?;
+        std::fs::write(healthy_dead.root()?.join("legacy.tmp"), b"stale temp")?;
+        drop(healthy_dead);
+
+        assert_eq!(ModelJobRoot::reclaim_stale_slots(&base)?, 1);
+        assert!(!base.join(SLOTS[2]).exists());
+        assert_eq!(std::fs::read(&slot0_keep)?, b"bad slot permissions");
+        assert_eq!(std::fs::read(&bad_keep)?, b"sibling scratch must stay untouched");
+        assert_eq!(std::fs::read(&bad_hardlink)?, b"linked outside file");
+        assert_eq!(std::fs::read(&outside)?, b"linked outside file");
+        #[cfg(unix)]
+        assert!(bad_symlink.symlink_metadata()?.file_type().is_symlink());
+
+        let job_a = ModelJobRoot::create(&base)?;
+        let job_b = ModelJobRoot::create(&base)?;
+        for job in [&job_a, &job_b] {
+            let root = job.root()?;
+            assert!(!root.starts_with(base.join(SLOTS[0])));
+            assert!(!root.starts_with(base.join(SLOTS[1])));
+        }
+        assert!(ModelJobRoot::create(&base).is_err());
+        job_a.remove_empty()?;
+        job_b.remove_empty()?;
+
+        let file_slot = base.join(SLOTS[2]);
+        std::fs::write(&file_slot, b"not a directory slot")?;
+        assert_eq!(ModelJobRoot::reclaim_stale_slots(&base)?, 0);
+        assert_eq!(std::fs::read(&file_slot)?, b"not a directory slot");
+        let job_c = ModelJobRoot::create(&base)?;
+        assert!(job_c.root()?.starts_with(base.join(SLOTS[3])));
+        job_c.remove_empty()?;
+
+        assert!(ModelJobRoot::reclaim_stale_slots(&outside).is_err());
+        assert_eq!(std::fs::read(&slot0_keep)?, b"bad slot permissions");
+        assert_eq!(std::fs::read(&bad_keep)?, b"sibling scratch must stay untouched");
+        assert_eq!(std::fs::read(&file_slot)?, b"not a directory slot");
+        std::fs::remove_dir_all(parent)?;
+        Ok(())
+    }
+    #[test]
     fn model_job_rejects_non_directory_without_creating_a_stage() -> io::Result<()> {
         let (parent, base) = fixture()?;
         let marker = base.join("not-a-directory");
