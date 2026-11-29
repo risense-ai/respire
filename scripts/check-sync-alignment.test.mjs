@@ -114,9 +114,28 @@ test('accepts a standalone PR body waiver with a regression test', () => {
   const changedFiles = [route, page, routeTest];
   const expected = { ok: true, triggeredRules: ['runtime-http', 'client2-ui'], violations: [], waived: true };
   const stub = 'No-Drift: internal-bugfix (TODO)';
-  for (const line of [waiver, `  - ${waiver.toLowerCase()}  `, `* ${waiver}`]) {
+  for (const line of [waiver, `  - ${waiver.toLowerCase()}  `, `* ${waiver}`, `   ${waiver}`]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
     assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected);
+  }
+});
+
+test('accepts a visible waiver after an inline HTML comment opener', () => {
+  for (const prBody of [
+    `The literal \`<!--\` opens a comment.\n\n${waiver}`,
+    `The literal \`example\r\nwith <!--\` stays inline.\r\n\r\n${waiver}`,
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+    assert.deepEqual(result, { ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true });
+  }
+});
+
+test('preserves the boundaries of comments and fenced code blocks', () => {
+  const stub = 'No-Drift: internal-bugfix (TODO)';
+  for (const hidden of [`<!--\n\`\n~~~\n${stub}\n-->`, `~~~\n<!--\n${stub}\n~~~`]) {
+    const prBody = `${hidden}\n\n${waiver}\n\nA stray \` stays visible.`;
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+    assert.deepEqual(result, { ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true });
   }
 });
 
@@ -125,8 +144,12 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
     { prBody: `Fixed a bug. ${waiver}` },
     { prBody: waiver.replace(': ', ':\n') },
+    { prBody: `    ${waiver}` },
+    { prBody: `\t${waiver}` },
     { prBody: `<!--\n${waiver}\n-->` },
     { prBody: `<!--\n${waiver}` },
+    { prBody: `Intro \`\n\n<!--\nA stray \`\n${waiver}\n-->` },
+    { prBody: `Intro \`\n<!--\nA stray \`\n${waiver}\n-->` },
     { prBody: `\`\`\`markdown\n${waiver}\n\`\`\`` },
     { prBody: `~~~~\n~~~\n${waiver}\n~~~~` },
     { prBody: `- ~~~\n  ${waiver}\n  ~~~` },
@@ -182,6 +205,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
 test('rejects a waiver when a contract, spec, or prototype changes', () => {
   for (const [source, supporting] of [
     [route, 'contracts\\runtime-api\\openapi.yaml'],
+    [route, 'contracts/core-abi/README.md'],
     [route, 'openspec/specs/runtime-api/spec.md'],
     [catalog, 'prototypes/mock-api/catalog.json'],
     [catalog, 'prototypes/UI_PREVIEW_SPEC.md'],

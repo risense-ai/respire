@@ -6,9 +6,15 @@ const rustTest = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?)\.rs$/;
 const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)/;
 const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
-const waiverDeclaration = /^[ \t]*(?:[-*][ \t]*)?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
-const hiddenBlocks = /<!--[\s\S]*?(?:-->|(?![\s\S]))|^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?((`|~)\2{2,})(?!\2)(?:(?<=~)[^\r\n]*|[^`\r\n]*)\r?(?:\n|$)[\s\S]*?(?:^[ \t]*\1\2*[ \t]*(?=\r?$)|(?![\s\S]))/gm;
-const inlineCode = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+const waiverDeclaration = /^ {0,3}(?:[-*][ \t]*)?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
+const fencePrefix = /^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?/.source;
+const fenceLine = /(?:~{3,}[^\n]*|`{3,}[^`\n]*)$/.source;
+const blockBoundary = /^[ \t]*(?:$|<!--)/.source;
+const withinParagraph = `(?!${blockBoundary}|${fencePrefix}${fenceLine})`;
+const fencedCode = /(?<fence>(?<marker>`|~)\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^[ \t]*\k<fence>\k<marker>*[ \t]*$|(?![\s\S]))/.source;
+const inlineCode = /(?<!`)(?<ticks>`+)(?!`)/.source + String.raw`(?:${withinParagraph}[\s\S])*?${withinParagraph}` + /(?<!`)\k<ticks>(?!`)/.source;
+const htmlComment = /<!--[\s\S]*?(?:-->|(?![\s\S]))/.source;
+const hiddenMarkdown = new RegExp(`${fencePrefix}${fencedCode}|${inlineCode}|${htmlComment}`, 'gm');
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const rules = [
@@ -43,6 +49,7 @@ const rules = [
 ];
 
 function isWaiverBlockingGovernanceFile(file) {
+  if (file === 'contracts/core-abi/README.md') return true;
   if (!/^(?:contracts\/runtime-api|openspec|prototypes)\//.test(file)) return false;
   if (!/\.md$/i.test(file)) return true;
   return !/\/README\.md$/i.test(file) && /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
@@ -58,8 +65,8 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   let waived = false;
 
   if (triggered.length > 0) {
-    const maskMarkdown = (hidden) => ` ${hidden.replace(/[^\r\n]/g, '')}\0`;
-    const visibleBody = prBody.replace(hiddenBlocks, maskMarkdown).replace(inlineCode, maskMarkdown);
+    const maskMarkdown = (hidden) => ` ${hidden.replace(/[^\n]/g, '')}\0`;
+    const visibleBody = prBody.replace(/\r\n?/g, '\n').replace(hiddenMarkdown, maskMarkdown);
     const declarations = [...visibleBody.matchAll(waiverDeclaration)];
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {
