@@ -511,6 +511,7 @@ test('rejects a waiver when a contract, spec, or prototype changes', () => {
   for (const [source, supporting] of [
     [route, 'contracts\\runtime-api\\openapi.yaml'],
     [route, 'contracts/core-abi/README.md'],
+    [route, 'contracts/core-abi/v1.md'],
     [route, 'contracts/core-abi/header.h'],
     [route, 'contracts/runtime-api/fixtures/README.json'],
     [page, 'prototypes/pages/README.html'],
