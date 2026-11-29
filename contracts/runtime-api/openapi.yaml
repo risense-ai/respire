@@ -408,6 +408,7 @@ paths:
       operationId: switchModel
       tags: [models]
       summary: Start non-blocking model switch / index rebuild operation
+      description: Non-active ONNX candidates must first pass `POST /v1/models/probe` (otherwise returns `409` with code `probe_required`).
       requestBody:
         required: true
         content:
@@ -423,6 +424,12 @@ paths:
                 $ref: "#/components/schemas/OperationAccepted"
         "400":
           description: Invalid model or unavailable engine
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Candidate probe required (`probe_required`) or another model switch is in progress
           content:
             application/problem+json:
               schema:

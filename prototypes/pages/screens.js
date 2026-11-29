@@ -28,6 +28,8 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
   let catalog, families, modelID, variantID, operation, snapshot;
   let starting = false;
   const activity = [];
+  const probed = new Set();
+  const comboKey = (m,v,e) => `${m}|${v}|${e}`;
   const selectedModel = () => families.find(model=>model.id === modelID);
   const selection = () => ({model_id:modelID,variant:variantID,engine:el("engine").value});
   const card = (id,label,detail,selected) => `<button class="secondary" data-id="${html(id)}" aria-pressed="${selected}"><strong>${html(label)}</strong><small>${html(detail)}</small></button>`;
@@ -48,8 +50,10 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     }).join("");
     const variant = variants.find(entry=>entry.id === variantID);
     const canStream = variant && capable("sse.operations.v1") && !starting && !operation;
+    const activeCombo = Boolean(variant?.active && el("engine").value === catalog.active_engine);
+    const probeOk = activeCombo || Boolean(variant?.installed && probed.has(comboKey(modelID,variantID,el("engine").value)));
     el("download").disabled = !canStream || !capable("model.managed_download") || variant.installed;
-    el("enable").disabled = !canStream || !variant.installed || (variant.active && el("engine").value === catalog.active_engine);
+    el("enable").disabled = !canStream || !variant.installed || activeCombo || !probeOk;
     el("probe").disabled = !variant?.installed;
     el("delete-weight").disabled = !variant?.installed || variant.active;
   }
@@ -179,7 +183,11 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     }
   });
   bind("probe",async()=>{
-    const probe = await api("/v1/models/probe","POST",selection());
+    const body = selection();
+    const probe = await api("/v1/models/probe","POST",body);
+    const key = comboKey(body.model_id,body.variant,body.engine);
+    if (probe.ok) probed.add(key); else probed.delete(key);
+    draw();
     el("probe-metrics").textContent = `${probe.error?.title ?? "Inference completed"} / ${probe.provider} / Load ${probe.load_ms} ms / Inference ${probe.inference_ms} ms / ${probe.dimensions} dims / L2 ${probe.norm}`;
     el("probe-log").textContent = probe.diagnostic_log;
     el("probe-modal").showModal();
@@ -190,6 +198,7 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     const {model_id,variant} = selection();
     if (!confirm(`Delete ${model_id} / ${variant} weights?`)) return;
     await api("/v1/models/delete","POST",{model_id,variant});
+    for (const item of [...probed]) if (item.startsWith(`${model_id}|${variant}|`)) probed.delete(item);
     await refresh();
     notice("Weights deleted.");
   });

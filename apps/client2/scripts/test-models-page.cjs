@@ -420,7 +420,7 @@ for (const model of [small, large]) {
       if (managed) f.frame("completed"); else f.task("completed");
       assert.equal(await session.done, true);
       await flush();
-      assert.match(dock.innerHTML, /data-catalog-action="enable"/);
+      assert.match(dock.innerHTML, /data-catalog-action="enable"[^>]*disabled/);
       assert.deepEqual(f.switches, []);
     });
   }
@@ -458,7 +458,14 @@ for (const outcome of ["completed", "cancelled", "failed"]) {
     assert.deepEqual(f.switches, []);
     const dock = f.root.querySelector("[data-model-dock]");
     if (outcome === "completed") {
-      assert.match(dock.innerHTML, /data-catalog-action="enable"/);
+      assert.match(dock.innerHTML, /data-catalog-action="enable"[^>]*disabled/);
+      await f.pick({ catalogAction: "enable" });
+      assert.deepEqual(f.switches, []);
+      await f.pick({ catalogAction: "probe" });
+      await flush();
+      f.dialogs.at(-1).querySelector("[data-probe-close]").emit("click");
+      assert.match(dock.innerHTML, /data-catalog-action="enable"[^>]*>/);
+      assert.doesNotMatch(dock.innerHTML, /data-catalog-action="enable"[^>]*disabled/);
       await f.pick({ catalogAction: "enable" });
       assert.deepEqual(f.switches, [{ model: large, variant: "quint8_avx2", engine: "cpu" }]);
       await f.completeSwitch();
@@ -536,6 +543,7 @@ for (const [path, outcome] of [
     if (outcome === "completed") {
       assert.equal(wizard.state.stages.download, "done");
       assert.equal(wizard.state.stages.verify, "done");
+      assert.ok(f.requests.some(request => request.path === "/api/model-probe"));
       assert.equal(f.switches.length, 1);
       await f.completeSwitch();
       assert.equal(wizard.state.stages.index, "done");
@@ -546,3 +554,15 @@ for (const [path, outcome] of [
     assert.equal(wizard.state.executing, false);
   });
 }
+
+test("wizard halts before switching when load and inference probe fails", async () => {
+  const f = fixture({ installed: true }), root = new Element();
+  await f.mount();
+  await f.pick({ catalogAction: "probe" });
+  const wizard = { state: { model: large, variant: "quint8_avx2", device: "gpu", executing: false } };
+  const { renderExecute } = f.load("onboarding/wizard-model.js").modelSteps(wizard, { root, ctx: f.ctx, frame: () => "" });
+  renderExecute(root.querySelector(".wizard-body"));
+  await flush();
+  assert.equal(wizard.state.stages.probe, "failed");
+  assert.deepEqual(f.switches, []);
+});

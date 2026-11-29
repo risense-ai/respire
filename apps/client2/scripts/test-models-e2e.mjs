@@ -134,11 +134,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     assert.equal(await page.locator('[data-catalog-model="bge-m3-distill-8l"]').count(), 0);
 
     await selectModel(page, large);
-    const twoVariantDockTop = await page.locator("[data-model-dock]").evaluate(node => node.getBoundingClientRect().top);
+    const twoVariantFits = await page.locator("[data-variants]").evaluate(node =>
+      node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1);
+    assert.equal(twoVariantFits, true);
     await selectModel(page, "bge-base-zh-v1.5");
     assert.equal(await page.locator("[data-catalog-variant]").count(), 8);
-    const eightVariantDockTop = await page.locator("[data-model-dock]").evaluate(node => node.getBoundingClientRect().top);
-    assert.equal(eightVariantDockTop, twoVariantDockTop);
+    const eightVariantFits = await page.locator("[data-variants]").evaluate(node =>
+      node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1);
+    assert.equal(eightVariantFits, true);
 
     await page.locator("[data-catalog-engine=cpu]").waitFor();
     await page.locator("[data-catalog-engine=gpu]").waitFor();
@@ -181,6 +184,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await text(page, `${downloadDialog} [data-dl-bytes]`, "40%");
     fixture.progressDownload(large, 100, "completed");
     await page.locator(`${downloadDialog} [data-dl=dismiss]`).click();
+    await page.locator("[data-catalog-engine=npu]").click();
+    assert.equal(await page.locator('[data-catalog-action="enable"]').isDisabled(), true);
+    await page.locator('[data-catalog-action="probe"]').click();
+    await modal.waitFor();
+    await page.locator('[data-probe-status][data-result="fail"]').waitFor();
+    await modal.locator("[data-probe-close]").click();
+    assert.equal(await page.locator('[data-catalog-action="enable"]').isDisabled(), true);
+    fixture.setProbeFailure(false);
+    await page.locator('[data-catalog-action="probe"]').click();
+    await modal.waitFor();
+    await page.locator('[data-probe-status][data-result="pass"]').waitFor();
+    await modal.locator("[data-probe-close]").click();
+    assert.equal(await page.locator('[data-catalog-action="enable"]').isDisabled(), false);
+    await page.locator("[data-catalog-engine=gpu]").click();
+    assert.equal(await page.locator('[data-catalog-action="enable"]').isDisabled(), true);
     await page.locator("[data-catalog-engine=npu]").click();
     await page.locator('[data-catalog-action="enable"]').click();
     await page.locator('[data-catalog-action="enabled"]:disabled').waitFor();

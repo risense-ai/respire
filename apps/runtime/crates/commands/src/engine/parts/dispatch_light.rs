@@ -367,7 +367,7 @@ macro_rules! dispatch_light {
                     emit_result(ResultEnvelope::new("model load", OutputStatus::Ok, result, vec![]))?;
                     Ok(())
                 }
-                ModelAction::Probe { text, model } => {
+                ModelAction::Probe { text, model, .. } => {
                     let current = build_local()?.retrieval_model()?;
                     let selected = model.clone().unwrap_or_else(||current.clone());
                     anyhow::ensure!(selected == current,"probe must name the active library profile; switch before probing");

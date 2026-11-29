@@ -268,6 +268,7 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         std::fs::write(&w_path, b"candidate-weights")?;
         std::fs::write(&t_path, b"{}")?;
 
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_err());
         let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
         assert_eq!(s, 200);
         assert_eq!(b["ok"], true);
@@ -277,6 +278,58 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         assert_eq!(b["provider"], "deterministic_test");
         assert_eq!(b["dimensions"], 768);
         assert_eq!(b["error"], Value::Null);
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_ok());
+
+        let registry_file = respire_app::service::main_data_dir().join("embedding-profiles-v1.json");
+        let mut tuned = sel.profile.clone();
+        tuned.embedding["max_tokens"] = json!(128);
+        tuned.onnx["custom_probe_flag"] = json!(true);
+        std::fs::write(&registry_file, serde_json::to_vec(&json!({
+            "models": { "bge-base-zh-v1.5": tuned },
+            "backends": {},
+            "configured_variants": { "bge-base-zh-v1.5": { "quantized": tuned } }
+        }))?)?;
+        let local_reg = embedding::registry()?;
+        let local_target = embedding::select_from_registry(
+            Choice { model: "bge-base-zh-v1.5".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: Some("quantized".into()) },
+            &local_reg,
+        )?;
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_err());
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
+        assert_eq!((s, b["ok"].as_bool()), (200, Some(true)));
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_ok());
+
+        let mut custom = sel.profile.clone();
+        custom.id = "custom-local-probe".into();
+        custom.embedding["model_id"] = json!("custom-local-probe");
+        let (q4_sel, _) = resolve_candidate("bge-base-zh-v1.5", Engine::Cpu, Some("q4f16".into()))
+            .map_err(|p| anyhow::anyhow!("resolve q4f16 failed: {}", p.body()))?;
+        let q4_path = q4_sel.profile.weights.as_ref().context("q4 weights")?.path.clone();
+        if let Some(parent) = q4_path.parent() { std::fs::create_dir_all(parent)?; }
+        std::fs::write(&q4_path, b"candidate-q4f16-weights")?;
+        std::fs::write(&registry_file, serde_json::to_vec(&json!({
+            "models": {
+                "custom-local-probe": custom,
+                "bge-base-zh-v1.5": q4_sel.profile
+            },
+            "backends": {}
+        }))?)?;
+        let local_default_reg = embedding::registry()?;
+        let local_default_target = embedding::select_from_registry(
+            Choice { model: "bge-base-zh-v1.5".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: None },
+            &local_default_reg,
+        )?;
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &local_default_target).is_err());
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","engine":"cpu"}))?;
+        assert_eq!((s, b["ok"].as_bool()), (200, Some(true)));
+        assert!(crate::rpc_serve::ensure_switch_probed(None, &local_default_target).is_ok());
+
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"custom-local-probe","engine":"cpu"}))?;
+        assert_eq!((s, b["ok"].as_bool(), b["model_id"].as_str()), (200, Some(true), Some("custom-local-probe")));
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"custom-local-probe"}))?;
+        assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
+        let _ = std::fs::remove_file(&q4_path);
+        std::fs::remove_file(&registry_file)?;
 
         let cat_url = format!("http://{addr}/v1/models/catalog");
         let cat: Value = ureq::get(&cat_url).timeout(WAIT).set("Authorization", &format!("Bearer {TOKEN}")).call()?.into_json()?;
@@ -287,7 +340,6 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         std::fs::write(&outside, b"must-not-delete")?;
         let mut hijacked = sel.profile.clone();
         if let Some(w) = hijacked.weights.as_mut() { w.path = outside.clone(); }
-        let registry_file = respire_app::service::main_data_dir().join("embedding-profiles-v1.json");
         std::fs::write(&registry_file, serde_json::to_vec(&json!({
             "models": { "bge-base-zh-v1.5": hijacked },
             "backends": {},

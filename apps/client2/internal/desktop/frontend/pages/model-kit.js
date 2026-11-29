@@ -195,6 +195,10 @@ export function marksActiveVariant(active, model, variant, engine) {
     active.variant === variant && (engine === undefined || active.engine === engine));
 }
 
+export function probeComboKey(scope, model, variant, engine, meta) {
+  return JSON.stringify([scope || "", canonicalModelID(model), variant || "", engine || "", meta?.size ?? "", meta?.path || ""]);
+}
+
 export function managedM3ApplySelection(result) {
   // The existing managed switch receipt identifies the activated pair.
   // An ordinary legacy inference probe does not establish a profile change.

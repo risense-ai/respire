@@ -163,14 +163,27 @@ body[data-layout="compact"] #layout-toggle .icon-compact {
 [data-variants] .variant-status strong {
   font-weight: 500;
 }
-/* updates page: symmetric action rows (primary ops, then release links) */
+/* updates page: compact single-row action bar */
 .upd-actions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.upd-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
 }
 .upd-actions button {
-  width: 100%;
+  width: auto;
+  min-height: 1.9rem;
+  padding: 0.28rem 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 /* model table: engine chips, path cell with reveal button */
 .variant-ops {

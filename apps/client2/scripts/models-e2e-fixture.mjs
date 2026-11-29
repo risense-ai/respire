@@ -31,6 +31,8 @@ export async function startModelsFixture({ scenario = {} } = {}) {
   const hasModel = (model) => (installed.get(model)?.size || 0) > 0;
   const jobs = new Map(), downloads = new Map(), runtime = new Map(), subscribers = new Map();
   const switches = [], requests = [], cancellations = [], probes = [], deletions = [];
+  const probed = new Set();
+  const comboKey = (model, variant, engine) => `${model}:${variant}:${engine}`;
   let active = baseline, task = {}, rebuild, indexed = 1, sequence = 0, probeFails = false;
   const total = 20;
   const indexRunning = () => rebuild?.state === "running";
@@ -185,6 +187,12 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       case "/api/task-events": return subscribe(id, task.id === id && task, response);
       case "/api/model-switch": {
         assert.ok(installed.get(body.model)?.has(body.variant));
+        const key = comboKey(body.model, body.variant, body.engine);
+        if (!(active.model === body.model && active.variant === body.variant && active.engine === body.engine) &&
+            !probed.has(key)) {
+          return response.writeHead(409, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ ok: false, error: "probe_required: Load and inference test must pass before switching" }));
+        }
         switches.push(body);
         active = body;
         const operation_id = `switch-${++sequence}`;
@@ -193,14 +201,17 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       }
       case "/api/model-probe": {
         probes.push(body);
+        const key = comboKey(body.model, body.variant, body.engine);
         const ep = body.engine === "gpu" ? "DirectML" : body.engine === "npu" ? "OpenVINO" : "CPUExecutionProvider";
         if (probeFails) {
+          probed.delete(key);
           return reply({
             ok: false, ...body, client_version: "fixture", os: "windows", arch: "amd64",
             diagnostics: { ok: false, execution_provider: ep, error_code: "ep_unavailable", error: "Probe execution failed on device" },
             runtime: { exit: 1 },
           });
         }
+        probed.add(key);
         return reply({
           ok: true, ...body, client_version: "fixture", os: "windows", arch: "amd64",
           diagnostics: { ok: true, execution_provider: ep, dimensions: 384, vector_norm: 1.0, load_ms: 14.2, inference_ms: 5.8 },
@@ -214,6 +225,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
         }
         deletions.push(body);
         installed.get(body.model)?.delete(body.variant);
+        for (const engine of ["cpu", "gpu", "npu"]) probed.delete(comboKey(body.model, body.variant, engine));
         return reply({ ...body, status: "deleted" });
       }
       case "/api/runtime-operation":

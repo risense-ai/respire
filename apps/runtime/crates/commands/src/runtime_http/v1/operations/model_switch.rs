@@ -57,6 +57,17 @@ pub(super) async fn enqueue(scope: RestScope, input: Request) -> V1Result<Respon
                 "Invalid model or unavailable engine",
             )
         })?;
+        let active = ctx
+            .store
+            .active_selection()
+            .map_err(|_| transport::unavailable())?;
+        rpc_serve::ensure_switch_probed(active.as_ref(), &target).map_err(|_| {
+            Problem::new(
+                StatusCode::CONFLICT,
+                "probe_required",
+                "Load and inference test must pass for this model, variant, and engine before switching",
+            )
+        })?;
         let job = state::registry().begin(ctx.scope.clone(), "model_switch")?;
         let task_id = job.id()?;
         let reservation = ModelSwitchReservation::reserve_switch(task_id.clone(), &target.model)

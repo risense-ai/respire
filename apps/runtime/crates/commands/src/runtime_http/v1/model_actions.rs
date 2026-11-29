@@ -13,7 +13,7 @@ use axum::{
     Router,
 };
 use respire_app::{
-    core_sdk::{model_probe, onnx::Engine, profiles::{ModelProfile, Selection}},
+    core_sdk::{onnx::Engine, profiles::{ModelProfile, Selection}},
     embedding::{self, Choice},
 };
 use serde::Deserialize;
@@ -129,6 +129,8 @@ fn resolve_candidate(
         .ok_or_else(|| invalid_model("Invalid model, variant, or engine"))?;
     let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
     if let Ok(local) = embedding::select_from_registry(make_choice(), &local_registry) {
+        selection.profile.embedding = local.profile.embedding.clone();
+        selection.profile.onnx = local.profile.onnx.clone();
         if let (Some(target_w), Some(local_w)) = (selection.profile.weights.as_mut(), local.profile.weights.as_ref()) {
             if local_w.size == target_w.size && local_w.sha256.eq_ignore_ascii_case(&target_w.sha256) {
                 target_w.path = local_w.path.clone();
@@ -156,6 +158,33 @@ fn resolve_candidate(
         }
     }
     Ok((selection, managed_root))
+}
+
+fn resolve_probe_candidate(
+    model_id: &str,
+    engine: Engine,
+    variant: Option<String>,
+) -> V1Result<Selection> {
+    if model_id.trim().is_empty() || model_id == "bge-m3-distill-8l" {
+        return Err(invalid_model("Invalid model, variant, or engine"));
+    }
+    let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
+    let selection = embedding::select_from_registry(
+        Choice {
+            model: model_id.to_owned(),
+            backend: "onnx".to_owned(),
+            engine,
+            variant,
+        },
+        &local_registry,
+    )
+    .ok()
+    .filter(|s| {
+        s.backend_profile.backend == "onnx"
+            && (s.engine == Engine::Cpu || !embedding::variants(&s.model).is_empty())
+    })
+    .ok_or_else(|| invalid_model("Invalid model, variant, or engine"))?;
+    Ok(selection)
 }
 
 fn validate_managed_delete_path(path: &Path, managed_root: &Path) -> V1Result<()> {
@@ -222,10 +251,10 @@ fn probe_response_json(raw: &Value, selection: &Selection) -> Value {
 async fn probe(scope: transport::RestScope, input: ProbeRequest) -> V1Result<Response> {
     let engine = parse_engine(input.engine.as_deref())?;
     let scope_for_check = scope.clone();
-    let (selection, _managed_root) =
+    let selection =
         rest_dispatch::submit(scope_for_check, rest_dispatch::Access::Read, move |_ctx| {
             model_switch::check_mode().map_err(|_| transport::unavailable())?;
-            resolve_candidate(&input.model_id, engine, input.variant)
+            resolve_probe_candidate(&input.model_id, engine, input.variant)
         })
         .await?;
 
@@ -259,7 +288,7 @@ async fn probe(scope: transport::RestScope, input: ProbeRequest) -> V1Result<Res
     let probe_selection = selection.clone();
     let raw = tokio::time::timeout(
         Duration::from_secs(180),
-        tokio::task::spawn_blocking(move || model_probe::run(&probe_selection, dimensions)),
+        tokio::task::spawn_blocking(move || crate::rpc_serve::probe_candidate_selection(&probe_selection, dimensions)),
     )
     .await
     .map_err(|_| transport::unavailable())?

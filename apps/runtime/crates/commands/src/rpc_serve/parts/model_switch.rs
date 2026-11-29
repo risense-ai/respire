@@ -17,7 +17,10 @@ mod shadow_switch {
     use super::*;
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/shadow_switch.rs"));
 }
-pub(crate) use shadow_switch::{run_shadow_switch, shadow_target, switch_store_fence};
+pub(crate) use model_probe::ensure_switch_probed;
+pub(crate) use shadow_switch::{
+    pause_shadow_serving, run_shadow_switch, shadow_target, switch_store_fence,
+};
 #[cfg(test)]
 pub(crate) use shadow_switch::{check_shadow_admission_fixture, legacy_model_fixture, pause_after_checkpoint};
 
@@ -35,14 +38,18 @@ impl Drop for ModelSwitchReservation {
 impl ModelSwitchReservation {
     /// The serving dispatcher already holds the foreground store fence.
     pub(crate) fn reserve(task_id: String) -> Result<Option<Self>> {
-        Self::reserve_inner(task_id, None)
+        Self::reserve_inner(task_id, None, false)
     }
 
     pub(crate) fn reserve_switch(task_id: String, target: &str) -> Result<Option<Self>> {
-        Self::reserve_inner(task_id, Some(target))
+        Self::reserve_inner(task_id, Some(target), true)
     }
 
-    fn reserve_inner(task_id: String, target: Option<&str>) -> Result<Option<Self>> {
+    fn reserve_inner(
+        task_id: String,
+        target: Option<&str>,
+        shadow_eligible: bool,
+    ) -> Result<Option<Self>> {
         let admission = begin_admission(task_id.clone(), "model_switch")
             .context("runtime is draining and rejected new business")?;
         let _gate = PROFILE_ADMISSION
@@ -63,6 +70,7 @@ impl ModelSwitchReservation {
         if let Some(target) = target {
             record_switch_pending(&task_id, target);
         }
+        SHADOW_SERVING.store(shadow_eligible, Ordering::Release);
         PROFILE_SWITCH_RUNNING.store(true, Ordering::Release);
         Ok(Some(Self {
             operation,

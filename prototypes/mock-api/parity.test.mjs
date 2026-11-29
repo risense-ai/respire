@@ -72,6 +72,7 @@ for (const [key,expected,input] of cases) test(key + " maps success and RFC Prob
     const url = path + "?scenario=multi-account";
     let body = input, headers = local;
     if (template === "/v1/organize/deepen/apply") assert.equal((await h.call("POST","/v1/organize/deepen/plan?scenario=multi-account",{})).status,200);
+    if (template === "/v1/models/switch") assert.equal((await h.call("POST","/v1/models/probe?scenario=multi-account",{model_id:"m3",engine:"cpu"})).status,200);
     if (template.includes("{operationId}")) assert.equal((await h.call("POST","/v1/models/downloads?scenario=multi-account",{model_id:"granite-97m-r2"})).status,202);
     if (template === "/v1/backups/import") {
       body = (await h.call("GET","/v1/backups/export?scenario=multi-account")).bytes;
@@ -98,7 +99,10 @@ test("typed SSE covers completed, rollback failure, cancellation, and terminal r
   for (const [scenario,cancel,terminal] of [["rich-1k",false,"completed"],["switch-rollback-error",false,"failed"],["rich-1k",true,"cancelled"]]) {
     const h = harness();
     try {
-      const op = (await h.call("POST","/v1/models/switch?scenario="+scenario,{model_id:"m3"})).json();
+      const op = (await (async()=>{
+        assert.equal((await h.call("POST","/v1/models/probe?scenario="+scenario,{model_id:"m3",engine:"cpu"})).status,200);
+        return h.call("POST","/v1/models/switch?scenario="+scenario,{model_id:"m3"});
+      })()).json();
       const base = "/v1/operations/"+op.operation_id;
       if (cancel) await h.call("DELETE",base+"?scenario="+scenario);
       const response = await h.call("GET",base+"/events?scenario="+scenario);
@@ -150,6 +154,7 @@ test("media, JSON, missing resources and invalid input use contract ProblemDetai
       ["PATCH /v1/host/config","/v1/host/config",{model_mirror:"not-a-mirror"},400,local],
       ["POST /v1/models/probe","/v1/models/probe",{model_id:"granite-311m-r2",variant:"missing"},400,local],
       ["POST /v1/models/probe","/v1/models/probe",{model_id:"granite-97m-r2"},404,local],
+      ["POST /v1/models/switch","/v1/models/switch",{model_id:"bge-base-zh-v1.5",variant:"quantized"},409,local],
       ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-311m-r2",variant:"quint8_avx2"},409,local],
       ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-97m-r2"},404,local]
     ]) {

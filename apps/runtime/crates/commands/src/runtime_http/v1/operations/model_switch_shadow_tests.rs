@@ -51,6 +51,7 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     );
     drop(reservation);
     let (checkpoint, release) = crate::rpc_serve::pause_after_checkpoint(CANCELLED_MODEL)?;
+    super::probe_model(CANCELLED_MODEL, "quantized", "cpu")?;
     let operation = accept(app, CANCELLED_MODEL).await?;
     tokio::task::spawn_blocking(move || checkpoint.recv_timeout(WAIT)).await??;
     drop(read);
@@ -116,7 +117,15 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     assert!(store.pending_selection()?.is_none());
     assert_eq!(store.pending_candidate_counts(&generation)?.0, done);
 
+    let unprobed_legacy = crate::rpc_serve::legacy_model_fixture(
+        "model.switch",
+        vec![json!({"model":BAD_MODEL,"backend":"onnx"}).to_string()],
+    )?;
+    assert!(!unprobed_legacy.ok);
+    assert_eq!(unprobed_legacy.code.as_deref(), Some("probe_required"));
+
     let (checkpoint, release) = crate::rpc_serve::pause_after_checkpoint(CANCELLED_MODEL)?;
+    super::probe_model(CANCELLED_MODEL, "quantized", "cpu")?;
     let resumed = legacy_start(
         "model.switch",
         vec![json!({"model":CANCELLED_MODEL,"backend":"onnx"}).to_string()],
@@ -216,8 +225,15 @@ async fn check_curated_variants(store: &LocalStore, incumbent: &profiles::Select
         }
         assert!(rpc_serve::shadow_target(store, &mut target)?);
         let before = store.active_generation_key()?;
-        let (checkpoint, release) = rpc_serve::pause_after_checkpoint(model)?;
         store.queue_selection(&target, "variant-fixture")?;
+        if model == embedding::DEFAULT_MODEL && variant == "quint8_avx2" {
+            let unprobed = crate::rpc_serve::legacy_model_fixture("model.resume", Vec::new())?;
+            assert!(!unprobed.ok);
+            assert_eq!(unprobed.code.as_deref(), Some("probe_required"));
+        }
+        let probe = rpc_serve::probe_candidate_selection(&target, 4);
+        assert_eq!(probe["ok"], true, "{probe}");
+        let (checkpoint, release) = rpc_serve::pause_after_checkpoint(model)?;
         let task = legacy_start("model.resume", Vec::new())?;
         tokio::task::spawn_blocking(move || checkpoint.recv_timeout(WAIT)).await??;
         assert_eq!(store.active_generation_key()?, before);

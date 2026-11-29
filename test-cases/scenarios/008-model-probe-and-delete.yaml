@@ -24,7 +24,17 @@
       "expect": {"status": 409, "equal": {"code": "active_model"}}
     },
     {
-      "name": "Start a switch to installed candidate weights",
+      "name": "Reject unprobed switch to candidate weights",
+      "request": {"method": "POST", "path": "/v1/models/switch", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized"}},
+      "expect": {"status": 409, "equal": {"code": "probe_required"}}
+    },
+    {
+      "name": "Probe installed candidate weights on CPU",
+      "request": {"method": "POST", "path": "/v1/models/probe", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized", "engine": "cpu"}},
+      "expect": {"status": 200, "equal": {"ok": true, "model_id": "bge-base-zh-v1.5"}}
+    },
+    {
+      "name": "Start a switch to probed candidate weights",
       "request": {"method": "POST", "path": "/v1/models/switch", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized"}},
       "expect": {"status": 202},
       "save": {"switch": "operation_id"}

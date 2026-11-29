@@ -53,6 +53,10 @@ pub(crate) fn switch_store_fence<T>(
     }
 }
 
+pub(crate) fn pause_shadow_serving() -> Result<()> {
+    ShadowServing::set(false)
+}
+
 struct ShadowServing;
 
 impl ShadowServing {
@@ -151,7 +155,7 @@ pub(crate) fn run_shadow_switch(
             decode(row)
         };
         for _ in 0..16 {
-            let (indexed, total) = counts()?;
+            let (mut indexed, mut total) = counts()?;
             report("switch-index", indexed as u64, Some(total as u64))?;
             let batches = if reuse_generation {
                 0
@@ -164,19 +168,31 @@ pub(crate) fn run_shadow_switch(
                 if rows.is_empty() {
                     break;
                 }
+                let batch_base = indexed;
+                let batch_total = total;
                 let artifacts = prepare_batch(
                     worker.as_mut().context("candidate worker unavailable")?,
                     &rows,
                     &decode_scoped,
                     &check,
+                    |offset| {
+                        if batch_base == 0 && offset == 1 || offset % 4 == 0 {
+                            report(
+                                "switch-index",
+                                (batch_base + offset).min(batch_total) as u64,
+                                Some(batch_total as u64),
+                            )?;
+                        }
+                        Ok(())
+                    },
                 )?;
                 switch_store_fence(&check, || {
                     commit(false, &mut || {
                         checkpoint_batch(store, target, task_id, &rows, &artifacts)
                     })
                 })?;
-                let (done, total) = counts()?;
-                report("switch-index", done as u64, Some(total as u64))?;
+                (indexed, total) = counts()?;
+                report("switch-index", indexed as u64, Some(total as u64))?;
                 #[cfg(test)]
                 native_fixture::after_checkpoint(&target.model, &check)?;
             }
@@ -223,6 +239,7 @@ pub(crate) fn run_shadow_switch(
                                 &rows,
                                 &decode,
                                 &check,
+                                |_| Ok(()),
                             )?;
                             commit(false, &mut || {
                                 checkpoint_batch(store, target, task_id, &rows, &artifacts)
@@ -303,14 +320,16 @@ fn prepare_batch(
     rows: &[StoredMemory],
     decode: &impl Fn(&StoredMemory) -> Result<MemoryEntry>,
     check: &impl Fn() -> Result<()>,
+    mut on_item: impl FnMut(usize) -> Result<()>,
 ) -> Result<Vec<Vec<u8>>> {
-    rows.iter()
-        .map(|row| {
-            check()?;
-            let entry = decode(row)?;
-            Ok(worker.prepare(&entry, check)?.artifact)
-        })
-        .collect()
+    let mut artifacts = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        check()?;
+        let entry = decode(row)?;
+        artifacts.push(worker.prepare(&entry, check)?.artifact);
+        on_item(index + 1)?;
+    }
+    Ok(artifacts)
 }
 
 fn checkpoint_batch(

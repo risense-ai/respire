@@ -48,15 +48,15 @@ The Runtime SHALL offer only `granite-311m-r2`, `granite-97m-r2`, `m3`, and `bge
 - **THEN** the response lists four families with variant counts of two, two, eight, and eight, and recommends `granite-311m-r2` with `quint8_avx2`
 
 ### Requirement: Variant Selection and Download Mirror
-The Runtime MUST accept a variant on `POST /v1/models/downloads` and `POST /v1/models/switch`. Omitted variants use the catalog default. Downloads MUST accept mirror presets and a custom URL. `PATCH /v1/host/config` MUST persist `model_mirror`. Enabling an installed candidate MUST build a shadow index before switching serving state.
+The Runtime MUST accept a variant on `POST /v1/models/downloads` and `POST /v1/models/switch`. Omitted variants use the catalog default. Downloads MUST accept mirror presets and a custom URL. `PATCH /v1/host/config` MUST persist `model_mirror`. Enabling a non-active ONNX candidate MUST reject unprobed combinations with `HTTP 409 probe_required` across switch and resume paths until a matching load and inference probe passes, and MUST build a shadow index before switching serving state while keeping incumbent serving online.
 
 #### Scenario: Download and enable a variant
 - **GIVEN** a client has saved a custom mirror with `PATCH /v1/host/config`
-- **WHEN** the client downloads a variant through `POST /v1/models/downloads` and enables it with `POST /v1/models/switch`
-- **THEN** the download uses the selected mirror and the serving model changes only after the shadow index is ready
+- **WHEN** the client downloads a variant through `POST /v1/models/downloads`, passes `POST /v1/models/probe`, and enables it with `POST /v1/models/switch`
+- **THEN** the download uses the selected mirror, unprobed switching returns HTTP 409 (`probe_required`), and the serving model changes only after the shadow index is ready while incumbent reads/writes remain available
 
 ### Requirement: Non-Destructive Candidate Model Probe
-`POST /v1/models/probe` MUST load installed candidate weights and run sample inference on the requested engine without changing the serving model, index, or installed weights. The result MUST include provider, timing, dimensions, L2 norm, and copyable diagnostics. Invalid selections MUST return HTTP 400 and missing weights MUST return HTTP 404.
+`POST /v1/models/probe` MUST load installed candidate weights and run sample inference on the requested engine without changing the serving model, index, or installed weights, recording the verified candidate identity for switch/resume admission. The result MUST include provider, timing, dimensions, L2 norm, and copyable diagnostics. Invalid selections MUST return HTTP 400 and missing weights MUST return HTTP 404.
 
 #### Scenario: Probe installed weights
 - **GIVEN** the candidate variant is installed

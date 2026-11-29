@@ -1,15 +1,143 @@
 use super::*;
 use respire_app::{
-    core_sdk::{model_probe, onnx::Engine},
+    core_sdk::{model_probe, onnx::Engine, profiles::Selection},
     embedding,
 };
-use std::path::PathBuf;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+    time::UNIX_EPOCH,
+};
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ProbeKey {
+    model: String,
+    variant: String,
+    engine: &'static str,
+    weights: (PathBuf, u64, u128),
+    tokenizer: (PathBuf, u64, u128),
+    companions: Vec<(PathBuf, u64, u128)>,
+    embedding_json: String,
+    onnx_json: String,
+}
+
+static VERIFIED_PROBES: LazyLock<Mutex<HashSet<ProbeKey>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn engine_tag(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Cpu => "cpu",
+        Engine::Gpu => "gpu",
+        Engine::Npu => "npu",
+    }
+}
+
+fn canonical_model_id(id: &str) -> &str {
+    if id == "bge-m3" {
+        "m3"
+    } else {
+        id
+    }
+}
+
+fn canonical_variant(selection: &Selection) -> &str {
+    match selection.variant.as_deref() {
+        Some(value) => value,
+        None if embedding::variants(&selection.model).is_empty() => "quantized",
+        None => "",
+    }
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(PathBuf, u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((canonical, meta.len(), modified_ns))
+}
+
+fn probe_key(selection: &Selection) -> Option<ProbeKey> {
+    let weights = file_stamp(&selection.profile.weights.as_ref()?.path)?;
+    let tokenizer = file_stamp(&selection.profile.tokenizer.as_ref()?.path)?;
+    let companions = selection
+        .profile
+        .companions
+        .iter()
+        .map(|resource| file_stamp(&resource.path))
+        .collect::<Option<Vec<_>>>()?;
+    Some(ProbeKey {
+        model: canonical_model_id(&selection.model).to_owned(),
+        variant: canonical_variant(selection).to_owned(),
+        engine: engine_tag(selection.engine),
+        weights,
+        tokenizer,
+        companions,
+        embedding_json: serde_json::to_string(&selection.profile.embedding).ok()?,
+        onnx_json: serde_json::to_string(&selection.profile.onnx).ok()?,
+    })
+}
+
+fn record_probe(selection: &Selection, passed: bool) {
+    let model = canonical_model_id(&selection.model);
+    let variant = canonical_variant(selection);
+    let engine = engine_tag(selection.engine);
+    if let Ok(mut slot) = VERIFIED_PROBES.lock() {
+        slot.retain(|entry| {
+            !(entry.model == model && entry.variant == variant && entry.engine == engine)
+        });
+        if passed {
+            if let Some(key) = probe_key(selection) {
+                slot.insert(key);
+            }
+        }
+    }
+}
+
+pub(crate) fn probe_candidate_selection(selection: &Selection, dimensions: usize) -> Value {
+    let report = model_probe::run(selection, dimensions);
+    record_probe(selection, report["ok"] == true);
+    report
+}
+
+pub(crate) fn ensure_switch_probed(
+    active: Option<&Selection>,
+    target: &Selection,
+) -> Result<()> {
+    if target.backend_profile.backend != "onnx" {
+        return Ok(());
+    }
+    let Some(target_key) = probe_key(target) else {
+        anyhow::bail!(
+            "probe_required: candidate weights, tokenizer, or companions are unavailable; run load and inference test first"
+        );
+    };
+    if active.and_then(probe_key).as_ref() == Some(&target_key) {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        VERIFIED_PROBES
+            .lock()
+            .is_ok_and(|slot| slot.contains(&target_key)),
+        "probe_required: load and inference test must pass for this model, variant, and engine before switching"
+    );
+    Ok(())
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
     model: String,
-    variant: String,
+    variant: Option<String>,
+    #[serde(default)]
     engine: Engine,
     weights_path: Option<PathBuf>,
     tokenizer_path: Option<PathBuf>,
@@ -68,14 +196,32 @@ fn probe(input: Input) -> Result<Value> {
         model: input.model.clone(),
         backend: "onnx".to_owned(),
         engine: input.engine,
-        variant: Some(input.variant.clone()),
+        variant: input.variant.clone().filter(|value| !value.trim().is_empty()),
     };
-    let mut selection = embedding::select_from_registry(choice(), &embedding::builtin_registry()?)?;
-    let configured = (input.weights_path.is_none() || input.tokenizer_path.is_none())
-        .then(|| embedding::select(choice()))
-        .transpose()?;
+    let (mut selection, configured) = match embedding::select_from_registry(choice(), &embedding::builtin_registry()?) {
+        Ok(selection) => {
+            let configured = (input.weights_path.is_none() || input.tokenizer_path.is_none())
+                .then(|| embedding::select(choice()))
+                .transpose()?;
+            (selection, configured)
+        }
+        Err(err) if input.weights_path.is_none() && input.tokenizer_path.is_none() => {
+            let selection = embedding::select(choice()).or_else(|_| {
+                embedding::select(embedding::Choice {
+                    variant: None,
+                    ..choice()
+                })
+            }).map_err(|_| err)?;
+            (selection, None)
+        }
+        Err(err) => return Err(err),
+    };
     let configured = configured.as_ref().map(|selection| &selection.profile);
     let assets = &mut selection.profile;
+    if let Some(configured_profile) = configured {
+        assets.embedding = configured_profile.embedding.clone();
+        assets.onnx = configured_profile.onnx.clone();
+    }
     let weights = assets
         .weights
         .as_mut()
@@ -142,7 +288,7 @@ fn probe(input: Input) -> Result<Value> {
         (1..=65536).contains(&dimensions),
         "invalid expected dimensions"
     );
-    Ok(model_probe::run(&selection, dimensions))
+    Ok(probe_candidate_selection(&selection, dimensions))
 }
 
 #[cfg(test)]
@@ -203,7 +349,41 @@ mod tests {
             };
             let result = run(&input)?;
             assert_eq!(result["ok"], true, "{result}");
-            assert_eq!(result["weights_path"], json!(std::path::absolute(weights)?));
+            assert_eq!(result["weights_path"], json!(std::path::absolute(&weights)?));
+            let base = Selection {
+                model: "m3".to_owned(),
+                backend: "onnx".to_owned(),
+                engine: Engine::Cpu,
+                variant: Some("fp32".to_owned()),
+                profile: respire_app::core_sdk::profiles::ModelProfile {
+                    id: "m3".to_owned(),
+                    embedding: json!({"dimensions": 1024, "max_tokens": 512}),
+                    onnx: json!({"input_ids": "input_ids"}),
+                    weights: Some(respire_app::core_sdk::profiles::Resource {
+                        path: weights.clone(), size: 1, sha256: String::new(), download: None,
+                    }),
+                    tokenizer: Some(respire_app::core_sdk::profiles::Resource {
+                        path: tokenizer.clone(), size: 1, sha256: String::new(), download: None,
+                    }),
+                    companions: vec![respire_app::core_sdk::profiles::Resource {
+                        path: companion.clone(), size: 1, sha256: String::new(), download: None,
+                    }],
+                    isolate_engines: false,
+                },
+                backend_profile: respire_app::core_sdk::profiles::BackendProfile {
+                    id: "onnx".to_owned(), backend: "onnx".to_owned(), native: None,
+                    provider: None, protocol: None, endpoint: None, keyring_service: None, keyring_account: None,
+                },
+                generation: String::new(),
+            };
+            let mut tuned = base.clone();
+            tuned.profile.embedding["max_tokens"] = json!(128);
+            record_probe(&base, true);
+            assert!(ensure_switch_probed(None, &base).is_ok());
+            assert!(ensure_switch_probed(None, &tuned).is_err());
+            assert!(ensure_switch_probed(Some(&base), &tuned).is_err());
+            fs::write(&weights, b"modified candidate fixture")?;
+            assert!(ensure_switch_probed(None, &base).is_err());
             input["tokenizer_path"] = Value::Null;
             assert_eq!(run(&input)?["error_code"], "invalid_candidate");
             Ok(())

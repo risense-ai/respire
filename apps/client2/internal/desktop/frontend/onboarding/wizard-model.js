@@ -481,6 +481,20 @@ export function modelSteps(wizard, {
   async function runEnableStage() {
     setStage("load", "active");
     executeStatus(i18nMessages.mb65a65b52b02afd6);
+    try {
+      const probe = await api("model-probe", {
+        model: wizard.state.model,
+        variant: wizard.state.variant,
+        engine: wizard.state.device,
+      });
+      if (probe?.ok !== true) {
+        failure("probe", probe?.diagnostics?.error || probe?.error || i18nMessages.modelProbeFail);
+        return false;
+      }
+    } catch (error) {
+      failure("probe", error.message);
+      return false;
+    }
     let outcome;
     try {
       outcome = await applyEngineChoice({

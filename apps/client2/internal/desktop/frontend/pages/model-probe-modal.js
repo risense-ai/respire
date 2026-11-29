@@ -1,7 +1,7 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { $, action, api, h, notify, raw } from "../ui/core.js";
 
-export function openModelProbeModal(selection, { platform, version, health, installed }, weightsPath) {
+export function openModelProbeModal(selection, { platform, version, health, installed }, weightsPath, { onResult } = {}) {
   const dialog = document.createElement("dialog");
   dialog.className = "dialog model-probe-dialog";
   dialog.setAttribute("aria-labelledby", "model-probe-title");
@@ -62,6 +62,7 @@ export function openModelProbeModal(selection, { platform, version, health, inst
     log.textContent = raw(report);
     issue.href = `https://github.com/risense-ai/respire/issues/new?${query}`;
     retry.disabled = copy.disabled = issue.hidden = false;
+    onResult?.({ passed, report, selection });
   }
 
   copy.addEventListener("click", () => action(copy, async () => {

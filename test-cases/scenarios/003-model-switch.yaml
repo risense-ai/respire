@@ -42,6 +42,23 @@
       }
     },
     {
+      "name": "Probe target model",
+      "request": {
+        "method": "POST",
+        "path": "/v1/models/probe",
+        "body": {
+          "model_id": "${switchModel}",
+          "engine": "cpu"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "equal": {
+          "ok": true
+        }
+      }
+    },
+    {
       "name": "Start model switch",
       "request": {
         "method": "POST",
