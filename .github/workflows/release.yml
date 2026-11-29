@@ -40,7 +40,7 @@ jobs:
       legacy: ${{ steps.plan.outputs.legacy }}
       legacy_tag: ${{ steps.plan.outputs.legacy_tag }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -83,15 +83,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.lane == 'macos-intel' && 135 || 50 }}
     env:
-      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.34' }}
+      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.35' }}
       RUNTIME_DRY_RUN_LANE: ${{ matrix.lane }}
       RUST_HOST: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22', architecture: '${{ matrix.node_arch }}'}
       - name: Install pinned native Rust
         shell: bash
@@ -104,7 +104,7 @@ jobs:
       - name: Build, stage and smoke the reviewed Runtime source
         run: node apps/runtime/scripts/dry-run-native-release.mjs
       - name: Keep the source-bound coverage envelope
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-${{ matrix.lane }}-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-evidence/runtime-${{ matrix.lane }}.json
@@ -112,7 +112,7 @@ jobs:
           retention-days: 7
       - name: Keep the verified Runtime bytes
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: runtime-${{ matrix.lane }}-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -130,20 +130,20 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
-      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.34' }}
+      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.35' }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: runtime-*-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime-evidence
           merge-multiple: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: runtime-*-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime-payload
@@ -151,7 +151,7 @@ jobs:
       - run: >-
           node scripts/assemble-runtime-release-ci.mjs "$RUNTIME_COMPONENT_TAG"
           "$RUNNER_TEMP/runtime-evidence" "$RUNNER_TEMP/runtime-payload" "$RUNNER_TEMP/runtime-assembly"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: runtime-component-receipt-${{ github.run_id }}-${{ github.run_attempt }}
@@ -168,7 +168,7 @@ jobs:
           mkdir "$output"
           cp -l "$assembly/component-release-receipt.json" "$assembly"/component-release-dry-run-*/monorepo/* "$output/"
           if [[ "$COMPONENT" == cli ]]; then cp -l "$assembly"/component-release-dry-run-*/npm/* "$output/"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'push'
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
@@ -204,11 +204,11 @@ jobs:
       CLI_TARGET: ${{ matrix.target }}
       RELEASE_VERSION: ${{ needs.tag-plan.outputs.version }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22', architecture: '${{ matrix.node_arch }}'}
       - name: Install pinned native Rust
         shell: bash
@@ -237,7 +237,7 @@ jobs:
           fi
           node npm/scripts/stage-artifacts.mjs "$CLI_TARGET"
       - name: Retain exact CLI binary and producer receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cli-${{ matrix.target }}-native-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -258,14 +258,14 @@ jobs:
       CLI_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
       COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
       - name: Download only this run and attempt's CLI binary pairs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: cli-*-native-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cli-native
@@ -286,7 +286,7 @@ jobs:
           version="$(node -p 'require("./apps/cli/npm/artifact-manifest.json").cliVersion')"
           node scripts/assemble-component-ci.mjs "${COMPONENT_TAG:-cli-v$version}" "$RUNNER_TEMP/cli-native" "$RUNNER_TEMP/cli-npm" "$RUNNER_TEMP/cli-assembly"
       - name: Keep CLI packaging and local assembly evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cli-assembly-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -305,7 +305,7 @@ jobs:
           mkdir "$output"
           cp -l "$assembly/component-release-receipt.json" "$assembly"/component-release-dry-run-*/monorepo/* "$output/"
           if [[ "$COMPONENT" == cli ]]; then cp -l "$assembly"/component-release-dry-run-*/npm/* "$output/"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'push'
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
@@ -330,18 +330,18 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.27' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.30' }}
       CLIENT2_PLATFORM: ${{ matrix.platform }}
       CLIENT2_ARCH: ${{ matrix.arch }}
       NATIVE_ARCH: ${{ matrix.node_arch }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22', architecture: '${{ matrix.node_arch }}'}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: apps/client2/go.mod
           architecture: ${{ matrix.node_arch }}
@@ -396,7 +396,7 @@ jobs:
             bash scripts/build-dmg.sh
           fi
       - name: Keep native package bytes for this run and attempt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: client2-${{ matrix.platform }}-${{ matrix.arch }}-native-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -416,17 +416,17 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.27' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.30' }}
       CANDIDATE_SOURCE: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with: {python-version: '3.12'}
       - name: Download only this run and attempt's six Client2 payloads
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: client2-*-native-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client2-native
@@ -468,7 +468,7 @@ jobs:
           python scripts/update-manifest.py "v$CANDIDATE_VERSION" "$candidate" "$candidate/release-notes.md" "$candidate/client-updates.json" 6
           python scripts/desktop-candidate.py manifest --root "$candidate"
       - name: Keep source-bound Client2 candidate for six native checks
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: client2-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client2-candidate/
@@ -493,19 +493,19 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.27' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.30' }}
       CANDIDATE_SOURCE: ${{ github.sha }}
       CLIENT2_TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
           architecture: ${{ matrix.node_arch }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22', architecture: '${{ matrix.node_arch }}'}
       - name: Install native Linux desktop smoke dependencies
         if: startsWith(matrix.target, 'linux-')
@@ -517,7 +517,7 @@ jobs:
           sudo timeout --kill-after=10s 150s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo timeout --kill-after=10s 210s apt-get "${apt_options[@]}" install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev fontconfig
       - name: Download source-bound candidate from this run and attempt
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: client2-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client2-candidate
@@ -531,7 +531,7 @@ jobs:
           python apps/client2/scripts/desktop-candidate.py receipt --root "$candidate" \
             --target "$CLIENT2_TARGET" --receipts "$RUNNER_TEMP/client2-checks"
       - name: Keep exact Client2 native receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: client2-${{ matrix.target }}-native-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client2-checks/${{ matrix.target }}.json
@@ -545,23 +545,23 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.27' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.30' }}
       CANDIDATE_SOURCE: ${{ github.sha }}
       COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with: {python-version: '3.12'}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: client2-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client2-candidate
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: client2-*-native-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client2-checks
@@ -582,7 +582,7 @@ jobs:
           done
           node scripts/assemble-component-ci.mjs "${COMPONENT_TAG:-client2-v$CANDIDATE_VERSION}" "$payload" - "$RUNNER_TEMP/client2-assembly"
       - name: Keep Client2 native and local assembly evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: client2-assembly-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -601,7 +601,7 @@ jobs:
           mkdir "$output"
           cp -l "$assembly/component-release-receipt.json" "$assembly"/component-release-dry-run-*/monorepo/* "$output/"
           if [[ "$COMPONENT" == cli ]]; then cp -l "$assembly"/component-release-dry-run-*/npm/* "$output/"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'push'
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
@@ -616,13 +616,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-assets
@@ -645,13 +645,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-assets
@@ -674,13 +674,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-assets

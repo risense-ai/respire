@@ -96,14 +96,30 @@ if (!fs.existsSync(openapiPath)) {
   errors.push("contracts/runtime-api/openapi.yaml must start with openapi: 3.1.0");
 }
 
-// 6. Cap .github/workflows/*.yml count <= 5
+// 6. Cap .github/workflows/*.yml count <= 5 and require 40-hex SHA-pinned remote actions across workflows & local composite actions.
 const workflowsDir = path.join(root, ".github", "workflows");
-if (fs.existsSync(workflowsDir)) {
-  const wfFiles = fs
-    .readdirSync(workflowsDir, { withFileTypes: true })
-    .filter((d) => d.isFile() && (d.name.endsWith(".yml") || d.name.endsWith(".yaml")));
-  if (wfFiles.length > 5) {
-    errors.push(`.github/workflows has ${wfFiles.length} workflow files (limit: 5)`);
+const actionsDir = path.join(root, ".github", "actions");
+const remoteActionPinRe = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$/;
+const wfFiles = fs.existsSync(workflowsDir)
+  ? fs
+      .readdirSync(workflowsDir, { withFileTypes: true })
+      .filter((d) => d.isFile() && (d.name.endsWith(".yml") || d.name.endsWith(".yaml")))
+      .map((d) => path.join(workflowsDir, d.name))
+  : [];
+if (wfFiles.length > 5) {
+  errors.push(`.github/workflows has ${wfFiles.length} workflow files (limit: 5)`);
+}
+const actionFiles = walkFiles(actionsDir, (name) => name === "action.yml" || name === "action.yaml");
+for (const file of [...wfFiles, ...actionFiles]) {
+  const rel = path.relative(root, file).replace(/\\/g, "/");
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/);
+    if (!m) continue;
+    const ref = m[1].replace(/^['"]|['"]$/g, "");
+    if (!ref.startsWith("./") && !remoteActionPinRe.test(ref)) {
+      errors.push(`Workflow action must pin a 40-hex commit SHA (${rel}:${i + 1}): ${ref}`);
+    }
   }
 }
 

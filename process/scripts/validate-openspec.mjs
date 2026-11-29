@@ -57,9 +57,14 @@ function governanceFiles(predicate, skipArchive = false) {
     .concat(docs);
 }
 
+const FENCE_RE = /^ {0,3}((`|~)\2{2,})(?!\2)[^\r\n]*\r?\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*\r?$|(?![\s\S]))/gm;
+
+function stripFencedCodeBlocks(mdText) {
+  return mdText.replace(FENCE_RE, "\n");
+}
+
 function stripCodeBlocksAndSpans(mdText) {
-  const fences = /^ {0,3}((`|~)\2{2,})(?!\2)[^\r\n]*\r?\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*\r?$|(?![\s\S]))/gm;
-  return mdText.replace(fences, "\n").replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, " ");
+  return stripFencedCodeBlocks(mdText).replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, " ");
 }
 
 // 1. Core governance files
@@ -182,6 +187,39 @@ const scriptFiles = walkFiles(path.join(root, "process", "scripts"), (n) => n.en
 for (const sf of scriptFiles) {
   const lines = fs.readFileSync(sf, "utf8").split(/\r?\n/).length;
   if (lines > 600) errors.push(`${path.relative(root, sf)} has ${lines} lines (limit: 600)`);
+}
+
+// 8. Active governance docs verify concrete source path anchors, forbid line anchors, and check OpenAPI routes.
+const activeAnchorDocs = governanceFiles((name) => /\.md$/i.test(name), true)
+  .filter((file) => {
+    const rel = path.relative(root, file).replace(/\\/g, "/");
+    return rel === "AGENTS.md" || rel.startsWith("openspec/") || rel.startsWith("process/roles/");
+  });
+const anchorPrefixes = ["apps/", "packages/", "contracts/", "openspec/", "prototypes/", "test-cases/", "process/", "scripts/", ".github/"];
+const lineNumberAnchorRe = /`(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:rs|go|mjs|js|ts|py|yml|yaml|json|md|css|html):\d+(?:-\d+)?`/;
+const openApiText = openapiPath ? fs.readFileSync(openapiPath, "utf8") : "";
+const normalizeRoute = (route) => route.replace(/\{[^}]+\}/g, "{}");
+const openApiRoutes = new Set([...openApiText.matchAll(/^  (\/v1\/[^:\s]+):\s*$/gm)].map((m) => normalizeRoute(m[1])));
+for (const docFile of activeAnchorDocs) {
+  const relDoc = path.relative(root, docFile).replace(/\\/g, "/");
+  const body = stripFencedCodeBlocks(fs.readFileSync(docFile, "utf8"));
+  if (relDoc.startsWith("openspec/") && (lineNumberAnchorRe.test(body) || /#L\d+(?:-L?\d+)?\b/.test(body))) {
+    errors.push(`Active OpenSpec doc must use symbols/sections instead of source line anchors: ${relDoc}`);
+  }
+  for (const match of body.matchAll(/`([^`\r\n]+)`/g)) {
+    const token = match[1].trim();
+    if (anchorPrefixes.some((p) => token.startsWith(p))
+      && !/[<>*{}$"'\s:]|\.\.\.|NNN|X\.Y\.Z/.test(token)
+      && !fs.existsSync(path.resolve(root, token.replace(/\/+$/, "")))) {
+      errors.push(`Stale source path anchor in ${relDoc}: \`${token}\``);
+    }
+    if (relDoc === "openspec/specs/runtime-api/spec.md" || /^openspec\/changes\/[^/]+\/specs\/runtime-api\/spec\.md$/.test(relDoc)) {
+      const routeMatch = token.match(/^(?:GET|POST|PUT|PATCH|DELETE)\s+(\/v1\/[A-Za-z0-9._~/{}-]+)$/);
+      if (routeMatch && !openApiRoutes.has(normalizeRoute(routeMatch[1]))) {
+        errors.push(`Unknown OpenAPI route anchor in ${relDoc}: \`${token}\``);
+      }
+    }
+  }
 }
 
 if (errors.length > 0) {

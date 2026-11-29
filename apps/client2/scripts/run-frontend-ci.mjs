@@ -21,8 +21,10 @@ for (const [suite, testRunner] of [
   ["runtime-operations", true],
   ["models-page", true],
   ["settings-proxy", false],
+  ["prototype-and-budget", true],
 ]) {
-  run(process.execPath, [...(testRunner ? ["--test"] : []), `scripts/test-${suite}.cjs`]);
+  const file = suite === "prototype-and-budget" ? "scripts/test-prototype-and-budget.mjs" : `scripts/test-${suite}.cjs`;
+  run(process.execPath, [...(testRunner ? ["--test"] : []), file]);
 }
 
 let temporary;

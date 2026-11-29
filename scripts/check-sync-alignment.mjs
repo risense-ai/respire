@@ -22,6 +22,9 @@ const e2eExt = /\.(?:m?js|cjs|ts|py|go|rs|json|ya?ml|sh|ps1)$/i;
 const isOpenSpecArtifact = (file) => !hasExcludedSegment(file) && /^(?:openspec\/specs\/[^/]+\/spec\.md|openspec\/changes\/[^/]+\/(?:proposal\.md|design\.md|tasks\.md|specs\/[^/]+\/spec\.md))$/.test(file);
 const isScenarioFile = (file) => /^test-cases\/scenarios\/[^./][^/]*\.ya?ml$/i.test(file);
 const isOpenApi = (file) => file === 'contracts/runtime-api/openapi.yaml';
+const isPlainDoc = (file) => /\.(?:md|markdown|txt|rst|adoc)$/i.test(file) || /(?:^|\/)(?:README|CHANGELOG|LICENSE|NOTICE)$/i.test(file);
+const isCoreAbi = (file) => !hasExcludedSegment(file) && (file === 'contracts/core-abi/README.md' || (file.startsWith('contracts/core-abi/') && !isPlainDoc(file)));
+const isDbFixture = (file) => !hasExcludedSegment(file) && file.startsWith('test-cases/fixtures/db/') && !isPlainDoc(file);
 const supports = (...predicates) => (file) => predicates.some((predicate) => predicate(file));
 
 const rules = [
@@ -56,9 +59,28 @@ const rules = [
       isArtifact('test-cases/cli-e2e/', e2eExt)),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/cli-e2e/',
   },
+  {
+    id: 'core-engine',
+    source: /^apps\/core\/crates\/[^/]+\/src\//,
+    test: rustTest,
+    supporting: supports(isCoreAbi, isOpenSpecArtifact, isScenarioFile),
+    supportPaths: 'contracts/core-abi/, openspec/changes/, openspec/specs/, or test-cases/scenarios/',
+  },
+  {
+    id: 'runtime-storage',
+    source: /^apps\/runtime\/crates\/storage\/src\//,
+    test: rustTest,
+    supporting: supports(isDbFixture, isOpenSpecArtifact, isScenarioFile),
+    supportPaths: 'test-cases/fixtures/db/, openspec/changes/, openspec/specs/, or test-cases/scenarios/',
+  },
+  {
+    id: 'client2-host',
+    source: /^apps\/client2\/internal\/host\/(?!models_catalog\.go$)/,
+    test: /_test\.go$/,
+    supporting: supports(isOpenApi, isOpenSpecArtifact, isArtifact('test-cases/client2-e2e/', e2eExt)),
+    supportPaths: 'contracts/runtime-api/openapi.yaml, openspec/changes/, openspec/specs/, or test-cases/client2-e2e/',
+  },
 ];
-
-const isPlainDoc = (file) => /\.(?:md|markdown|txt|rst|adoc)$/i.test(file) || /(?:^|\/)(?:README|CHANGELOG|LICENSE|NOTICE)$/i.test(file);
 
 function isWaiverBlockingGovernanceFile(file) {
   if (file === 'prototypes/UI_PREVIEW_SPEC.md' || file === 'openspec/config.yaml') return true;

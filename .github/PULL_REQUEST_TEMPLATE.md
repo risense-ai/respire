@@ -9,10 +9,11 @@
 - **Before**:
 - **After**:
 
-## Contract, Guardrail & Language Checklist
+## Contract, Guardrail & Scope Checklist
 
 - [ ] Strictly English-only outside dedicated UI i18n files (Zero-CJK CI clean)
 - [ ] No forbidden dependencies, no cross-`apps/*` imports, no new file `> 600` lines
+- [ ] Strictly scoped to the linked Change or bugfix card (all sibling branches audited, reads fail closed)
 
 ## Monorepo No-Drift Sync Checklist
 

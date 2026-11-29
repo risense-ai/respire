@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isTrustedEvidenceAuthor, isTrustedVerdictAuthor, loadAgentsConfig } from "./lib/agents-config.mjs";
 import { classifyCard, parseCardMetadata } from "./lib/cards.mjs";
 import { cmdEvidenceRegister, hasTrustedEvidence, matchCompletionCard } from "./lib/lifecycle.mjs";
-import { getLatestVerdict, matchLinkedCard, parsePrRef } from "./lib/pr-review.mjs";
+import { cmdVerifyMerge, getLatestVerdict, matchLinkedCard, parsePrRef } from "./lib/pr-review.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -374,4 +374,76 @@ test("nightly report combines snapshots and keeps one stable draft per lesson ac
   fix(repos[1], "fourth");
   assert.deepEqual(JSON.parse(report()).drafts.map(({ key, evidence }) => [key, evidence.length]),
     [[drafts[0].key, 4]]);
+});
+
+test("evidence-register --require-main-ci blocks until main ci-gate is green", () => {
+  const repo = "risense-ai/respire";
+  const sha = "c".repeat(40);
+  const card = makeCard({ ref: repo + "#9", repo, number: 9, labels: new Set(["agent:verify"]) });
+  const byRef = new Map([[card.ref, card]]);
+  const pr = {
+    merge_commit_sha: sha, number: 90, body: "Closes #9\n\nComplete.",
+    base: { ref: "main", repo: { full_name: repo } }, html_url: `https://github.com/${repo}/pull/90`,
+    merged_at: "2026-11-29T00:00:00Z",
+  };
+  for (const checkRuns of [[], [{ name: "ci-gate", status: "in_progress", conclusion: null }], [{ name: "ci-gate", status: "completed", conclusion: "failure" }]]) {
+    const writes = [];
+    cmdEvidenceRegister({
+      root: ROOT,
+      fetchAllCards: () => ({ byRef }),
+      cmdSync: () => writes.push("sync"),
+      gh: (args) => {
+        if (args[1]?.endsWith("/check-runs?per_page=100")) return JSON.stringify({ check_runs: checkRuns });
+        if (args[1]?.endsWith("/pulls/90")) return JSON.stringify(pr);
+        writes.push(args[0]);
+        return "[]";
+      },
+    }, ["--repo", repo, "--sha", sha, "--pr", "90", "--require-main-ci"]);
+    assert.deepEqual(writes, []);
+  }
+  const okWrites = [];
+  cmdEvidenceRegister({
+    root: ROOT,
+    fetchAllCards: () => ({ byRef }),
+    cmdSync: () => okWrites.push("sync"),
+    gh: (args) => {
+      const ep = args.at(-1);
+      if (ep?.endsWith("/check-runs?per_page=100")) {
+        return JSON.stringify({
+          check_runs: [
+            { id: 1, name: "ci-gate", status: "completed", conclusion: "failure" },
+            { id: 2, name: "ci-gate", status: "completed", conclusion: "success" },
+            { id: 3, name: "evidence-register", status: "in_progress", conclusion: null },
+          ],
+        });
+      }
+      if (ep?.endsWith("/pulls/90")) return JSON.stringify(pr);
+      if (ep?.includes("/comments")) return "[]";
+      okWrites.push(args[0]);
+      return "";
+    },
+  }, ["--repo", repo, "--sha", sha, "--pr", "90", "--require-main-ci"]);
+  assert.deepEqual(okWrites, ["issue", "issue", "issue", "sync"]);
+});
+
+test("verify-merge blocks self-verdict when enforce_distinct_reviewer is enabled", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "process-distinct-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, ".github"));
+  fs.writeFileSync(path.join(dir, ".github/agents.yml"), "maintainers:\n  - alice\ntrusted_reviewers:\n  - bob\nenforce_distinct_reviewer: true\n");
+  const sha = "d".repeat(40);
+  const exit = t.mock.method(process, "exit", (code) => { throw new Error("EXIT_" + code); });
+  t.after(() => exit.mock.restore());
+  const run = (author) => cmdVerifyMerge({
+    root: dir,
+    gh: (args) => {
+      const ep = args.at(-1);
+      if (ep.endsWith("/pulls/12")) return JSON.stringify({ head: { sha }, state: "open", user: { login: "alice" } });
+      if (ep.includes("/comments")) return JSON.stringify([{ body: `<!-- respire-verdict: PASS head=${sha} -->`, user: { login: author } }]);
+      if (ep.includes("/check-runs")) return JSON.stringify({ check_runs: [{ name: "ci-gate", status: "completed", conclusion: "success" }] });
+      return '{"statuses":[]}';
+    },
+  }, ["risense-ai/respire#12"]);
+  assert.throws(() => run("alice"), /EXIT_1/);
+  run("bob");
 });
