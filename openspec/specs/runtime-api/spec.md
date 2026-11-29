@@ -66,10 +66,15 @@ The Runtime MUST accept a variant on `POST /v1/models/downloads` and `POST /v1/m
 ### Requirement: Safe Non-Active Model Weight Deletion
 `POST /v1/models/delete` MUST remove only downloaded, non-active weights. It MUST return HTTP 409 (`active_model` or `operation_in_progress`) for active weights or weights targeted by a running `model_download` or `model_switch` operation. If the request omits the variant, any running download or switch targeting the model MUST block deletion. It MUST return HTTP 404 for missing weights and HTTP 400 for an invalid model, variant, or unmanaged path.
 
-#### Scenario: Protect active and in-flight weights
-- **GIVEN** one active variant, one installed non-active variant, or an active operation targeting a candidate variant
+#### Scenario: Protect active weights
+- **GIVEN** one active variant and one installed non-active variant
 - **WHEN** a client requests deletion of each variant
-- **THEN** Runtime rejects active deletion with HTTP 409 (`active_model`), rejects reserved deletion with HTTP 409 (`operation_in_progress`), and removes managed non-active weights on HTTP 200
+- **THEN** Runtime rejects active deletion with HTTP 409 (`active_model`) and reports the removed paths for the non-active variant on HTTP 200
+
+#### Scenario: Protect in-flight weights
+- **GIVEN** a download or switch targeting a candidate variant is running
+- **WHEN** a client requests deletion of that variant or omits the variant for that model
+- **THEN** Runtime returns HTTP 409 with `operation_in_progress` until the operation ends, after which normal deletion rules apply
 
 ### Requirement: Complete OpenAPI v1 Model Probe and Deletion Route Parity
 Runtime HTTP v1 MUST expose live `POST /v1/models/probe` (`probeModel`) and `POST /v1/models/delete` (`deleteModelWeight`) routes conforming to `contracts/runtime-api/openapi.yaml`, and `apps/runtime/scripts/v1-reviewed-route-gaps.json` MUST remain `[]`.
@@ -78,3 +83,8 @@ Runtime HTTP v1 MUST expose live `POST /v1/models/probe` (`probeModel`) and `POS
 - **GIVEN** `contracts/runtime-api/openapi.yaml` defines 46 HTTP v1 endpoints including `POST /v1/models/probe` and `POST /v1/models/delete`
 - **WHEN** `apps/runtime/scripts/test-v1-route-parity.mjs` compares exported Axum descriptors against OpenAPI 3.1
 - **THEN** all 46 methods are registered and verified missing gap count equals zero.
+
+#### Scenario: Probing or deleting missing, active, or busy weights fails safely
+- **GIVEN** a running Runtime v1 router with an unlocked store
+- **WHEN** a client requests `POST /v1/models/probe` on uninstalled weights or `POST /v1/models/delete` on missing, active, or reserved weights
+- **THEN** Runtime returns HTTP 404 RFC 9457 Problem JSON for missing files and HTTP 409 for active or busy model weights without mutating active assets.
