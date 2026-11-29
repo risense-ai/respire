@@ -76,7 +76,7 @@ export function buildStatusUpdates(items, targets, archivedIssues) {
 }
 
 function runGh(args) {
-  return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 });
 }
 
 function main() {

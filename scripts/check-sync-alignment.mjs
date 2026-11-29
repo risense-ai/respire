@@ -2,45 +2,44 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-const rustTest = /tests?\.rs$/;
-const catalogTest = /(?:tests?\.rs|_test\.go)$/;
+const rustTest = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?)\.rs$/;
+const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)/;
 const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
-const regressionTest = /(?:^test-cases\/|tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
-const waiverDeclaration = /No-Drift:\s*internal-bugfix\b/i;
-const waiverWithReason = /No-Drift:\s*internal-bugfix\s*\([^\r\n)]{5,}\)/i;
+const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
+const waiverDeclaration = /^[ \t]*(?:[-*][ \t]*)?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
 
 const rules = [
   {
     id: 'runtime-http',
     source: /^apps\/runtime\/crates\/commands\/src\/runtime_http\/v1\//,
     test: rustTest,
-    supporting: /^(?:contracts\/runtime-api|openspec|test-cases)\//,
-    directories: 'contracts/runtime-api/, openspec/, or test-cases/',
+    supporting: /^(?:contracts\/runtime-api\/(?:openapi\.yaml$|fixtures\/)|openspec\/(?:changes\/|specs\/)|test-cases\/scenarios\/)/,
+    supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/scenarios/',
   },
   {
     id: 'model-catalog',
     source: /^(?:apps\/runtime\/crates\/app\/src\/embedding\/|apps\/runtime\/crates\/core-sdk\/src\/model_probe\/|apps\/client2\/internal\/host\/models_catalog\.go$)/,
     test: catalogTest,
-    supporting: /^(?:contracts\/runtime-api|openspec|prototypes|test-cases)\//,
-    directories: 'contracts/runtime-api/, openspec/, prototypes/, or test-cases/',
+    supporting: /^(?:contracts\/runtime-api\/(?:openapi\.yaml$|fixtures\/)|openspec\/(?:changes\/|specs\/)|prototypes\/(?:mock-api\/|pages\/)|test-cases\/scenarios\/)/,
+    supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, prototypes/mock-api/, prototypes/pages/, or test-cases/scenarios/',
   },
   {
     id: 'client2-ui',
     source: /^apps\/client2\/internal\/desktop\/frontend\/(?:pages|onboarding|memory|styles|ui)\//,
     test: frontendTest,
-    supporting: /^(?:prototypes|openspec|test-cases)\//,
-    directories: 'prototypes/, openspec/, or test-cases/',
+    supporting: /^(?:prototypes\/(?:pages\/|tokens\/|mock-api\/)|openspec\/(?:changes\/|specs\/)|test-cases\/client2-e2e\/)/,
+    supportPaths: 'prototypes/pages/, prototypes/tokens/, prototypes/mock-api/, openspec/changes/, openspec/specs/, or test-cases/client2-e2e/',
   },
   {
     id: 'cli-surface',
     source: /^(?:apps\/cli\/cli\/src\/(?:main\.rs$|mcp\/)|apps\/cli\/crates\/commands\/src\/rpc\/)/,
     test: rustTest,
-    supporting: /^(?:openspec|contracts|test-cases)\//,
-    directories: 'openspec/, contracts/, or test-cases/',
+    supporting: /^(?:contracts\/runtime-api\/(?:openapi\.yaml$|fixtures\/)|openspec\/(?:changes\/|specs\/)|test-cases\/cli-e2e\/)/,
+    supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, openspec/changes/, openspec/specs/, or test-cases/cli-e2e/',
   },
 ];
 
-export function checkSyncAlignment({ changedFiles, prBody = '', commitMessages = '' }) {
+export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   const paths = changedFiles.filter(Boolean).map((file) => file.replaceAll('\\', '/'));
   const triggered = rules.filter(({ source, test }) =>
     paths.some((file) => source.test(file) && !test.test(file))
@@ -50,12 +49,15 @@ export function checkSyncAlignment({ changedFiles, prBody = '', commitMessages =
   let waived = false;
 
   if (triggered.length > 0) {
-    const messages = [prBody, commitMessages];
-    if (messages.some((message) => waiverDeclaration.test(message))) {
-      const hasReason = messages.some((message) => waiverWithReason.test(message));
+    const declarations = [...prBody.matchAll(waiverDeclaration)];
+    if (declarations.length > 0) {
+      const hasReason = declarations.every(([, declaration]) => {
+        const reason = declaration.trim().match(/^\(([^)]*)\)$/)?.[1].trim() ?? '';
+        return reason.toLowerCase() !== '<reason>' && [...reason.replace(/\s/g, '')].length >= 5;
+      });
       const hasRegressionTest = paths.some((file) => regressionTest.test(file));
       if (!hasReason) {
-        violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five characters.');
+        violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters.');
       }
       if (!hasRegressionTest) {
         violations.push('No-Drift: internal-bugfix requires a changed fail-first regression test.');
@@ -64,9 +66,9 @@ export function checkSyncAlignment({ changedFiles, prBody = '', commitMessages =
     }
 
     if (!waived) {
-      for (const { id, supporting, directories } of triggered) {
+      for (const { id, supporting, supportPaths } of triggered) {
         if (!paths.some((file) => supporting.test(file))) {
-          violations.push(`${id} requires a change under ${directories}.`);
+          violations.push(`${id} requires a change in ${supportPaths}.`);
         }
       }
     }
@@ -98,8 +100,7 @@ function main(args) {
   const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
   const mergeBase = execFileSync('git', ['merge-base', base, head], { encoding: 'utf8' }).trim();
   const changedFiles = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', mergeBase, head, '--'], { encoding: 'utf8' }).split('\0');
-  const commitMessages = execFileSync('git', ['log', '--format=%B', `${mergeBase}..${head}`, '--'], { encoding: 'utf8' });
-  const result = checkSyncAlignment({ changedFiles, prBody, commitMessages });
+  const result = checkSyncAlignment({ changedFiles, prBody });
 
   if (!result.ok) {
     for (const violation of result.violations) {

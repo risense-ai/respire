@@ -52,17 +52,17 @@ const surfaces = [
     catalog,
     'apps/runtime/crates/app/src/embedding/catalog.rs',
     'apps/runtime/crates/core-sdk/src/model_probe/probe.rs',
-  ], 'prototypes/catalog.md'],
+  ], 'prototypes/mock-api/catalog.json'],
   ['client2-ui', ['pages', 'onboarding', 'memory', 'styles', 'ui'].map((directory) =>
     `apps/client2/internal/desktop/frontend/${directory}/index.mjs`
-  ), 'test-cases/ui.md'],
-  ['cli-surface', [cli, 'apps/cli/cli/src/mcp/server.rs', 'apps/cli/crates/commands/src/rpc/client.rs'], 'contracts/core-abi/README.md'],
+  ), 'test-cases/client2-e2e/ui.test.mjs'],
+  ['cli-surface', [cli, 'apps/cli/cli/src/mcp/server.rs', 'apps/cli/crates/commands/src/rpc/client.rs'], 'test-cases/cli-e2e/cli.test.mjs'],
 ];
 
 for (const [rule, sources, supporting] of surfaces) {
   test(`${rule} requires a corresponding governance change`, () => {
     for (const source of sources) {
-      const failed = checkSyncAlignment({ changedFiles: [source, 'README.md'] });
+      const failed = checkSyncAlignment({ changedFiles: [source, 'openspec/ROADMAP.md', 'test-cases/README.md'] });
       assert.equal(failed.ok, false);
       assert.deepEqual(failed.triggeredRules, [rule]);
       assert.equal(failed.waived, false);
@@ -85,9 +85,21 @@ test('checks each triggered rule against its own allowed directories and normali
   assert.match(result.violations[0], /^client2-ui/);
 });
 
+test('Rust source names ending in test or tests still trigger governance rules', () => {
+  for (const file of ['latest.rs', 'attest.rs', 'manifest.rs']) {
+    const httpResult = checkSyncAlignment({ changedFiles: [route.replace('memories.rs', file)] });
+    assert.deepEqual(httpResult.triggeredRules, ['runtime-http']);
+    assert.equal(httpResult.ok, false);
+    const catalogResult = checkSyncAlignment({ changedFiles: [`apps/runtime/crates/app/src/embedding/${file}`] });
+    assert.deepEqual(catalogResult.triggeredRules, ['model-catalog']);
+    assert.equal(catalogResult.ok, false);
+  }
+});
+
 test('unit test changes do not trigger governance rules', () => {
   const changedFiles = [
     routeTest,
+    route.replace('memories.rs', 'tests/memories.rs'),
     'apps/runtime/crates/app/src/embedding/tests.rs',
     'apps/runtime/crates/core-sdk/src/model_probe/test.rs',
     'apps/client2/internal/host/models_catalog_test.go',
@@ -98,16 +110,31 @@ test('unit test changes do not trigger governance rules', () => {
   assert.deepEqual(checkSyncAlignment({ changedFiles, prBody: waiver }), noTriggers);
 });
 
-test('accepts an inline PR or commit waiver with a regression test', () => {
+test('accepts a standalone PR body waiver with a regression test', () => {
   const changedFiles = [route, page, routeTest];
   const expected = { ok: true, triggeredRules: ['runtime-http', 'client2-ui'], violations: [], waived: true };
-  assert.deepEqual(checkSyncAlignment({ changedFiles, prBody: `Fixed a bug. ${waiver.toLowerCase()}` }), expected);
-  assert.deepEqual(checkSyncAlignment({ changedFiles, commitMessages: `Fix stale state\n\n- ${waiver}` }), expected);
+  for (const line of [waiver, `  - ${waiver.toLowerCase()}  `, `* ${waiver}`]) {
+    assert.deepEqual(checkSyncAlignment({ changedFiles, prBody: `Fixed a bug.\r\n${line}\r\nDetails.` }), expected);
+  }
+});
+
+test('ignores waivers outside a single standalone PR body line', () => {
+  for (const input of [
+    { commitMessages: `Fix stale state\n\n- ${waiver}` },
+    { prBody: `Fixed a bug. ${waiver}` },
+    { prBody: waiver.replace(': ', ':\n') },
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], ...input });
+    assert.equal(result.ok, false);
+    assert.equal(result.waived, false);
+    assert.match(result.violations[0], /^runtime-http/);
+  }
 });
 
 test('recognizes the supported regression test paths', () => {
   for (const regression of [
-    'test-cases/regression.md', 'tests.rs', 'test.rs', 'entry_tests.rs', 'entry_test.go',
+    'test-cases/scenarios/regression.yaml', 'test-cases/cli-e2e/regression.py', 'tests/regression.rs',
+    'tests.rs', 'test.rs', 'entry_tests.rs', 'entry_test.go',
     'entry.test.js', 'entry.test.mjs', 'entry.test.cjs', 'entry.test.ts', 'scripts/test-entry.mjs', 'test-entry.cjs',
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, regression], prBody: waiver });
@@ -116,19 +143,24 @@ test('recognizes the supported regression test paths', () => {
 });
 
 test('a declared waiver without a regression test fails even with governance changes', () => {
-  for (const supporting of [[], ['openspec/change.md']]) {
-    const result = checkSyncAlignment({ changedFiles: [cli, 'docs/test-plan.md', ...supporting], prBody: waiver });
-    assert.equal(result.ok, false);
-    assert.equal(result.waived, false);
-    assert.match(result.violations[0], /fail-first regression test/);
+  for (const nonTest of ['docs/test-plan.md', 'test-cases/README.md', 'latest.rs']) {
+    for (const supporting of [[], ['contracts/runtime-api/openapi.yaml']]) {
+      const result = checkSyncAlignment({ changedFiles: [cli, nonTest, ...supporting], prBody: waiver });
+      assert.equal(result.ok, false);
+      assert.equal(result.waived, false);
+      assert.match(result.violations[0], /fail-first regression test/);
+    }
   }
 });
 
-test('a waiver with an empty, short, or multiline reason fails closed', () => {
-  for (const reason of ['', 'tiny', 'one\ntwo']) {
-    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody: `No-Drift: internal-bugfix (${reason})` });
-    assert.equal(result.ok, false);
-    assert.equal(result.waived, false);
-    assert.match(result.violations[0], /reason of at least five characters/);
+test('a waiver requires a complete, standalone reason on every declaration line', () => {
+  for (const reason of ['(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose']) {
+    const invalid = `No-Drift: internal-bugfix ${reason}`;
+    for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
+      const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+      assert.equal(result.ok, false, prBody);
+      assert.equal(result.waived, false, prBody);
+      assert.match(result.violations[0], /reason of at least five non-whitespace characters/);
+    }
   }
 });
