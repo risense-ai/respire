@@ -325,7 +325,7 @@ fn hybrid_search_requests_deep_repair_when_on_disk_diary_artifact_is_missing() -
     let token = deep_repair_token().context("expected deep repair token after missing artifact")?;
 
     // Completing deep rebuild restores the on-disk file and clears the token.
-    rebuild_with_progress(&store, &keys, &provider, || Ok(()), |action| action(), |_| Ok(()))?;
+    rebuild_with_progress(&store, &keys, &provider, || Ok(()), |action| action(), |_, _| Ok(()))?;
     {
         let db = writable_cache(&cache_path())?;
         db.execute(

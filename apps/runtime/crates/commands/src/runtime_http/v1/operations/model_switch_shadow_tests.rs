@@ -184,7 +184,10 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     .context("candidate did not reach cutover while the incumbent read was held")??;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rpc_serve::shadow_reads_paused_fixture());
-    assert_eq!(crate::model_progress::control(&resumed, false)?["phase"], "switch-diary");
+    let diary_progress = crate::model_progress::control(&resumed, false)?;
+    assert_eq!(diary_progress["phase"], "switch-diary");
+    assert!(diary_progress["total"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(diary_progress["done"], diary_progress["total"]);
     assert_eq!(
         store.active_selection()?.context("incumbent")?.generation,
         incumbent.generation

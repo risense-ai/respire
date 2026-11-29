@@ -478,13 +478,19 @@ fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
             &provider,
             || Ok(()),
             |action| action(),
-            |done| {
-                progress.push(done);
+            |done, total| {
+                progress.push((done, total));
                 Ok(())
             },
         )?;
         assert!(progress.len() > 2);
-        assert_eq!(progress, (0..progress.len()).collect::<Vec<_>>());
+        let expected_total = progress.len() - 1;
+        assert_eq!(
+            progress,
+            (0..=expected_total)
+                .map(|done| (done, expected_total))
+                .collect::<Vec<_>>()
+        );
     }
     Ok(())
 }

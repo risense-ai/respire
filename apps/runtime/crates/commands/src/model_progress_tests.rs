@@ -19,8 +19,12 @@ fn foreground_operation_active_requires_live_foreground_progress() -> Result<()>
     drop(foreground);
 
     let _foreground = Operation::reserve_task(task.to_owned())?;
-    CURRENT.lock().unwrap().as_mut().unwrap().updated =
-        Instant::now() - std::time::Duration::from_secs(1800);
+    CURRENT
+        .lock()
+        .map_err(|_| anyhow::anyhow!("model progress state poisoned"))?
+        .as_mut()
+        .context("foreground operation missing")?
+        .updated = Instant::now() - std::time::Duration::from_secs(1800);
     assert!(!foreground_operation_active());
     Ok(())
 }

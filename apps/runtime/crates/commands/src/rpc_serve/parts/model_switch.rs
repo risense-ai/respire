@@ -189,7 +189,9 @@ pub(crate) fn run_model_switch(
                     &embedder,
                     checkpoint,
                     |action| commit(false, action),
-                    |done| report("switch-diary", &target.model, done as u64, None),
+                    |done, total| {
+                        report("switch-diary", &target.model, done as u64, Some(total as u64))
+                    },
                 )?;
                 checkpoint()?;
                 anyhow::ensure!(

@@ -96,7 +96,8 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         &mut prepare,
         |action| action(),
-        |done| {
+        |done, total| {
+            assert_eq!(total, 2);
             anyhow::ensure!(done < 1, "fixture interrupted after a checkpoint");
             Ok(())
         },
@@ -114,12 +115,12 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         &mut prepare,
         |action| action(),
-        |done| {
-            progress.push(done);
+        |done, total| {
+            progress.push((done, total));
             Ok(())
         },
     )?;
-    assert_eq!(progress, [0, 1, 2]);
+    assert_eq!(progress, [(0, 2), (1, 2), (2, 2)]);
     assert!(!candidate_needs_rebuild(&store, generation)?);
     rebuild_candidate_with_progress(
         &store,
@@ -128,7 +129,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("already cached"),
         |action| action(),
-        |_| Ok(()),
+        |_, _| Ok(()),
     )?;
 
     let added = source("added", "new diary added during catch-up")?;
@@ -139,7 +140,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("already cached"),
         |action| action(),
-        |done| {
+        |done, _| {
             if done == 1 {
                 put(&other, &keys, &added)?;
             }
@@ -157,7 +158,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         &mut prepare,
         |action| action(),
-        |_| Ok(()),
+        |_, _| Ok(()),
     )?;
     assert_eq!(prepared_count, 4);
     assert!(!candidate_needs_rebuild(&store, generation)?);
@@ -170,7 +171,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("already cached"),
         |action| action(),
-        |_| Ok(()),
+        |_, _| Ok(()),
     )?;
     assert!(!candidate_needs_rebuild(&store, generation)?);
     let db = cache_at(&path, true)?.context("candidate cache missing")?;
@@ -193,7 +194,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("no sources"),
         |action| action(),
-        |_| Ok(()),
+        |_, _| Ok(()),
     )?;
     assert!(!candidate_needs_rebuild(&store, generation)?);
 
@@ -205,7 +206,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("active"),
         |action| action(),
-        |_| Ok(()),
+        |_, _| Ok(()),
     )
     .is_err());
     assert_eq!(
@@ -245,8 +246,8 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
             anyhow::ensure!(commits < 3, "fixture cancelled before the second fragment");
             action()
         },
-        |done| {
-            progress.push(done);
+        |done, total| {
+            progress.push((done, total));
             Ok(())
         },
     );
@@ -254,7 +255,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         result.unwrap_err().to_string(),
         "fixture cancelled before the second fragment"
     );
-    assert_eq!(progress, [0, 1]);
+    assert_eq!(progress, [(0, 2), (1, 2)]);
     let db = cache_at(&library.with_file_name(candidate_filename(generation)), true)?
         .context("candidate cache missing")?;
     let ids = db

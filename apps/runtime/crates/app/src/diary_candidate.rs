@@ -20,7 +20,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned()))
 }
 
-/// Progress counts checked fragments, including ready checkpoints reused on resume.
+/// Progress counts checked fragments and the planned fragment total, including ready checkpoints reused on resume.
 pub fn rebuild_candidate_with_progress(
     store: &LocalStore,
     generation: &str,
@@ -28,13 +28,12 @@ pub fn rebuild_candidate_with_progress(
     mut open_entry: impl FnMut(&StoredMemory) -> Result<MemoryEntry>,
     mut prepare_entry: impl FnMut(&MemoryEntry) -> Result<core_sdk::Prepared>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    mut progress: impl FnMut(usize) -> Result<()>,
+    mut progress: impl FnMut(usize, usize) -> Result<()>,
 ) -> Result<()> {
     anyhow::ensure!(
         !generation.is_empty(),
         "candidate diary generation is missing"
     );
-    progress(0)?;
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
@@ -48,17 +47,25 @@ pub fn rebuild_candidate_with_progress(
         Ok(())
     })?;
     let mut db = db.context("candidate diary cache was not opened")?;
-    let mut completed = 0;
-    let mut live_sources = HashSet::new();
+    let mut planned = Vec::with_capacity(sources.len());
+    let mut total = 0usize;
     for source in sources {
         let current_version = version(&source);
         let entry =
             open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
+        let fragments = split(&entry, &current_version);
+        total += fragments.len();
+        planned.push((source.id, current_version, entry, fragments));
+    }
+    progress(0, total)?;
+    let mut completed = 0;
+    let mut live_sources = HashSet::new();
+    for (source_id, current_version, entry, fragments) in planned {
         let mut live = HashSet::new();
-        for fragment in split(&entry, &current_version) {
+        for fragment in fragments {
             let cached: Option<Vec<u8>> = db.query_row(
                 "SELECT artifact FROM diary_artifacts WHERE id=?1 AND source_id=?2 AND generation=?3",
-                params![fragment.index_id, source.id, generation], |row| row.get(0),
+                params![fragment.index_id, source_id, generation], |row| row.get(0),
             ).optional()?;
             let ready = match cached {
                 Some(artifact) => core_sdk::index_ready(&[artifact])?,
@@ -73,21 +80,21 @@ pub fn rebuild_candidate_with_progress(
                 commit_checkpoint(&mut || {
                     db.execute(
                         "INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",
-                        params![fragment.index_id, source.id, generation, prepared.artifact],
+                        params![fragment.index_id, source_id, generation, prepared.artifact],
                     )?;
                     Ok(())
                 })?;
             }
             live.insert(fragment.index_id);
             completed += 1;
-            progress(completed)?;
+            progress(completed, total)?;
         }
         commit_checkpoint(&mut || {
             let tx = db.transaction()?;
             let ids = {
                 let mut statement =
                     tx.prepare("SELECT id FROM diary_artifacts WHERE source_id=?1")?;
-                let rows = statement.query_map([&source.id], |row| row.get::<_, String>(0))?;
+                let rows = statement.query_map([&source_id], |row| row.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             for id in ids {
@@ -97,12 +104,12 @@ pub fn rebuild_candidate_with_progress(
             }
             tx.execute(
                 "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
-                params![source.id, current_version],
+                params![source_id, current_version],
             )?;
             tx.commit()?;
             Ok(())
         })?;
-        live_sources.insert(source.id);
+        live_sources.insert(source_id);
     }
     commit_checkpoint(&mut || {
         let tx = db.transaction()?;

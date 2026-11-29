@@ -194,8 +194,13 @@ pub fn index_loop_inner() -> Result<()> {
                         crate::model_progress::check()
                     },
                     |action| diary_commit(generation, action),
-                    |done| {
-                        crate::model_progress::update("index", "diary-fragments", done as u64, None)
+                    |done, total| {
+                        crate::model_progress::update(
+                            "index",
+                            "diary-fragments",
+                            done as u64,
+                            Some(total as u64),
+                        )
                     },
                 )?;
                 respire_app::diary::mark_deep_repair_completed(token);

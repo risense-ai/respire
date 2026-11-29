@@ -91,7 +91,7 @@ impl ModelSwitchVault {
         embedder: &impl Embedder,
         check: impl FnMut() -> Result<()>,
         commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-        progress: impl FnMut(usize) -> Result<()>,
+        progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<()> {
         crate::diary::rebuild_with_progress(store, &self.0, embedder, check, commit, progress)
     }
