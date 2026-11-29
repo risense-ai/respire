@@ -56,17 +56,18 @@ function countColumns(text, start = 0, initialCol = 0) {
   return { col, index };
 }
 
-function parseFenceOpener(rest, maxCloseCol) {
+function parseFenceOpener(rest, minContentCol, maxCloseCol) {
   const match = /^(`{3,}|~{3,})(.*)$/.exec(rest);
   if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
   const fence = match[1];
-  return { marker: fence[0], length: fence.length, maxCloseCol };
+  return { marker: fence[0], length: fence.length, minContentCol, maxCloseCol };
 }
 
 function isFenceCloser(line, fence) {
   const { col, index } = countColumns(line);
   const rest = line.slice(index).trimEnd();
-  return col <= fence.maxCloseCol && rest.length >= fence.length && !rest.replaceAll(fence.marker, '');
+  return col >= fence.minContentCol && col <= fence.maxCloseCol
+    && rest.length >= fence.length && !rest.replaceAll(fence.marker, '');
 }
 
 function parseListPrefix(line, col, index) {
@@ -82,9 +83,12 @@ function isParagraphBoundary(line) {
   const rest = line.slice(index);
   if (!rest || rest.startsWith('<!--')) return true;
   if (col > 3) return false;
-  if (parseFenceOpener(rest, 3)) return true;
-  const list = parseListPrefix(line, col, index);
-  return Boolean(list && (list.gapCols >= 5 || parseFenceOpener(line.slice(list.restIdx), list.afterWsCol + 3)));
+  return /^#{1,6}(?:[ \t]|$)/.test(rest)
+    || /^=+[ \t]*$/.test(rest)
+    || rest.startsWith('>')
+    || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)
+    || Boolean(parseFenceOpener(rest, 0, 3))
+    || Boolean(parseListPrefix(line, col, index));
 }
 
 function findClosingTicks(lines, startLine, startPos, tickLen) {
@@ -111,14 +115,27 @@ function stripHiddenMarkdown(prBody) {
     if (comment && (!comment.inQuote || /^ {0,3}>/.test(line))) {
       const end = line.indexOf('-->');
       if (end === -1) continue;
+      if (line.slice(end + 3).trim() === '') {
+        comment = null;
+        prevEndedBlock = true;
+        continue;
+      }
       line = ` \0${line.slice(end + 3)}`;
     }
     comment = null;
-    if (fence) {
-      if (isFenceCloser(line, fence)) fence = null;
-      continue;
-    }
     const { col, index } = countColumns(line);
+    if (fence) {
+      if (index < line.length && col < fence.minContentCol) {
+        fence = null;
+        prevEndedBlock = true;
+      } else {
+        if (isFenceCloser(line, fence)) {
+          fence = null;
+          prevEndedBlock = true;
+        }
+        continue;
+      }
+    }
     if (index === line.length) {
       prevEndedBlock = true;
       continue;
@@ -129,8 +146,8 @@ function stripHiddenMarkdown(prBody) {
 
     const list = parseListPrefix(line, col, index);
     if (list?.gapCols >= 5) indentedMinCol = list.markerEndCol + 5;
-    else if (list) fence = parseFenceOpener(line.slice(list.restIdx), list.afterWsCol + 3);
-    else if (col <= 3) fence = parseFenceOpener(line.slice(index), 3);
+    else if (list) fence = parseFenceOpener(line.slice(list.restIdx), list.afterWsCol, list.afterWsCol + 3);
+    else if (col <= 3) fence = parseFenceOpener(line.slice(index), 0, 3);
     prevEndedBlock = fence !== null || indentedMinCol !== null;
     if (prevEndedBlock) continue;
 

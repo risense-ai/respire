@@ -166,6 +166,18 @@ test('accepts a visible waiver after a nested list fence closes', () => {
   });
 });
 
+test('accepts a visible waiver when a block interrupts an inline code span', () => {
+  for (const prBody of [
+    `Intro \`\n# Heading\n${waiver}\n\``,
+    `Intro \`\n> Quote\n${waiver}\n\``,
+    `Intro \`\n---\n${waiver}\n\``,
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+    assert.equal(result.ok, true, prBody);
+    assert.equal(result.waived, true, prBody);
+  }
+});
+
 test('ignores waivers outside a single standalone PR body line', () => {
   for (const input of [
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
@@ -192,6 +204,8 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `~~~~\n~~~\n${waiver}\n~~~~` },
     { prBody: `- ~~~\n  ${waiver}\n  ~~~` },
     { prBody: `- ~~~\n      ~~~\n  ${waiver}\n  ~~~` },
+    { prBody: `- ~~~\nexample\n~~~\n${waiver}\n~~~` },
+    { prBody: `- ~~~\n\n~~~\n${waiver}\n~~~` },
     { prBody: `Example \`\n~~~\n\`\n${waiver}\n~~~` },
     { prBody: `\`\`\`\n${waiver}` },
     { prBody: `Text \`\`example\n${waiver}\nexample\`\`.` },
