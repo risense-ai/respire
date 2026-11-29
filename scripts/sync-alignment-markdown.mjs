@@ -278,7 +278,7 @@ function matchLinkReferenceDef(content, start) {
 
   const afterDest = destEnd + /^[ \t]*/.exec(content.slice(destEnd))[0].length;
   const titleStart = afterDest + /^(?:\n[ \t]*)?/.exec(content.slice(afterDest))[0].length;
-  const titleEnd = parseLinkTitle(content, titleStart);
+  const titleEnd = titleStart > destEnd ? parseLinkTitle(content, titleStart) : -1;
   if (titleEnd !== -1) {
     const lineEnd = /^[ \t]*(?=\n|$)/.exec(content.slice(titleEnd));
     if (lineEnd) return { end: titleEnd + lineEnd[0].length, label };

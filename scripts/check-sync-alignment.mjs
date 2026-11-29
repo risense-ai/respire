@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { extractVisibleWaiverBody, findInlineLinkEnd } from './sync-alignment-markdown.mjs';
+import { extractVisibleWaiverBody } from './sync-alignment-markdown.mjs';
 
 const rustTest = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?)\.rs$/;
 const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)/;
@@ -65,24 +65,20 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
         const wrappedReason = declaration.replaceAll('\0', '').trim();
         if (!wrappedReason.startsWith('(') || !wrappedReason.endsWith(')')) return false;
         const reason = wrappedReason.slice(1, -1);
-        let openBrackets = 0;
+        let parenDepth = 0;
         for (let index = 0; index < reason.length; index++) {
           if (reason[index] === '\\') {
             index++;
             continue;
           }
-          if (reason[index] === ')') return false;
-          if (reason[index] === '[') {
-            openBrackets++;
-          } else if (reason[index] === ']' && openBrackets > 0) {
-            openBrackets--;
-            if (reason[index + 1] === '(') {
-              const linkEnd = findInlineLinkEnd(reason, index + 2);
-              if (linkEnd !== -1) index = linkEnd - 1;
-            }
+          if (reason[index] === '(') {
+            parenDepth++;
+          } else if (reason[index] === ')') {
+            if (parenDepth === 0) return false;
+            parenDepth--;
           }
         }
-        return [...reason.replace(/\s/g, '')].length >= 5 && !placeholderReason.test(reason);
+        return parenDepth === 0 && [...reason.replace(/\s/g, '')].length >= 5 && !placeholderReason.test(reason);
       });
       const hasRegressionTest = paths.some((file) => regressionTest.test(file));
       const hasGovernanceChanges = paths.some(isWaiverBlockingGovernanceFile);

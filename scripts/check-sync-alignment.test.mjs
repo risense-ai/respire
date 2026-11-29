@@ -120,6 +120,7 @@ test('accepts a standalone PR body waiver with a regression test', () => {
     `* ${waiver}`,
     `   ${waiver}`,
     'No-Drift: internal-bugfix (See [doc](https://example.com/Foo_(bar)))',
+    'No-Drift: internal-bugfix (Fix stale state (retry path))',
   ]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
     assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected);
@@ -241,6 +242,7 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `![outer [inner](url)\n](dest "\n${waiver}\n")` },
     { prBody: `![<https://example.com/a]>](dest "\n${waiver}\n")` },
     { prBody: `[inner]: /url\n\n![outer [inner]\n](dest "\n${waiver}\n")` },
+    { prBody: `[inner]: </url>"text"\n\n[outer [inner]\n](dest "\n${waiver}\n")` },
     { prBody: `[ref]: https://example.com "\n${waiver}\n"` },
     { prBody: `[ref]: dest(part)\n"\n${waiver}\n"` },
     { prBody: `<pre>\n${waiver}\n</pre>` },
@@ -303,7 +305,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
   for (const reason of [
     '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
     '(Fix <insert reason>)', '(Explain <reason> clearly)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)',
-    '(Replace this Placeholder)', '(Fix ) trailing)', '(Example ](bad))',
+    '(Replace this Placeholder)', '(Fix ) trailing)', '(Fix stale state (retry path)', '(Fix stale state) (extra)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
