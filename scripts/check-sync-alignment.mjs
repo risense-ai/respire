@@ -58,11 +58,14 @@ const rules = [
   },
 ];
 
+const isPlainDoc = (file) => /\.(?:md|markdown|txt|rst|adoc)$/i.test(file) || /(?:^|\/)(?:README|CHANGELOG|LICENSE|NOTICE)(?:\.[^/]+)?$/i.test(file);
+
 function isWaiverBlockingGovernanceFile(file) {
-  if (file === 'contracts/core-abi/README.md') return true;
-  if (!/^(?:contracts|openspec|prototypes)\//.test(file)) return false;
-  if (!/\.md$/i.test(file)) return true;
-  return /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
+  if (file === 'contracts/core-abi/README.md' || file === 'prototypes/UI_PREVIEW_SPEC.md' || file === 'openspec/config.yaml') return true;
+  if (/^openspec\/(?:changes|specs)\//.test(file)) return true;
+  if (/^contracts\/(?:core-abi\/|runtime-api\/)/.test(file)) return !isPlainDoc(file);
+  if (/^prototypes\/(?:pages|tokens|mock-api)\//.test(file)) return !isPlainDoc(file);
+  return false;
 }
 
 export function checkSyncAlignment({ changedFiles, deletedFiles = [], prBody = '' }) {

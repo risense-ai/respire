@@ -228,7 +228,8 @@ test('renders only visible reason text without interpreting escapes or entities 
     ['`  x  `', ' x '],
     ['Fix **bold _text_** foo_bar_baz *', 'Fix bold text foo_bar_baz *'],
     ['[![**a**][ref]](/path) [b][ref] [ref][] [ref]', 'a b ref ref'],
-    ['&nbsp;&#32;&#x2003;&#65;&#x1f600;&other;', '   A\u{1F600}x'],
+    ['&nbsp;&#32;&#x2003;&#65;&#x1f600;&other;', '\u00a0 \u2003A\u{1F600}&other;'],
+    ['&amp;&DownBreve;&colon;&toString;', '&\u0311:&toString;'],
     ['<!-- hidden --><?test x?><![CDATA[ hidden ]]><!DOCTYPE x><b>text</b>', 'text', true],
   ]) {
     assert.deepEqual(extractWaiverReason(` \t(${rawInner})\t `, new Set(['ref'])), { rawInner, visibleText, hasRawHtml });
@@ -468,11 +469,13 @@ test('a waiver requires a complete, standalone reason on every declaration line'
     '(T&#79;DO: explain the fix)', '(*TO*DO: explain the fix)', '(&lt;reason&gt;)', '(&#60;reason&#62;)',
     '(T&#x200B;ODO: explain)', '(T&ZeroWidthSpace;ODO: explain)', '(T\u034fODO: explain)',
     '(T&#xFE0F;ODO: explain)', '(T&zwj;ODO: explain)',
+    '(T&DownBreve;ODO: explain)', '(&DownBreve;&DownBreve;&DownBreve;&DownBreve;&DownBreve;)',
+    '(TODO&colon; explain)', '(&amp;&amp;&amp;&amp;)',
     '(Replace this Placeholder)', '(Fix ) trailing)', '(Fix stale state (retry path)', '(Fix stale state) (extra)',
     '(Fix stale state\\)', '([x](https://example.com/long))', '(`a`)', '(**x**)',
     '(Fix stale state) `trailing`', '(Fix stale state) <!-- note -->', '(Fix `unclosed)\nnext line`',
     '([x][long])\n\n[long]: https://example.com/long-url',
-    '(![x](https://example.com/long))', '(&nbsp;&#32;&#x2003;&name;)', '(x <!-- hidden text -->)',
+    '(![x](https://example.com/long))', '(&nbsp;&#32;&#x2003;&Tab;)', '(x <!-- hidden text -->)',
     '(*abcd\u2028*)', '(_abcd\u2029_)',
     '(abcd&NonBreakingSpace;)', '(abcd&Tab;)', '(abcd&ZeroWidthSpace;)', '(abcd&#x200b;)', '(abcd\u200b)',
     '(abcd\u034f)', '(abcd&#xFE0F;)', '(~~x~~)', '(~x~)',
@@ -495,6 +498,7 @@ test('rejects a waiver when a contract, spec, or prototype changes', () => {
     [route, 'contracts\\runtime-api\\openapi.yaml'],
     [route, 'contracts/core-abi/README.md'],
     [route, 'contracts/core-abi/header.h'],
+    [route, 'openspec/config.yaml'],
     [route, 'openspec/changes/008/README.md'],
     [route, 'openspec/specs/runtime-api/README.md'],
     [route, 'openspec/specs/runtime-api/spec.md'],
@@ -512,6 +516,7 @@ test('allows a waiver alongside ordinary documentation changes', () => {
   const changedFiles = [
     route, routeTest, 'contracts/runtime-api/README.md', 'contracts/OPENAPI_MIGRATION_PLAYBOOK.md',
     'openspec/ROADMAP.md', 'openspec/FEATURE_LIFECYCLE.md', 'prototypes/mock-api/README.md',
+    'openspec/README', 'openspec/reference.txt', 'contracts/README', 'prototypes/README',
   ];
   assert.equal(checkSyncAlignment({ changedFiles, prBody: waiver }).waived, true);
 });

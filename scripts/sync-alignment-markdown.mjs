@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 function consumeColumns(line, state, needed) {
   const targetCol = state.col + needed;
   while (state.col < targetCol) {
@@ -487,19 +489,11 @@ function collectInlineSpans(content, refLabels) {
   return spans;
 }
 
-const spaceEntities = new Set([
-  '&Tab;', '&NewLine;', '&nbsp;', '&NonBreakingSpace;', '&ensp;', '&emsp;', '&emsp13;', '&emsp14;',
-  '&numsp;', '&puncsp;', '&thinsp;', '&ThinSpace;', '&hairsp;', '&VeryThinSpace;', '&MediumSpace;', '&ThickSpace;',
-]);
-const zeroWidthEntities = new Set([
-  '&shy;', '&ZeroWidthSpace;', '&NegativeVeryThinSpace;', '&NegativeThinSpace;', '&NegativeMediumSpace;', '&NegativeThickSpace;',
-  '&zwnj;', '&lrm;', '&rlm;', '&NoBreak;', '&ApplyFunction;', '&af;', '&InvisibleTimes;', '&it;', '&InvisibleComma;', '&ic;',
-]);
-const specialEntities = new Map([['&zwj;', '\u200d'], ['&fjlig;', 'fj'], ['&lt;', '<'], ['&LT;', '<'], ['&gt;', '>'], ['&GT;', '>']]);
+const html5Entities = Object.assign(Object.create(null), JSON.parse(readFileSync(new URL('./html5-entities.json', import.meta.url), 'utf8')));
 
 function renderInlineVisibleText(rawInner, refLabels) {
   const spans = collectInlineSpans(rawInner, refLabels);
-  const entity = /&(?:nbsp|#([0-9]+)|#[xX]([0-9A-Fa-f]+)|[A-Za-z][A-Za-z0-9]{1,31});/y;
+  const entity = /&(?:#([0-9]{1,7})|#[xX]([0-9A-Fa-f]{1,6})|[A-Za-z][A-Za-z0-9]{1,31});/y;
   const emphasis = /\*+|_+|~+/y;
   const isSpace = (char) => !char || /[\p{Zs}\t\r\n\f]/u.test(char);
   const isPunctuation = (char) => asciiPunctuation.test(char) || /[\p{P}\p{S}]/u.test(char);
@@ -532,10 +526,12 @@ function renderInlineVisibleText(rawInner, refLabels) {
         parts.push(rawInner[pos++]);
       } else {
         const [, decimal, hex] = match;
-        const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
-        const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
-          ? String.fromCodePoint(code) : '\ufffd';
-        parts.push(spaceEntities.has(match[0]) ? ' ' : zeroWidthEntities.has(match[0]) ? '' : specialEntities.get(match[0]) ?? (decimal || hex ? (/\s/u.test(char) ? ' ' : char) : 'x'));
+        if (decimal !== undefined || hex !== undefined) {
+          const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
+          parts.push(code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd');
+        } else {
+          parts.push(html5Entities[match[0]] ?? match[0]);
+        }
         pos = entity.lastIndex;
       }
     } else if (rawInner[pos] === '*' || rawInner[pos] === '_' || rawInner[pos] === '~') {
