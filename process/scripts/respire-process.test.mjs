@@ -453,3 +453,27 @@ test("verify-merge blocks self-verdict when enforce_distinct_reviewer is enabled
   assert.throws(() => run("alice"), /EXIT_1/);
   run("bob");
 });
+
+test("gh API reads tolerate issue listings larger than the default child process buffer", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "process-gh-buffer-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = path.join(dir, "fixture.cjs");
+  fs.writeFileSync(fixture, `
+    const child = require("node:child_process");
+    child.execFileSync = (file, args, options = {}) => {
+      if (file !== "gh" || args[0] !== "api") throw Error("unexpected operation: " + args.join(" "));
+      if (!(options.maxBuffer >= 32 * 1024 * 1024)) {
+        throw Object.assign(Error("spawnSync gh ENOBUFS"), { code: "ENOBUFS" });
+      }
+      return JSON.stringify([[{
+        number: 8, state: "open", title: "[M7][007] Large listing", labels: [{ name: "spec:approved" }],
+        body: "<!-- respire-card\\nid: CARD-021\\nchange: 007\\nmilestone: M7\\n-->" + " ".repeat(2 * 1024 * 1024)
+      }]]);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  const cli = path.join(ROOT, "process/scripts/respire-process.mjs");
+  const out = execFileSync(process.execPath, ["--require", fixture, cli, "status"],
+    { cwd: ROOT, encoding: "utf8", stdio: "pipe" });
+  assert.match(out, /CARD-021/);
+});

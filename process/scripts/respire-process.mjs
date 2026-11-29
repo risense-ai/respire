@@ -15,12 +15,15 @@ import { cmdArchiveNext, cmdEvidenceRegister, cmdReleaseCheck } from "./lib/life
 import { cmdPostVerdict, cmdReviewNext, cmdVerifyMerge } from "./lib/pr-review.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+// Paginated Issue listings exceed the 1 MiB child-process default (ENOBUFS).
+const MAX_BUFFER = 32 * 1024 * 1024;
 
 function tryExec(bin, args, cwd = ROOT) {
   try {
     const out = execFileSync(bin, args, {
       cwd,
       encoding: "utf8",
+      maxBuffer: MAX_BUFFER,
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
     return { ok: true, out, err: "", code: 0 };
@@ -38,6 +41,7 @@ function gh(args, input = null) {
   return execFileSync("gh", args, {
     encoding: "utf8",
     input: input ?? undefined,
+    maxBuffer: MAX_BUFFER,
     stdio: ["pipe", "pipe", "pipe"],
   }).trim();
 }
