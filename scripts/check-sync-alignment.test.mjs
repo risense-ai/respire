@@ -144,6 +144,9 @@ test('accepts a visible waiver after indented code containing Markdown openers',
   for (const prBody of [
     `    <!--\n\n${waiver}`,
     `Intro\n\n    <!--\n\n${waiver}`,
+    `Intro\n2. literal\n\n    <!--\n\n${waiver}`,
+    `Intro\n1. \n\n    <!--\n\n${waiver}`,
+    `# Heading\n    <!--\n\n${waiver}`,
     `\t<!--\n\n${waiver}`,
     ` \t<!--\n\n${waiver}`,
     `Intro\n\n   \t<!--\n\n${waiver}`,
@@ -219,6 +222,7 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `Text \`example\n\` ${waiver}` },
     { prBody: `- item\n  ~~~\n  code\n~~~\n${waiver}\n~~~` },
     { prBody: `Intro \`\n${waiver}\n2. literal\`` },
+    { prBody: `> Intro \`\n${waiver}\n> end \`` },
     { prBody: `- item\n\n    <!--\n  ${waiver}\n  -->` },
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], ...input });

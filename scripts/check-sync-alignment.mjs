@@ -80,6 +80,10 @@ function parseListPrefix(line, col, index, relCol = col) {
   return { marker: match[1], order: match[2] ?? null, isBullet: !match[2], markerEndCol, afterWsCol, restIdx, gapCols, contentCol };
 }
 
+function canInterruptParagraph(list, line) {
+  return Boolean(list && (list.isBullet || list.order === '1') && line.slice(list.restIdx).trim() !== '');
+}
+
 function isParagraphBoundary(line) {
   const { col, index } = countColumns(line);
   const rest = line.slice(index);
@@ -91,13 +95,33 @@ function isParagraphBoundary(line) {
     || rest.startsWith('>')
     || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)
     || Boolean(parseFenceOpener(rest, 0, 3))
-    || Boolean(list && (list.isBullet || list.order === '1') && line.slice(list.restIdx).trim() !== '');
+    || canInterruptParagraph(list, line);
 }
 
-function findClosingTicks(lines, startLine, startPos, tickLen) {
+function countQuoteDepth(line) {
+  let depth = 0;
+  for (let prefix; (prefix = /^ {0,3}> ?/.exec(line)); depth++) {
+    line = line.slice(prefix[0].length);
+  }
+  return depth;
+}
+
+function stripQuotePrefix(line, maxDepth) {
+  for (let depth = 0; depth < maxDepth; depth++) {
+    const prefix = /^ {0,3}> ?/.exec(line);
+    if (!prefix) break;
+    line = line.slice(prefix[0].length);
+  }
+  return line;
+}
+
+function findClosingTicks(lines, startLine, startPos, tickLen, quoteDepth) {
   const ticks = /`+/g;
   for (let lineIndex = startLine; lineIndex < lines.length; lineIndex++) {
-    if (lineIndex > startLine && isParagraphBoundary(lines[lineIndex])) break;
+    if (lineIndex > startLine) {
+      const checkLine = quoteDepth > 0 ? stripQuotePrefix(lines[lineIndex], quoteDepth) : lines[lineIndex];
+      if (isParagraphBoundary(checkLine)) break;
+    }
     ticks.lastIndex = lineIndex === startLine ? startPos : 0;
     for (let run; (run = ticks.exec(lines[lineIndex]));) {
       if (run[0].length === tickLen) return { lineIndex, end: ticks.lastIndex };
@@ -155,23 +179,30 @@ function stripHiddenMarkdown(prBody) {
     while (listCols.length > 0 && listCols.at(-1) > col) listCols.pop();
     const baseCol = listCols.at(-1) ?? 0;
     const relCol = col - baseCol;
+    const rest = line.slice(index);
+    let list = null;
     if (!exitedIndented && prevEndedBlock && relCol >= 4) {
       indentedMinCol = baseCol + 4;
       prevEndedBlock = true;
       continue;
     } else if (relCol <= 3) {
-      const list = parseListPrefix(line, col, index, relCol);
+      const rawList = parseListPrefix(line, col, index, relCol);
+      list = rawList && (prevEndedBlock || canInterruptParagraph(rawList, line)) ? rawList : null;
       if (list) {
         listCols.push(list.contentCol);
         if (list.gapCols >= 5) indentedMinCol = list.contentCol + 4;
         else fence = parseFenceOpener(line.slice(list.restIdx), list.contentCol, list.contentCol + 3);
       } else {
-        fence = parseFenceOpener(line.slice(index), baseCol, baseCol + 3);
+        fence = parseFenceOpener(rest, baseCol, baseCol + 3);
       }
-      prevEndedBlock = fence !== null || indentedMinCol !== null;
-      if (prevEndedBlock) continue;
+      if (fence !== null || indentedMinCol !== null) {
+        prevEndedBlock = true;
+        continue;
+      }
     }
-    prevEndedBlock = false;
+    const endsLeafBlock = relCol <= 3 && !list && (/^#{1,6}(?:[ \t]|$)/.test(rest)
+      || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest) || (!prevEndedBlock && /^=+[ \t]*$/.test(rest)));
+    const startLine = lineIndex;
 
     const tokens = /<!--|`+/g;
     let cursor = 0;
@@ -182,7 +213,8 @@ function stripHiddenMarkdown(prBody) {
         if (end === -1) comment = { inQuote: /^ {0,3}>/.test(lines[lineIndex]) };
         closing = { lineIndex, end: end === -1 ? line.length : end + 3 };
       } else {
-        closing = findClosingTicks(lines, lineIndex, tokens.lastIndex, token[0].length);
+        const quoteDepth = countQuoteDepth(lines[lineIndex]);
+        closing = findClosingTicks(lines, lineIndex, tokens.lastIndex, token[0].length, quoteDepth);
         if (!closing) continue;
       }
       out[lineIndex] += line.slice(cursor, token.index);
@@ -195,6 +227,7 @@ function stripHiddenMarkdown(prBody) {
       tokens.lastIndex = cursor;
     }
     out[lineIndex] += line.slice(cursor);
+    prevEndedBlock = lineIndex === startLine ? endsLeafBlock : false;
   }
   return out.join('\n');
 }
