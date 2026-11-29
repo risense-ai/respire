@@ -58,7 +58,7 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   let waived = false;
 
   if (triggered.length > 0) {
-    const visibleBody = extractVisibleWaiverBody(prBody);
+    const visibleBody = extractVisibleWaiverBody(prBody ?? '');
     const declarations = visibleBody.split('\n').map((line) => line.match(waiverDeclaration)).filter(Boolean);
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {

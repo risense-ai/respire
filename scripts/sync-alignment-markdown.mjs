@@ -20,7 +20,7 @@ function peekIndent(line, state) {
 }
 
 function parseFenceOpener(rest) {
-  const match = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+  const match = /^(`{3,}|~{3,})([\s\S]*)$/.exec(rest);
   if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
   const fence = match[1];
   return { type: 'fence', marker: fence[0], length: fence.length };
@@ -319,9 +319,9 @@ function hasUnescapedBangBefore(content, index) {
   return backslashes % 2 === 0;
 }
 
-export function extractVisibleWaiverBody(prBody) {
+export function extractVisibleWaiverBody(prBody = '') {
   const refLabels = new Set();
-  const paragraphs = parseParagraphs(prBody).map((paragraph) => {
+  const paragraphs = parseParagraphs(prBody ?? '').map((paragraph) => {
     const content = paragraph.lines.map((line) => line.content).join('\n');
     let masked = '';
     let cursor = 0;

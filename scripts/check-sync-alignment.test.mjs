@@ -224,6 +224,7 @@ test('accepts a visible waiver when a block interrupts an inline code span', () 
 
 test('ignores waivers outside a single standalone PR body line', () => {
   for (const input of [
+    { prBody: null },
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
     { prBody: `Fixed a bug. ${waiver}` },
     { prBody: `Intro\u2028${waiver}` },
@@ -259,6 +260,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `Intro \`\n\n<!--\nA stray \`\n${waiver}\n-->` },
     { prBody: `Intro \`\n<!--\nA stray \`\n${waiver}\n-->` },
     { prBody: `\`\`\`markdown\n${waiver}\n\`\`\`` },
+    { prBody: `\`\`\`lang\u2028info\n${waiver}\n\`\`\`` },
+    { prBody: `\`\`\`lang\u2029info\n${waiver}\n\`\`\`` },
+    { prBody: `~~~lang\u2028info\n${waiver}\n~~~` },
+    { prBody: `~~~lang\u2029info\n${waiver}\n~~~` },
     { prBody: `\`\`\`\n    \`\`\`\n${waiver}\n\`\`\`` },
     { prBody: `~~~~\n~~~\n${waiver}\n~~~~` },
     { prBody: `- ~~~\n  ${waiver}\n  ~~~` },
