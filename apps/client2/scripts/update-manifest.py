@@ -11,9 +11,13 @@ tag, dist, notes, output = sys.argv[1:5]
 # Only the six application update assets enter this manifest. Standalone
 # installers remain release downloads and are included in SHA256SUMS.
 expected = int(sys.argv[5]) if len(sys.argv) > 5 else 6
-if not tag.startswith("v"):
-    raise SystemExit("tag must start with v")
-version = tag[1:]
+if tag.startswith("client2-v"):
+    version = tag[len("client2-v"):]
+elif tag.startswith("v"):
+    version = tag[1:]
+else:
+    raise SystemExit("tag must start with client2-v or v")
+release_tag = f"client2-v{version}"
 folder = pathlib.Path(dist)
 checksums = {}
 for line in (folder / "SHA256SUMS").read_text().splitlines():
@@ -38,7 +42,7 @@ for name, digest in sorted(checksums.items()):
         continue
     artifacts.append({
         "filename": name,
-        "url": f"https://github.com/risense-ai/respire-client2/releases/download/{tag}/{name}",
+        "url": f"https://github.com/risense-ai/respire/releases/download/{release_tag}/{name}",
         "size": (folder / name).stat().st_size,
         "sha256": base64.b64encode(bytes.fromhex(digest)).decode(),
     })

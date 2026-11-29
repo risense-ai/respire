@@ -169,7 +169,7 @@ function checkDesktop(plan, assets) {
     assert(isDeepStrictEqual(release.artifacts.map(artifact => artifact.filename).sort(), [...desktopUpdates].sort()),
       "Invalid Client2 update target set");
     for (const {filename, url, sha256, size} of release.artifacts) {
-      const canonical = "https://github.com/" + plan.legacy + "/releases/download/" + plan.legacyTag + "/" + filename;
+      const canonical = "https://github.com/" + plan.monorepo + "/releases/download/" + plan.tag + "/" + filename;
       assert(url === canonical && size === assets[filename].size &&
         sha256 === Buffer.from(assets[filename].sha256, "hex").toString("base64"), "Client2 manifest asset binding mismatch");
     }
