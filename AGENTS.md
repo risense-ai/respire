@@ -11,8 +11,9 @@ Write specifications, docs, source, comments, scripts, workflows, commits, PRs, 
 - Propose each feature, cross-module refactor, interface change, and UI redesign in `openspec/changes/<change-id>/` with `proposal.md`, `design.md`, `tasks.md`, and `specs/<domain>/spec.md`. The Maintainer must approve the Change and label its Issue `spec:approved` before anyone branches for implementation or edits product code.
 - Run `node process/scripts/respire-process.mjs next` from the repository root to select an approved card. The [execution guide](openspec/AGENT_EXECUTION_GUIDE.md) describes dispatch and handoff.
 - [Runtime OpenAPI](contracts/runtime-api/openapi.yaml) is canonical for Runtime HTTP and SSE. [Core ABI](contracts/core-abi/README.md) defines the Core FFI boundary. Generate SDKs from the contract and prohibit hand-written duplicate DTOs across components.
-- For Change `008` and later, obtain `spec:approved` on the `openspec/` design and specs before implementation. Land new OpenAPI endpoints, generated `packages/runtime-sdk-*`, and their Runtime and Client2 implementation atomically in one PR. Keep [v1-reviewed-route-gaps.json](apps/runtime/scripts/v1-reviewed-route-gaps.json) at `[]`.
-- **Monorepo No-Drift Rule**. PRs that change behavior, contracts, the catalog, the UI, or the CLI must update the affected `openspec/` specs, `contracts/`, `prototypes/`, and `test-cases/` in the same PR. For Runtime API changes, include `contracts/runtime-api/openapi.yaml` and regenerate `packages/runtime-sdk-*`. Pure internal bugfixes that leave specs, contracts, and UI unchanged must include `No-Drift: internal-bugfix (<reason>)` in the PR description and a fail-first regression test. Update `LESSONS.md` for non-trivial or recurring internal bugfixes in the same PR.
+- For Change `008` and later, obtain `spec:approved` on the `openspec/` design and specs before implementation. Land new OpenAPI endpoints, generated `packages/runtime-sdk-*`, and their Runtime and Client2 implementation atomically in one PR. Keep `apps/runtime/scripts/v1-reviewed-route-gaps.json` at `[]`.
+- **Monorepo No-Drift Rule**. PRs that change behavior, contracts, the catalog, the UI, or the CLI across `runtime-http`, `model-catalog`, `client2-ui`, `cli-surface`, `core-engine`, `runtime-storage`, or `client2-host` must update the affected `openspec/` specs, `contracts/`, `prototypes/`, and `test-cases/` in the same PR. For Runtime API changes, include `contracts/runtime-api/openapi.yaml` and regenerate `packages/runtime-sdk-*`. Pure internal bugfixes that leave specs, contracts, and UI unchanged must include `No-Drift: internal-bugfix (<reason>)` in the PR description and a fail-first regression test. Update `LESSONS.md` for non-trivial or recurring internal bugfixes in the same PR.
+- Keep PR changes strictly scoped to the target card or Change goal, audit sibling callers and branches for every fix, and treat unreadable or unparseable configs and state files as fail-closed unknown rather than empty.
 - The public source uses [Respire Noncommercial License 1.0](LICENSE). Follow the [commercial licensing terms](COMMERCIAL-LICENSE.md) and preserve third-party licenses and notices. Keep the legacy `risense-ai/respire-core` archive private.
 
 ## 3. Architecture and Build Isolation
@@ -29,7 +30,7 @@ Write specifications, docs, source, comments, scripts, workflows, commits, PRs, 
 
 ## 4. Independent Verification
 
-- A read-only Verifier in a fresh session or process provides final verification. Implementers must never sign off on their own changes.
+- A read-only Verifier in a fresh session or process provides final verification (`process/roles/verifier.md`). Implementers must never sign off on their own changes, and Verifiers block only on concrete P0/P1 defects while tracking P2 edge items as advisory follow-ups.
 - Support verification claims with command output, test logs, HTTP responses, or visual evidence. Mark checks `UNTESTED` with the reason when coverage is unavailable. Never fabricate results or weaken assertions.
 - Keep specs, workflows, and scripts tool-agnostic. Omit vendor-specific agent names and private session prompts.
 

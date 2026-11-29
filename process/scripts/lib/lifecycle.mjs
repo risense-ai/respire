@@ -115,14 +115,36 @@ export function cmdEvidenceRegister({ gh, root, fetchAllCards, cmdSync }, args) 
   const explicitPr = readFlag(args, "--pr");
   const runId = readFlag(args, "--run-id");
   const validateOnly = args.includes("--validate-only");
+  const requireMainCi = args.includes("--require-main-ci");
   const dryRun = validateOnly || args.includes("--dry-run");
   if (validateOnly && !/^[a-f0-9]{40}$/i.test(sha || "")) throw new Error("Expected full merge SHA");
 
   if (!repo || !sha) {
     console.error(
-      "Usage: respire-process.mjs evidence-register --repo <owner/repo> --sha <commit-sha> [--pr <num>] [--run-id <id>] [--dry-run]"
+      "Usage: respire-process.mjs evidence-register --repo <owner/repo> --sha <commit-sha> [--pr <num>] [--run-id <id>] [--require-main-ci] [--dry-run]"
     );
     process.exit(1);
+  }
+
+  if (requireMainCi) {
+    const checksData = JSON.parse(gh(["api", `repos/${repo}/commits/${sha}/check-runs?per_page=100`]));
+    const latestByName = new Map();
+    for (const run of checksData.check_runs || []) {
+      if (!run?.name || run.name === "evidence-register") continue;
+      const prev = latestByName.get(run.name);
+      if (!prev || (typeof run.id === "number" && typeof prev.id === "number" ? run.id >= prev.id : true)) {
+        latestByName.set(run.name, run);
+      }
+    }
+    const runs = [...latestByName.values()];
+    const ciGate = runs.find((r) => r.name === "ci-gate");
+    // Only fail closed on completed non-green checks; unrelated workflows still running
+    // must not deadlock main-CI evidence registration triggered by CI completion.
+    const failedCompleted = runs.filter((r) => r.status === "completed" && !GREEN_CONCLUSIONS.has(r.conclusion));
+    if (!ciGate || ciGate.status !== "completed" || ciGate.conclusion !== "success" || failedCompleted.length > 0) {
+      console.log(`Main CI (ci-gate) is not green for ${repo}@${sha.slice(0, 7)}; deferring Evidence registration.`);
+      return;
+    }
   }
 
   const agentsCfg = loadAgentsConfig(root);

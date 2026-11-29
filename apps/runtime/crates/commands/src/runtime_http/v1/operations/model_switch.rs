@@ -125,7 +125,7 @@ pub(super) fn with_authority<T>(
     .context("verified model switch authority unavailable")?
 }
 
-pub(super) fn check_mode() -> Result<()> {
+pub(in crate::runtime_http::v1) fn check_mode() -> Result<()> {
     anyhow::ensure!(
         !service::service_paused() && !crate::host_hooks::background_paused(),
         "model switching is paused by service mode"

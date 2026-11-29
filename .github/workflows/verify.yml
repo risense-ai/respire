@@ -8,31 +8,45 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created, edited]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      sha:
+        description: Main commit SHA for manual two-phase evidence registration
+        type: string
+        required: false
+        default: ""
+      pr:
+        description: Optional PR number to associate with manual registration
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: verify-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_run' }}
 
 jobs:
   verify-guardrails:
     name: verify-guardrails
     permissions:
       contents: read
-    if: github.event_name != 'issue_comment'
+    if: github.event_name != 'issue_comment' && github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -54,7 +68,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout trusted governance scripts from main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           path: _trusted
@@ -75,7 +89,7 @@ jobs:
 
       - name: Checkout pre-cutover governance bootstrap
         if: steps.trusted-bootstrap.outputs.need_legacy == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: risense-ai/respire-resources
           ref: db89f9cb50b97cc7c412dbbca320e657019b4eec
@@ -83,7 +97,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -103,28 +117,35 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    needs: [verify-guardrails]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.sha != '')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout trusted governance scripts from main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           path: _trusted
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
-      - name: Register trusted post-merge Evidence & sync DAG
+      - name: Register trusted post-merge Evidence after green main CI
         env:
           GH_TOKEN: ${{ secrets.RESPIRE_BOT_TOKEN || github.token }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          TARGET_PR: ${{ inputs.pr }}
         run: |
-          node _trusted/process/scripts/respire-process.mjs evidence-register \
-            --repo risense-ai/respire \
-            --sha "${{ github.sha }}" \
-            --run-id "${{ github.run_id }}"
+          args=(evidence-register --repo risense-ai/respire --sha "$TARGET_SHA" --run-id "${{ github.run_id }}" --require-main-ci)
+          if [ -n "$TARGET_PR" ]; then
+            args+=(--pr "$TARGET_PR")
+          fi
+          node _trusted/process/scripts/respire-process.mjs "${args[@]}"

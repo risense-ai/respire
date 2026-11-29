@@ -9,6 +9,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+pub(super) use model_download::check_path as check_model_path;
 pub(super) use routes::routes;
 pub(crate) use sync::PendingSync;
 

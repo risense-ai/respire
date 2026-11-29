@@ -37,6 +37,8 @@ fn export_registered_routes() -> anyhow::Result<()> {
             ("POST", "/v1/organize/split", "splitOrganizeNode"),
             ("GET", "/v1/backups/export", "exportBackup"),
             ("POST", "/v1/backups/import", "importBackup"),
+            ("POST", "/v1/models/probe", "probeModel"),
+            ("POST", "/v1/models/delete", "deleteModelWeight"),
         ] {
             assert!(actual.iter().any(|spec| {
                 spec.method.as_str() == method && spec.path == path && spec.operation_id == operation_id
@@ -159,8 +161,13 @@ fn real_router_health_and_problem_wire_shapes() -> anyhow::Result<()> {
                 ("GET", "/v1/operations/fixture-id/events"),
                 ("POST", "/v1/sync/trigger"),
                 ("GET", "/v1/models/catalog"),
+                ("POST", "/v1/models/probe"),
+                ("POST", "/v1/models/delete"),
             ] {
                 check_problem(read_fixture(bound, method, path).await?, 401, "unauthorized");
+            }
+            for path in ["/v1/models/probe", "/v1/models/delete"] {
+                check_problem(read_fixture(bound, "GET", path).await?, 405, "method_not_allowed");
             }
             server.abort();
             Ok(())

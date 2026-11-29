@@ -537,3 +537,16 @@ test('allows a waiver alongside ordinary documentation changes', () => {
   ];
   assert.equal(checkSyncAlignment({ changedFiles, prBody: waiver }).waived, true);
 });
+
+test('core-engine, runtime-storage, and client2-host require matching governance sync', () => {
+  for (const [id, source, support, testFile] of [
+    ['core-engine', 'apps/core/crates/memory-core/src/lib.rs', 'contracts/core-abi/README.md', 'apps/core/crates/memory-core/src/lib_test.rs'],
+    ['runtime-storage', 'apps/runtime/crates/storage/src/lib.rs', 'test-cases/fixtures/db/v1.sqlite', 'apps/runtime/crates/storage/src/lib_test.rs'],
+    ['client2-host', 'apps/client2/internal/host/manager.go', 'contracts/runtime-api/openapi.yaml', 'apps/client2/internal/host/manager_test.go'],
+  ]) {
+    assert.deepEqual(checkSyncAlignment({ changedFiles: [source] }).triggeredRules, [id]);
+    assert.equal(checkSyncAlignment({ changedFiles: [source] }).ok, false);
+    assert.equal(checkSyncAlignment({ changedFiles: [source, support] }).ok, true);
+    assert.equal(checkSyncAlignment({ changedFiles: [testFile] }).triggeredRules.length, 0);
+  }
+});

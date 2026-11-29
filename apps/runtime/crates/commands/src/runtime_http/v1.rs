@@ -14,6 +14,7 @@ mod diary;
 mod backup_export;
 mod host_config;
 mod host_config_patch;
+mod model_actions;
 mod models;
 pub(crate) mod operations;
 pub(super) mod owner_control;
@@ -64,6 +65,7 @@ pub(super) fn router(bound: SocketAddr) -> Router {
         .merge(private_model_route::routes(bound))
         .merge(private_model_install::routes(bound))
         .merge(private_backup_route::routes(bound))
+        .merge(model_actions::routes(bound))
         .merge(reads::routes(bound))
         .merge(host_config::routes(bound))
         .merge(recall::routes(bound))
