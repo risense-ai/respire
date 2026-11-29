@@ -114,7 +114,13 @@ test('accepts a standalone PR body waiver with a regression test', () => {
   const changedFiles = [route, page, routeTest];
   const expected = { ok: true, triggeredRules: ['runtime-http', 'client2-ui'], violations: [], waived: true };
   const stub = 'No-Drift: internal-bugfix (TODO)';
-  for (const line of [waiver, `  - ${waiver.toLowerCase()}  `, `* ${waiver}`, `   ${waiver}`]) {
+  for (const line of [
+    waiver,
+    `  - ${waiver.toLowerCase()}  `,
+    `* ${waiver}`,
+    `   ${waiver}`,
+    'No-Drift: internal-bugfix (See [doc](https://example.com/Foo_(bar)))',
+  ]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
     assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected);
   }
@@ -223,7 +229,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `Intro <span data-example="\n${waiver}\n">example</span>` },
     { prBody: `<span>${waiver}</span>` },
     { prBody: `[see](https://example.com "\n${waiver}\n")` },
+    { prBody: `[label](dest(part)\n"\n${waiver}\n")` },
+    { prBody: `[label](dest(a(b))\n"\n${waiver}\n")` },
     { prBody: `[ref]: https://example.com "\n${waiver}\n"` },
+    { prBody: `[ref]: dest(part)\n"\n${waiver}\n"` },
     { prBody: `<pre>\n${waiver}\n</pre>` },
     { prBody: `<pre>\n\n${waiver}\n</pre>` },
     { prBody: `<div>\n${waiver}\n</div>` },

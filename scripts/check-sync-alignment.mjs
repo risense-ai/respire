@@ -242,19 +242,96 @@ function parseParagraphs(prBody) {
   return paragraphs;
 }
 
+function parseLinkDestination(text, pos) {
+  if (text[pos] === '<') {
+    for (let index = pos + 1; index < text.length; index++) {
+      const char = text[index];
+      if (char === '\\') index++;
+      else if (char === '\n' || char === '<') return -1;
+      else if (char === '>') return index + 1;
+    }
+    return -1;
+  }
+
+  let parens = 0;
+  let index = pos;
+  for (; index < text.length; index++) {
+    const char = text[index];
+    if (char === '\\') {
+      if (++index === text.length) return -1;
+    } else if (char === '(') {
+      if (++parens > 32) return -1;
+    } else if (char === ')') {
+      if (parens === 0) break;
+      parens--;
+    } else {
+      const code = text.charCodeAt(index);
+      if (code <= 0x20 || code === 0x7f) break;
+    }
+  }
+  return parens === 0 ? index : -1;
+}
+
+function parseLinkTitle(text, pos) {
+  const opener = text[pos];
+  if (opener !== '"' && opener !== "'" && opener !== '(') return -1;
+  const closer = opener === '(' ? ')' : opener;
+  for (let index = pos + 1; index < text.length; index++) {
+    const char = text[index];
+    if (char === '\\') index++;
+    else if (opener === '(' && char === '(') return -1;
+    else if (char === closer) return index + 1;
+  }
+  return -1;
+}
+
+function findInlineLinkEnd(content, pos) {
+  const destStart = pos + /^[ \t\n]*/.exec(content.slice(pos))[0].length;
+  if (content[destStart] === ')') return destStart + 1;
+  const destEnd = parseLinkDestination(content, destStart);
+  if (destEnd === -1) return -1;
+  const wsLen = /^[ \t\n]*/.exec(content.slice(destEnd))[0].length;
+  const titleStart = destEnd + wsLen;
+  if (content[titleStart] === ')') return titleStart + 1;
+  if (wsLen > 0) {
+    const titleEnd = parseLinkTitle(content, titleStart);
+    if (titleEnd !== -1) {
+      const close = titleEnd + /^[ \t\n]*/.exec(content.slice(titleEnd))[0].length;
+      if (content[close] === ')') return close + 1;
+    }
+  }
+  return -1;
+}
+
+function matchLinkReferenceDef(content, start) {
+  const label = /^ {0,3}\[(?:\\[\s\S]|[^\]\\])+\]:[ \t]*(?:\n[ \t]*)?/.exec(content.slice(start));
+  if (!label) return -1;
+  const destStart = start + label[0].length;
+  const destEnd = parseLinkDestination(content, destStart);
+  if (destEnd === -1 || (content[destStart] !== '<' && destEnd === destStart)) return -1;
+
+  const afterDest = destEnd + /^[ \t]*/.exec(content.slice(destEnd))[0].length;
+  const titleStart = afterDest + /^(?:\n[ \t]*)?/.exec(content.slice(afterDest))[0].length;
+  const titleEnd = parseLinkTitle(content, titleStart);
+  if (titleEnd !== -1) {
+    const lineEnd = /^[ \t]*(?=\n|$)/.exec(content.slice(titleEnd));
+    if (lineEnd) return titleEnd + lineEnd[0].length;
+  }
+  return content[afterDest] === '\n' || afterDest === content.length ? afterDest : -1;
+}
+
 function extractVisibleWaiverBody(prBody) {
   const visible = [];
   for (const paragraph of parseParagraphs(prBody)) {
     if (paragraph.inQuote) continue;
     const content = paragraph.lines.map((line) => line.content).join('\n');
-    const reference = /^ {0,3}\[(?:\\[\s\S]|[^\]\\])+\]:[ \t]*(?:\n[ \t]*)?(?:<[^<>\n]*>|[^\s<>]+)(?:[ \t]*(?:\n[ \t]*)?(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t]*(?=\n|$)/;
-    const tokens = /<!--|`+|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\]\([ \t\n]*(?:<[^<>\n]*>|[^\s()<>]*)(?:[ \t\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\n]*\)/g;
+    const tokens = /<!--|`+|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![A-Za-z][\s\S]*?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|\]\(/g;
     const ticks = /`+/g;
     let masked = '';
     let cursor = 0;
-    for (let definition; (definition = reference.exec(content.slice(cursor)));) {
-      masked += definition[0].split('\n').map(() => ' \0').join('\n');
-      cursor += definition[0].length;
+    for (let definitionEnd; (definitionEnd = matchLinkReferenceDef(content, cursor)) !== -1;) {
+      masked += content.slice(cursor, definitionEnd).split('\n').map(() => ' \0').join('\n');
+      cursor = definitionEnd;
       if (content[cursor] === '\n') {
         masked += '\n';
         cursor++;
@@ -284,6 +361,13 @@ function extractVisibleWaiverBody(prBody) {
         } while (run && run[0].length !== token[0].length);
         if (!run) continue;
         end = ticks.lastIndex;
+      } else if (token[0] === '](') {
+        const linkEnd = findInlineLinkEnd(content, tokens.lastIndex);
+        if (linkEnd === -1) {
+          tokens.lastIndex = token.index + 1;
+          continue;
+        }
+        end = linkEnd;
       }
       const span = content.slice(token.index, end);
       if (!span.includes('\n')) {
@@ -320,7 +404,16 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
     const declarations = [...visibleBody.matchAll(waiverDeclaration)];
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {
-        const reason = declaration.replaceAll('\0', '').trim().match(/^\(([^)]*)\)$/)?.[1].trim() ?? '';
+        const wrappedReason = declaration.replaceAll('\0', '').trim();
+        if (!wrappedReason.startsWith('(') || !wrappedReason.endsWith(')')) return false;
+        const reason = wrappedReason.slice(1, -1);
+        for (let index = 0; index < reason.length; index++) {
+          if (reason[index] === ')') return false;
+          if (reason.startsWith('](', index)) {
+            const linkEnd = findInlineLinkEnd(reason, index + 2);
+            if (linkEnd !== -1) index = linkEnd - 1;
+          }
+        }
         return [...reason.replace(/\s/g, '')].length >= 5 && !placeholderReason.test(reason);
       });
       const hasRegressionTest = paths.some((file) => regressionTest.test(file));
