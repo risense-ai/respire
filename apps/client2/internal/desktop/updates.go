@@ -10,34 +10,13 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
-	"github.com/wailsapp/wails/v3/pkg/updater/providers/github"
 	"respire-client2/internal/host"
 )
 
 func (d *desktop) initUpdater() error {
-	config := github.Config{
-		Repository: "risense-ai/respire-client2", ChecksumAsset: "SHA256SUMS", HTTPClient: d.m.HTTPClient,
-		AssetMatcher: func(req updater.CheckRequest, assets []github.ReleaseAsset) int {
-			for i, asset := range assets {
-				if asset.Name == host.ClientAsset(req.Platform, req.Arch) {
-					return i
-				}
-			}
-			return -1
-		},
-	}
-	stable, err := github.New(config)
-	if err != nil {
-		return err
-	}
-	config.Prerelease = true
-	dev, err := github.New(config)
-	if err != nil {
-		return err
-	}
 	return d.app.Updater.Init(updater.Config{
 		CurrentVersion: version,
-		Providers:      []updater.Provider{newReleaseProvider(d.m.HTTPClient, d.m.Preferences, stable, dev)},
+		Providers:      []updater.Provider{newReleaseProvider(d.m.HTTPClient, d.m.Preferences)},
 		Window:         updater.WindowNone,
 	})
 }

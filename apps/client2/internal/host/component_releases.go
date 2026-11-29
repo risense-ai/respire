@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/mod/semver"
+	"respire-client2/internal/i18n"
 )
 
 const monoReleaseRepo = "respire"
@@ -132,7 +133,7 @@ func (r ReleaseInfo) assetRepository(legacy string) (string, error) {
 	return monoReleaseRepo, nil
 }
 
-func (m *Manager) latestComponentRelease(ctx context.Context, component, repo, channel string) (ReleaseInfo, error) {
+func (m *Manager) latestComponentRelease(ctx context.Context, component, _ string, channel string) (ReleaseInfo, error) {
 	primary, err := PrimaryComponentRelease(ctx, m.HTTPClient, component, channel)
 	if err != nil {
 		return ReleaseInfo{}, err
@@ -140,14 +141,10 @@ func (m *Manager) latestComponentRelease(ctx context.Context, component, repo, c
 	if primary != nil {
 		return *primary, nil
 	}
-	list, err := m.fetchReleaseList(ctx, repo, channel)
-	if err != nil {
-		return ReleaseInfo{}, err
+	if channel == "stable" && component == "runtime" {
+		return ReleaseInfo{}, errors.New(i18n.Messageae1bfbbcb51146a0)
 	}
-	if channel == "stable" && (len(list) != 1 || list[0].Prerelease || semver.Prerelease(list[0].Tag) != "") {
-		return ReleaseInfo{}, errors.New("stable channel returned invalid release")
-	}
-	return SelectRelease(list, channel)
+	return ReleaseInfo{}, errors.New("no published release")
 }
 
 func (m *Manager) componentMetadata(ctx context.Context, release ReleaseInfo, url string, raw *json.RawMessage) error {

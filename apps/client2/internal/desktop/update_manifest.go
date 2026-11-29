@@ -45,12 +45,10 @@ type updateManifest struct {
 type releaseProvider struct {
 	client      *http.Client
 	preferences func() host.Preferences
-	stable      updater.Provider
-	dev         updater.Provider
 }
 
-func newReleaseProvider(client *http.Client, preferences func() host.Preferences, stable, dev updater.Provider) releaseProvider {
-	return releaseProvider{client: client, preferences: preferences, stable: stable, dev: dev}
+func newReleaseProvider(client *http.Client, preferences func() host.Preferences) releaseProvider {
+	return releaseProvider{client: client, preferences: preferences}
 }
 
 func (p releaseProvider) Name() string { return "respire" }
@@ -62,7 +60,7 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 		return nil, err
 	}
 	if selected == nil {
-		return p.checkLegacy(ctx, req)
+		return nil, nil
 	}
 	version := strings.TrimPrefix(selected.MetadataTag(), "v")
 	if semver.Compare("v"+version, "v"+req.CurrentVersion) <= 0 {
@@ -98,8 +96,9 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 		return nil, errors.New("Invalid component update artifact count or size")
 	}
 	artifact := matches[0]
-	// The mirror publishes byte-identical metadata using legacy-neutral version
-	// and URL fields. Verify that legacy path; never follow it for this source.
+	// Phase 1 transition accepts both monorepo (client2-v<ver>) and legacy
+	// (respire-client2/v<ver>) artifact URLs in client-updates.json while
+	// always downloading from the verified monorepo release asset.
 	urls, err := artifactURLs(artifact, version, filename)
 	if err != nil || artifact.URL == "" || len(urls) != 2 {
 		return nil, errors.New("Invalid component update artifact identity")
@@ -116,128 +115,33 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 	}, nil
 }
 
-func (p releaseProvider) checkLegacy(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
-	var m updateManifest
-	if err := p.fetchJSON(ctx, manifestURL(true), &m); err != nil {
-		if mirrorErr := p.fetchJSON(ctx, manifestURL(false), &m); mirrorErr != nil {
-			source := p.stable
-			channel := "stable"
-			if p.preferences().ClientChannel == "dev" {
-				source, channel = p.dev, "dev"
-			}
-			fallback, fallbackErr := source.Check(ctx, req)
-			if fallbackErr != nil {
-				return nil, errors.Join(
-					fmt.Errorf(i18n.Message077398250a19534b, mirrorErr),
-					fmt.Errorf(i18n.Message37076d81e9d4552d, err),
-					fmt.Errorf(i18n.Message348fba8de8416346, fallbackErr),
-				)
-			}
-			if fallback == nil {
-				return nil, nil
-			}
-			if fallback.Verification == nil || fallback.Verification.DigestAlgo != "sha256" || len(fallback.Verification.Digest) != 32 {
-				return nil, errors.New(i18n.Messagead047278f7057599)
-			}
-			fallback.Channel = channel
-			fallback.Metadata["respire.fallback"] = channel
-			return fallback, nil
-		}
-	}
-	if m.SchemaVersion != 1 {
-		return nil, fmt.Errorf(i18n.Message1f40bbfea0578c9c, m.SchemaVersion)
-	}
-	candidates := []manifestRelease{m.Stable}
-	if p.preferences().ClientChannel == "dev" {
-		candidates = append(candidates, m.Dev)
-	}
-	current := "v" + req.CurrentVersion
-	var picked *manifestRelease
-	for i := range candidates {
-		item := &candidates[i]
-		if !semver.IsValid("v"+item.Version) || (picked != nil && semver.Compare("v"+picked.Version, "v"+item.Version) >= 0) {
-			continue
-		}
-		if p.preferences().ClientChannel != "dev" && semver.Prerelease("v"+item.Version) != "" {
-			continue
-		}
-		if semver.Compare("v"+item.Version, current) <= 0 {
-			continue
-		}
-		picked = item
-	}
-	if picked == nil {
-		return nil, nil
-	}
-	filename := host.ClientAsset(req.Platform, req.Arch)
-	var artifact *manifestArtifact
-	for i := range picked.Artifacts {
-		if picked.Artifacts[i].Filename == filename {
-			artifact = &picked.Artifacts[i]
-			break
-		}
-	}
-	if artifact == nil {
-		return nil, fmt.Errorf(i18n.Message57d3274f6f4513dc, host.Platform())
-	}
-	urls, err := artifactURLs(*artifact, picked.Version, filename)
-	if err != nil {
-		return nil, err
-	}
-	digest, err := base64.StdEncoding.DecodeString(artifact.SHA256)
-	if err != nil || len(digest) != 32 {
-		return nil, errors.New(i18n.Messageaa8bd38d3cb81780)
-	}
-	return &updater.Release{
-		Version: picked.Version, Channel: p.preferences().ClientChannel, Name: "Respire " + picked.Version,
-		Notes: picked.Notes, Artifact: updater.Artifact{Filename: filename, Size: artifact.Size, Platform: req.Platform, Arch: req.Arch},
-		Verification: &updater.Verification{DigestAlgo: "sha256", Digest: digest},
-		Metadata:     map[string]any{"respire.urls": urls},
-	}, nil
-}
-
 func (p releaseProvider) Download(ctx context.Context, r *updater.Release, dst io.Writer, progress func(int64, int64)) error {
-	if stored, exists := r.Metadata["respire.component-url"]; exists {
-		source, ok := stored.(string)
-		if !ok || r.Artifact.Filename != host.ClientAsset(r.Artifact.Platform, r.Artifact.Arch) ||
-			r.Verification == nil || r.Verification.DigestAlgo != "sha256" || len(r.Verification.Digest) != sha256.Size ||
-			r.Artifact.Size <= 0 || r.Artifact.Size > 256<<20 ||
-			source != "https://github.com/risense-ai/respire/releases/download/client2-v"+r.Version+"/"+r.Artifact.Filename {
-			return errors.New("Invalid bound Client2 component download")
-		}
+	stored, exists := r.Metadata["respire.component-url"]
+	source, ok := stored.(string)
+	if !exists || !ok || r.Artifact.Filename != host.ClientAsset(r.Artifact.Platform, r.Artifact.Arch) ||
+		r.Verification == nil || r.Verification.DigestAlgo != "sha256" || len(r.Verification.Digest) != sha256.Size ||
+		r.Artifact.Size <= 0 || r.Artifact.Size > 256<<20 ||
+		source != "https://github.com/risense-ai/respire/releases/download/client2-v"+r.Version+"/"+r.Artifact.Filename {
+		return errors.New("Invalid bound Client2 component download")
+	}
+	sources := []string{source, "https://gh-proxy.com/" + source}
+	var failures []error
+	for _, candidate := range sources {
 		counter := &componentDownloadWriter{remaining: r.Artifact.Size}
 		hash := sha256.New()
 		counter.dest = io.MultiWriter(dst, hash)
-		if err := p.download(ctx, source, r.Artifact.Size, counter, progress); err != nil {
-			return err
-		}
-		if counter.remaining != 0 || subtle.ConstantTimeCompare(hash.Sum(nil), r.Verification.Digest) != 1 {
-			return errors.New("Client2 component download size or digest mismatch")
-		}
-		return nil
-	}
-	if channel, ok := r.Metadata["respire.fallback"].(string); ok {
-		source := p.stable
-		if channel == "dev" {
-			source = p.dev
-		}
-		return source.Download(ctx, r, dst, progress)
-	}
-	raw, ok := r.Metadata["respire.urls"].([]string)
-	if !ok || len(raw) == 0 {
-		return errors.New(i18n.Message6619761c7ac9d084)
-	}
-	var failures []error
-	for _, source := range raw {
-		limit := r.Artifact.Size
-		if limit == 0 {
-			limit = 256 << 20
-		}
-		err := p.download(ctx, source, limit, dst, progress)
+		err := p.download(ctx, candidate, r.Artifact.Size, counter, progress)
 		if err == nil {
+			if counter.remaining != 0 || subtle.ConstantTimeCompare(hash.Sum(nil), r.Verification.Digest) != 1 {
+				return errors.New("Client2 component download size or digest mismatch")
+			}
 			return nil
 		}
-		failures = append(failures, fmt.Errorf("%s: %w", sourceLabel(source), err))
+		failures = append(failures, fmt.Errorf("%s: %w", sourceLabel(candidate), err))
+		// Only retry the mirror when no bytes were written into dst yet.
+		if counter.remaining != r.Artifact.Size {
+			return errors.Join(failures...)
+		}
 	}
 	return errors.Join(failures...)
 }
@@ -320,33 +224,28 @@ func (p releaseProvider) fetchJSON(ctx context.Context, source string, value any
 	return nil
 }
 
-func manifestURL(mirror bool) string {
-	source := "https://github.com/risense-ai/respire-client2/releases/latest/download/" + updateManifestAsset
-	if mirror {
-		return "https://gh-proxy.com/" + source
-	}
-	return source
-}
-
 func artifactURLs(item manifestArtifact, releaseVersion, filename string) ([]string, error) {
 	if item.Filename != filename || item.SHA256 == "" || item.Size < 0 {
 		return nil, errors.New(i18n.Message199157d950af577d)
 	}
-	base := "https://github.com/risense-ai/respire-client2/releases/download/v" + releaseVersion + "/" + filename
-	direct, err := url.Parse(base)
-	if err != nil {
-		return nil, err
-	}
+	monorepoBase := "https://github.com/risense-ai/respire/releases/download/client2-v" + releaseVersion + "/" + filename
+	legacyBase := "https://github.com/risense-ai/respire-client2/releases/download/v" + releaseVersion + "/" + filename
+	chosen := monorepoBase
 	if item.URL != "" {
 		parsed, err := url.Parse(item.URL)
-		if err != nil || parsed.Scheme != "https" || parsed.Host != direct.Host || parsed.Path != direct.Path {
+		if err != nil || parsed.Scheme != "https" || parsed.Host != "github.com" {
 			return nil, errors.New(i18n.Message5ce7153f319d5aea)
 		}
+		switch item.URL {
+		case monorepoBase:
+			chosen = monorepoBase
+		case legacyBase:
+			chosen = legacyBase
+		default:
+			return nil, errors.New(i18n.Message71e1860911aeece1)
+		}
 	}
-	if item.URL != "" && item.URL != base {
-		return nil, errors.New(i18n.Message71e1860911aeece1)
-	}
-	return []string{"https://gh-proxy.com/" + base, base}, nil
+	return []string{"https://gh-proxy.com/" + chosen, chosen}, nil
 }
 
 func sourceLabel(source string) string {

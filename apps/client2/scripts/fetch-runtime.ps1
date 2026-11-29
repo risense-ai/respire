@@ -93,25 +93,20 @@ function Compare-Semver([string]$Left, [string]$Right) {
 }
 Push-Location $repoRoot
 try {
-    if ($Channel -eq 'stable') {
-        $release = Invoke-GitHubJson 'https://api.github.com/repos/risense-ai/respire-runtime/releases/latest'
-        if (-not $release.tag_name) { throw 'releases/latest returned no tag' }
-        if ($release.prerelease -or $release.tag_name -match '-') {
-            throw "stable channel returned a prerelease: $($release.tag_name)"
+    $list = Invoke-GitHubJson 'https://api.github.com/repos/risense-ai/respire/releases?per_page=100'
+    $release = $null
+    $selectedVer = $null
+    foreach ($r in $list) {
+        if ($r.draft -or -not $r.tag_name -or -not $r.tag_name.StartsWith('runtime-v')) { continue }
+        $v = $r.tag_name.Substring(9)
+        if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { continue }
+        if ($Channel -eq 'stable' -and ($r.prerelease -or $v -match '-')) { continue }
+        if (-not $release -or ((Compare-Semver $v $selectedVer) -gt 0)) {
+            $release = $r
+            $selectedVer = $v
         }
-    } else {
-        # Dev channel mirrors the client: list recent releases, drop drafts,
-        # pick the highest semver (prereleases allowed).
-        $list = Invoke-GitHubJson 'https://api.github.com/repos/risense-ai/respire-runtime/releases?per_page=20'
-        $release = $null
-        foreach ($r in $list) {
-            if ($r.draft -or -not $r.tag_name) { continue }
-            $v = $r.tag_name -replace '^v', ''
-            if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { continue }
-            if (-not $release -or ((Compare-Semver $v ($release.tag_name -replace '^v', '')) -gt 0)) { $release = $r }
-        }
-        if (-not $release) { throw 'dev channel returned no usable release' }
     }
+    if (-not $release) { throw "$Channel channel returned no usable Runtime release from risense-ai/respire" }
 
     $metaAsset = $release.assets | Where-Object { $_.name -eq "runtime-build-$target.json" } | Select-Object -First 1
     if (-not $metaAsset) { throw "runtime-build-$target.json not found in $($release.tag_name) assets" }
@@ -138,8 +133,8 @@ try {
         if (-not $metaTarget) { throw 'metadata missing target' }
         $parsedRuntimeVersion = $null
         if (-not [System.Management.Automation.SemanticVersion]::TryParse([string]$meta.runtime_version, [ref]$parsedRuntimeVersion)) { throw 'invalid Runtime semantic version' }
-        if ($meta.runtime_version -cne ($release.tag_name -replace '^v', '')) { throw "runtime_version mismatch: $($meta.runtime_version)" }
-        if ($meta.tag -ne $release.tag_name) { throw "tag mismatch: $($meta.tag) != $($release.tag_name)" }
+        if ($meta.runtime_version -cne $selectedVer) { throw "runtime_version mismatch: $($meta.runtime_version)" }
+        if ($meta.tag -ne "v$selectedVer" -and $meta.tag -ne $release.tag_name) { throw "tag mismatch: $($meta.tag) != $($release.tag_name)" }
         if ($metaTarget -ne $target) { throw "metadata target mismatch: $metaTarget != $target" }
         if ($meta.binary_file -ne "rsrs-runtime-$target.exe") { throw "metadata binary_file mismatch: $($meta.binary_file)" }
         if ($meta.binary_sha256 -notmatch '^[0-9a-fA-F]{64}$' -or $metaArchiveHash -notmatch '^[0-9a-fA-F]{64}$') { throw 'metadata hashes invalid' }

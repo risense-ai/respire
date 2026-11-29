@@ -156,7 +156,7 @@ fn resolve_runtime_release_with(
     mut list: impl FnMut(RuntimeReleaseSource, u32) -> Result<Vec<RuntimeReleaseListing>>,
     mut exact: impl FnMut(RuntimeReleaseSource, &str) -> Result<Option<ExactRuntimeRelease>>,
 ) -> Result<RuntimeReleaseId> {
-    for source in [RuntimeReleaseSource::Monorepo, RuntimeReleaseSource::Legacy] {
+    for source in [RuntimeReleaseSource::Monorepo] {
         if let Some(version) = pin {
             anyhow::ensure!(valid_version(version), "invalid explicit Runtime version");
             if let Some(release) = exact(source, version)? {
@@ -305,39 +305,33 @@ mod release_source_tests {
     }
 
     #[test]
-    fn only_explicit_absence_or_valid_listing_without_candidate_permits_legacy() -> Result<()> {
+    fn missing_monorepo_release_never_falls_back_to_legacy() {
         let mut source_calls = Vec::new();
-        let chosen = resolve_runtime_release_with(
+        let err = resolve_runtime_release_with(
             Some("1.2.3"),
             RuntimeChannel::Stable,
             |_, _| panic!("pin uses the exact tag API only"),
-            |source, version| {
+            |source, _| {
                 source_calls.push(source);
-                Ok((source == Legacy).then(|| release(source, version)))
+                Ok(None)
             },
-        )?;
-        assert_eq!(source_calls, [Monorepo, Legacy]);
-        assert_eq!(chosen.source, Legacy);
+        )
+        .unwrap_err();
+        assert_eq!(source_calls, [Monorepo]);
+        assert!(err.to_string().contains("no public Runtime release"));
         source_calls.clear();
-        let chosen = resolve_runtime_release_with(
+        let err = resolve_runtime_release_with(
             None,
             RuntimeChannel::Stable,
             |source, _| {
                 source_calls.push(source);
-                Ok(if source == Monorepo {
-                    vec![listing("client2-v9.0.0", false)]
-                } else {
-                    vec![listing("v1.2.4", false)]
-                })
+                Ok(vec![listing("client2-v9.0.0", false)])
             },
-            |source, version| {
-                assert_eq!(source, Legacy);
-                Ok(Some(release(source, version)))
-            },
-        )?;
-        assert_eq!(source_calls, [Monorepo, Legacy]);
-        assert_eq!(chosen.version, "1.2.4");
-        Ok(())
+            |_, _| panic!("no Runtime candidate exists"),
+        )
+        .unwrap_err();
+        assert_eq!(source_calls, [Monorepo]);
+        assert!(err.to_string().contains("no public Runtime release"));
     }
 
     #[test]

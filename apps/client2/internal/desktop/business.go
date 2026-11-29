@@ -229,11 +229,19 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			}
 			result = height
 		case "/api/open-releases":
+			d.mu.Lock()
+			clientVer := d.clientVersion
+			d.mu.Unlock()
+			clientURL := "https://github.com/risense-ai/respire/releases"
+			if clientVer != "" {
+				clientURL = "https://github.com/risense-ai/respire/releases/tag/client2-v" + clientVer
+			}
+			const monorepoReleases = "https://github.com/risense-ai/respire/releases"
 			url := map[string]string{
-				"client":        "https://github.com/risense-ai/respire-client2/releases/latest",
-				"client-mirror": "https://gh-proxy.com/https://github.com/risense-ai/respire-client2/releases/latest",
-				"cli":           "https://github.com/risense-ai/respire-cli/releases/latest",
-				"cli-mirror":    "https://gh-proxy.com/https://github.com/risense-ai/respire-cli/releases/latest",
+				"client":        clientURL,
+				"client-mirror": "https://gh-proxy.com/" + clientURL,
+				"cli":           monorepoReleases,
+				"cli-mirror":    "https://gh-proxy.com/" + monorepoReleases,
 			}[input.Target]
 			if url == "" && strings.HasPrefix(input.Target, "plugin-") {
 				repo := strings.TrimPrefix(input.Target, "plugin-")

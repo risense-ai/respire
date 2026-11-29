@@ -50,7 +50,9 @@ var m3ExternalData = modelFileSpec{
 	sha256: "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4",
 }
 
-const m3CPUContainerURL = "https://github.com/risense-ai/respire-cli/releases/download/model-bge-m3-ort-v1/model_quantized.cpu-v1.ort"
+const m3CPUContainerURL = "https://github.com/risense-ai/respire/releases/download/model-bge-m3-ort-v1/model_quantized.cpu-v1.ort"
+
+const granite311mReleaseBase = "https://github.com/risense-ai/respire/releases/download/model-granite-311m-r2-quint8-avx2-v1/"
 
 var m3CPUContainer = modelFileSpec{
 	rel: "onnx/model_quantized.cpu-v1.ort", size: 569654128,
@@ -247,6 +249,34 @@ func (m *Manager) downloadModel(ctx context.Context, model, variant, mirror stri
 	return nil
 }
 
+func modelCandidateURLs(definition modelDefinition, spec modelFileSpec, origins []string) []string {
+	urls := make([]string, 0, len(origins)+2)
+	rel := filepath.ToSlash(spec.rel)
+	isDefaultPackaged := definition.ID == DefaultModelID &&
+		(rel == "onnx/model_quint8_avx2.onnx" || rel == "tokenizer.json")
+	if isDefaultPackaged && slicesContains(origins, "https://huggingface.co") {
+		baseName := rel
+		if idx := strings.LastIndex(baseName, "/"); idx >= 0 {
+			baseName = baseName[idx+1:]
+		}
+		releaseURL := granite311mReleaseBase + baseName
+		urls = append(urls, mirrorURL(releaseURL), releaseURL)
+	}
+	for _, origin := range origins {
+		urls = append(urls, modelFileURLOf(definition, origin, spec.rel))
+	}
+	return urls
+}
+
+func slicesContains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) downloadModelFiles(ctx context.Context, definition modelDefinition, dir string, files []modelFileSpec, origins []string) error {
 	for _, spec := range files {
 		dest := filepath.Join(dir, filepath.FromSlash(spec.rel))
@@ -254,8 +284,8 @@ func (m *Manager) downloadModelFiles(ctx context.Context, definition modelDefini
 			continue
 		}
 		var lastErr error
-		for _, origin := range origins {
-			lastErr = m.downloadModelFrom(ctx, modelFileURLOf(definition, origin, spec.rel), dest, spec)
+		for _, sourceURL := range modelCandidateURLs(definition, spec, origins) {
+			lastErr = m.downloadModelFrom(ctx, sourceURL, dest, spec)
 			if lastErr == nil {
 				break
 			}

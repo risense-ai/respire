@@ -12,7 +12,7 @@ pub const CPU_ORT_REVISION: &str = "bge-m3-cpu-ort-v1";
 pub const CPU_ORT_NAME: &str = "model_quantized.cpu-v1.ort";
 pub const CPU_ORT_SHA256: &str = "7ff152e912bc234f5c90e4012f99897a7b2ce180f016db2321304057756b64ff";
 pub const CPU_ORT_SIZE: u64 = 569654128;
-pub const CPU_ORT_URL: &str = "https://github.com/risense-ai/respire-cli/releases/download/model-bge-m3-ort-v1/model_quantized.cpu-v1.ort";
+pub const CPU_ORT_URL: &str = "https://github.com/risense-ai/respire/releases/download/model-bge-m3-ort-v1/model_quantized.cpu-v1.ort";
 
 pub fn cpu_owned_mode(engine: crate::onnx::Engine) -> Result<bool> {
     let setting = crate::env::var("RSRS_CPU_OWNED_ORT_EXPERIMENT").ok();

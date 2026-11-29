@@ -78,11 +78,14 @@ pub const GRANITE_97M: GranitePin = GranitePin {
     },
 };
 
+const GRANITE_311M_RELEASE_BASE: &str =
+    "https://github.com/risense-ai/respire/releases/download/model-granite-311m-r2-quint8-avx2-v1";
+
 /// Resolve a CLI `--model` value to its pin.
 pub fn pin_for(model: &str) -> Result<GranitePin> {
     match model {
-        "311m" => Ok(GRANITE_311M),
-        "97m" => Ok(GRANITE_97M),
+        "311m" | "granite-311m-r2" => Ok(GRANITE_311M),
+        "97m" | "granite-97m-r2" => Ok(GRANITE_97M),
         _ => anyhow::bail!("unknown granite model {model:?}; expected 311m or 97m"),
     }
 }
@@ -220,10 +223,18 @@ fn stage_file(
         .with_context(|| format!("failed to create {}", tmp.display()))?;
     let staged = tmp.join(file.relative);
     if !file_valid(&staged, file.sha256, Some(file.size))? {
-        let sources = origins
-            .iter()
-            .map(|origin| granite_source_url(origin, pin, &file))
-            .collect::<Vec<_>>();
+        let mut sources = Vec::with_capacity(origins.len() + 2);
+        if *pin == GRANITE_311M && origins.iter().any(|origin| origin == "https://huggingface.co") {
+            let basename = file.relative.rsplit('/').next().unwrap_or(file.relative);
+            let direct = format!("{GRANITE_311M_RELEASE_BASE}/{basename}");
+            sources.push(format!("https://gh-proxy.com/{direct}"));
+            sources.push(direct);
+        }
+        sources.extend(
+            origins
+                .iter()
+                .map(|origin| granite_source_url(origin, pin, &file)),
+        );
         download_with_fallback(
             &sources,
             &staged,
