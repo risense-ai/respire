@@ -18,7 +18,7 @@ use respire_app::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{net::SocketAddr, path::Path, time::Duration};
+use std::{net::SocketAddr, path::{Path, PathBuf}, time::Duration};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -102,7 +102,11 @@ fn parse_engine(raw: Option<&str>) -> V1Result<Engine> {
     }
 }
 
-fn resolve_candidate(model_id: &str, engine: Engine, variant: Option<String>) -> V1Result<Selection> {
+fn resolve_candidate(
+    model_id: &str,
+    engine: Engine,
+    variant: Option<String>,
+) -> V1Result<(Selection, PathBuf)> {
     if model_id.trim().is_empty() || model_id == "bge-m3-distill-8l" {
         return Err(invalid_model("Invalid model, variant, or engine"));
     }
@@ -115,6 +119,14 @@ fn resolve_candidate(model_id: &str, engine: Engine, variant: Option<String>) ->
     let builtin = embedding::builtin_registry().map_err(|_| transport::unavailable())?;
     let mut selection = embedding::select_from_registry(make_choice(), &builtin)
         .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
+    let managed_root = selection
+        .profile
+        .tokenizer
+        .as_ref()
+        .and_then(|t| t.path.parent())
+        .or_else(|| selection.profile.weights.as_ref().and_then(|w| w.path.parent()))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| invalid_model("Invalid model, variant, or engine"))?;
     let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
     if let Ok(local) = embedding::select_from_registry(make_choice(), &local_registry) {
         if let (Some(target_w), Some(local_w)) = (selection.profile.weights.as_mut(), local.profile.weights.as_ref()) {
@@ -143,7 +155,29 @@ fn resolve_candidate(model_id: &str, engine: Engine, variant: Option<String>) ->
             }
         }
     }
-    Ok(selection)
+    Ok((selection, managed_root))
+}
+
+fn validate_managed_delete_path(path: &Path, managed_root: &Path) -> V1Result<()> {
+    super::operations::check_model_path(managed_root)
+        .map_err(|_| invalid_model("Invalid model or variant"))?;
+    super::operations::check_model_path(path)
+        .map_err(|_| invalid_model("Invalid model or variant"))?;
+    if !path.starts_with(managed_root) {
+        return Err(invalid_model("Invalid model or variant"));
+    }
+    if managed_root.exists() {
+        if let Some(parent) = path.parent().filter(|p| p.exists()) {
+            let root_canon = std::fs::canonicalize(managed_root)
+                .map_err(|_| invalid_model("Invalid model or variant"))?;
+            let parent_canon = std::fs::canonicalize(parent)
+                .map_err(|_| invalid_model("Invalid model or variant"))?;
+            if !parent_canon.starts_with(&root_canon) {
+                return Err(invalid_model("Invalid model or variant"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_regular_file(path: &Path) -> bool {
@@ -188,15 +222,24 @@ fn probe_response_json(raw: &Value, selection: &Selection) -> Value {
 async fn probe(scope: transport::RestScope, input: ProbeRequest) -> V1Result<Response> {
     let engine = parse_engine(input.engine.as_deref())?;
     let scope_for_check = scope.clone();
-    let selection = rest_dispatch::submit(scope_for_check, rest_dispatch::Access::Read, move |_ctx| {
-        model_switch::check_mode().map_err(|_| transport::unavailable())?;
-        resolve_candidate(&input.model_id, engine, input.variant)
-    })
-    .await?;
+    let (selection, _managed_root) =
+        rest_dispatch::submit(scope_for_check, rest_dispatch::Access::Read, move |_ctx| {
+            model_switch::check_mode().map_err(|_| transport::unavailable())?;
+            resolve_candidate(&input.model_id, engine, input.variant)
+        })
+        .await?;
 
     let (Some(weights), Some(tokenizer)) = (&selection.profile.weights, &selection.profile.tokenizer) else {
         return Err(missing_weights("Candidate weights not installed"));
     };
+    super::operations::check_model_path(&weights.path)
+        .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
+    super::operations::check_model_path(&tokenizer.path)
+        .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
+    for companion in &selection.profile.companions {
+        super::operations::check_model_path(&companion.path)
+            .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
+    }
     if !is_regular_file(&weights.path)
         || !is_regular_file(&tokenizer.path)
         || selection.profile.companions.iter().any(|c| !is_regular_file(&c.path))
@@ -273,7 +316,7 @@ fn profile_weight_files(profile: &ModelProfile) -> Vec<&Path> {
 async fn delete_weight(scope: transport::RestScope, input: DeleteRequest) -> V1Result<Response> {
     rest_dispatch::submit(scope, rest_dispatch::Access::Write, move |ctx| {
         model_switch::check_mode().map_err(|_| transport::unavailable())?;
-        let target = resolve_candidate(&input.model_id, Engine::Cpu, input.variant)?;
+        let (target, managed_root) = resolve_candidate(&input.model_id, Engine::Cpu, input.variant)?;
         let _reservation = ModelSwitchReservation::reserve(Uuid::new_v4().to_string())
             .map_err(|_| transport::unavailable())?
             .ok_or_else(|| {
@@ -312,6 +355,7 @@ async fn delete_weight(scope: transport::RestScope, input: DeleteRequest) -> V1R
         let mut freed_bytes: u64 = 0;
         let mut removals = Vec::new();
         for path in profile_weight_files(&target.profile) {
+            validate_managed_delete_path(path, &managed_root)?;
             match std::fs::symlink_metadata(path) {
                 Ok(meta) if meta.file_type().is_file() => removals.push((path.to_path_buf(), meta.len())),
                 Ok(_) => return Err(invalid_model("Invalid model or variant")),

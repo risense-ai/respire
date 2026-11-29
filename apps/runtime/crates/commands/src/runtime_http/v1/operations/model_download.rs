@@ -169,7 +169,7 @@ fn validate_resource(resource: &Resource) -> Result<()> {
 }
 
 // Match the host installer's no-link checks, including missing path components.
-fn check_path(path: &Path) -> Result<()> {
+pub(in crate::runtime_http::v1) fn check_path(path: &Path) -> Result<()> {
     anyhow::ensure!(
         path.is_absolute() && path.to_str().is_some(),
         "model path must be absolute Unicode"

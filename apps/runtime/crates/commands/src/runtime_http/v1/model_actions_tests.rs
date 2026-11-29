@@ -55,7 +55,7 @@ fn parse_engine_and_resolve_candidate_enforce_contract() {
     assert!(resolve_candidate("unknown-model", Engine::Cpu, None).is_err());
     assert!(resolve_candidate("bge-m3-distill-8l", Engine::Cpu, None).is_err());
     assert!(resolve_candidate("granite-311m-r2", Engine::Cpu, Some("bad-variant".into())).is_err());
-    let Ok(granite) = resolve_candidate("granite-311m-r2", Engine::Cpu, Some("quint8_avx2".into())) else {
+    let Ok((granite, _managed)) = resolve_candidate("granite-311m-r2", Engine::Cpu, Some("quint8_avx2".into())) else {
         panic!("expected valid granite-311m-r2 candidate");
     };
     assert_eq!(granite.model, "granite-311m-r2");
@@ -142,7 +142,7 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
 
     if std::env::var_os(CHILD).is_none() {
         let dir = tempfile::tempdir()?;
-        let data_dir = dir.path().join("main");
+        let data_dir = dir.path().canonicalize()?.join("main");
         std::fs::create_dir_all(&data_dir)?;
         let out = std::process::Command::new(std::env::current_exe()?)
             .args([
@@ -235,44 +235,81 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
             }
         };
         let check = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let (s, b) = post("/v1/models/probe", json!({"model_id":"granite-311m-r2","engine":"mlx"}))?;
-            assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"granite-311m-r2","engine":"mlx"}))?;
+        assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
 
-            let (s, b) = post("/v1/models/probe", json!({"model_id":"granite-311m-r2","variant":"quint8_avx2","engine":"cpu"}))?;
-            assert_eq!((s, b["code"].as_str()), (404, Some("model_weights_missing")));
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"unknown-model"}))?;
+        assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
 
-            let (s, b) = post("/v1/models/delete", json!({"model_id":"granite-311m-r2","variant":"quint8_avx2"}))?;
-            assert_eq!((s, b["code"].as_str()), (409, Some("active_model")));
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"bad-variant"}))?;
+        assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
 
-            let held = ModelSwitchReservation::reserve("busy-op".into())?.context("hold busy")?;
-            let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
-            assert_eq!((s, b["code"].as_str()), (409, Some("operation_in_progress")));
-            drop(held);
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"granite-311m-r2","variant":"quint8_avx2","engine":"cpu"}))?;
+        assert_eq!((s, b["code"].as_str()), (404, Some("model_weights_missing")));
 
-            let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
-            assert_eq!((s, b["code"].as_str()), (404, Some("model_weights_missing")));
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"granite-311m-r2","variant":"quint8_avx2"}))?;
+        assert_eq!((s, b["code"].as_str()), (409, Some("active_model")));
 
-            let sel = resolve_candidate("bge-base-zh-v1.5", Engine::Cpu, Some("quantized".into()))
-                .map_err(|p| anyhow::anyhow!("resolve failed: {}", p.body()))?;
-            let w_path = sel.profile.weights.as_ref().context("weights")?.path.clone();
-            let t_path = sel.profile.tokenizer.as_ref().context("tokenizer")?.path.clone();
-            if let Some(parent) = w_path.parent() { std::fs::create_dir_all(parent)?; }
-            if let Some(parent) = t_path.parent() { std::fs::create_dir_all(parent)?; }
-            std::fs::write(&w_path, b"candidate-weights")?;
-            std::fs::write(&t_path, b"{}")?;
+        let held = ModelSwitchReservation::reserve("busy-op".into())?.context("hold busy")?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        assert_eq!((s, b["code"].as_str()), (409, Some("operation_in_progress")));
+        drop(held);
 
-            let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
-            assert_eq!(s, 200);
-            assert_eq!(b["model_id"], "bge-base-zh-v1.5");
-            assert_eq!(b["freed_bytes"], 17);
-            assert!(!w_path.exists());
-            assert!(t_path.exists());
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        assert_eq!((s, b["code"].as_str()), (404, Some("model_weights_missing")));
 
-            std::fs::write(&w_path, b"protected-by-corrupt-registry")?;
-            std::fs::write(respire_app::service::main_data_dir().join("embedding-profiles-v1.json"), b"{invalid")?;
-            let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
-            assert_eq!((s, b["code"].as_str()), (503, Some("runtime_unavailable")));
-            assert!(w_path.exists());
+        let (sel, _managed_root) = resolve_candidate("bge-base-zh-v1.5", Engine::Cpu, Some("quantized".into()))
+            .map_err(|p| anyhow::anyhow!("resolve failed: {}", p.body()))?;
+        let w_res = sel.profile.weights.as_ref().context("weights")?;
+        let w_path = w_res.path.clone();
+        let t_path = sel.profile.tokenizer.as_ref().context("tokenizer")?.path.clone();
+        if let Some(parent) = w_path.parent() { std::fs::create_dir_all(parent)?; }
+        if let Some(parent) = t_path.parent() { std::fs::create_dir_all(parent)?; }
+        std::fs::write(&w_path, b"candidate-weights")?;
+        std::fs::write(&t_path, b"{}")?;
+
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
+        assert_eq!(s, 200);
+        assert_eq!(b["ok"], true);
+        assert_eq!(b["model_id"], "bge-base-zh-v1.5");
+        assert_eq!(b["variant"], "quantized");
+        assert_eq!(b["engine"], "cpu");
+        assert_eq!(b["provider"], "deterministic_test");
+        assert_eq!(b["dimensions"], 768);
+        assert_eq!(b["error"], Value::Null);
+
+        let cat_url = format!("http://{addr}/v1/models/catalog");
+        let cat: Value = ureq::get(&cat_url).timeout(WAIT).set("Authorization", &format!("Bearer {TOKEN}")).call()?.into_json()?;
+        assert_eq!(cat["active_model_id"], "granite-311m-r2");
+
+        // Unmanaged override path outside managed model root MUST be rejected before unlink.
+        let outside = respire_app::service::main_data_dir().join("outside-unmanaged.onnx");
+        std::fs::write(&outside, b"must-not-delete")?;
+        let mut hijacked = sel.profile.clone();
+        if let Some(w) = hijacked.weights.as_mut() { w.path = outside.clone(); }
+        let registry_file = respire_app::service::main_data_dir().join("embedding-profiles-v1.json");
+        std::fs::write(&registry_file, serde_json::to_vec(&json!({
+            "models": { "bge-base-zh-v1.5": hijacked },
+            "backends": {},
+            "configured_variants": { "bge-base-zh-v1.5": { "quantized": hijacked } }
+        }))?)?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
+        assert!(outside.exists());
+        std::fs::remove_file(&registry_file)?;
+
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        assert_eq!(s, 200);
+        assert_eq!(b["model_id"], "bge-base-zh-v1.5");
+        assert_eq!(b["freed_bytes"], 17);
+        assert!(!w_path.exists());
+        assert!(t_path.exists());
+
+        std::fs::write(&w_path, b"protected-by-corrupt-registry")?;
+        std::fs::write(&registry_file, b"{invalid")?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        assert_eq!((s, b["code"].as_str()), (503, Some("runtime_unavailable")));
+        assert!(w_path.exists());
             Ok(())
         }).await?;
         server.abort();
