@@ -11,11 +11,14 @@ const fencePrefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})?/.source;
 const fenceLine = /(?:~{3,}[^\n]*|`{3,}[^`\n]*)$/.source;
 const blockBoundary = /^[ \t]*(?:$|<!--)/.source;
 const withinParagraph = `(?!${blockBoundary}|${fencePrefix}${fenceLine})`;
-const fencedCode = /(?<fence>(?<marker>`|~)\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^[ \t]*\k<fence>\k<marker>*[ \t]*$|(?![\s\S]))/.source;
-const indentedCode = /(?:(?:(?<![\s\S])|(?<=(?:(?<![\s\S])|\n)[ \t]*\n))(?: {4,}| {0,3}\t)[^\n]*(?:\n(?:[ \t]*\n)*(?: {4,}| {0,3}\t)[^\n]*)*|^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {5,}|[ \t]*\t)[^\n]*)/.source;
+const topFence = /^ {0,3}(?<fence>(?<marker>`|~)\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^ {0,3}\k<fence>\k<marker>*[ \t]*$|(?![\s\S]))/.source;
+const listFence = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?<lfence>(?<lmarker>`|~)\k<lmarker>{2,})(?!\k<lmarker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^ {0,5}\k<lfence>\k<lmarker>*[ \t]*$|(?![\s\S]))/.source;
+const indentedLine = /(?: {4,}| {0,3}\t)[^\n]*/.source;
+const indentedTail = String.raw`(?:\n(?:[ \t]*\n)*${indentedLine})*`;
+const indentedCode = `(?:(?:(?<![\\s\\S])|(?<=(?:(?<![\\s\\S])|\\n)[ \\t]*\\n))${indentedLine}|^ {0,3}(?:[-+*]|\\d{1,9}[.)])(?: {5,}|[ \\t]*\\t)[^\\n]*)${indentedTail}`;
 const inlineCode = /(?<!`)(?<ticks>`+)(?!`)/.source + String.raw`(?:${withinParagraph}[\s\S])*?${withinParagraph}` + /(?<!`)\k<ticks>(?!`)/.source;
 const htmlComment = /<!--[\s\S]*?(?:-->|(?![\s\S]))/.source;
-const hiddenMarkdown = new RegExp(`${fencePrefix}${fencedCode}|${indentedCode}|${inlineCode}|${htmlComment}`, 'gm');
+const hiddenMarkdown = new RegExp(`${topFence}|${listFence}|${indentedCode}|${inlineCode}|${htmlComment}`, 'gm');
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const rules = [
@@ -53,7 +56,7 @@ function isWaiverBlockingGovernanceFile(file) {
   if (file === 'contracts/core-abi/README.md') return true;
   if (!/^(?:contracts|openspec|prototypes)\//.test(file)) return false;
   if (!/\.md$/i.test(file)) return true;
-  return !/\/README\.md$/i.test(file) && /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
+  return /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
 }
 
 export function checkSyncAlignment({ changedFiles, prBody = '' }) {

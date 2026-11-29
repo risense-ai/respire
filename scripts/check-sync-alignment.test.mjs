@@ -147,6 +147,8 @@ test('accepts a visible waiver after indented code containing Markdown openers',
     ` \t<!--\n\n${waiver}`,
     `Intro\n\n   \t<!--\n\n${waiver}`,
     `-     <!--\n\n${waiver}`,
+    `-     first line\n      <!--\n\n${waiver}`,
+    `-     first line\n\n      <!--\n\n${waiver}`,
     `    \`\`\`\n\n${waiver}`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
@@ -173,8 +175,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `Intro \`\n\n<!--\nA stray \`\n${waiver}\n-->` },
     { prBody: `Intro \`\n<!--\nA stray \`\n${waiver}\n-->` },
     { prBody: `\`\`\`markdown\n${waiver}\n\`\`\`` },
+    { prBody: `\`\`\`\n    \`\`\`\n${waiver}\n\`\`\`` },
     { prBody: `~~~~\n~~~\n${waiver}\n~~~~` },
     { prBody: `- ~~~\n  ${waiver}\n  ~~~` },
+    { prBody: `- ~~~\n      ~~~\n  ${waiver}\n  ~~~` },
     { prBody: `Example \`\n~~~\n\`\n${waiver}\n~~~` },
     { prBody: `\`\`\`\n${waiver}` },
     { prBody: `Text \`\`example\n${waiver}\nexample\`\`.` },
@@ -229,6 +233,8 @@ test('rejects a waiver when a contract, spec, or prototype changes', () => {
     [route, 'contracts\\runtime-api\\openapi.yaml'],
     [route, 'contracts/core-abi/README.md'],
     [route, 'contracts/core-abi/header.h'],
+    [route, 'openspec/changes/008/README.md'],
+    [route, 'openspec/specs/runtime-api/README.md'],
     [route, 'openspec/specs/runtime-api/spec.md'],
     [catalog, 'prototypes/mock-api/catalog.json'],
     [catalog, 'prototypes/UI_PREVIEW_SPEC.md'],
@@ -241,6 +247,9 @@ test('rejects a waiver when a contract, spec, or prototype changes', () => {
 });
 
 test('allows a waiver alongside ordinary documentation changes', () => {
-  const changedFiles = [route, routeTest, 'contracts/runtime-api/README.md', 'openspec/ROADMAP.md', 'prototypes/mock-api/README.md'];
+  const changedFiles = [
+    route, routeTest, 'contracts/runtime-api/README.md', 'contracts/OPENAPI_MIGRATION_PLAYBOOK.md',
+    'openspec/ROADMAP.md', 'openspec/FEATURE_LIFECYCLE.md', 'prototypes/mock-api/README.md',
+  ];
   assert.equal(checkSyncAlignment({ changedFiles, prBody: waiver }).waived, true);
 });
