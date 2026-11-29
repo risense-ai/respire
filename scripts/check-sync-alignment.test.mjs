@@ -222,22 +222,22 @@ test('preserves raw waiver text and marks the boundaries of masked spans', () =>
 });
 
 test('renders only visible reason text without interpreting escapes or entities inside code', () => {
-  for (const [rawInner, visibleText] of [
+  for (const [rawInner, visibleText, hasRawHtml = false] of [
     ['Fix ` &nbsp;\\* ` \\&nbsp;', 'Fix &nbsp;\\* &nbsp;'],
     ['`   `', '   '],
     ['`  x  `', ' x '],
     ['Fix **bold _text_** foo_bar_baz *', 'Fix bold text foo_bar_baz *'],
     ['[![**a**][ref]](/path) [b][ref] [ref][] [ref]', 'a b ref ref'],
     ['&nbsp;&#32;&#x2003;&#65;&#x1f600;&other;', '   A\u{1F600}x'],
-    ['<!-- hidden --><?test x?><![CDATA[ hidden ]]><!DOCTYPE x><b>text</b>', 'text'],
+    ['<!-- hidden --><?test x?><![CDATA[ hidden ]]><!DOCTYPE x><b>text</b>', 'text', true],
   ]) {
-    assert.deepEqual(extractWaiverReason(` \t(${rawInner})\t `, new Set(['ref'])), { rawInner, visibleText });
+    assert.deepEqual(extractWaiverReason(` \t(${rawInner})\t `, new Set(['ref'])), { rawInner, visibleText, hasRawHtml });
   }
 });
 
 test('renders deeply nested image labels', () => {
   const rawInner = `${'!['.repeat(8000)}stale${'](/x)'.repeat(8000)}`;
-  assert.deepEqual(extractWaiverReason(`(${rawInner})`), { rawInner, visibleText: 'stale' });
+  assert.deepEqual(extractWaiverReason(`(${rawInner})`), { rawInner, visibleText: 'stale', hasRawHtml: false });
 });
 
 test('accepts a visible waiver outside an earlier HTML comment', () => {
@@ -450,11 +450,24 @@ test('deleted files trigger governance checks but cannot satisfy them', () => {
   assert.match(result.violations[0], /governance changes/);
 });
 
+test('accepts angle-bracketed Markdown link destinations and autolinks in waiver reasons', () => {
+  for (const prBody of [
+    'No-Drift: internal-bugfix ([stale](<https://example.com>))',
+    'No-Drift: internal-bugfix (See <https://example.com>)',
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+    assert.equal(result.ok, true, prBody);
+    assert.equal(result.waived, true, prBody);
+  }
+});
+
 test('a waiver requires a complete, standalone reason on every declaration line', () => {
   for (const reason of [
     '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
     '(Fix <insert reason>)', '(Explain <reason> clearly)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)',
     '(T&#79;DO: explain the fix)', '(*TO*DO: explain the fix)', '(&lt;reason&gt;)', '(&#60;reason&#62;)',
+    '(T&#x200B;ODO: explain)', '(T&ZeroWidthSpace;ODO: explain)', '(T\u034fODO: explain)',
+    '(T&#xFE0F;ODO: explain)', '(T&zwj;ODO: explain)',
     '(Replace this Placeholder)', '(Fix ) trailing)', '(Fix stale state (retry path)', '(Fix stale state) (extra)',
     '(Fix stale state\\)', '([x](https://example.com/long))', '(`a`)', '(**x**)',
     '(Fix stale state) `trailing`', '(Fix stale state) <!-- note -->', '(Fix `unclosed)\nnext line`',

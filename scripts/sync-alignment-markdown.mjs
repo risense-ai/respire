@@ -481,15 +481,17 @@ function collectInlineSpans(content, refLabels) {
     } else if (auto) {
       visible = auto.slice(1, -1);
     }
-    spans.set(start, { end, visible, label });
+    spans.set(start, { end, visible, label, rawHtml: !visible && !label });
     tokens.lastIndex = end;
   }
   return spans;
 }
 
-const blankEntities = new Set([
+const spaceEntities = new Set([
   '&Tab;', '&NewLine;', '&nbsp;', '&NonBreakingSpace;', '&ensp;', '&emsp;', '&emsp13;', '&emsp14;',
   '&numsp;', '&puncsp;', '&thinsp;', '&ThinSpace;', '&hairsp;', '&VeryThinSpace;', '&MediumSpace;', '&ThickSpace;',
+]);
+const zeroWidthEntities = new Set([
   '&shy;', '&ZeroWidthSpace;', '&NegativeVeryThinSpace;', '&NegativeThinSpace;', '&NegativeMediumSpace;', '&NegativeThickSpace;',
   '&zwnj;', '&lrm;', '&rlm;', '&NoBreak;', '&ApplyFunction;', '&af;', '&InvisibleTimes;', '&it;', '&InvisibleComma;', '&ic;',
 ]);
@@ -503,6 +505,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
   const isPunctuation = (char) => asciiPunctuation.test(char) || /[\p{P}\p{S}]/u.test(char);
 
   const parts = [];
+  let hasRawHtml = false;
   const frames = [{ start: 0, end: rawInner.length, pos: 0, openers: [] }];
   while (frames.length > 0) {
     const frame = frames.at(-1);
@@ -515,6 +518,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
     const span = spans.get(pos);
     emphasis.lastIndex = entity.lastIndex = pos;
     if (span && span.end <= end) {
+      hasRawHtml ||= Boolean(span.rawHtml);
       if (span.label) {
         const [labelStart, labelEnd] = span.label;
         frames.push({ start: labelStart, end: labelEnd, pos: labelStart, openers: [] });
@@ -531,7 +535,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
         const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
         const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
           ? String.fromCodePoint(code) : '\ufffd';
-        parts.push(blankEntities.has(match[0]) ? ' ' : specialEntities.get(match[0]) ?? (decimal || hex ? (/\s/u.test(char) ? ' ' : char) : 'x'));
+        parts.push(spaceEntities.has(match[0]) ? ' ' : zeroWidthEntities.has(match[0]) ? '' : specialEntities.get(match[0]) ?? (decimal || hex ? (/\s/u.test(char) ? ' ' : char) : 'x'));
         pos = entity.lastIndex;
       }
     } else if (rawInner[pos] === '*' || rawInner[pos] === '_' || rawInner[pos] === '~') {
@@ -564,7 +568,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
     }
     frame.pos = pos;
   }
-  return parts.join('');
+  return { visibleText: parts.join(''), hasRawHtml };
 }
 
 export function extractWaiverReason(rawSuffix, refLabels = new Set()) {
@@ -583,7 +587,8 @@ export function extractWaiverReason(rawSuffix, refLabels = new Set()) {
     if (trimmed[pos] === ')' && --parenDepth === 0) {
       if (pos !== trimmed.length - 1) return null;
       const rawInner = trimmed.slice(1, pos);
-      return { rawInner, visibleText: renderInlineVisibleText(rawInner, refLabels) };
+      const { visibleText, hasRawHtml } = renderInlineVisibleText(rawInner, refLabels);
+      return { rawInner, visibleText, hasRawHtml };
     }
     pos++;
   }

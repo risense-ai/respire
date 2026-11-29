@@ -11,6 +11,7 @@ const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const nonVisibleChar = /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
+const invisibleChar = /[\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 const hasExcludedSegment = (file) => /(?:^|\/)(?:\.|archive(?:\/|$))/i.test(file);
 const isArtifact = (prefix, ext) => (file) => file.startsWith(prefix) && !hasExcludedSegment(file) && ext.test(file);
 const fixtureExt = /\.(?:json|ya?ml)$/i;
@@ -84,8 +85,9 @@ export function checkSyncAlignment({ changedFiles, deletedFiles = [], prBody = '
         if (maskedMatch[1].includes('\x01')) return false;
         const rawMatch = line.raw.match(waiverDeclaration);
         const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
-        return reasonInfo && [...graphemeSegmenter.segment(reasonInfo.visibleText)].filter(({ segment }) => segment.replace(nonVisibleChar, '')).length >= 5
-          && !placeholderReason.test(reasonInfo.rawInner) && !placeholderReason.test(reasonInfo.visibleText);
+        return reasonInfo && !reasonInfo.hasRawHtml
+          && [...graphemeSegmenter.segment(reasonInfo.visibleText)].filter(({ segment }) => segment.replace(nonVisibleChar, '')).length >= 5
+          && !placeholderReason.test(reasonInfo.visibleText.replace(invisibleChar, ''));
       });
       const hasRegressionTest = activePaths.some((file) => !hasExcludedSegment(file) && regressionTest.test(file));
       const hasGovernanceChanges = allPaths.some(isWaiverBlockingGovernanceFile);
