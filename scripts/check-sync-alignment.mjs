@@ -7,6 +7,9 @@ const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)
 const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 const waiverDeclaration = /^[ \t]*(?:[-*][ \t]*)?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
+const hiddenBlocks = /<!--[\s\S]*?(?:-->|(?![\s\S]))|^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?((`|~)\2{2,})(?!\2)(?:(?<=~)[^\r\n]*|[^`\r\n]*)\r?(?:\n|$)[\s\S]*?(?:^[ \t]*\1\2*[ \t]*(?=\r?$)|(?![\s\S]))/gm;
+const inlineCode = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const rules = [
   {
@@ -39,6 +42,12 @@ const rules = [
   },
 ];
 
+function isWaiverBlockingGovernanceFile(file) {
+  if (!/^(?:contracts\/runtime-api|openspec|prototypes)\//.test(file)) return false;
+  if (!/\.md$/i.test(file)) return true;
+  return !/\/README\.md$/i.test(file) && /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
+}
+
 export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   const paths = changedFiles.filter(Boolean).map((file) => file.replaceAll('\\', '/'));
   const triggered = rules.filter(({ source, test }) =>
@@ -49,20 +58,26 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   let waived = false;
 
   if (triggered.length > 0) {
-    const declarations = [...prBody.matchAll(waiverDeclaration)];
+    const maskMarkdown = (hidden) => ` ${hidden.replace(/[^\r\n]/g, '')}\0`;
+    const visibleBody = prBody.replace(hiddenBlocks, maskMarkdown).replace(inlineCode, maskMarkdown);
+    const declarations = [...visibleBody.matchAll(waiverDeclaration)];
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {
-        const reason = declaration.trim().match(/^\(([^)]*)\)$/)?.[1].trim() ?? '';
-        return reason.toLowerCase() !== '<reason>' && [...reason.replace(/\s/g, '')].length >= 5;
+        const reason = declaration.replaceAll('\0', '').trim().match(/^\(([^)]*)\)$/)?.[1].trim() ?? '';
+        return [...reason.replace(/\s/g, '')].length >= 5 && !placeholderReason.test(reason);
       });
       const hasRegressionTest = paths.some((file) => regressionTest.test(file));
+      const hasGovernanceChanges = paths.some(isWaiverBlockingGovernanceFile);
       if (!hasReason) {
-        violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters.');
+        violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters without placeholders.');
       }
       if (!hasRegressionTest) {
         violations.push('No-Drift: internal-bugfix requires a changed fail-first regression test.');
       }
-      waived = hasReason && hasRegressionTest;
+      if (hasGovernanceChanges) {
+        violations.push('No-Drift: internal-bugfix cannot be used with contract, spec, or prototype governance changes.');
+      }
+      waived = hasReason && hasRegressionTest && !hasGovernanceChanges;
     }
 
     if (!waived) {

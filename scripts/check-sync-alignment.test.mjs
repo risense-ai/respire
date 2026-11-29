@@ -113,8 +113,10 @@ test('unit test changes do not trigger governance rules', () => {
 test('accepts a standalone PR body waiver with a regression test', () => {
   const changedFiles = [route, page, routeTest];
   const expected = { ok: true, triggeredRules: ['runtime-http', 'client2-ui'], violations: [], waived: true };
+  const stub = 'No-Drift: internal-bugfix (TODO)';
   for (const line of [waiver, `  - ${waiver.toLowerCase()}  `, `* ${waiver}`]) {
-    assert.deepEqual(checkSyncAlignment({ changedFiles, prBody: `Fixed a bug.\r\n${line}\r\nDetails.` }), expected);
+    const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
+    assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected);
   }
 });
 
@@ -123,11 +125,20 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
     { prBody: `Fixed a bug. ${waiver}` },
     { prBody: waiver.replace(': ', ':\n') },
+    { prBody: `<!--\n${waiver}\n-->` },
+    { prBody: `<!--\n${waiver}` },
+    { prBody: `\`\`\`markdown\n${waiver}\n\`\`\`` },
+    { prBody: `~~~~\n~~~\n${waiver}\n~~~~` },
+    { prBody: `- ~~~\n  ${waiver}\n  ~~~` },
+    { prBody: `Example \`\n~~~\n\`\n${waiver}\n~~~` },
+    { prBody: `\`\`\`\n${waiver}` },
+    { prBody: `Text \`\`example\n${waiver}\nexample\`\`.` },
+    { prBody: `Text \`example\n\` ${waiver}` },
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], ...input });
-    assert.equal(result.ok, false);
-    assert.equal(result.waived, false);
-    assert.match(result.violations[0], /^runtime-http/);
+    assert.equal(result.ok, false, input.prBody);
+    assert.equal(result.waived, false, input.prBody);
+    assert.match(result.violations[0], /^runtime-http/, input.prBody);
   }
 });
 
@@ -154,7 +165,10 @@ test('a declared waiver without a regression test fails even with governance cha
 });
 
 test('a waiver requires a complete, standalone reason on every declaration line', () => {
-  for (const reason of ['(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose']) {
+  for (const reason of [
+    '(<reason>)', '()', '(     )', '( tiny )', '(a b c)', '(one\ntwo)', 'Fix stale state', '(Fix stale state) trailing prose',
+    '(Fix <insert reason>)', '(Fix <...>)', '(TODO: explain the fix)', '(Details tBd)', '(Replace this Placeholder)',
+  ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
       const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
@@ -163,4 +177,23 @@ test('a waiver requires a complete, standalone reason on every declaration line'
       assert.match(result.violations[0], /reason of at least five non-whitespace characters/);
     }
   }
+});
+
+test('rejects a waiver when a contract, spec, or prototype changes', () => {
+  for (const [source, supporting] of [
+    [route, 'contracts\\runtime-api\\openapi.yaml'],
+    [route, 'openspec/specs/runtime-api/spec.md'],
+    [catalog, 'prototypes/mock-api/catalog.json'],
+    [catalog, 'prototypes/UI_PREVIEW_SPEC.md'],
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [source, routeTest, supporting], prBody: waiver });
+    assert.equal(result.ok, false, supporting);
+    assert.equal(result.waived, false, supporting);
+    assert.match(result.violations[0], /governance changes/);
+  }
+});
+
+test('allows a waiver alongside ordinary documentation changes', () => {
+  const changedFiles = [route, routeTest, 'contracts/runtime-api/README.md', 'openspec/ROADMAP.md', 'prototypes/mock-api/README.md'];
+  assert.equal(checkSyncAlignment({ changedFiles, prBody: waiver }).waived, true);
 });
