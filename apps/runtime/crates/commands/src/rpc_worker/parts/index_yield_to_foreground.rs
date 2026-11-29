@@ -93,7 +93,7 @@ pub fn index_loop_inner() -> Result<()> {
             let store = respire_app::service::open_store()?;
             let model = store.retrieval_model()?;
             let pending = store.index_missing(&model)?;
-            let diary_pending = respire_app::diary::needs_rebuild(&store)?;
+            let diary_pending = respire_app::diary::index_missing(&store)?;
             // An indexed library still needs the CPU container for its next query.
             // Missing assets are reported; only the CLI may install them.
             let active_profile = store.active_selection()?;
@@ -166,17 +166,21 @@ pub fn index_loop_inner() -> Result<()> {
                     Err(error) => return Err(error),
                 }
             }
-            respire_app::diary::rebuild_with_progress(
-                &store,
-                &keys,
-                &embedder,
-                || {
-                    index_yield_to_foreground(generation)?;
-                    crate::model_progress::check()
-                },
-                |action| diary_commit(generation, action),
-                |done| crate::model_progress::update("index", "diary-fragments", done as u64, None),
-            )?;
+            if diary_pending || respire_app::diary::index_missing(&store)? {
+                respire_app::diary::rebuild_incremental_with_progress(
+                    &store,
+                    &keys,
+                    &embedder,
+                    || {
+                        index_yield_to_foreground(generation)?;
+                        crate::model_progress::check()
+                    },
+                    |action| diary_commit(generation, action),
+                    |done| {
+                        crate::model_progress::update("index", "diary-fragments", done as u64, None)
+                    },
+                )?;
+            }
             check_sync_context(generation)?;
             Ok(true)
         })();

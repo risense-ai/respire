@@ -440,9 +440,9 @@ fn dispatch_loop_inner(
                     }
                     mark_worker();
                     let scope = job.scope.clone();
-                    let revision_probe = command_name(&job.args) == Some("memory-revision");
+                    let kick_after = should_kick_index_after_non_exclusive(&job.args);
                     let captured = capture_scoped(&scope, job.args);
-                    if !revision_probe {
+                    if kick_after {
                         kick_index();
                     }
                     let result = captured.and_then(|captured| validate_job_scope(&scope).map(|_| captured));
