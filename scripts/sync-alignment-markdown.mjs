@@ -193,11 +193,13 @@ function parseParagraphs(prBody) {
   return paragraphs;
 }
 
+const asciiPunctuation = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
+
 function parseLinkDestination(text, pos) {
   if (text[pos] === '<') {
     for (let index = pos + 1; index < text.length; index++) {
       const char = text[index];
-      if (char === '\\') index++;
+      if (char === '\\' && asciiPunctuation.test(text[index + 1] ?? '')) index++;
       else if (char === '\n' || char === '<') return -1;
       else if (char === '>') return index + 1;
     }
@@ -208,8 +210,8 @@ function parseLinkDestination(text, pos) {
   let index = pos;
   for (; index < text.length; index++) {
     const char = text[index];
-    if (char === '\\') {
-      if (++index === text.length) return -1;
+    if (char === '\\' && asciiPunctuation.test(text[index + 1] ?? '')) {
+      index++;
     } else if (char === '(') {
       if (++parens > 32) return -1;
     } else if (char === ')') {
@@ -229,7 +231,7 @@ function parseLinkTitle(text, pos) {
   const closer = opener === '(' ? ')' : opener;
   for (let index = pos + 1; index < text.length; index++) {
     const char = text[index];
-    if (char === '\\') index++;
+    if (char === '\\' && asciiPunctuation.test(text[index + 1] ?? '')) index++;
     else if (opener === '(' && char === '(') return -1;
     else if (char === closer) return index + 1;
   }
@@ -259,9 +261,15 @@ function normalizeRefLabel(label) {
 }
 
 function matchReferenceLabel(content, start) {
-  const match = /^\[((?:\\[\s\S]|[^\[\]\\])*)\]/.exec(content.slice(start));
-  if (!match || match[1].length > 999) return null;
-  return { rawLabel: match[1], nextPos: start + match[0].length };
+  if (content[start] !== '[') return null;
+  const labelStart = start + 1;
+  for (let index = labelStart; index < content.length && index - labelStart <= 999; index++) {
+    const char = content[index];
+    if (char === '\\' && asciiPunctuation.test(content[index + 1] ?? '')) index++;
+    else if (char === '[') return null;
+    else if (char === ']') return { rawLabel: content.slice(labelStart, index), nextPos: index + 1 };
+  }
+  return null;
 }
 
 function matchLinkReferenceDef(content, start) {

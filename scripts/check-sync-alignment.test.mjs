@@ -148,6 +148,8 @@ test('accepts waivers after escaped openers, code spans, and blank HTML block bo
     `Intro \`foo\\\`\n${waiver}`,
     `<details>\n<summary>Info</summary>\n\n${waiver}\n\n</details>`,
     `Example ](dest(part)\n"\n${waiver}\n")`,
+    `[label](dest\\ part\n"\n${waiver}\n")`,
+    `[label](<dest\\\npart>\n"\n${waiver}\n")`,
     `\\[notlink](dest(part)\n"\n${waiver}\n")`,
     `\`[\` ](dest(part)\n"\n${waiver}\n")`,
     `[outer [inner](url)\n](dest "\n${waiver}\n")`,
@@ -224,6 +226,8 @@ test('ignores waivers outside a single standalone PR body line', () => {
   for (const input of [
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
     { prBody: `Fixed a bug. ${waiver}` },
+    { prBody: `Intro\u2028${waiver}` },
+    { prBody: `Intro\u2029${waiver}` },
     { prBody: waiver.replace(': ', ':\n') },
     { prBody: `    ${waiver}` },
     { prBody: `\t${waiver}` },

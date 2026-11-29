@@ -7,7 +7,7 @@ const rustTest = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?)\.rs$/;
 const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)/;
 const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
-const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
+const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const rules = [
@@ -59,7 +59,7 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
 
   if (triggered.length > 0) {
     const visibleBody = extractVisibleWaiverBody(prBody);
-    const declarations = [...visibleBody.matchAll(waiverDeclaration)];
+    const declarations = visibleBody.split('\n').map((line) => line.match(waiverDeclaration)).filter(Boolean);
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {
         const wrappedReason = declaration.replaceAll('\0', '').trim();
