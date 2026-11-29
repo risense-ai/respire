@@ -7,18 +7,6 @@ const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)
 const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
-const fencePrefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})?/.source;
-const fenceLine = /(?:~{3,}[^\n]*|`{3,}[^`\n]*)$/.source;
-const blockBoundary = /^[ \t]*(?:$|<!--)/.source;
-const withinParagraph = `(?!${blockBoundary}|${fencePrefix}${fenceLine})`;
-const topFence = /^ {0,3}(?<fence>(?<marker>`|~)\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^ {0,3}\k<fence>\k<marker>*[ \t]*$|(?![\s\S]))/.source;
-const listFence = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?<lfence>(?<lmarker>`|~)\k<lmarker>{2,})(?!\k<lmarker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^ {0,5}\k<lfence>\k<lmarker>*[ \t]*$|(?![\s\S]))/.source;
-const indentedLine = /(?: {4,}| {0,3}\t)[^\n]*/.source;
-const indentedTail = String.raw`(?:\n(?:[ \t]*\n)*${indentedLine})*`;
-const indentedCode = `(?:(?:(?<![\\s\\S])|(?<=(?:(?<![\\s\\S])|\\n)[ \\t]*\\n))${indentedLine}|^ {0,3}(?:[-+*]|\\d{1,9}[.)])(?: {5,}|[ \\t]*\\t)[^\\n]*)${indentedTail}`;
-const inlineCode = /(?<!`)(?<ticks>`+)(?!`)/.source + String.raw`(?:${withinParagraph}[\s\S])*?${withinParagraph}` + /(?<!`)\k<ticks>(?!`)/.source;
-const htmlComment = /<!--[\s\S]*?(?:-->|(?![\s\S]))/.source;
-const hiddenMarkdown = new RegExp(`${topFence}|${listFence}|${indentedCode}|${inlineCode}|${htmlComment}`, 'gm');
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const rules = [
@@ -59,6 +47,119 @@ function isWaiverBlockingGovernanceFile(file) {
   return /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
 }
 
+function countColumns(text, start = 0, initialCol = 0) {
+  let col = initialCol;
+  let index = start;
+  for (; text[index] === ' ' || text[index] === '\t'; index++) {
+    col += text[index] === '\t' ? 4 - (col % 4) : 1;
+  }
+  return { col, index };
+}
+
+function parseFenceOpener(rest, maxCloseCol) {
+  const match = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+  if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
+  const fence = match[1];
+  return { marker: fence[0], length: fence.length, maxCloseCol };
+}
+
+function isFenceCloser(line, fence) {
+  const { col, index } = countColumns(line);
+  const rest = line.slice(index).trimEnd();
+  return col <= fence.maxCloseCol && rest.length >= fence.length && !rest.replaceAll(fence.marker, '');
+}
+
+function parseListPrefix(line, col, index) {
+  const match = col <= 3 && /^((?:[-+*]|\d{1,9}[.)]))([ \t]+)(.*)$/.exec(line.slice(index));
+  if (!match) return null;
+  const markerEndCol = col + match[1].length;
+  const { col: afterWsCol, index: restIdx } = countColumns(line, index + match[1].length, markerEndCol);
+  return { markerEndCol, afterWsCol, restIdx, gapCols: afterWsCol - markerEndCol };
+}
+
+function isParagraphBoundary(line) {
+  const { col, index } = countColumns(line);
+  const rest = line.slice(index);
+  if (!rest || rest.startsWith('<!--')) return true;
+  if (col > 3) return false;
+  if (parseFenceOpener(rest, 3)) return true;
+  const list = parseListPrefix(line, col, index);
+  return Boolean(list && (list.gapCols >= 5 || parseFenceOpener(line.slice(list.restIdx), list.afterWsCol + 3)));
+}
+
+function findClosingTicks(lines, startLine, startPos, tickLen) {
+  const ticks = /`+/g;
+  for (let lineIndex = startLine; lineIndex < lines.length; lineIndex++) {
+    if (lineIndex > startLine && isParagraphBoundary(lines[lineIndex])) break;
+    ticks.lastIndex = lineIndex === startLine ? startPos : 0;
+    for (let run; (run = ticks.exec(lines[lineIndex]));) {
+      if (run[0].length === tickLen) return { lineIndex, end: ticks.lastIndex };
+    }
+  }
+  return null;
+}
+
+function stripHiddenMarkdown(prBody) {
+  const lines = prBody.replace(/\r\n?/g, '\n').split('\n');
+  const out = Array(lines.length).fill('');
+  let fence = null;
+  let indentedMinCol = null;
+  let prevEndedBlock = true;
+  let comment = null;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    let line = lines[lineIndex];
+    if (comment && (!comment.inQuote || /^ {0,3}>/.test(line))) {
+      const end = line.indexOf('-->');
+      if (end === -1) continue;
+      line = ` \0${line.slice(end + 3)}`;
+    }
+    comment = null;
+    if (fence) {
+      if (isFenceCloser(line, fence)) fence = null;
+      continue;
+    }
+    const { col, index } = countColumns(line);
+    if (index === line.length) {
+      prevEndedBlock = true;
+      continue;
+    }
+    if (indentedMinCol !== null && col >= indentedMinCol) continue;
+    if (indentedMinCol !== null) indentedMinCol = null;
+    else if (prevEndedBlock && col >= 4) indentedMinCol = 4;
+
+    const list = parseListPrefix(line, col, index);
+    if (list?.gapCols >= 5) indentedMinCol = list.markerEndCol + 5;
+    else if (list) fence = parseFenceOpener(line.slice(list.restIdx), list.afterWsCol + 3);
+    else if (col <= 3) fence = parseFenceOpener(line.slice(index), 3);
+    prevEndedBlock = fence !== null || indentedMinCol !== null;
+    if (prevEndedBlock) continue;
+
+    const tokens = /<!--|`+/g;
+    let cursor = 0;
+    for (let token; (token = tokens.exec(line));) {
+      let closing;
+      if (token[0] === '<!--') {
+        const end = line.indexOf('-->', tokens.lastIndex);
+        if (end === -1) comment = { inQuote: /^ {0,3}>/.test(lines[lineIndex]) };
+        closing = { lineIndex, end: end === -1 ? line.length : end + 3 };
+      } else {
+        closing = findClosingTicks(lines, lineIndex, tokens.lastIndex, token[0].length);
+        if (!closing) continue;
+      }
+      out[lineIndex] += line.slice(cursor, token.index);
+      if (closing.lineIndex !== lineIndex) {
+        lineIndex = closing.lineIndex;
+        line = lines[lineIndex];
+      }
+      out[lineIndex] += ' \0';
+      cursor = closing.end;
+      tokens.lastIndex = cursor;
+    }
+    out[lineIndex] += line.slice(cursor);
+  }
+  return out.join('\n');
+}
+
 export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   const paths = changedFiles.filter(Boolean).map((file) => file.replaceAll('\\', '/'));
   const triggered = rules.filter(({ source, test }) =>
@@ -69,8 +170,7 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
   let waived = false;
 
   if (triggered.length > 0) {
-    const maskMarkdown = (hidden) => ` ${hidden.replace(/[^\n]/g, '')}\0`;
-    const visibleBody = prBody.replace(/\r\n?/g, '\n').replace(hiddenMarkdown, maskMarkdown);
+    const visibleBody = stripHiddenMarkdown(prBody);
     const declarations = [...visibleBody.matchAll(waiverDeclaration)];
     if (declarations.length > 0) {
       const hasReason = declarations.every(([, declaration]) => {

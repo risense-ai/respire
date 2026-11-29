@@ -124,6 +124,7 @@ test('accepts a visible waiver after an inline HTML comment opener', () => {
   for (const prBody of [
     `The literal \`<!--\` opens a comment.\n\n${waiver}`,
     `The literal \`example\r\nwith <!--\` stays inline.\r\n\r\n${waiver}`,
+    `> <!--\n\n${waiver}`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.deepEqual(result, { ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true });
@@ -149,12 +150,20 @@ test('accepts a visible waiver after indented code containing Markdown openers',
     `-     <!--\n\n${waiver}`,
     `-     first line\n      <!--\n\n${waiver}`,
     `-     first line\n\n      <!--\n\n${waiver}`,
+    `10.     code\n        <!--\n\n${waiver}`,
     `    \`\`\`\n\n${waiver}`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.equal(result.ok, true, prBody);
     assert.equal(result.waived, true, prBody);
   }
+});
+
+test('accepts a visible waiver after a nested list fence closes', () => {
+  const prBody = `  - ~~~\n    code\n    ~~~\n\n${waiver}`;
+  assert.deepEqual(checkSyncAlignment({ changedFiles: [route, routeTest], prBody }), {
+    ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true,
+  });
 });
 
 test('ignores waivers outside a single standalone PR body line', () => {
@@ -168,6 +177,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `-     ${waiver}` },
     { prBody: `-\t${waiver}` },
     { prBody: `-${waiver}` },
+    { prBody: `-     code\n    <!--\n  ${waiver}\n  -->` },
+    { prBody: `   -     code\n      <!--\n  ${waiver}\n  -->` },
+    { prBody: `10.     code\n      <!--\n  ${waiver}\n  -->` },
+    { prBody: `<!-- comment -->${waiver}` },
     { prBody: `<!--\n${waiver}\n-->` },
     { prBody: `Intro\n    <!--\n${waiver}\n-->` },
     { prBody: `Intro\n \t<!--\n${waiver}\n-->` },
