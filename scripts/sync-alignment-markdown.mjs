@@ -265,11 +265,17 @@ function normalizeRefLabel(label) {
 function matchReferenceLabel(content, start) {
   if (content[start] !== '[') return null;
   const labelStart = start + 1;
-  for (let index = labelStart; index < content.length && index - labelStart <= 999; index++) {
+  for (let index = labelStart, chars = 0; index < content.length && chars <= 999;) {
     const char = content[index];
-    if (char === '\\' && asciiPunctuation.test(content[index + 1] ?? '')) index++;
-    else if (char === '[') return null;
-    else if (char === ']') return { rawLabel: content.slice(labelStart, index), nextPos: index + 1 };
+    if (char === ']') return { rawLabel: content.slice(labelStart, index), nextPos: index + 1 };
+    if (char === '[') return null;
+    if (char === '\\' && asciiPunctuation.test(content[index + 1] ?? '')) {
+      index += 2;
+      chars += 2;
+    } else {
+      index += content.codePointAt(index) > 0xffff ? 2 : 1;
+      chars++;
+    }
   }
   return null;
 }

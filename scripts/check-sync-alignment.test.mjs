@@ -255,7 +255,9 @@ test('accepts a visible waiver outside an earlier HTML comment', () => {
 });
 
 test('accepts waivers after escaped openers, code spans, and blank HTML block boundaries', () => {
+  const overlongLabel = '\u{1F600}'.repeat(1000);
   for (const prBody of [
+    `![screenshot\n${waiver}\n][${overlongLabel}]\n\n[${overlongLabel}]: /preview.png`,
     `Intro \\\`\n${waiver}\n\``,
     `Intro \\<!--\n${waiver}`,
     `Intro <!--\n${waiver}`,
@@ -337,6 +339,7 @@ test('accepts a visible waiver when a block interrupts an inline code span', () 
 });
 
 test('ignores waivers outside a single standalone PR body line', () => {
+  const label = '\u{1F600}'.repeat(500);
   for (const input of [
     { prBody: null },
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
@@ -360,8 +363,10 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `[label](dest(a(b))\n"\n${waiver}\n")` },
     { prBody: `![screenshot\n${waiver}\n](/preview.png)` },
     { prBody: `![screenshot\n${waiver}\n][img]\n\n[img]: /preview.png` },
+    { prBody: `![screenshot\n${waiver}\n][${label}]\n\n[${label}]: /preview.png` },
     { prBody: `![${waiver}](/preview.png)` },
     { prBody: `[click\n${waiver}\n](/preview.png)` },
+    { prBody: `[click\n${waiver}\n][${label}]\n\n[${label}]: /preview.png` },
     { prBody: `![outer [inner](url)\n](dest "\n${waiver}\n")` },
     { prBody: `![<https://example.com/a]>](dest "\n${waiver}\n")` },
     { prBody: `[inner]: /url\n\n![outer [inner]\n](dest "\n${waiver}\n")` },
