@@ -15,7 +15,7 @@ import (
 	"respire-client2/internal/host"
 )
 
-var version = "2.0.0-dev.30"
+var version = "2.0.0-dev.31"
 
 func main() {
 	updater.HandleHelperMode()
