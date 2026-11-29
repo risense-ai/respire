@@ -85,7 +85,10 @@ if (!fs.existsSync(changesDir)) {
     .readdirSync(changesDir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name !== "archive");
 
-  if (entries.length === 0) errors.push("No active Change directories found under openspec/changes");
+  const archiveDir = path.join(changesDir, "archive");
+  const hasArchive = fs.existsSync(archiveDir)
+    && fs.readdirSync(archiveDir, { withFileTypes: true }).some((d) => d.isDirectory());
+  if (entries.length === 0 && !hasArchive) errors.push("No Change directories found under openspec/changes");
 
   for (const dir of entries) {
     changeCount += 1;
