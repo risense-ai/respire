@@ -168,9 +168,6 @@ fn resolve_probe_candidate(
     if model_id.trim().is_empty() || model_id == "bge-m3-distill-8l" {
         return Err(invalid_model("Invalid model, variant, or engine"));
     }
-    if let Ok((selection, _)) = resolve_candidate(model_id, engine, variant.clone()) {
-        return Ok(selection);
-    }
     let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
     let selection = embedding::select_from_registry(
         Choice {
@@ -181,10 +178,12 @@ fn resolve_probe_candidate(
         },
         &local_registry,
     )
-    .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
-    if selection.backend_profile.backend != "onnx" {
-        return Err(invalid_model("Invalid model, variant, or engine"));
-    }
+    .ok()
+    .filter(|s| {
+        s.backend_profile.backend == "onnx"
+            && (s.engine == Engine::Cpu || !embedding::variants(&s.model).is_empty())
+    })
+    .ok_or_else(|| invalid_model("Invalid model, variant, or engine"))?;
     Ok(selection)
 }
 
