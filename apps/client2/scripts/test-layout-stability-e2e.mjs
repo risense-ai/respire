@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { startModelsFixture } from "./models-e2e-fixture.mjs";
 import { findChromium, loadPlaywright } from "./test-models-e2e.mjs";
 
@@ -38,6 +39,17 @@ async function stable(page, selectors, transition, relative = true) {
   await transition();
   const after = await geometry(page, selectors, relative);
   assert.deepEqual(after, before, `Vertical geometry on ${new URL(page.url()).hash}`);
+}
+
+async function settle(page, selectors) {
+  let prev = await geometry(page, selectors, false);
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    await delay(50);
+    const next = await geometry(page, selectors, false);
+    if (JSON.stringify(next) === JSON.stringify(prev)) return;
+    prev = next;
+  }
 }
 
 async function assertNoNestedScrollbars(page, route, selectors) {
@@ -132,6 +144,7 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
         await page.locator("[data-catalog-variant]").first().waitFor();
       }
       const selectors = [".topbar", ".view-scroll", "#view", "#view .page-heading", panel, ".statusbar"];
+      await settle(page, selectors);
       await stable(page, selectors, async () => {
         await page.evaluate(async () => (await import("/ui/core.js")).notify("Fixture notice"));
         await assertToast(page);

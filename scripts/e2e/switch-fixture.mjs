@@ -12,6 +12,12 @@ const graph = Buffer.from(
   '0804100122100000803f000000000000000000000000420566697865645a210a09696e7075745f69647312140a120807120e' +
   '0a0208010a081206746f6b656e73621b0a09656d62656464696e67120e0a0c080112080a0208010a0208044202100d', 'hex');
 const vocabulary = Buffer.from('{"version":"1.0","model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}');
+const rollbackGraph = Buffer.from(
+  '08093a84010a1c0a0566697865641209656d62656464696e6722084964656e74697479120973796e7468657469632a1f0801' +
+  '0804100122100000803f000000000000000000000000420566697865645a1b0a09696e7075745f696473120e0a0c08071208' +
+  '0a0208010a020804621b0a09656d62656464696e67120e0a0c080112080a0208010a0208044202100d', 'hex');
+const rollbackVocabulary = Buffer.from(
+  '{"version":"1.0","pre_tokenizer":{"type":"WhitespaceSplit"},"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}');
 
 export function prepareSwitch(runtime, rollback) {
   return prepareModel(runtime, rollback, !rollback);
@@ -35,9 +41,11 @@ async function prepareModel(runtime, rollback, seed) {
   const incumbent = 'fixture-incumbent';
   const candidate = rollback ? 'fixture-invalid' : 'fixture-candidate';
   const models = {};
+  const rollbackWeights = rollback ? await resource('rollback.onnx', rollbackGraph) : good;
+  const rollbackTokenizer = rollback ? await resource('rollback-tokenizer.json', rollbackVocabulary) : tokenizer;
   for (const id of [incumbent, candidate]) {
-    models[id] = {id, tokenizer, weights: (rollback && id === candidate) ?
-      await resource('invalid.onnx', Buffer.from('invalid synthetic ONNX')) : good,
+    models[id] = {id, tokenizer: (rollback && id === candidate) ? rollbackTokenizer : tokenizer,
+      weights: (rollback && id === candidate) ? rollbackWeights : good,
       embedding:{model_id:id, revision:'fixture-r1', dimensions:4, max_tokens:32,
         pooling:'sentence_embedding', normalize:true, query_prefix:'', document_prefix:'',
         pad_token_id:0, pad_to_max_tokens:false}, onnx:{input_ids:'input_ids', output:'embedding'}};
@@ -57,6 +65,9 @@ async function prepareModel(runtime, rollback, seed) {
       assert.equal(stored.status,201,'fixture seed '+(n+1)+'/128: expected HTTP 201, received '+stored.status);
     }
   }
+  const probed = await request({method:'POST', path:'/v1/models/probe', body:{model_id:incumbent,engine:'cpu'}});
+  assert.equal(probed.status,200,'incumbent probe admission');
+  assert.equal(probed.data.ok,true,'incumbent probe ok');
   const admission = rollback ? runtime.target : settledSwitchTarget(runtime);
   const started = await admission.request({method:'POST', path:'/v1/models/switch', body:{model_id:incumbent,engine:'cpu'}});
   assert.equal(started.status,202,'incumbent switch admission');

@@ -160,6 +160,34 @@ fn resolve_candidate(
     Ok((selection, managed_root))
 }
 
+fn resolve_probe_candidate(
+    model_id: &str,
+    engine: Engine,
+    variant: Option<String>,
+) -> V1Result<Selection> {
+    if model_id.trim().is_empty() || model_id == "bge-m3-distill-8l" {
+        return Err(invalid_model("Invalid model, variant, or engine"));
+    }
+    if let Ok((selection, _)) = resolve_candidate(model_id, engine, variant.clone()) {
+        return Ok(selection);
+    }
+    let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
+    let selection = embedding::select_from_registry(
+        Choice {
+            model: model_id.to_owned(),
+            backend: "onnx".to_owned(),
+            engine,
+            variant,
+        },
+        &local_registry,
+    )
+    .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
+    if selection.backend_profile.backend != "onnx" {
+        return Err(invalid_model("Invalid model, variant, or engine"));
+    }
+    Ok(selection)
+}
+
 fn validate_managed_delete_path(path: &Path, managed_root: &Path) -> V1Result<()> {
     super::operations::check_model_path(managed_root)
         .map_err(|_| invalid_model("Invalid model or variant"))?;
@@ -224,10 +252,10 @@ fn probe_response_json(raw: &Value, selection: &Selection) -> Value {
 async fn probe(scope: transport::RestScope, input: ProbeRequest) -> V1Result<Response> {
     let engine = parse_engine(input.engine.as_deref())?;
     let scope_for_check = scope.clone();
-    let (selection, _managed_root) =
+    let selection =
         rest_dispatch::submit(scope_for_check, rest_dispatch::Access::Read, move |_ctx| {
             model_switch::check_mode().map_err(|_| transport::unavailable())?;
-            resolve_candidate(&input.model_id, engine, input.variant)
+            resolve_probe_candidate(&input.model_id, engine, input.variant)
         })
         .await?;
 

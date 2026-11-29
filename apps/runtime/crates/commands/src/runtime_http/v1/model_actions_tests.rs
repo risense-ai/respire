@@ -298,6 +298,18 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
         assert_eq!((s, b["ok"].as_bool()), (200, Some(true)));
         assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_ok());
+
+        let mut custom = sel.profile.clone();
+        custom.id = "custom-local-probe".into();
+        custom.embedding["model_id"] = json!("custom-local-probe");
+        std::fs::write(&registry_file, serde_json::to_vec(&json!({
+            "models": { "custom-local-probe": custom },
+            "backends": {}
+        }))?)?;
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"custom-local-probe","engine":"cpu"}))?;
+        assert_eq!((s, b["ok"].as_bool(), b["model_id"].as_str()), (200, Some(true), Some("custom-local-probe")));
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"custom-local-probe"}))?;
+        assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
         std::fs::remove_file(&registry_file)?;
 
         let cat_url = format!("http://{addr}/v1/models/catalog");
