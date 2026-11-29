@@ -118,7 +118,7 @@ async function makeFixture(t, tag) {
   const npmDir = tag.startsWith("cli-") ? join(root, "npm") : undefined;
   await mkdir(monorepoDir);
   const expected = expectedReleaseAssets(tag);
-  const {version, legacyTag, legacy, channel, component} = parseComponentTag(tag);
+  const {version, legacyTag, monorepo, channel, component} = parseComponentTag(tag);
   const bytes = new Map(expected.github.map(name => [name, "synthetic:" + name]));
   for (const name of expected.github) {
     if (name.startsWith("runtime-build-")) {
@@ -140,7 +140,7 @@ async function makeFixture(t, tag) {
     const products = expected.github.filter(name => name.startsWith("respire-"));
     const updates = products.filter(name => !name.endsWith("setup.exe") && !name.endsWith(".dmg"));
     const artifacts = updates.map(filename => ({
-      filename, url: "https://github.com/" + legacy + "/releases/download/" + legacyTag + "/" + filename,
+      filename, url: "https://github.com/" + monorepo + "/releases/download/" + tag + "/" + filename,
       size: Buffer.byteLength(bytes.get(filename)), sha256: Buffer.from(hash(bytes.get(filename)), "hex").toString("base64"),
     }));
     const release = {version, artifacts};
@@ -183,7 +183,7 @@ test("rejects missing assets, mixed mirror bytes, and invalid source or metadata
 test("rejects an update manifest even if byte-identical when it points to the wrong repo", async t => {
   const {input, bytes} = await makeFixture(t, "client2-v2.5.0-dev.1");
   const name = "client-updates.json";
-  const replaced = bytes.get(name).replace("risense-ai/respire-client2", "risense-ai/respire");
+  const replaced = bytes.get(name).replace("risense-ai/respire", "risense-ai/respire-client2");
   for (const dir of [input.monorepoDir, input.legacyDir]) await writeFile(join(dir, name), replaced);
   await assert.rejects(verifyLocalRelease(input), /manifest asset binding mismatch/);
 });
