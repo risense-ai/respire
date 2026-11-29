@@ -115,7 +115,8 @@ fn resolve_candidate(model_id: &str, engine: Engine, variant: Option<String>) ->
     let builtin = embedding::builtin_registry().map_err(|_| transport::unavailable())?;
     let mut selection = embedding::select_from_registry(make_choice(), &builtin)
         .map_err(|_| invalid_model("Invalid model, variant, or engine"))?;
-    if let Ok(local) = embedding::registry().and_then(|reg| embedding::select_from_registry(make_choice(), &reg)) {
+    let local_registry = embedding::registry().map_err(|_| transport::unavailable())?;
+    if let Ok(local) = embedding::select_from_registry(make_choice(), &local_registry) {
         if let (Some(target_w), Some(local_w)) = (selection.profile.weights.as_mut(), local.profile.weights.as_ref()) {
             if local_w.size == target_w.size && local_w.sha256.eq_ignore_ascii_case(&target_w.sha256) {
                 target_w.path = local_w.path.clone();
@@ -278,22 +279,32 @@ async fn delete_weight(scope: transport::RestScope, input: DeleteRequest) -> V1R
             .ok_or_else(|| {
                 Problem::new(
                     StatusCode::CONFLICT,
-                    "model_busy",
-                    "Active or in-flight model weights cannot be deleted",
+                    "operation_in_progress",
+                    "In-flight model operation prevents deleting weights",
                 )
             })?;
 
         let active = ctx.store.active_selection().map_err(|_| transport::unavailable())?;
         let pending = ctx.store.pending_selection().map_err(|_| transport::unavailable())?;
-        let implicit_m3 = active.is_none() && normalized_model(&target.model) == "m3";
-        if implicit_m3
-            || active.as_ref().is_some_and(|sel| selection_conflicts(sel, &target))
-            || pending.as_ref().is_some_and(|sel| selection_conflicts(sel, &target))
-        {
+        if pending.as_ref().is_some_and(|sel| selection_conflicts(sel, &target)) {
             return Err(Problem::new(
                 StatusCode::CONFLICT,
-                "model_in_use",
-                "Active or in-flight model weights cannot be deleted",
+                "operation_in_progress",
+                "In-flight model operation prevents deleting weights",
+            ));
+        }
+        let implicit_active = match &active {
+            None => {
+                let retrieval = ctx.store.retrieval_model().map_err(|_| transport::unavailable())?;
+                normalized_model(&retrieval) == normalized_model(&target.model)
+            }
+            Some(_) => false,
+        };
+        if implicit_active || active.as_ref().is_some_and(|sel| selection_conflicts(sel, &target)) {
+            return Err(Problem::new(
+                StatusCode::CONFLICT,
+                "active_model",
+                "Active model weights cannot be deleted",
             ));
         }
 

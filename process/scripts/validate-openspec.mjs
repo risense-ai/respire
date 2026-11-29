@@ -199,7 +199,23 @@ const anchorPrefixes = ["apps/", "packages/", "contracts/", "openspec/", "protot
 const lineNumberAnchorRe = /`(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:rs|go|mjs|js|ts|py|yml|yaml|json|md|css|html):\d+(?:-\d+)?`/;
 const openApiText = openapiPath ? fs.readFileSync(openapiPath, "utf8") : "";
 const normalizeRoute = (route) => route.replace(/\{[^}]+\}/g, "{}");
-const openApiRoutes = new Set([...openApiText.matchAll(/^  (\/v1\/[^:\s]+):\s*$/gm)].map((m) => normalizeRoute(m[1])));
+const openApiRoutes = new Set();
+let currentRoute = null;
+for (const line of openApiText.split(/\r?\n/)) {
+  const pathMatch = line.match(/^  (\/v1\/[^:\s]+):\s*$/);
+  if (pathMatch) {
+    currentRoute = normalizeRoute(pathMatch[1]);
+    continue;
+  }
+  if (/^  \S/.test(line) || /^\S/.test(line)) {
+    currentRoute = null;
+    continue;
+  }
+  const methodMatch = currentRoute && line.match(/^    (get|post|put|patch|delete):\s*$/i);
+  if (methodMatch) {
+    openApiRoutes.add(`${methodMatch[1].toUpperCase()} ${currentRoute}`);
+  }
+}
 for (const docFile of activeAnchorDocs) {
   const relDoc = path.relative(root, docFile).replace(/\\/g, "/");
   const body = stripFencedCodeBlocks(fs.readFileSync(docFile, "utf8"));
@@ -214,8 +230,8 @@ for (const docFile of activeAnchorDocs) {
       errors.push(`Stale source path anchor in ${relDoc}: \`${token}\``);
     }
     if (relDoc === "openspec/specs/runtime-api/spec.md" || /^openspec\/changes\/[^/]+\/specs\/runtime-api\/spec\.md$/.test(relDoc)) {
-      const routeMatch = token.match(/^(?:GET|POST|PUT|PATCH|DELETE)\s+(\/v1\/[A-Za-z0-9._~/{}-]+)$/);
-      if (routeMatch && !openApiRoutes.has(normalizeRoute(routeMatch[1]))) {
+      const routeMatch = token.match(/^(GET|POST|PUT|PATCH|DELETE)\s+(\/v1\/[A-Za-z0-9._~/{}-]+)$/);
+      if (routeMatch && !openApiRoutes.has(`${routeMatch[1]} ${normalizeRoute(routeMatch[2])}`)) {
         errors.push(`Unknown OpenAPI route anchor in ${relDoc}: \`${token}\``);
       }
     }

@@ -386,7 +386,12 @@ test("evidence-register --require-main-ci blocks until main ci-gate is green", (
     base: { ref: "main", repo: { full_name: repo } }, html_url: `https://github.com/${repo}/pull/90`,
     merged_at: "2026-11-29T00:00:00Z",
   };
-  for (const checkRuns of [[], [{ name: "ci-gate", status: "in_progress", conclusion: null }], [{ name: "ci-gate", status: "completed", conclusion: "failure" }]]) {
+  for (const checkRuns of [
+    [],
+    [{ name: "ci-gate", status: "in_progress", conclusion: null }],
+    [{ name: "ci-gate", status: "completed", conclusion: "failure" }],
+    [{ id: 1, name: "ci-gate", status: "completed", conclusion: "success" }, { id: 2, name: "verify-guardrails", status: "completed", conclusion: "failure" }],
+  ]) {
     const writes = [];
     cmdEvidenceRegister({
       root: ROOT,
@@ -414,6 +419,7 @@ test("evidence-register --require-main-ci blocks until main ci-gate is green", (
             { id: 1, name: "ci-gate", status: "completed", conclusion: "failure" },
             { id: 2, name: "ci-gate", status: "completed", conclusion: "success" },
             { id: 3, name: "evidence-register", status: "in_progress", conclusion: null },
+            { id: 4, name: "compiled (windows-2025)", status: "in_progress", conclusion: null },
           ],
         });
       }

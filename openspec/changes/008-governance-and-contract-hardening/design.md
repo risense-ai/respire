@@ -2,8 +2,8 @@
 
 ## 1. Zero Runtime OpenAPI Route Gaps
 - Bind `POST /v1/models/probe` (`probeModel`) and `POST /v1/models/delete` (`deleteModelWeight`) in `apps/runtime/crates/commands/src/runtime_http/v1/model_actions.rs` and merge into `apps/runtime/crates/commands/src/runtime_http/v1.rs`.
-- `probeModel` validates engine (`cpu`, `gpu`, `npu`, `mlx`), resolves catalog/override assets safely without symlinks, returns HTTP 404 RFC 9457 Problem JSON if candidate weights are missing, runs `core_sdk::model_probe::run` off locks in `spawn_blocking`, and emits `ModelProbeResponse`.
-- `deleteModelWeight` validates model/variant, reserves `ModelSwitchReservation`, inspects `LocalStore` active and pending selections (including implicit `m3`), returns HTTP 409 when active or busy, HTTP 404 when weight files are absent, removes non-active weight/companion files while preserving shared tokenizers, and emits `DeleteModelWeightResponse`.
+- `probeModel` validates ONNX engines (`cpu`, `gpu`, `npu`), resolves catalog/override assets with fail-closed local registry reads and no symlinks, returns HTTP 404 RFC 9457 Problem JSON if candidate weights are missing, runs `core_sdk::model_probe::run` off locks in `spawn_blocking`, and emits `ModelProbeResponse`.
+- `deleteModelWeight` validates model/variant with fail-closed local registry reads, reserves `ModelSwitchReservation`, inspects `LocalStore` active and pending selections (including implicit `m3`), returns HTTP 409 `active_model` or `operation_in_progress`, HTTP 404 when weight files are absent, removes non-active weight/companion files while preserving shared tokenizers, and emits `DeleteModelWeightResponse`.
 - Register both endpoints in `apps/runtime/crates/commands/src/runtime_http/v1/route_parity.rs` and empty `apps/runtime/scripts/v1-reviewed-route-gaps.json` to `[]`.
 
 ## 2. Verifier Triage, Expanded No-Drift, and Workflow Pinning

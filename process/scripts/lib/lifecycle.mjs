@@ -138,8 +138,10 @@ export function cmdEvidenceRegister({ gh, root, fetchAllCards, cmdSync }, args) 
     }
     const runs = [...latestByName.values()];
     const ciGate = runs.find((r) => r.name === "ci-gate");
-    const nonGreen = runs.filter((r) => r.status !== "completed" || !GREEN_CONCLUSIONS.has(r.conclusion));
-    if (!ciGate || ciGate.status !== "completed" || ciGate.conclusion !== "success" || nonGreen.length > 0) {
+    // Only fail closed on completed non-green checks; unrelated workflows still running
+    // must not deadlock main-CI evidence registration triggered by CI completion.
+    const failedCompleted = runs.filter((r) => r.status === "completed" && !GREEN_CONCLUSIONS.has(r.conclusion));
+    if (!ciGate || ciGate.status !== "completed" || ciGate.conclusion !== "success" || failedCompleted.length > 0) {
       console.log(`Main CI (ci-gate) is not green for ${repo}@${sha.slice(0, 7)}; deferring Evidence registration.`);
       return;
     }
