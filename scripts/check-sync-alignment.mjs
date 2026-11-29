@@ -9,9 +9,10 @@ const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
-const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !/(?:^|\/)\.[^/]+$/.test(file);
-const isOpenSpecArtifact = (file) => /^(?:openspec\/changes\/(?!archive\/)|openspec\/specs\/)/.test(file) && !/(?:^|\/)README\.md$/i.test(file) && !/(?:^|\/)\.[^/]+$/.test(file);
-const isScenarioFile = (file) => /^test-cases\/scenarios\/[^/]+\.ya?ml$/i.test(file);
+const hasHiddenSegment = (file) => /(?:^|\/)\./.test(file);
+const isArtifact = (prefix) => (file) => file.startsWith(prefix) && !/\.md$/i.test(file) && !hasHiddenSegment(file);
+const isOpenSpecArtifact = (file) => /^(?:openspec\/specs\/[^./][^/]*\/spec\.md|openspec\/changes\/(?!archive\/)[^./][^/]*\/(?:proposal\.md|design\.md|tasks\.md|specs\/[^./][^/]*\/spec\.md))$/.test(file);
+const isScenarioFile = (file) => /^test-cases\/scenarios\/[^./][^/]*\.ya?ml$/i.test(file);
 const isOpenApi = (file) => file === 'contracts/runtime-api/openapi.yaml';
 const supports = (...predicates) => (file) => predicates.some((predicate) => predicate(file));
 
@@ -74,10 +75,10 @@ export function checkSyncAlignment({ changedFiles, prBody = '' }) {
         if (maskedMatch[1].includes('\x01')) return false;
         const rawMatch = line.raw.match(waiverDeclaration);
         const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
-        return reasonInfo && [...reasonInfo.visibleText.replace(/\s/g, '')].length >= 5
+        return reasonInfo && [...reasonInfo.visibleText.replace(/[\s\p{Cf}\p{Cc}]/gu, '')].length >= 5
           && !placeholderReason.test(reasonInfo.rawInner);
       });
-      const hasRegressionTest = paths.some((file) => regressionTest.test(file));
+      const hasRegressionTest = paths.some((file) => !hasHiddenSegment(file) && regressionTest.test(file));
       const hasGovernanceChanges = paths.some(isWaiverBlockingGovernanceFile);
       if (!hasReason) {
         violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters without placeholders.');

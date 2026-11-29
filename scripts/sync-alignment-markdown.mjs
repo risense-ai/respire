@@ -487,6 +487,13 @@ function collectInlineSpans(content, refLabels) {
   return spans;
 }
 
+const blankEntities = new Set([
+  '&Tab;', '&NewLine;', '&nbsp;', '&NonBreakingSpace;', '&ensp;', '&emsp;', '&emsp13;', '&emsp14;',
+  '&numsp;', '&puncsp;', '&thinsp;', '&ThinSpace;', '&hairsp;', '&VeryThinSpace;', '&MediumSpace;', '&ThickSpace;',
+  '&shy;', '&ZeroWidthSpace;', '&NegativeVeryThinSpace;', '&NegativeThinSpace;', '&NegativeMediumSpace;', '&NegativeThickSpace;',
+  '&zwnj;', '&zwj;', '&lrm;', '&rlm;', '&NoBreak;', '&ApplyFunction;', '&af;', '&InvisibleTimes;', '&it;', '&InvisibleComma;', '&ic;',
+]);
+
 function renderInlineVisibleText(rawInner, refLabels) {
   const spans = collectInlineSpans(rawInner, refLabels);
   const entity = /&(?:nbsp|#([0-9]+)|#[xX]([0-9A-Fa-f]+)|[A-Za-z][A-Za-z0-9]{1,31});/y;
@@ -523,7 +530,7 @@ function renderInlineVisibleText(rawInner, refLabels) {
         const code = decimal === undefined ? Number.parseInt(hex, 16) : Number(decimal);
         const char = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
           ? String.fromCodePoint(code) : '\ufffd';
-        parts.push(match[0] === '&nbsp;' || /\s/u.test(char) ? ' ' : decimal || hex ? char : 'x');
+        parts.push(blankEntities.has(match[0]) || /[\s\p{Cf}\p{Cc}]/u.test(char) ? ' ' : decimal || hex ? char : 'x');
         pos = entity.lastIndex;
       }
     } else if (rawInner[pos] === '*' || rawInner[pos] === '_') {

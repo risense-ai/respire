@@ -93,17 +93,33 @@ test('documentation, dotfiles, and archived changes do not satisfy governance re
     [page, 'prototypes/tokens/README.md'],
     [page, 'prototypes/pages/.gitkeep'],
     [route, 'openspec/specs/README.md'],
+    [route, 'openspec/specs/runtime-api/notes.md'],
+    [route, 'openspec/specs/runtime-api/.meta/config.yml'],
     [route, 'openspec/changes/008/README.md'],
     [route, 'openspec/changes/archive/2026-11-27-002-runtime-openapi-v1-migration/proposal.md'],
+    [page, 'prototypes/pages/.meta/model.html'],
     [page, 'test-cases/client2-e2e/compiled-webui/README.md'],
     [cli, 'test-cases/cli-e2e/LEGACY-HELP-INVENTORY.md'],
     [route, 'test-cases/scenarios/README.md'],
+    [route, 'test-cases/scenarios/.draft.yaml'],
     [catalog, 'test-cases/scenarios/nested/regression.yaml'],
   ]) {
     const result = checkSyncAlignment({ changedFiles: [source, file] });
     assert.equal(result.ok, false, file);
     assert.equal(result.waived, false, file);
     assert.match(result.violations[0], /requires a change in/, file);
+  }
+});
+
+test('accepts OpenSpec proposals and specs as supporting artifacts', () => {
+  for (const file of [
+    'openspec/specs/runtime-api/spec.md',
+    'openspec/changes/008-sync/proposal.md',
+    'openspec/changes/008-sync/specs/runtime-api/spec.md',
+  ]) {
+    assert.deepEqual(checkSyncAlignment({ changedFiles: [route, file] }), {
+      ok: true, triggeredRules: ['runtime-http'], violations: [], waived: false,
+    }, file);
   }
 });
 
@@ -362,7 +378,7 @@ test('recognizes the supported regression test paths', () => {
 });
 
 test('a declared waiver without a regression test fails even with governance changes', () => {
-  for (const nonTest of ['docs/test-plan.md', 'test-cases/README.md', 'latest.rs']) {
+  for (const nonTest of ['docs/test-plan.md', 'test-cases/README.md', 'latest.rs', 'test-cases/scenarios/.draft.yaml']) {
     for (const supporting of [[], ['contracts/runtime-api/openapi.yaml']]) {
       const result = checkSyncAlignment({ changedFiles: [cli, nonTest, ...supporting], prBody: waiver });
       assert.equal(result.ok, false);
@@ -382,6 +398,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
     '([x][long])\n\n[long]: https://example.com/long-url',
     '(![x](https://example.com/long))', '(&nbsp;&#32;&#x2003;&name;)', '(x <!-- hidden text -->)',
     '(*abcd\u2028*)', '(_abcd\u2029_)',
+    '(abcd&NonBreakingSpace;)', '(abcd&Tab;)', '(abcd&ZeroWidthSpace;)', '(abcd&#x200b;)', '(abcd\u200b)',
   ]) {
     const invalid = `No-Drift: internal-bugfix ${reason}`;
     for (const prBody of [invalid, `${waiver}\n${invalid}`, `${invalid}\n${waiver}`]) {
