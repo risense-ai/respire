@@ -152,6 +152,7 @@ test('accepts a visible waiver after indented code containing Markdown openers',
     `-     first line\n\n      <!--\n\n${waiver}`,
     `10.     code\n        <!--\n\n${waiver}`,
     `    \`\`\`\n\n${waiver}`,
+    `- item\n\n      <!--\n\n${waiver}`,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.equal(result.ok, true, prBody);
@@ -160,10 +161,14 @@ test('accepts a visible waiver after indented code containing Markdown openers',
 });
 
 test('accepts a visible waiver after a nested list fence closes', () => {
-  const prBody = `  - ~~~\n    code\n    ~~~\n\n${waiver}`;
-  assert.deepEqual(checkSyncAlignment({ changedFiles: [route, routeTest], prBody }), {
-    ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true,
-  });
+  for (const prBody of [
+    `  - ~~~\n    code\n    ~~~\n\n${waiver}`,
+    `- item\n  ~~~\n  code\n    ~~~\n\n${waiver}`,
+  ]) {
+    assert.deepEqual(checkSyncAlignment({ changedFiles: [route, routeTest], prBody }), {
+      ok: true, triggeredRules: ['runtime-http'], violations: [], waived: true,
+    }, prBody);
+  }
 });
 
 test('accepts a visible waiver when a block interrupts an inline code span', () => {
@@ -171,6 +176,8 @@ test('accepts a visible waiver when a block interrupts an inline code span', () 
     `Intro \`\n# Heading\n${waiver}\n\``,
     `Intro \`\n> Quote\n${waiver}\n\``,
     `Intro \`\n---\n${waiver}\n\``,
+    `Intro \`\n1. Item\n${waiver}\n\``,
+    `Intro \`\n- Item\n${waiver}\n\``,
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.equal(result.ok, true, prBody);
@@ -210,6 +217,9 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: `\`\`\`\n${waiver}` },
     { prBody: `Text \`\`example\n${waiver}\nexample\`\`.` },
     { prBody: `Text \`example\n\` ${waiver}` },
+    { prBody: `- item\n  ~~~\n  code\n~~~\n${waiver}\n~~~` },
+    { prBody: `Intro \`\n${waiver}\n2. literal\`` },
+    { prBody: `- item\n\n    <!--\n  ${waiver}\n  -->` },
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], ...input });
     assert.equal(result.ok, false, input.prBody);

@@ -70,12 +70,14 @@ function isFenceCloser(line, fence) {
     && rest.length >= fence.length && !rest.replaceAll(fence.marker, '');
 }
 
-function parseListPrefix(line, col, index) {
-  const match = col <= 3 && /^((?:[-+*]|\d{1,9}[.)]))([ \t]+)(.*)$/.exec(line.slice(index));
+function parseListPrefix(line, col, index, relCol = col) {
+  const match = relCol <= 3 && /^((?:[-+*]|(\d{1,9})[.)]))([ \t]+)(.*)$/.exec(line.slice(index));
   if (!match) return null;
   const markerEndCol = col + match[1].length;
   const { col: afterWsCol, index: restIdx } = countColumns(line, index + match[1].length, markerEndCol);
-  return { markerEndCol, afterWsCol, restIdx, gapCols: afterWsCol - markerEndCol };
+  const gapCols = afterWsCol - markerEndCol;
+  const contentCol = gapCols >= 5 ? markerEndCol + 1 : afterWsCol;
+  return { marker: match[1], order: match[2] ?? null, isBullet: !match[2], markerEndCol, afterWsCol, restIdx, gapCols, contentCol };
 }
 
 function isParagraphBoundary(line) {
@@ -83,12 +85,13 @@ function isParagraphBoundary(line) {
   const rest = line.slice(index);
   if (!rest || rest.startsWith('<!--')) return true;
   if (col > 3) return false;
+  const list = parseListPrefix(line, col, index);
   return /^#{1,6}(?:[ \t]|$)/.test(rest)
     || /^=+[ \t]*$/.test(rest)
     || rest.startsWith('>')
     || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)
     || Boolean(parseFenceOpener(rest, 0, 3))
-    || Boolean(parseListPrefix(line, col, index));
+    || Boolean(list && (list.isBullet || list.order === '1') && line.slice(list.restIdx).trim() !== '');
 }
 
 function findClosingTicks(lines, startLine, startPos, tickLen) {
@@ -106,6 +109,7 @@ function findClosingTicks(lines, startLine, startPos, tickLen) {
 function stripHiddenMarkdown(prBody) {
   const lines = prBody.replace(/\r\n?/g, '\n').split('\n');
   const out = Array(lines.length).fill('');
+  const listCols = [];
   let fence = null;
   let indentedMinCol = null;
   let prevEndedBlock = true;
@@ -126,6 +130,7 @@ function stripHiddenMarkdown(prBody) {
     const { col, index } = countColumns(line);
     if (fence) {
       if (index < line.length && col < fence.minContentCol) {
+        while (listCols.length > 0 && listCols.at(-1) > col) listCols.pop();
         fence = null;
         prevEndedBlock = true;
       } else {
@@ -140,16 +145,33 @@ function stripHiddenMarkdown(prBody) {
       prevEndedBlock = true;
       continue;
     }
-    if (indentedMinCol !== null && col >= indentedMinCol) continue;
-    if (indentedMinCol !== null) indentedMinCol = null;
-    else if (prevEndedBlock && col >= 4) indentedMinCol = 4;
+    if (indentedMinCol !== null && col >= indentedMinCol) {
+      prevEndedBlock = true;
+      continue;
+    }
+    const exitedIndented = indentedMinCol !== null;
+    indentedMinCol = null;
 
-    const list = parseListPrefix(line, col, index);
-    if (list?.gapCols >= 5) indentedMinCol = list.markerEndCol + 5;
-    else if (list) fence = parseFenceOpener(line.slice(list.restIdx), list.afterWsCol, list.afterWsCol + 3);
-    else if (col <= 3) fence = parseFenceOpener(line.slice(index), 0, 3);
-    prevEndedBlock = fence !== null || indentedMinCol !== null;
-    if (prevEndedBlock) continue;
+    while (listCols.length > 0 && listCols.at(-1) > col) listCols.pop();
+    const baseCol = listCols.at(-1) ?? 0;
+    const relCol = col - baseCol;
+    if (!exitedIndented && prevEndedBlock && relCol >= 4) {
+      indentedMinCol = baseCol + 4;
+      prevEndedBlock = true;
+      continue;
+    } else if (relCol <= 3) {
+      const list = parseListPrefix(line, col, index, relCol);
+      if (list) {
+        listCols.push(list.contentCol);
+        if (list.gapCols >= 5) indentedMinCol = list.contentCol + 4;
+        else fence = parseFenceOpener(line.slice(list.restIdx), list.contentCol, list.contentCol + 3);
+      } else {
+        fence = parseFenceOpener(line.slice(index), baseCol, baseCol + 3);
+      }
+      prevEndedBlock = fence !== null || indentedMinCol !== null;
+      if (prevEndedBlock) continue;
+    }
+    prevEndedBlock = false;
 
     const tokens = /<!--|`+/g;
     let cursor = 0;
