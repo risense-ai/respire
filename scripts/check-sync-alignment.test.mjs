@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkSyncAlignment } from './check-sync-alignment.mjs';
 
 const route = 'apps/runtime/crates/commands/src/runtime_http/v1/memories.rs';
@@ -12,6 +17,33 @@ const noTriggers = { ok: true, triggeredRules: [], violations: [], waived: false
 
 test('ignores docs-only and unrelated changes', () => {
   assert.deepEqual(checkSyncAlignment({ changedFiles: ['', 'README.md', 'apps/core/src/lib.rs'] }), noTriggers);
+});
+
+test('CLI ignores changes unique to the base branch', (context) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'check-sync-alignment-'));
+  context.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--object-format=sha1');
+  git('config', 'user.name', 'Sync Alignment Test');
+  git('config', 'user.email', 'sync-alignment@example.invalid');
+  git('commit', '--quiet', '--allow-empty', '-m', 'Common ancestor');
+  const ancestor = git('rev-parse', 'HEAD');
+
+  mkdirSync(join(cwd, dirname(route)), { recursive: true });
+  writeFileSync(join(cwd, route), '');
+  git('add', '--', route);
+  git('commit', '--quiet', '-m', 'Change Runtime route on base');
+  const base = git('rev-parse', 'HEAD');
+
+  git('checkout', '--quiet', '--detach', ancestor);
+  writeFileSync(join(cwd, 'README.md'), '');
+  git('add', '--', 'README.md');
+  git('commit', '--quiet', '-m', 'Change documentation on head');
+  const head = git('rev-parse', 'HEAD');
+
+  const script = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
+  const output = execFileSync(process.execPath, [script, '--base', base, '--head', head], { cwd, encoding: 'utf8' });
+  assert.match(output, /no governed surfaces changed/);
 });
 
 const surfaces = [

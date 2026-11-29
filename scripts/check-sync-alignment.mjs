@@ -96,8 +96,9 @@ function main(args) {
 
   const prBodyFile = options.get('--pr-body-file');
   const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
-  const changedFiles = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', base, head, '--'], { encoding: 'utf8' }).split('\0');
-  const commitMessages = execFileSync('git', ['log', '--format=%B', `${base}..${head}`, '--'], { encoding: 'utf8' });
+  const mergeBase = execFileSync('git', ['merge-base', base, head], { encoding: 'utf8' }).trim();
+  const changedFiles = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', mergeBase, head, '--'], { encoding: 'utf8' }).split('\0');
+  const commitMessages = execFileSync('git', ['log', '--format=%B', `${mergeBase}..${head}`, '--'], { encoding: 'utf8' });
   const result = checkSyncAlignment({ changedFiles, prBody, commitMessages });
 
   if (!result.ok) {
