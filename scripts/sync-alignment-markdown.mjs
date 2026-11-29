@@ -259,7 +259,7 @@ export function findInlineLinkEnd(content, pos) {
 }
 
 function normalizeRefLabel(label) {
-  return label.trim().replace(/[ \t\n]+/g, ' ').toUpperCase().toLowerCase();
+  return label.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, '').replace(/[ \t\n\v\f\r]+/g, ' ').toLowerCase().toUpperCase().toLowerCase();
 }
 
 function matchReferenceLabel(content, start) {
