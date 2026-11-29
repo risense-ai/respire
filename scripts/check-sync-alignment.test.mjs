@@ -139,6 +139,20 @@ test('preserves the boundaries of comments and fenced code blocks', () => {
   }
 });
 
+test('accepts a visible waiver after indented code containing Markdown openers', () => {
+  for (const prBody of [
+    `    <!--\n\n${waiver}`,
+    `Intro\n\n    <!--\n\n${waiver}`,
+    `\t<!--\n\n${waiver}`,
+    `-     <!--\n\n${waiver}`,
+    `    \`\`\`\n\n${waiver}`,
+  ]) {
+    const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
+    assert.equal(result.ok, true, prBody);
+    assert.equal(result.waived, true, prBody);
+  }
+});
+
 test('ignores waivers outside a single standalone PR body line', () => {
   for (const input of [
     { commitMessages: `Fix stale state\n\n- ${waiver}` },
@@ -146,7 +160,11 @@ test('ignores waivers outside a single standalone PR body line', () => {
     { prBody: waiver.replace(': ', ':\n') },
     { prBody: `    ${waiver}` },
     { prBody: `\t${waiver}` },
+    { prBody: `-     ${waiver}` },
+    { prBody: `-\t${waiver}` },
+    { prBody: `-${waiver}` },
     { prBody: `<!--\n${waiver}\n-->` },
+    { prBody: `Intro\n    <!--\n${waiver}\n-->` },
     { prBody: `<!--\n${waiver}` },
     { prBody: `Intro \`\n\n<!--\nA stray \`\n${waiver}\n-->` },
     { prBody: `Intro \`\n<!--\nA stray \`\n${waiver}\n-->` },
@@ -206,6 +224,7 @@ test('rejects a waiver when a contract, spec, or prototype changes', () => {
   for (const [source, supporting] of [
     [route, 'contracts\\runtime-api\\openapi.yaml'],
     [route, 'contracts/core-abi/README.md'],
+    [route, 'contracts/core-abi/header.h'],
     [route, 'openspec/specs/runtime-api/spec.md'],
     [catalog, 'prototypes/mock-api/catalog.json'],
     [catalog, 'prototypes/UI_PREVIEW_SPEC.md'],

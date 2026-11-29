@@ -6,15 +6,16 @@ const rustTest = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?)\.rs$/;
 const catalogTest = /(?:(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$)/;
 const frontendTest = /\.test\.(?:m?js|cjs|ts)$/;
 const regressionTest = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
-const waiverDeclaration = /^ {0,3}(?:[-*][ \t]*)?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
-const fencePrefix = /^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?/.source;
+const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b(.*)$/gim;
+const fencePrefix = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})?/.source;
 const fenceLine = /(?:~{3,}[^\n]*|`{3,}[^`\n]*)$/.source;
 const blockBoundary = /^[ \t]*(?:$|<!--)/.source;
 const withinParagraph = `(?!${blockBoundary}|${fencePrefix}${fenceLine})`;
 const fencedCode = /(?<fence>(?<marker>`|~)\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\n]*|[^`\n]*)(?:\n|$)[\s\S]*?(?:^[ \t]*\k<fence>\k<marker>*[ \t]*$|(?![\s\S]))/.source;
+const indentedCode = /(?:(?:(?<![\s\S])|(?<=(?:(?<![\s\S])|\n)[ \t]*\n))(?: {4,}|\t)[^\n]*(?:\n(?:[ \t]*\n)*(?: {4,}|\t)[^\n]*)*|^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {5,}|[ \t]*\t)[^\n]*)/.source;
 const inlineCode = /(?<!`)(?<ticks>`+)(?!`)/.source + String.raw`(?:${withinParagraph}[\s\S])*?${withinParagraph}` + /(?<!`)\k<ticks>(?!`)/.source;
 const htmlComment = /<!--[\s\S]*?(?:-->|(?![\s\S]))/.source;
-const hiddenMarkdown = new RegExp(`${fencePrefix}${fencedCode}|${inlineCode}|${htmlComment}`, 'gm');
+const hiddenMarkdown = new RegExp(`${fencePrefix}${fencedCode}|${indentedCode}|${inlineCode}|${htmlComment}`, 'gm');
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const rules = [
@@ -50,7 +51,7 @@ const rules = [
 
 function isWaiverBlockingGovernanceFile(file) {
   if (file === 'contracts/core-abi/README.md') return true;
-  if (!/^(?:contracts\/runtime-api|openspec|prototypes)\//.test(file)) return false;
+  if (!/^(?:contracts|openspec|prototypes)\//.test(file)) return false;
   if (!/\.md$/i.test(file)) return true;
   return !/\/README\.md$/i.test(file) && /^(?:openspec\/(?:changes|specs)\/|prototypes\/UI_PREVIEW_SPEC\.md$)/.test(file);
 }
