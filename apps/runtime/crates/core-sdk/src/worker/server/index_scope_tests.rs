@@ -79,3 +79,29 @@ fn invalid_index_roots_do_not_dispatch_or_create_paths() -> Result<()> {
     assert!(crate::business::index_root().is_err());
     Ok(())
 }
+
+#[test]
+fn request_frame_treats_clean_eof_as_shutdown_and_rejects_truncation() -> Result<()> {
+    let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+    assert!(read_request_frame(&mut empty, CANDIDATE_FRAME_LIMIT)?.is_none());
+
+    let mut wire = Vec::new();
+    let expected = json!({"id": 7, "operation": "candidate_probe_v1"});
+    write_frame(&mut wire, &expected)?;
+    let mut cursor = std::io::Cursor::new(wire);
+    assert_eq!(
+        read_request_frame(&mut cursor, CANDIDATE_FRAME_LIMIT)?,
+        Some(expected)
+    );
+    assert!(read_request_frame(&mut cursor, CANDIDATE_FRAME_LIMIT)?.is_none());
+
+    let mut short_header = std::io::Cursor::new(vec![1u8, 2, 3]);
+    assert!(read_request_frame(&mut short_header, CANDIDATE_FRAME_LIMIT).is_err());
+
+    let mut short_body = Vec::new();
+    short_body.extend_from_slice(&16u64.to_le_bytes());
+    short_body.extend_from_slice(b"{\"id\":1}");
+    let mut short_body = std::io::Cursor::new(short_body);
+    assert!(read_request_frame(&mut short_body, CANDIDATE_FRAME_LIMIT).is_err());
+    Ok(())
+}
