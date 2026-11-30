@@ -54,6 +54,19 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     ['empty stdin fails closed', '', /empty hook payload/],
     ['delete_file targeting apps container', { cwd, toolCall: { name: 'delete_file', args: { Path: 'apps' } } }, /directory or ambiguous write target/],
     ['delete_file targeting Apps container (case variant)', { cwd, toolCall: { name: 'delete_file', args: { Path: 'Apps' } } }, /directory or ambiguous write target/],
+    ['delete_file targeting nonexistent apps/neo container', { cwd, toolCall: { name: 'delete_file', args: { Path: 'apps/neo' } } }, /directory or ambiguous write target/],
+    ['delete_file glob apps/*', { cwd, toolCall: { name: 'delete_file', args: { paths: ['apps/*'] } } }, /glob pattern target/],
+    ['delete_file glob apps/core/*', { cwd, toolCall: { name: 'delete_file', args: { paths: ['apps/core/*'] } } }, /glob pattern target/],
+    ['delete_file glob apps/**', { cwd, toolCall: { name: 'delete_file', args: { paths: ['apps/**'] } } }, /glob pattern target/],
+    ['move_file glob apps/*', { cwd, toolCall: { name: 'move_file', args: { from: 'apps/*', to: '/tmp/z' } } }, /glob pattern target/],
+    ['replace_in_files glob apps/core/**', { cwd, toolCall: { name: 'replace_in_files', args: { files: ['apps/core/**'] } } }, /glob pattern target/],
+    ['delete_file paths mixing decoy string and object item', { cwd, toolCall: { name: 'delete_file', args: { paths: ['logs/x.log', { path: 'apps/core/crates/engine/src/lib.rs' }] } } }, /Mode A Resource-First gate BLOCKED/],
+    ['delete_file paths mixing decoy string and apps object', { cwd, toolCall: { name: 'delete_file', args: { paths: ['logs/x.log', { path: 'apps' }] } } }, /directory or ambiguous write target/],
+    ['delete_file unenumerated Folder=apps arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', Folder: 'apps' } } }, /directory or ambiguous write target/],
+    ['delete_file unenumerated TargetDir=apps/ arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', TargetDir: 'apps/' } } }, /directory or ambiguous write target/],
+    ['delete_file unenumerated RootPath=apps arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', RootPath: 'apps' } } }, /directory or ambiguous write target/],
+    ['NUL byte in target path fails closed', { cwd, toolCall: { name: 'write_file', args: { Path: 'apps\0/core/x.rs' } } }, /NUL byte in target path/],
+    ['dot-prefixed hidden dir under apps/ is governed', { cwd, toolCall: { name: 'write_file', args: { Path: 'apps/core/.hidden/src/lib.rs' } } }, /Mode A Resource-First gate BLOCKED/],
     ['move_file moving apps container out', { cwd, toolCall: { name: 'move_file', args: { from: 'apps', to: '/tmp/x' } } }, /directory or ambiguous write target/],
     ['write_file targeting apps/ container', { cwd, toolCall: { name: 'write_file', args: { Path: 'apps/' } } }, /directory or ambiguous write target/],
     ['move_file moving repo ancestor .. out', { cwd, toolCall: { name: 'move_file', args: { from: '..', to: '/tmp/x' } } }, /directory or ambiguous write target/],
@@ -85,11 +98,12 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     assert.match(out.reason, expected, `${label}: got ${out.reason}`);
   }
 
-  // Case variants MUST NOT downgrade surface rules
+  // Case variants MUST NOT downgrade surface rules, and dot-prefixed hidden dirs under apps/ remain governed
   assert.equal(classifyProductFile('apps/client2/internal/desktop/FRONTEND/pages/models.js')?.id, 'client2-ui');
   assert.equal(classifyProductFile('apps/core/crates/engine/SRC/lib.rs')?.id, 'core-engine');
   assert.equal(classifyProductFile('apps/runtime/crates/storage/SRC/db.rs')?.id, 'runtime-storage');
   assert.equal(classifyProductFile('Apps/runtime/runtime/src/main.rs')?.id, 'runtime-core');
+  assert.equal(classifyProductFile('apps/core/.hidden/src/lib.rs')?.id, 'apps-product');
 
   // Deep path exceeding MAX_PATH_COMPONENTS returns unverifiableReason instead of throwing RangeError
   const deepPath = `${'a/'.repeat(500)}x.rs`;
@@ -227,6 +241,18 @@ test('resolves repoRoot via git rev-parse from subdirectory, rejects external cw
   const crossCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', baseSha, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
   assert.equal(crossCi.status, 1, crossCi.stdout);
   assert.match(crossCi.stderr, /client2-ui product code before its required Resource update/);
+
+  // Case-insensitive git pathspecs: Apps/core product commit before Resource MUST still fail ci-range
+  git('checkout', '--quiet', '-b', 'feat/case-pathspec-check', baseSha);
+  write('Apps/core/crates/engine/src/lib.rs', 'pub fn upper() {}\n');
+  git('add', 'Apps/core/crates/engine/src/lib.rs');
+  git('commit', '--quiet', '-m', 'feat(core): uppercase Apps dir before resource');
+  write('contracts/core-abi/README.md', '# Core ABI\n');
+  git('add', 'contracts/core-abi/README.md');
+  git('commit', '--quiet', '-m', 'spec(core): late core abi');
+  const upperCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', baseSha, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.equal(upperCi.status, 1, upperCi.stdout);
+  assert.match(upperCi.stderr, /Mode A violation/);
 
   // Pin --base-is-merge-base on diverged branches
   git('checkout', '--quiet', 'main');

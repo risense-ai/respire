@@ -155,6 +155,8 @@ test('loadBaseInventory fails closed on unreachable SHA or malformed base JSON',
   git('commit', '--quiet', '-m', 'chore: malformed base inventory');
   const badBase = git('rev-parse', 'HEAD');
   assert.throws(() => loadBaseInventory(root, badBase), /Malformed openspec\/feature-inventory\.json/);
+  const treeSha = git('rev-parse', 'HEAD^{tree}');
+  assert.throws(() => loadBaseInventory(root, treeSha), /expected a commit/);
 });
 
 test('countOpenApiRoutes handles arbitrary indentation and non-v1 paths', () => {

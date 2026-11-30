@@ -10,6 +10,8 @@ export const MAX_WALK_DEPTH = 16;
 export const MAX_HOOK_TARGETS = 512;
 export const MAX_RAW_HOOK_ITEMS = 4096;
 export const MAX_PATH_COMPONENTS = 256;
+const GLOB_META_RE = /[*?[\]{}]/;
+const BARE_CONTAINER_OR_ANCESTOR_RE = /^(?:\.\.?|\/|[a-zA-Z]:\/?|apps(?:\/.*)?)$/i;
 
 const READ_ONLY_BUILTIN_TOOLS = new Set([
   'read_file', 'read_resource', 'list_resources', 'search_web', 'web_fetch',
@@ -84,7 +86,8 @@ export function resolveRealPath(absPath, cache = null) {
       let out = candidate;
       try {
         if (lstatSync(candidate).isSymbolicLink()) out = realpathSync(candidate);
-      } catch {
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
         // leaf does not exist yet; parent is already canonical
       }
       base = out;
@@ -186,6 +189,17 @@ function collectPatchHeaderPaths(str, addPath, state) {
 }
 
 function collectEmbeddedPaths(str, addPath, state) {
+  const trimmed = String(str || '').trim();
+  if (!trimmed) return;
+  if (trimmed.includes('\0')) {
+    addPath(trimmed);
+    return;
+  }
+  const normTrimmed = normalizePathText(trimmed).replace(/^\.\//, '');
+  if (BARE_CONTAINER_OR_ANCESTOR_RE.test(normTrimmed) || GLOB_META_RE.test(normTrimmed)) {
+    addPath(trimmed);
+    return;
+  }
   const normalized = normalizePathText(str);
   for (const match of normalized.matchAll(EMBEDDED_REPO_PATH_RE)) {
     if (state.tooMany) return;
@@ -229,10 +243,14 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
       }
       if (PATH_ARRAY_KEYS.has(key) && Array.isArray(val)) {
         for (const item of val) {
-          if (state.tooMany) return;
-          if (typeof item === 'string' && item.trim()) {
-            state.hasStructuredPath = true;
-            addPath(item.trim());
+          if (state.truncated || state.tooMany) return;
+          if (typeof item === 'string') {
+            if (item.trim()) {
+              state.hasStructuredPath = true;
+              addPath(item.trim());
+            }
+          } else if (item != null) {
+            walkArgumentPaths(item, addPath, state, depth + 1, { skipBodyKeys, isPatchTool });
           }
         }
         continue;
@@ -245,8 +263,8 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
 
 function isRealAppDirectory(raw, rel, realAbs) {
   const norm = normalizePath(rel).replace(/\/+$/, '');
-  if (!/^apps(?:\/(?:core|runtime|cli|client2))?(?:\/|$)/i.test(norm)) return false;
-  if (norm.toLowerCase() === 'apps') return true;
+  if (!/^apps(?:\/|$)/i.test(norm)) return false;
+  if (norm.toLowerCase() === 'apps' || /^apps\/[^/]+$/i.test(norm)) return true;
   if (/[\\/]$/.test(String(raw || ''))) return true;
   if (existsSync(realAbs)) {
     try { return statSync(realAbs).isDirectory(); } catch { return true; }
@@ -292,7 +310,12 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
   const addPath = (raw) => {
     walkState.rawCount += 1;
     if (walkState.rawCount > MAX_RAW_HOOK_ITEMS) { walkState.tooMany = true; return; }
-    const cleaned = normalizePathText(String(raw || '').trim());
+    const rawStr = String(raw || '');
+    if (rawStr.includes('\0')) { walkState.nulByte = true; return; }
+    const trimmed = rawStr.trim();
+    if (!trimmed) return;
+    if (GLOB_META_RE.test(trimmed)) { walkState.globTarget = trimmed; return; }
+    const cleaned = normalizePathText(trimmed);
     if (!cleaned) return;
     uniqueRawPaths.add(cleaned);
     if (uniqueRawPaths.size > MAX_HOOK_TARGETS) walkState.tooMany = true;
@@ -301,6 +324,13 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
   const isPatchTool = effectiveTool === 'apply_patch';
   const skipBodyKeys = !isPatchTool;
   walkArgumentPaths(scanRoot, addPath, walkState, 0, { skipBodyKeys, isPatchTool });
+
+  if (walkState.nulByte) {
+    return { targets: [], unverifiableReason: `Spec gate failed closed: NUL byte in target path for '${effectiveTool}'.` };
+  }
+  if (walkState.globTarget) {
+    return { targets: [], unverifiableReason: `Spec gate failed closed: glob pattern target ('${walkState.globTarget}') cannot be statically verified for '${effectiveTool}'.` };
+  }
 
   if (walkState.truncated) {
     return { targets: [], unverifiableReason: `Spec gate failed closed: argument nesting exceeded depth limit (${MAX_WALK_DEPTH}) for '${effectiveTool}'.` };

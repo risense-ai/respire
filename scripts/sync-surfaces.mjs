@@ -2,6 +2,7 @@
 // and re-exports of targeted git history helpers from scripts/spec-gate-git.mjs.
 
 const EXCLUDED_SEGMENT = /(?:^|\/)(?:\.|archive(?:\/|$))/i;
+const APP_EXCLUDED_SEGMENT = /(?:^|\/)(?:\.\.?|archive)(?:\/|$)/i;
 const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html|sql|proto)$/i;
 const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|package-lock\.json)$/i;
 const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/i;
@@ -22,7 +23,7 @@ const modeAResourceCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const RESOURCE_PATHSPECS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
-export const APP_PATHSPECS = ['apps/core', 'apps/runtime', 'apps/cli', 'apps/client2'];
+export const APP_PATHSPECS = [':(icase)apps/core', ':(icase)apps/runtime', ':(icase)apps/cli', ':(icase)apps/client2'];
 export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a-z0-9-]+\/spec\.md)\b/;
 export const REGRESSION_TEST_RE = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 
@@ -36,7 +37,7 @@ export function hasExcludedSegment(file) {
 
 export function isExemptAppPath(file) {
   const rel = normalizePath(file);
-  return hasExcludedSegment(rel) || NON_PRODUCT_APP_DIR.test(rel) || NESTED_NON_PRODUCT_DIR.test(rel);
+  return APP_EXCLUDED_SEGMENT.test(rel) || NON_PRODUCT_APP_DIR.test(rel) || NESTED_NON_PRODUCT_DIR.test(rel);
 }
 
 export function isPlainDoc(file) {

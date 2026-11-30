@@ -311,43 +311,23 @@ export function parseCommitNameStatusZ(raw) {
   return commits;
 }
 
-function inspectProductEntries(cwd, shas, onProductCommit) {
-  let chunkSize = 32;
-  for (let offset = 0; offset < shas.length; ) {
-    const chunk = shas.slice(offset, offset + chunkSize);
-    offset += chunk.length;
-    const diffRaw = gitRunChecked(
-      cwd,
-      ['diff-tree', '--stdin', '--name-status', '-z', '--no-renames', '-r', '--root', '--format=%x1e%H', '--', ...APP_PATHSPECS],
-      { input: `${chunk.join('\n')}\n` },
-    );
-    for (const entry of parseCommitNameStatusZ(diffRaw)) {
-      const productFiles = [...entry.changedFiles, ...entry.deletedFiles].filter((f) => Boolean(classifyProductFile(f)));
-      if (productFiles.length === 0) continue;
-      const stop = onProductCommit(entry, productFiles);
-      if (stop) return stop;
-    }
-    chunkSize = Math.min(256, chunkSize * 2);
-  }
-  return null;
-}
-
 export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
   const emptyOrder = { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null };
   if (!mergeBase) {
     return { committedResourceFiles: [], committedDeclaredSurfaces: new Set(), order: emptyOrder };
   }
 
-  // 1. Targeted Resource-only log (small even on 3000+ commit branches).
+  // 1. Targeted Resource-only log + SHA-only ordering + single targeted product log.
   const resRaw = gitRunChecked(cwd, [
     'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
     `${mergeBase}..${head}`, '--', ...RESOURCE_PATHSPECS,
   ]);
   const resourceCommits = parseCommitNameStatusZ(resRaw);
-
-  // 2. SHA-only commit ordering; avoid pathspec rev-list on the common fast path.
   const allShas = gitRunChecked(cwd, ['rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`])
     .trim().split(/\r?\n/).filter(Boolean);
+  if (allShas.length === 0) {
+    return { committedResourceFiles: [], committedDeclaredSurfaces: new Set(), order: emptyOrder };
+  }
   const posBySha = new Map(allShas.map((sha, idx) => [sha, idx]));
 
   const committedResourceFiles = [];
@@ -365,43 +345,58 @@ export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
     }
   }
   resourceEvents.sort((a, b) => a.pos - b.pos);
-  if (allShas.length === 0) {
-    return { committedResourceFiles, committedDeclaredSurfaces, order: emptyOrder };
-  }
 
   const firstRes = resourceEvents[0] || null;
   const lastRes = resourceEvents[resourceEvents.length - 1] || null;
   const firstResourceCommit = firstRes ? firstRes.sha : null;
   const windowLimit = lastRes ? (lastRes.pos + 1) : allShas.length;
 
+  const prodRaw = gitRunChecked(cwd, [
+    'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
+    `${mergeBase}..${head}`, '--', ...APP_PATHSPECS,
+  ]);
+  const productCommits = parseCommitNameStatusZ(prodRaw);
+
   let firstProductCommit = null;
   const checkedRules = new Set();
-  const checkEntry = (entry, productFiles) => {
-    if (!firstProductCommit) firstProductCommit = entry.sha;
+  const priorResources = [];
+  const priorDeclared = new Set();
+  let resIdx = 0;
+
+  for (const entry of productCommits) {
     const pos = posBySha.get(entry.fullSha) ?? -1;
+    if (firstRes && pos >= windowLimit) break;
+    const productFiles = [...entry.changedFiles, ...entry.deletedFiles].filter((f) => Boolean(classifyProductFile(f)));
+    if (productFiles.length === 0) continue;
+    if (!firstProductCommit) firstProductCommit = entry.sha;
+
     if (!firstRes) {
       return {
-        ok: false,
-        violations: [`Mode A violation: commit ${entry.sha} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
-        firstResourceCommit,
-        firstProductCommit,
+        committedResourceFiles,
+        committedDeclaredSurfaces,
+        order: {
+          ok: false,
+          violations: [`Mode A violation: commit ${entry.sha} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
+          firstResourceCommit,
+          firstProductCommit,
+        },
       };
     }
-    const priorResources = [];
-    const priorDeclared = new Set();
+
+    while (resIdx < resourceEvents.length && resourceEvents[resIdx].pos < pos) {
+      priorResources.push(...resourceEvents[resIdx].files);
+      for (const s of resourceEvents[resIdx].declaredSurfaces) priorDeclared.add(s);
+      resIdx += 1;
+    }
     const sameCommitResources = [];
     const sameDeclared = new Set();
-    for (const ev of resourceEvents) {
-      if (ev.pos < pos) {
-        priorResources.push(...ev.files);
-        for (const s of ev.declaredSurfaces) priorDeclared.add(s);
-      } else if (ev.pos === pos) {
-        sameCommitResources.push(...ev.files);
-        for (const s of ev.declaredSurfaces) sameDeclared.add(s);
-      } else {
-        break;
-      }
+    let sameIdx = resIdx;
+    while (sameIdx < resourceEvents.length && resourceEvents[sameIdx].pos === pos) {
+      sameCommitResources.push(...resourceEvents[sameIdx].files);
+      for (const s of resourceEvents[sameIdx].declaredSurfaces) sameDeclared.add(s);
+      sameIdx += 1;
     }
+
     for (const rule of triggeredRulesForFiles(productFiles)) {
       if (checkedRules.has(rule.id)) continue;
       checkedRules.add(rule.id);
@@ -409,47 +404,44 @@ export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
       const combinedDeclared = new Set([...priorDeclared, ...sameDeclared]);
       if (sameCommitResources.length > 0 && ruleSatisfiedBy(rule, [...priorResources, ...sameCommitResources], { declaredSurfaces: combinedDeclared })) {
         return {
-          ok: false,
-          violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
-          firstResourceCommit,
-          firstProductCommit,
+          committedResourceFiles,
+          committedDeclaredSurfaces,
+          order: {
+            ok: false,
+            violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
+            firstResourceCommit,
+            firstProductCommit,
+          },
         };
       }
       if (pos < firstRes.pos) {
         return {
-          ok: false,
-          violations: [`Mode A violation: product commit ${entry.sha} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
-          firstResourceCommit,
-          firstProductCommit,
+          committedResourceFiles,
+          committedDeclaredSurfaces,
+          order: {
+            ok: false,
+            violations: [`Mode A violation: product commit ${entry.sha} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
+            firstResourceCommit,
+            firstProductCommit,
+          },
         };
       }
       return {
-        ok: false,
-        violations: [`Mode A violation: commit ${entry.sha} modifies ${rule.id} product code before its required Resource update (${rule.supportPaths}) was committed in a prior commit.`],
-        firstResourceCommit,
-        firstProductCommit,
+        committedResourceFiles,
+        committedDeclaredSurfaces,
+        order: {
+          ok: false,
+          violations: [`Mode A violation: commit ${entry.sha} modifies ${rule.id} product code before its required Resource update (${rule.supportPaths}) was committed in a prior commit.`],
+          firstResourceCommit,
+          firstProductCommit,
+        },
       };
     }
-    return null;
-  };
-
-  // Only commits up to lastResourcePos can ever violate per-surface ordering (commits after lastRes have all resources strictly prior).
-  const initialWindow = allShas.slice(0, Math.min(windowLimit, 32));
-  let violationOrder = inspectProductEntries(cwd, initialWindow, checkEntry);
-  if (!violationOrder && windowLimit > initialWindow.length) {
-    const appShas = gitRunChecked(cwd, [
-      'rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`, '--', ...APP_PATHSPECS,
-    ]).trim().split(/\r?\n/).filter(Boolean);
-    const remaining = appShas.filter((sha) => {
-      const pos = posBySha.get(sha);
-      return pos !== undefined && pos >= initialWindow.length && pos < windowLimit;
-    });
-    violationOrder = inspectProductEntries(cwd, remaining, checkEntry);
   }
 
   return {
     committedResourceFiles,
     committedDeclaredSurfaces,
-    order: violationOrder || { ok: true, violations: [], firstResourceCommit, firstProductCommit },
+    order: { ok: true, violations: [], firstResourceCommit, firstProductCommit },
   };
 }

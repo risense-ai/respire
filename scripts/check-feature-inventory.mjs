@@ -275,6 +275,18 @@ export function checkFeatureInventory(root, { baseInventory = null, changedSpecF
 }
 
 export function loadBaseInventory(root, baseSha, { requireBaseFile = false } = {}) {
+  let objType = '';
+  try {
+    objType = execFileSync('git', ['cat-file', '-t', baseSha], {
+      cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim();
+  } catch (catErr) {
+    throw new Error(`Cannot read base commit ${baseSha}: ${String(catErr.stderr || catErr.message || '').trim()}`);
+  }
+  if (objType !== 'commit') {
+    throw new Error(`Base reference ${baseSha} is '${objType}', expected a commit.`);
+  }
+
   let raw;
   try {
     raw = execFileSync('git', ['show', `${baseSha}:${INVENTORY_REL}`], {
@@ -283,17 +295,6 @@ export function loadBaseInventory(root, baseSha, { requireBaseFile = false } = {
   } catch (error) {
     const errText = String(error.stderr || error.message || '').trim();
     if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
-      let objType = '';
-      try {
-        objType = execFileSync('git', ['cat-file', '-t', baseSha], {
-          cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-        }).trim();
-      } catch (catErr) {
-        throw new Error(`Cannot read base commit ${baseSha}: ${String(catErr.stderr || catErr.message || '').trim()}`);
-      }
-      if (objType !== 'commit') {
-        throw new Error(`Base reference ${baseSha} is '${objType}', expected a commit.`);
-      }
       if (requireBaseFile) {
         throw new Error(`Base commit ${baseSha} does not contain ${INVENTORY_REL} (--require-base-file enabled).`);
       }
