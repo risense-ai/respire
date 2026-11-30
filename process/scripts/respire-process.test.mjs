@@ -81,8 +81,10 @@ test("loadAgentsConfig parses repo allowlist and restricts untrusted authors", (
   const realCfg = loadAgentsConfig(ROOT);
   assert.equal(isTrustedVerdictAuthor(realCfg, "luodaoyi"), true);
   assert.equal(isTrustedVerdictAuthor(realCfg, "github-actions[bot]"), true);
+  assert.equal(isTrustedVerdictAuthor(realCfg, "asura-reviewer[bot]"), true);
   assert.equal(isTrustedVerdictAuthor(realCfg, "random-attacker"), false);
   assert.equal(isTrustedEvidenceAuthor(realCfg, "github-actions[bot]"), true);
+  assert.equal(isTrustedEvidenceAuthor(realCfg, "asura-reviewer[bot]"), false);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "respire-agents-"));
   fs.mkdirSync(path.join(tmpDir, ".github"));
