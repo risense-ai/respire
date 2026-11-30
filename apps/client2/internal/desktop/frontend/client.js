@@ -386,9 +386,14 @@ window.addEventListener("hashchange", () => {
 document.addEventListener("respire-operation", () => poll());
 document.addEventListener("respire-runtime-progress", ({ detail: operation }) => {
   if (operation.kind === "model_switch" && ctx.status?.summary) {
+    const diary = /^switch-diary(?::\s*(\d+)(?:\s+processed|\/(\d+)))?$/.exec(operation.message);
     ctx.status.summary.model_operation = {
       id: operation.operation_id, active: ["pending", "running"].includes(operation.state),
-      phase: operation.message || operation.state, done: operation.progress_percent, total: 100,
+      ...(diary ? {
+        phase: "switch-diary", done: Number(diary[1] ?? 0), total: diary[2] == null ? null : Number(diary[2]),
+      } : {
+        phase: operation.message || operation.state, done: operation.progress_percent, total: 100,
+      }),
     };
   } else if (operation.kind !== "model_download") return;
   view?.update?.();

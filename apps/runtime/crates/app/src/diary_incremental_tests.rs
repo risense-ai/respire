@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct CountingEmbedder {
@@ -280,6 +281,67 @@ fn rebuild_incremental_skips_unchanged_diaries_and_noop_prune_commits() -> Resul
         3,
         "expected cache open + 1 fragment insert + 1 diary-b source commit (no unchanged diary-a or noop prune commit)"
     );
+    Ok(())
+}
+
+#[test]
+fn rebuild_progress_and_cancellation_precede_source_work() -> Result<()> {
+    for incremental in [false, true] {
+        for stop_after in [0, 1] {
+            let isolate = crate::test_lock::Isolate::new()?;
+            let store = LocalStore::open(&isolate.path().join("diary.db"))?;
+            let keys = SessionKeys::from_urk([43; 32])?;
+            let provider = CountingEmbedder::new();
+            for id in ["diary-a", "diary-b", "diary-c"] {
+                put_diary(
+                    &store,
+                    &keys,
+                    &make_diary_entry(id, "one fragment".into(), "2026-10-27T09:00:00Z"),
+                )?;
+            }
+
+            take_rebuild_work_counts();
+            let commits = Cell::new(0);
+            let check = || {
+                // Cache initialization, one artifact, then the first source checkpoint.
+                anyhow::ensure!(commits.get() < 3, "cancel before next source");
+                Ok(())
+            };
+            let commit = |action: &mut dyn FnMut() -> Result<()>| {
+                action()?;
+                commits.set(commits.get() + 1);
+                Ok(())
+            };
+            let mut updates = Vec::new();
+            let mut progress = |done, total| {
+                if updates.is_empty() {
+                    assert_eq!((done, total), (0, None));
+                    assert_eq!(take_rebuild_work_counts(), (0, 0));
+                }
+                updates.push((done, total));
+                anyhow::ensure!(stop_after != 0, "cancel at startup");
+                Ok(())
+            };
+            let result = if incremental {
+                rebuild_incremental_with_progress(&store, &keys, &provider, check, commit, |done| {
+                    progress(done, None)
+                })
+            } else {
+                rebuild_with_progress(&store, &keys, &provider, check, commit, progress)
+            };
+            let expected = if stop_after == 0 {
+                "cancel at startup"
+            } else {
+                "cancel before next source"
+            };
+            assert_eq!(result.unwrap_err().to_string(), expected);
+            assert_eq!(take_rebuild_work_counts(), (stop_after, stop_after));
+            assert_eq!(
+                updates,
+                (0..=stop_after).map(|done| (done, None)).collect::<Vec<_>>()
+            );
+        }
+    }
     Ok(())
 }
 

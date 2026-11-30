@@ -46,7 +46,9 @@ pub use candidate::{
 };
 const LIMIT_MAX: usize = 20;
 const BUDGET_MAX: usize = 12000;
-const CACHE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS diary_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL); CREATE TABLE IF NOT EXISTS diary_artifacts(id TEXT PRIMARY KEY, source_id TEXT NOT NULL, generation TEXT NOT NULL, artifact BLOB NOT NULL)";
+const CACHE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS diary_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS diary_artifacts(id TEXT PRIMARY KEY, source_id TEXT NOT NULL, generation TEXT NOT NULL, artifact BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_diary_artifacts_source_id ON diary_artifacts(source_id)";
 
 #[derive(Clone, Serialize)]
 pub struct Fragment {
@@ -162,7 +164,7 @@ fn cache_at(path: &std::path::Path, readonly: bool) -> Result<Option<Connection>
         "unexpected database at diary cache path; refusing mutation"
     );
     if !readonly {
-        db.execute_batch(CACHE_SCHEMA)?;
+        db.execute_batch(CACHE_SCHEMA).map_err(schema_error)?;
     }
     db.prepare("SELECT id,source FROM diary_sources LIMIT 0")
         .map_err(schema_error)?;
@@ -207,8 +209,25 @@ fn diaries(store: &LocalStore) -> Result<Vec<StoredMemory>> {
         .collect())
 }
 fn version(m: &StoredMemory) -> String {
+    #[cfg(test)]
+    VERSION_HASHES.with(|count| count.fetch_add(1, Ordering::Relaxed));
     digest(&format!("{}:{}", m.nonce, m.ciphertext))
 }
+
+#[cfg(test)]
+thread_local! {
+    static VERSION_HASHES: std::sync::atomic::AtomicUsize = const { std::sync::atomic::AtomicUsize::new(0) };
+    static REBUILD_DECODES: std::sync::atomic::AtomicUsize = const { std::sync::atomic::AtomicUsize::new(0) };
+}
+
+#[cfg(test)]
+fn take_rebuild_work_counts() -> (usize, usize) {
+    (
+        VERSION_HASHES.with(|count| count.swap(0, Ordering::Relaxed)),
+        REBUILD_DECODES.with(|count| count.swap(0, Ordering::Relaxed)),
+    )
+}
+
 fn day(entry: &MemoryEntry) -> String {
     chrono::DateTime::parse_from_rfc3339(&entry.created_at)
         .map(|date| {

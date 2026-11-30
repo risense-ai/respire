@@ -468,9 +468,12 @@ fn promoting_the_final_diary_cleans_derived_cache_and_excludes_the_source() -> R
 
 #[test]
 fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
-    let (_isolate, store, keys) = fixture("synthetic diary content ".repeat(100))?;
+    let text = "synthetic diary content ".repeat(100);
+    let expected_total = fragments::ranges(&text).len();
+    assert!(expected_total > 1);
+    let (_isolate, store, keys) = fixture(text)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
-    for _ in 0..2 {
+    let run = || -> Result<Vec<_>> {
         let mut progress = Vec::new();
         rebuild_with_progress(
             &store,
@@ -479,19 +482,23 @@ fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
             || Ok(()),
             |action| action(),
             |done, total| {
+                assert!(total.is_none_or(|total| done <= total));
                 progress.push((done, total));
                 Ok(())
             },
         )?;
-        assert!(progress.len() > 2);
-        let expected_total = progress.len() - 1;
-        assert_eq!(
-            progress,
-            (0..=expected_total)
-                .map(|done| (done, expected_total))
-                .collect::<Vec<_>>()
-        );
-    }
+        Ok(progress)
+    };
+    let mut streaming: Vec<_> = (0..=expected_total).map(|done| (done, None)).collect();
+    streaming.push((expected_total, Some(expected_total)));
+    assert_eq!(run()?, streaming);
+    assert_eq!(run()?, streaming);
+
+    writable_cache(&model_cache_path(provider.model_name())?)?.execute(
+        "DELETE FROM diary_artifacts WHERE id != (SELECT min(id) FROM diary_artifacts)",
+        [],
+    )?;
+    assert_eq!(run()?, streaming);
     Ok(())
 }
 
