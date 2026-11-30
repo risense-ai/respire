@@ -98,3 +98,11 @@
 - **Root Cause**: Candidate cache paths lacked a separate managed scratch directory, dead slots lacked safe reclamation, and cleanup was coupled to activation. Background indexing used a timed wait and retained stale errors, while the UI did not consistently distinguish routine indexing from switch work.
 - **Guardrail Target**: Isolate and clean verified scratch after activation, safely reclaim dead slots before admission, and keep routine indexing in `waiting_model` with stale errors cleared on re-entry. Show the switch target and live diary fragment count while keeping background rebuilds and their errors separate from switch activity.
 - **Status**: Documented in the architecture, UI, and Runtime API specs for #157.
+
+### L-014: Client2 Dev Updater Repository Migration
+<!-- respire-lessons-audit: category=client2-dev-updater-migration -->
+
+- **Symptom**: With dev.32 and dev.33 both listed, dev.31 selected dev.33 and rejected its monorepo artifact URL.
+- **Root Cause**: The legacy updater accepted only legacy manifest URLs. The Dev catalog selected the newest release, so listing a bridge did not make older clients install it first.
+- **Guardrail Target**: Ship the bridge first with legacy URLs in its manifest and verified monorepo assets. The bridge must accept both URL layouts before the next release switches its manifest to monorepo URLs. Test both upgrade steps and direct users to the official releases page for manual recovery after an identity rejection.
+- **Status**: Documented only — not enforced. Release tooling still needs a bridge mode that emits legacy manifest URLs and a check that the bridge ships first. Client2 tests for #159 model the shipped dev.31 URL rule. They verify that the current updater selects dev.33 when both releases are listed, checks SHA-256 with either manifest layout, and provides manual recovery guidance when it rejects an artifact identity.

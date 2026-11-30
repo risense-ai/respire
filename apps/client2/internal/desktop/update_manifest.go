@@ -100,8 +100,11 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 	// (respire-client2/v<ver>) artifact URLs in client-updates.json while
 	// always downloading from the verified monorepo release asset.
 	urls, err := artifactURLs(artifact, version, filename)
-	if err != nil || artifact.URL == "" || len(urls) != 2 {
-		return nil, errors.New("Invalid component update artifact identity")
+	if err == nil && (artifact.URL == "" || len(urls) != 2) {
+		err = errors.New(i18n.Message199157d950af577d)
+	}
+	if err != nil {
+		return nil, fmt.Errorf(i18n.Messagecaf25328f0d70fcb, err)
 	}
 	digest, err := base64.StdEncoding.DecodeString(artifact.SHA256)
 	if err != nil || len(digest) != sha256.Size {
