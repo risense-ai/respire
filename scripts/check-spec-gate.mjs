@@ -4,8 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
-import { extractHookTargetInfo, extractHookTargetPaths } from './spec-gate-hook.mjs';
+import { extractHookTargetInfo, extractHookTargetPaths, isReadOnlyToolPayload } from './spec-gate-hook.mjs';
 import {
   APP_PATHSPECS,
   MAX_WAIVER_PRODUCT_FILES,
@@ -68,16 +67,23 @@ export function collectBranchState(
   repoRoot,
   explicitBase = null,
   head = 'HEAD',
-  { skipWorktreeStatus = false, precomputedHistory = null, knownMergeBase = null } = {},
+  { skipWorktreeStatus = false, precomputedHistory = null, knownMergeBase = null, precomputedRepoRev = null } = {},
 ) {
-  const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', head, '--abbrev-ref', 'HEAD']);
-  if (!revRes.ok) {
-    return { error: `gate failed closed: git rev-parse failed: ${revRes.err || 'unreadable repository or unborn HEAD'}` };
+  let gitDir;
+  let headSha;
+  let branch;
+  if (precomputedRepoRev) {
+    ({ gitDir, headSha, branch } = precomputedRepoRev);
+  } else {
+    const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', head, '--abbrev-ref', 'HEAD']);
+    if (!revRes.ok) {
+      return { error: `gate failed closed: git rev-parse failed: ${revRes.err || 'unreadable repository or unborn HEAD'}` };
+    }
+    const revLines = revRes.out.trim().split(/\r?\n/);
+    gitDir = path.resolve(repoRoot, (revLines[0] || '').trim());
+    headSha = (revLines[1] || '').trim();
+    branch = (revLines[2] || '').trim();
   }
-  const revLines = revRes.out.trim().split(/\r?\n/);
-  const gitDir = path.resolve(repoRoot, (revLines[0] || '').trim());
-  const headSha = (revLines[1] || '').trim();
-  const branch = (revLines[2] || '').trim();
   if (!branch || !/^[a-f\d]{40}$/i.test(headSha)) {
     return { error: 'gate failed closed: could not resolve active branch and HEAD commit.' };
   }
@@ -186,6 +192,7 @@ export function evaluateSpecGate({
   baseRef = null,
   head = 'HEAD',
   branchState = null,
+  precomputedRepoRev = null,
 }) {
   const normTargets = [...new Set(targetFiles.filter(Boolean).map(normalizePath))];
   const governedTargets = normTargets.filter((file) => Boolean(classifyProductFile(file)));
@@ -195,7 +202,10 @@ export function evaluateSpecGate({
 
   const triggered = triggeredRulesForFiles(governedTargets);
   const triggeredIds = triggered.map((r) => r.id);
-  const state = branchState || collectBranchState(repoRoot, baseRef, head, { skipWorktreeStatus: mode === 'ci-range' });
+  const state = branchState || collectBranchState(repoRoot, baseRef, head, {
+    skipWorktreeStatus: mode === 'ci-range',
+    precomputedRepoRev,
+  });
 
   if (state.error) {
     return { allowed: false, triggeredRules: triggeredIds, reason: state.error };
@@ -278,7 +288,7 @@ export function evaluateSpecGate({
     };
   }
 
-  const order = state.order || checkCommitOrdering(state.commits);
+  const order = state.order || { ok: true, violations: [] };
   if (!order.ok) {
     return { allowed: false, triggeredRules: triggeredIds, reason: order.violations[0] };
   }
@@ -301,15 +311,20 @@ export function evaluateSpecGate({
   };
 }
 
-function resolveRepoRoot(launchCwd) {
-  const res = tryGit(launchCwd, ['rev-parse', '--show-toplevel']);
+function resolveRepoRevInfo(launchCwd, head = 'HEAD') {
+  const res = tryGit(launchCwd, ['rev-parse', '--show-toplevel', '--git-dir', head, '--abbrev-ref', 'HEAD']);
   if (!res.ok || !res.out.trim()) {
     throw new Error(`could not resolve git repository root from '${launchCwd}': ${res.err || 'not inside a git repository'}`);
   }
-  return path.resolve(res.out.trim());
+  const lines = res.out.trim().split(/\r?\n/);
+  const repoRoot = path.resolve((lines[0] || '').trim());
+  const gitDir = path.resolve(launchCwd, (lines[1] || '').trim());
+  const headSha = (lines[2] || '').trim();
+  const branch = (lines[3] || '').trim();
+  return { repoRoot, gitDir, headSha, branch };
 }
 
-function main(args) {
+async function main(args) {
   const launchCwd = process.cwd();
   const isHookStdin = args.includes('--hook-stdin');
   const getOpt = (flag) => {
@@ -333,18 +348,25 @@ function main(args) {
       console.log(JSON.stringify({ decision: 'deny', reason: 'Spec gate failed closed: malformed hook JSON payload.' }));
       return 0;
     }
-    const repoRoot = resolveRepoRoot(launchCwd);
-    const { targets, unverifiableReason } = extractHookTargetInfo(payload, repoRoot, { launchCwd });
+    if (isReadOnlyToolPayload(payload)) {
+      console.log(JSON.stringify({ decision: 'allow' }));
+      return 0;
+    }
+    const repoRev = resolveRepoRevInfo(launchCwd, head);
+    const { targets, unverifiableReason } = extractHookTargetInfo(payload, repoRev.repoRoot, { launchCwd });
     if (unverifiableReason) {
       console.log(JSON.stringify({ decision: 'deny', reason: unverifiableReason }));
       return 0;
     }
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: targets, mode: 'pre-write', baseRef, head });
+    const verdict = evaluateSpecGate({
+      repoRoot: repoRev.repoRoot, targetFiles: targets, mode: 'pre-write', baseRef, head, precomputedRepoRev: repoRev,
+    });
     console.log(JSON.stringify(verdict.allowed ? { decision: 'allow' } : { decision: 'deny', reason: verdict.reason }));
     return 0;
   }
 
-  const repoRoot = resolveRepoRoot(launchCwd);
+  const repoRev = resolveRepoRevInfo(launchCwd, head);
+  const { repoRoot } = repoRev;
 
   if (args.includes('--staged')) {
     const raw = git(repoRoot, ['diff', '--cached', '--name-status', '-z', '--no-renames']);
@@ -385,6 +407,7 @@ function main(args) {
 
     const prBody = prBodyFile ? readFileSync(prBodyFile, 'utf8') : '';
     const history = inspectBranchHistory(repoRoot, mergeBase, head);
+    const { checkSyncAlignment } = await import('./check-sync-alignment.mjs');
     const syncCheck = checkSyncAlignment({
       changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, branchOrder: history.order,
     });
@@ -429,9 +452,9 @@ function main(args) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const cliArgs = process.argv.slice(2);
-  try {
-    process.exitCode = main(cliArgs);
-  } catch (error) {
+  main(cliArgs).then((code) => {
+    process.exitCode = code;
+  }).catch((error) => {
     if (cliArgs.includes('--hook-stdin')) {
       console.log(JSON.stringify({ decision: 'deny', reason: `Spec gate failed closed: ${error.message}` }));
       process.exitCode = 0;
@@ -439,5 +462,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       console.error(`Spec gate error: ${error.message}`);
       process.exitCode = 1;
     }
-  }
+  });
 }

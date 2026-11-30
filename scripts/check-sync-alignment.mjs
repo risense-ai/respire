@@ -17,14 +17,15 @@ import {
   parseNameStatusZ,
   resolveGitDirFast,
   triggeredRulesForFiles,
-  verifySpecRefExists,
+  verifyAnySpecRefExists,
 } from './sync-surfaces.mjs';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC_ANCHOR_GLOBAL_RE = new RegExp(SPEC_ANCHOR_RE.source, 'g');
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
-const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+let graphemeSegmenter = null;
+const getGraphemeSegmenter = () => (graphemeSegmenter ??= new Intl.Segmenter('en', { granularity: 'grapheme' }));
 const nonVisibleChar = /[\s\p{Cf}\p{Cc}\p{Mn}\p{Me}\p{Mc}\p{Cn}\u115F\u1160\u2800\u3164\uFFA0]/gu;
 const invisibleChar = /[\p{Cf}\p{Mn}\p{Me}\p{Mc}\p{Cn}\x00-\x08\x0E-\x1F\x7F-\x9F\u115F\u1160\u2800\u3164\uFFA0]/gu;
 
@@ -121,11 +122,11 @@ export function checkSyncAlignment({
         const reasonInfo = rawMatch && extractWaiverReason(rawMatch[1], refLabels);
         if (!reasonInfo || reasonInfo.hasRawHtml) return false;
         const cleaned = reasonInfo.visibleText.replace(invisibleChar, '');
-        const visibleCount = [...graphemeSegmenter.segment(reasonInfo.visibleText)]
+        const visibleCount = [...getGraphemeSegmenter().segment(reasonInfo.visibleText)]
           .filter(({ segment }) => segment.replace(nonVisibleChar, '')).length;
         if (visibleCount < 5 || placeholderReason.test(cleaned)) return false;
         const anchors = [...cleaned.matchAll(SPEC_ANCHOR_GLOBAL_RE)].map((m) => m[0]);
-        if (anchors.length === 0 || !anchors.some((anchor) => verifySpecRefExists(repoRoot, anchor, { gitRef: baseRef }))) {
+        if (anchors.length === 0 || !verifyAnySpecRefExists(repoRoot, anchors, { gitRef: baseRef })) {
           hasExistingSpecAnchor = false;
         }
         return true;

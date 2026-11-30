@@ -225,10 +225,10 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
   git('checkout', '--quiet', '-b', 'feat/hook-shapes');
   write('openspec/specs/model-lifecycle/spec.md', '# Dirty\n');
 
-  // Cases that MUST extract the concrete governed file via scanning/keys (mutation-pinning scan paths)
+  // Cases that MUST extract the concrete governed file via structured keys / patch scanning
   const pathExtractedCases = [
     ['apply_patch via patch key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps/runtime/runtime/src/main.rs\n@@\n' } } } }, /Uncommitted Resource edits/],
-    ['execute_shell_command via command key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }, /Uncommitted Resource edits/],
+    ['apply_patch via client2 path (no apps/cli truncation)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps/client2/internal/desktop/frontend/pages/models.js\n@@\n' } } } }, /Uncommitted Resource edits/],
     ['move_file via old_path/new_path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'move_file', Arguments: { old_path: 'apps/runtime/runtime/src/main.rs', new_path: 'apps/runtime/runtime/src/main2.rs' } } } }, /Uncommitted Resource edits/],
     ['split path + name keys', { cwd, toolCall: { name: 'write_file', args: { path: 'apps/runtime/runtime/src', name: 'main.rs', content: 'pwn' } } }, /Uncommitted Resource edits/],
     ['read_and_replace (no prefix allow)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_and_replace', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } } } }, /Uncommitted Resource edits/],
@@ -242,7 +242,7 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     assert.match(out.reason, expectedReason, `${label}: expected path-based deny, got ${out.reason}`);
   }
 
-  // Directory-only shell commands, cd relative escapes, unenumerated write tools, and over-deep nesting MUST fail closed
+  // Shell execution tools, apps/ directory targets, unenumerated write tools, and over-deep nesting MUST fail closed
   let deepObj = { file_path: 'apps/runtime/runtime/src/main.rs' };
   for (let i = 0; i < 18; i += 1) deepObj = { nested: deepObj };
   let midDepthProduct = { file_path: 'apps/runtime/runtime/src/main.rs' };
@@ -252,12 +252,10 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     midDepthDoc = { nested: midDepthDoc };
   }
   const failClosedCases = [
-    ['Bash cd apps/ dir && redirect', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /Uncommitted Resource edits/],
-    ['MCP execute_shell_command cd apps/ dir', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /Uncommitted Resource edits/],
-    ['Bash cd exempt subdir + ../ escape (runtime)', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/scripts && echo pwn > ../runtime/src/main.rs' } } }, /Uncommitted Resource edits/],
-    ['Bash cd exempt subdir + ../ escape (core)', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/core/vendor && echo pwn > ../crates/protocol/src/lib.rs' } } }, /Uncommitted Resource edits/],
-    ['Bash cd apps/ + opaque patch', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && patch -p1 < /tmp/x.patch' } } }, /directory or ambiguous write target/],
+    ['Bash fails closed unconditionally in pre-write hook mode', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /shell tool 'Bash' cannot be statically verified/],
+    ['MCP execute_shell_command fails closed unconditionally', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }, /shell tool 'execute_shell_command' cannot be statically verified/],
     ['write_file to real apps/ directory', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/runtime/src') } } }, /directory or ambiguous write target/],
+    ['write_file to repo root', { cwd, toolCall: { name: 'write_file', args: { Path: '.' } } }, /directory or ambiguous write target/],
     ['unenumerated top-level mutate_files', { cwd, toolCall: { name: 'mutate_files', args: { blob: 'nothing' } } }, /unverifiable write target/],
     ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }, /unverifiable write target/],
     ['depth-10 nested product write resolves (pins MAX_WALK_DEPTH=16)', { cwd, toolCall: { name: 'write_file', args: midDepthProduct } }, /Uncommitted Resource edits/],
@@ -271,17 +269,13 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     assert.match(out.reason, expectedReason, `${label}: got ${out.reason}`);
   }
 
-  // Read-only shell commands, non-write tools, verified non-product writes, dotless non-product files, and client2 tests/i18n MUST allow
+  // Read-only tools, verified non-product writes, dotless non-product files, and client2 tests/i18n MUST allow
   const extTmpFile = join(tmpdir(), 'respire-spec-gate-ext.txt');
   const allowedCases = [
-    ['Bash git status', { cwd, toolCall: { name: 'Bash', args: { command: 'git status' } } }],
-    ['Bash npm test', { cwd, toolCall: { name: 'Bash', args: { command: 'npm test' } } }],
-    ['Bash ls -la', { cwd, toolCall: { name: 'Bash', args: { command: 'ls -la' } } }],
-    ['Bash redirect to external file', { cwd, toolCall: { name: 'Bash', args: { command: `echo hi > "${extTmpFile}"` } } }],
-    ['Bash redirect to repo script', { cwd, toolCall: { name: 'Bash', args: { command: 'echo hi > scripts/foo.mjs' } } }],
-    ['Bash cd exempt subdir local write', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/scripts && echo ok > local.sh' } } }],
     ['web_fetch tool', { cwd, toolCall: { name: 'web_fetch', args: { url: 'https://example.com' } } }],
     ['Task tool', { cwd, toolCall: { name: 'Task', args: { prompt: 'inspect docs' } } }],
+    ['write_file external file', { cwd, toolCall: { name: 'write_file', args: { Path: extTmpFile } } }],
+    ['write_file repo script', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'scripts/foo.mjs') } } }],
     ['write_file apps/runtime/LICENSE (dotless file)', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/LICENSE') } } }],
     ['write_file apps/runtime/Dockerfile (dotless file)', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/Dockerfile') } } }],
     ['write_file apps/client2 unit test', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/client2/internal/desktop/frontend/pages/models.test.js') } } }],
@@ -295,13 +289,19 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     assert.equal(out.decision, 'allow', `${label}: expected allow, got ${res.stdout}`);
   }
 
-  // apps/client2 embedded path extraction MUST NOT truncate to apps/cli and MUST trigger client2-ui
-  const cpTargets = extractHookTargetPaths({
+  // apps/client2 embedded path extraction MUST NOT truncate to apps/cli
+  const patchTargets = extractHookTargetPaths({
     cwd,
-    toolCall: { name: 'Bash', args: { command: 'cp apps/runtime/runtime/src/main.rs apps/client2/internal/desktop/frontend/pages/models.js' } },
+    toolCall: {
+      name: 'call_mcp_tool',
+      args: {
+        ToolName: 'apply_patch',
+        Arguments: { patch: '*** Update File: apps/runtime/runtime/src/main.rs\n*** Update File: apps/client2/internal/desktop/frontend/pages/models.js\n' },
+      },
+    },
   }, cwd);
   assert.deepEqual(
-    cpTargets.sort(),
+    patchTargets.sort(),
     ['apps/client2/internal/desktop/frontend/pages/models.js', 'apps/runtime/runtime/src/main.rs'],
   );
 

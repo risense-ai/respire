@@ -319,12 +319,47 @@ function getInventoryReqSet(repoRoot, gitRef = null) {
   return value;
 }
 
+export function verifyAnySpecRefExists(repoRoot, refs, { gitRef = null } = {}) {
+  if (!repoRoot || !Array.isArray(refs) || refs.length === 0) return false;
+  const valid = [...new Set(refs.filter((r) => r && SPEC_ANCHOR_RE.test(r)))];
+  if (valid.length === 0) return false;
+  if (!gitRef) return valid.some((r) => verifySpecRefExists(repoRoot, r));
+
+  const specPaths = valid.filter((r) => r.startsWith('openspec/specs/'));
+  const lessons = valid.filter((r) => /^L-\d{3}$/.test(r));
+  const reqIds = valid.filter((r) => /^REQ-[A-Z]+-\d{3}$/.test(r));
+
+  if (reqIds.length > 0) {
+    const reqSet = getInventoryReqSet(repoRoot, gitRef);
+    if (reqSet && reqSet !== 'invalid' && reqIds.some((r) => reqSet.has(r))) return true;
+  }
+  if (specPaths.length > 0) {
+    const lines = gitRunChecked(repoRoot, ['cat-file', '--batch-check=%(objecttype)'], {
+      input: `${gitRef}^{commit}\n${specPaths.map((p) => `${gitRef}:${p}`).join('\n')}\n`,
+    }).trim().split(/\r?\n/);
+    if (lines[0] !== 'commit') throw new Error(`git cat-file ${gitRef} failed: invalid or unfetched git ref '${gitRef}'`);
+    if (lines.slice(1).some((type) => type === 'blob')) return true;
+  }
+  if (lessons.length > 0) {
+    const lessonsText = readFileAtGitRef(repoRoot, gitRef, 'LESSONS.md');
+    if (lessonsText !== null && lessons.some((ref) => new RegExp(`^###\\s+${ref}\\b`, 'm').test(lessonsText))) return true;
+  }
+  if (reqIds.length > 0) {
+    const pattern = `^#{2,4}[[:space:]]+Requirement:[[:space:]]+\\[(${reqIds.join('|')})\\]`;
+    try {
+      gitRunChecked(repoRoot, ['grep', '-q', '-E', pattern, gitRef, '--', 'openspec/specs']);
+      return true;
+    } catch (error) {
+      if (error.status !== 1) throw new Error(`git grep at ${gitRef} failed: ${String(error.stderr || error.message || '').trim()}`);
+    }
+  }
+  return false;
+}
+
 export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
   if (!repoRoot || !ref || !SPEC_ANCHOR_RE.test(ref)) return false;
   if (gitRef) {
-    if (ref.startsWith('openspec/specs/')) {
-      return readFileAtGitRef(repoRoot, gitRef, ref) !== null;
-    }
+    if (ref.startsWith('openspec/specs/')) return readFileAtGitRef(repoRoot, gitRef, ref) !== null;
     if (/^L-\d{3}$/.test(ref)) {
       const lessonsText = readFileAtGitRef(repoRoot, gitRef, 'LESSONS.md');
       return lessonsText !== null && new RegExp(`^###\\s+${ref}\\b`, 'm').test(lessonsText);
@@ -337,10 +372,7 @@ export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
     }
     return false;
   }
-
-  if (ref.startsWith('openspec/specs/')) {
-    return existsSync(path.join(repoRoot, ref));
-  }
+  if (ref.startsWith('openspec/specs/')) return existsSync(path.join(repoRoot, ref));
   if (/^L-\d{3}$/.test(ref)) {
     const lessonsPath = path.join(repoRoot, 'LESSONS.md');
     return existsSync(lessonsPath) && new RegExp(`^###\\s+${ref}\\b`, 'm').test(readFileSync(lessonsPath, 'utf8'));
