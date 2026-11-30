@@ -90,3 +90,11 @@
 - **Root Cause**: Non-exclusive RPC dispatch called `kick_index()` on read-only `status` polls (keeping `client2` on its 3s active poll cadence); the background loop ran full-disk SHA-256 `diary::needs_rebuild()` on every wake-up and unconditionally invoked `diary::rebuild_with_progress()` even when no diary changed; `rebuild_with_progress` re-decrypted and write-committed every unchanged historical diary; and default `background_threads` used `(cores - 1).clamp(1, 16)`.
 - **Guardrail Target**: Enforce quiet-idle read dispatch (`index_kick_tests`), SQL/metadata-only `diary::index_missing` and incremental `diary::rebuild_incremental_with_progress` (`diary::incremental_tests`), and bounded default `(cores / 2).clamp(1, 6)` background threads (`inference_policy::tests`) in Runtime CI and `openspec/specs/architecture-guardrails/spec.md`.
 - **Status**: Active in Runtime regression suites and canonical guardrails (`#150`).
+
+### L-013: Shadow Switch Scratch, Stale Slots, and Background Index Waits
+<!-- respire-lessons-audit: category=shadow-switch-scratch-slots-and-background-wait -->
+
+- **Symptom**: Candidate jobs left temporary files and stale slots, cleanup could disrupt activation, and routine indexing could fail after 1800 seconds of waiting. Models could confuse background rebuilds and their errors with switch progress and errors.
+- **Root Cause**: Candidate cache paths lacked a separate managed scratch directory, dead slots lacked safe reclamation, and cleanup was coupled to activation. Background indexing used a timed wait and retained stale errors, while the UI did not consistently distinguish routine indexing from switch work.
+- **Guardrail Target**: Isolate and clean verified scratch after activation, safely reclaim dead slots before admission, and keep routine indexing in `waiting_model` with stale errors cleared on re-entry. Show the switch target and live diary fragment count while keeping background rebuilds and their errors separate from switch activity.
+- **Status**: Documented in the architecture, UI, and Runtime API specs for #157.

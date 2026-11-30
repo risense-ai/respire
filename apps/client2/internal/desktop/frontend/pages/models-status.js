@@ -1,5 +1,6 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { bytes, h, number } from "../ui/core.js";
+import { t } from "../ui/i18n.js";
 import { CURATED_MODELS, MODEL_CARDS, variantFilename } from "./model-kit.js";
 
 export function servingModel(active, inventory) {
@@ -35,14 +36,15 @@ export function statusProgress(label, done, total, { percent, format = number } 
   const measured = Number.isFinite(done) && total > 0;
   const ratio = measured ? done / total * 100 : percent;
   const bounded = Number.isFinite(ratio) ? Math.round(Math.max(0, Math.min(100, ratio))) : null;
-  const count = Number.isFinite(done) || Number.isFinite(total) ? `${format(done)} / ${format(total)}` : "";
+  const count = measured ? `${format(done)} / ${format(total)}` : Number.isFinite(done) ? format(done)
+    : total > 0 ? `${format(done)} / ${format(total)}` : "";
   const display = count && bounded !== null ? `${count} (${bounded}%)` : count || (bounded === null ? "" : `${bounded}%`);
   const bar = measured ? `value="${h(done)}" max="${h(total)}"` : bounded === null ? "" : `value="${bounded}" max="100"`;
   return `<div class="progress-label"><span>${h(label)}</span><span>${h(display)}</span></div>
     <progress aria-label="${h(label)}" ${bar}></progress>`;
 }
 
-export function renderLiveInference({ active, model, health, status, shadow, buildingShadow, servingIndex }) {
+export function renderLiveInference({ active, model, health, status, index, shadow, buildingShadow, servingIndex }) {
   const inference = health?.inference || {};
   const foreground = inference.foreground;
   const background = inference.background;
@@ -53,6 +55,8 @@ export function renderLiveInference({ active, model, health, status, shadow, bui
   const ms = (value) => value === undefined ? "—" : `${value.toFixed(1)} ms`;
   const activity = buildingShadow ? i18nMessages.modelBuildingShadow : foregroundActive > 0 ? i18nMessages.modelForegroundActive
     : active ? i18nMessages.modelOnlineIdle : "—";
+  const shadowLabel = [t(shadow?.phase === "switch-diary" ? i18nMessages.modelDiaryShadowIndex : i18nMessages.modelPipelineShadow),
+    servingModel({ model: shadow?.targetModel }).title, shadow?.targetVariant, shadow?.targetEngine?.toUpperCase()].filter(Boolean).join(" · ");
   return `<section class="panel model-status-card" data-models-live-card>
     <header class="panel-heading"><h2>${h(i18nMessages.modelLiveInference)}</h2></header>
     <div class="model-status-body">
@@ -78,8 +82,9 @@ export function renderLiveInference({ active, model, health, status, shadow, bui
     <footer class="model-status-footer">
       ${statusProgress(i18nMessages.modelLocalIndex, status.indexed_count, status.local_alive,
         { percent: status.indexed_count === 0 && status.local_alive === 0 ? 0 : undefined })}
+      ${shadow && index?.error ? `<p class="form-error">${h(index.error)}</p>` : ""}
       ${shadow && servingIndex ? `<p>${h(i18nMessages.modelIncumbentReady)}</p>` : ""}
-      ${buildingShadow ? statusProgress(i18nMessages.modelPipelineShadow, shadow.done, shadow.total) : ""}
+      ${buildingShadow ? statusProgress(shadowLabel, shadow.done, shadow.total) : ""}
     </footer>
   </section>`;
 }

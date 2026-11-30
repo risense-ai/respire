@@ -72,6 +72,8 @@ runs:
         }
         for case_name in \
           native_job_root_reserves_only_bounded_owner_private_children \
+          reclaims_all_four_dead_slots_with_legacy_worker_files \
+          reclaim_preserves_broken_slots_and_uses_healthy_slots \
           model_job_rejects_non_directory_without_creating_a_stage \
           concurrent_owners_cannot_reserve_more_than_four_native_slots \
           failed_setup_releases_only_its_new_native_slot; do

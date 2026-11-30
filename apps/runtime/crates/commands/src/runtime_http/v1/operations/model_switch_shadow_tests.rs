@@ -42,11 +42,19 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
 
     let read = rpc_serve::incumbent_read_fixture();
     assert!(ModelSwitchReservation::reserve("fixture-download".into())?.is_none());
+    let mut gpu_target = target.clone();
+    gpu_target.variant = Some("quantized".to_owned());
+    gpu_target.engine = respire_app::core_sdk::onnx::Engine::Gpu;
     let reservation =
-        ModelSwitchReservation::reserve_switch("fixture-switch".into(), CANCELLED_MODEL)?
+        ModelSwitchReservation::reserve_switch("fixture-switch".into(), &gpu_target)?
             .context("incumbent read should allow switch reservation")?;
+    let pending = legacy_state()?;
+    assert_eq!(pending["id"], "fixture-switch");
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["variant"], "quantized");
+    assert_eq!(pending["engine"], "gpu");
     assert!(
-        ModelSwitchReservation::reserve_switch("fixture-competing".into(), CANCELLED_MODEL)?
+        ModelSwitchReservation::reserve_switch("fixture-competing".into(), &target)?
             .is_none()
     );
     drop(reservation);
@@ -109,6 +117,7 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     let response = request(app, "DELETE", &operation, Some(TOKEN)).await?;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     finish(app, &operation, "cancelled").await?;
+    assert_eq!(legacy_state()?["error"], "model operation cancelled");
     drop(release);
     assert_eq!(
         store.active_selection()?.context("incumbent")?.generation,
@@ -175,7 +184,10 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     .context("candidate did not reach cutover while the incumbent read was held")??;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rpc_serve::shadow_reads_paused_fixture());
-    assert_eq!(crate::model_progress::control(&resumed, false)?["phase"], "switch-diary");
+    let diary_progress = crate::model_progress::control(&resumed, false)?;
+    assert_eq!(diary_progress["phase"], "switch-diary");
+    assert!(diary_progress["total"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(diary_progress["done"], diary_progress["total"]);
     assert_eq!(
         store.active_selection()?.context("incumbent")?.generation,
         incumbent.generation
@@ -201,6 +213,48 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     finish_legacy(&restore).await?;
     assert_dispatch_selection(&incumbent.generation).await?;
     check_curated_variants(&store, &incumbent).await
+}
+
+#[test]
+fn cancelled_shadow_switch_preserves_operation_stopped() -> Result<()> {
+    use crate::model_progress::{self, OperationStopped};
+
+    let _serial = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let directory = tempfile::tempdir()?;
+    let store = LocalStore::open(&directory.path().join("rsrs.db"))?;
+    let target = embedding::select_from_registry(
+        embedding::Choice {
+            model: embedding::DEFAULT_MODEL.to_owned(),
+            backend: "onnx".to_owned(),
+            engine: respire_app::core_sdk::onnx::Engine::Cpu,
+            variant: None,
+        },
+        &embedding::builtin_registry()?,
+    )?;
+    store.meta_set(profiles::ACTIVE_SELECTION_KEY, &serde_json::to_string(&target)?)?;
+    let task = "fixture-cancelled-shadow";
+    let _operation = model_progress::Operation::reserve_task(task.to_owned())?;
+    model_progress::control(task, true)?;
+    let error = model_progress::in_model_operation(task, || {
+        rpc_serve::run_shadow_switch(
+            &store,
+            task,
+            &target,
+            || Ok(()),
+            |_| unreachable!("a cancelled shadow must not decode rows"),
+            |_, _, _| unreachable!("a cancelled shadow must not report progress"),
+            |_, _| unreachable!("a cancelled shadow must not write"),
+        )
+    })
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<OperationStopped>(),
+        Some(OperationStopped::Cancelled)
+    ));
+    assert!(store.pending_selection()?.is_none());
+    Ok(())
 }
 
 async fn check_curated_variants(store: &LocalStore, incumbent: &profiles::Selection) -> Result<()> {
@@ -236,6 +290,14 @@ async fn check_curated_variants(store: &LocalStore, incumbent: &profiles::Select
         let (checkpoint, release) = rpc_serve::pause_after_checkpoint(model)?;
         let task = legacy_start("model.resume", Vec::new())?;
         tokio::task::spawn_blocking(move || checkpoint.recv_timeout(WAIT)).await??;
+        let pending = legacy_state()?;
+        assert_eq!(pending["id"], task);
+        assert_eq!(pending["state"], "pending");
+        assert_eq!(pending["variant"], variant);
+        assert_eq!(pending["engine"], json!(target.engine));
+        let selection = store.pending_selection()?.context("pending selection")?;
+        assert_eq!(selection.variant.as_deref(), Some(variant));
+        assert_eq!(selection.engine, target.engine);
         assert_eq!(store.active_generation_key()?, before);
         release.send(())?;
         finish_legacy(&task).await?;

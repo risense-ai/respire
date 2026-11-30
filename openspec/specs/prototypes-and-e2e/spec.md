@@ -48,12 +48,19 @@ Models MUST show four family cards, a wrapping variant grid without nested verti
 - **THEN** Enable remains disabled until the probe passes, no nested vertical scrollbars appear, and the modal shows the probe result
 
 ### Requirement: Overview and Model Activity Cards
-Overview MUST show the active model and accurate index status (`Ready` only when not pending partial coverage; `Shadow Indexing` only during active switch indexing) in an equal-height card. Models MUST show equal-height cards for live inference (preserving incumbent model identity during shadow switches) and the switch pipeline, using structured fields and SSE progress. Snapshot JSON MUST be available through a copy action only.
+Overview MUST show the active model and accurate index status in an equal-height card. `Ready` requires no pending partial coverage, and `Shadow Indexing` applies only during active switch indexing. Overview and Models MUST classify routine indexing with `background: true` as a background rebuild, including during verification.
+
+Models MUST show equal-height live inference and task cards, using structured fields and SSE progress. During a shadow switch, the live inference card MUST retain the serving model identity, and both the task card and the live shadow progress bar MUST show the target model, quantization variant, and engine, matching the target display in `prototypes/pages/screens.js`. The switch pipeline MUST map `switch-diary` to `Shadow Index` and show the live fragment count. The switch card error slot MUST show only switch errors and keep `retrieval_index.error` separate. Background indexing alone MUST never disable Probe, Enable, or Delete. Snapshot JSON MUST be available through a copy action only.
 
 #### Scenario: Follow a model switch
-- **GIVEN** a model switch is running
-- **WHEN** Models receives an operation event
-- **THEN** the live inference card retains the serving model identity, progress and activity log update cleanly, and the snapshot can be copied
+- **GIVEN** a shadow switch is running and `retrieval_index.error` is set independently of the switch
+- **WHEN** Models receives a `switch-diary` progress event
+- **THEN** the live inference card retains the serving model identity, the task card and live shadow bar show the target model, quantization variant, and engine, `Shadow Index` shows the updated fragment count, and the switch error slot excludes the index error. The activity log updates and the snapshot can be copied.
+
+#### Scenario: Routine verification stays a background rebuild
+- **GIVEN** only routine indexing with `background: true` is active
+- **WHEN** indexing enters verification
+- **THEN** Overview and Models keep it classified as a background rebuild, and Probe, Enable, and Delete remain subject only to their usual eligibility rules
 
 ### Requirement: Mock Runtime Probe and Delete Parity
 The Mock Runtime MUST implement the OpenAPI probe, switch (`probe_required` gate), and delete endpoints. `E2E-008` MUST assert `409 probe_required` before probing, probe success, preservation of the active model, switch after probe, rejection of active/in-flight weight deletion, and successful non-active weight deletion.

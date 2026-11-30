@@ -329,6 +329,8 @@ async function test(name, fn) { await fn(); console.log(`PASS ${++count}: ${name
     const backgroundIdx = overviewModelStatus(state, { ...summary, retrieval_index: { state: 'running', running: true } }, active, {});
     assert.match(backgroundIdx.metric, />Building</);
     assert.doesNotMatch(backgroundIdx.metric, /Shadow Indexing/);
+    const backgroundVerify = renderOperation({ active: true, background: true, phase: 'verify' });
+    assert.match(backgroundVerify.metric, />Building</);
     const streamed = renderOperation({ active: true, phase: 'running', done: 55, total: 100 });
     assert.match(streamed.metric, />Building</);
     assert.match(streamed.details, /<progress value="55" max="100">/);

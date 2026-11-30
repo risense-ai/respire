@@ -1,5 +1,12 @@
 use super::*;
-use windows_sys::Win32::Storage::FileSystem::FILE_ADD_SUBDIRECTORY;
+use std::os::windows::ffi::OsStringExt;
+use windows_sys::Win32::{
+    Foundation::{ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION},
+    Storage::FileSystem::{
+        FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx,
+        FILE_ADD_SUBDIRECTORY, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY,
+    },
+};
 
 const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
@@ -8,6 +15,7 @@ pub struct ModelJobRoot {
     slot: OwnedHandle,
     directory: OwnedHandle,
     index: OwnedHandle,
+    scratch: OwnedHandle,
     spools: [Option<File>; 2],
     path: PathBuf,
 }
@@ -42,6 +50,8 @@ impl ModelJobRoot {
         after_claim()?;
         let mut directory = create_dir(slot.raw()?, &name, &user)?;
         let mut index = create_dir(directory.raw()?, "index", &user)?;
+        let mut scratch = create_dir(directory.raw()?, "scratch", &user)?;
+        let scratch = scratch.finish()?;
         let index = index.finish()?;
         let directory = directory.finish()?;
         let slot = slot.finish()?;
@@ -50,6 +60,7 @@ impl ModelJobRoot {
             slot,
             directory,
             index,
+            scratch,
             spools: [None, None],
             path: base.join(slot_name).join(name),
         })
@@ -69,7 +80,7 @@ impl ModelJobRoot {
         {
             return Err(denied("model job base identity changed"));
         }
-        for directory in [&self.slot, &self.directory, &self.index] {
+        for directory in [&self.slot, &self.directory, &self.index, &self.scratch] {
             checked_directory(directory.as_raw_handle())?;
             user.verify_new_managed_directory(directory.as_raw_handle())?;
         }
@@ -78,6 +89,10 @@ impl ModelJobRoot {
 
     pub fn index_root(&self) -> io::Result<PathBuf> {
         Ok(self.root()?.join("index"))
+    }
+
+    pub fn scratch_root(&self) -> io::Result<PathBuf> {
+        Ok(self.root()?.join("scratch"))
     }
 
     /// Allocate the single Runtime-owned encrypted spool. The Core child
@@ -115,8 +130,7 @@ impl ModelJobRoot {
         access
     }
 
-    /// Call only after successful native child reaping. Never sweeps unknown
-    /// files, other jobs or links. Nonempty jobs stay within the retention cap.
+    /// Call only after native child reaping. Only scratch contents are swept.
     pub fn remove_empty(self) -> io::Result<()> {
         self.root()?;
         for file in self.spools.into_iter().flatten() {
@@ -125,12 +139,185 @@ impl ModelJobRoot {
             user.verify_handle(file.as_raw_handle(), true)?;
             mark_delete(file.as_raw_handle())?;
         }
-        mark_delete(self.index.as_raw_handle())?;
-        drop(self.index);
-        mark_delete(self.directory.as_raw_handle())?;
-        drop(self.directory);
-        mark_delete(self.slot.as_raw_handle())
+        clear_scratch(
+            self.scratch.as_raw_handle(),
+            &CurrentUser::query_managed()?,
+            false,
+            None,
+            true,
+        )?;
+        remove(self.scratch)?;
+        remove(self.index)?;
+        remove(self.directory)?;
+        remove(self.slot)
     }
+
+    /// Caller serializes reclamation and job admission under the serving owner lock.
+    pub fn reclaim_stale_slots(base: &Path) -> io::Result<usize> {
+        use crate::owner_credential::model_job::SLOTS;
+        let base = pinned_base_with_sharing(base, SHARE, true)?;
+        let user = CurrentUser::query_managed()?;
+        user.verify_legacy_profile_owner(base.as_raw_handle())?;
+        let mut reclaimed = 0;
+        for name in SLOTS {
+            match reclaim_slot(base.as_raw_handle(), name, &user) {
+                Ok(true) => reclaimed += 1,
+                Ok(false) => {}
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(error) => {
+                    eprintln!("retaining private model switch slot {name}: {error}");
+                }
+            }
+        }
+        Ok(reclaimed)
+    }
+
+    #[cfg(all(test, feature = "test-private-space-root"))]
+    pub(in crate::owner_credential) fn make_non_private_slot_fixture(
+        base: &Path,
+        slot_name: &str,
+    ) -> io::Result<PathBuf> {
+        let parent = pinned_base_with_sharing(base, SHARE, true)?;
+        let user = CurrentUser::query_managed()?;
+        user.verify_legacy_profile_owner(parent.as_raw_handle())?;
+        let descriptor = user.legacy_fixture_descriptor()?;
+        let directory = relative_open(
+            parent.as_raw_handle(),
+            OsStr::new(slot_name),
+            META | FILE_ADD_FILE | FILE_TRAVERSE | FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&descriptor),
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+        )?;
+        drop(directory);
+        Ok(base.join(slot_name))
+    }
+}
+
+fn reclaim_slot(base: HANDLE, name: &str, user: &CurrentUser) -> io::Result<bool> {
+    use crate::owner_credential::model_job::is_job_name;
+    let slot = match open_private_dir(base, OsStr::new(name), user) {
+        Ok(Some(slot)) => slot,
+        Ok(None) => return Ok(false),
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    for job_name in directory_names(slot.as_raw_handle())? {
+        if !job_name.to_str().is_some_and(is_job_name) {
+            continue;
+        }
+        let Some(job) = open_private_dir(slot.as_raw_handle(), &job_name, user)? else {
+            continue;
+        };
+        let index_identity =
+            open_private_dir(job.as_raw_handle(), OsStr::new("index"), user)?
+                .map(|index| model_stage::identity(index.as_raw_handle()))
+                .transpose()?;
+        clear_scratch(job.as_raw_handle(), user, true, index_identity, false)?;
+        clear_scratch(job.as_raw_handle(), user, true, index_identity, true)?;
+        if let Some(index) = open_private_dir(job.as_raw_handle(), OsStr::new("index"), user)? {
+            remove(index)?;
+        }
+        remove(job)?;
+    }
+    remove(slot)?;
+    Ok(true)
+}
+
+fn remove(handle: OwnedHandle) -> io::Result<()> {
+    mark_delete(handle.as_raw_handle())
+}
+
+fn open_private_dir(parent: HANDLE, name: &OsStr, user: &CurrentUser) -> io::Result<Option<OwnedHandle>> {
+    match relative_open(parent, name, META | DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE, SHARE, None, FILE_OPEN, FILE_DIRECTORY_FILE) {
+        Ok(directory) => {
+            checked_directory(directory.as_raw_handle())?;
+            user.verify_new_managed_directory(directory.as_raw_handle())?;
+            Ok(Some(directory))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn directory_names(directory: HANDLE) -> io::Result<Vec<std::ffi::OsString>> {
+    const NAME_OFFSET: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
+    let mut buffer = [0u64; 1024];
+    let mut class = FileFullDirectoryRestartInfo;
+    let mut names = Vec::new();
+    loop {
+        let size = std::mem::size_of_val(&buffer);
+        let pointer = buffer.as_mut_ptr();
+        if let Err(error) = win(unsafe {
+            GetFileInformationByHandleEx(directory, class, pointer.cast(), size as u32)
+        }) {
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(names)
+            } else {
+                Err(error)
+            };
+        }
+        class = FileFullDirectoryInfo;
+        let mut offset = 0;
+        loop {
+            if offset + std::mem::size_of::<FILE_FULL_DIR_INFO>() > size {
+                return Err(denied("invalid model job directory entry"));
+            }
+            let entry = unsafe { pointer.cast::<u8>().add(offset).cast::<FILE_FULL_DIR_INFO>().read_unaligned() };
+            let start = offset + NAME_OFFSET;
+            let length = entry.FileNameLength as usize;
+            if length % 2 != 0 || start + length > size {
+                return Err(denied("invalid model job directory name"));
+            }
+            let wide = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>().add(start).cast::<u16>(), length / 2) };
+            let name = std::ffi::OsString::from_wide(wide);
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+            if entry.NextEntryOffset == 0 {
+                break;
+            }
+            offset += entry.NextEntryOffset as usize;
+        }
+    }
+}
+
+fn clear_scratch(
+    directory: HANDLE,
+    user: &CurrentUser,
+    stale_job: bool,
+    index_identity: Option<(u32, u32, u32)>,
+    remove_entries: bool,
+) -> io::Result<()> {
+    for name in directory_names(directory)? {
+        if stale_job && name.eq_ignore_ascii_case("index") && index_identity.is_some() {
+            continue;
+        }
+        let child = relative_open(directory, &name, META | DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE, SHARE, None, FILE_OPEN, 0)?;
+        let handle = child.as_raw_handle();
+        let info = metadata(handle)?;
+        if index_identity
+            == Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+        {
+            continue;
+        }
+        user.verify_managed_base(handle)?;
+        if !stale_job {
+            user.verify_inherited_model_ace(handle)?;
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            clear_scratch(handle, user, stale_job, None, remove_entries)?;
+        } else {
+            checked_file(handle, None)?;
+        }
+        if remove_entries {
+            remove(child)?;
+        }
+    }
+    Ok(())
 }
 
 struct CreatedDirectory(Option<OwnedHandle>);
@@ -161,7 +348,7 @@ fn create_dir(parent: HANDLE, leaf: &str, user: &CurrentUser) -> io::Result<Crea
     let handle = relative_open(
         parent,
         OsStr::new(leaf),
-        META | DELETE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE,
+        META | DELETE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_TRAVERSE | FILE_LIST_DIRECTORY,
         SHARE,
         Some(&descriptor),
         FILE_CREATE,

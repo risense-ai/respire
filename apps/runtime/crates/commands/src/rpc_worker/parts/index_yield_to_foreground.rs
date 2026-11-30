@@ -41,6 +41,21 @@ pub fn index_has_work() -> bool {
     INDEX_RUNNING.load(Ordering::Acquire) || INDEX_WORK.lock().is_ok_and(|work| work.requested)
 }
 
+fn model_wait_timeout(
+    started: Option<Instant>,
+    now: Instant,
+    foreground_active: bool,
+) -> (Option<Instant>, bool) {
+    if foreground_active {
+        return (None, false);
+    }
+    let started = started.unwrap_or(now);
+    (
+        Some(started),
+        now.duration_since(started) >= Duration::from_secs(1800),
+    )
+}
+
 pub fn index_loop_inner() -> Result<()> {
     let mut model_wait_started: Option<Instant> = None;
     loop {
@@ -85,6 +100,7 @@ pub fn index_loop_inner() -> Result<()> {
             work.requested = false;
             work.create_batch = None;
             work.state = "running";
+            work.error = None;
         }
         INDEX_RUNNING.store(true, Ordering::Release);
         let generation = GENERATION.load(Ordering::Acquire);
@@ -178,8 +194,13 @@ pub fn index_loop_inner() -> Result<()> {
                         crate::model_progress::check()
                     },
                     |action| diary_commit(generation, action),
-                    |done| {
-                        crate::model_progress::update("index", "diary-fragments", done as u64, None)
+                    |done, total| {
+                        crate::model_progress::update(
+                            "index",
+                            "diary-fragments",
+                            done as u64,
+                            Some(total as u64),
+                        )
                     },
                 )?;
                 respire_app::diary::mark_deep_repair_completed(token);
@@ -202,6 +223,8 @@ pub fn index_loop_inner() -> Result<()> {
             Ok(true)
         })();
         INDEX_RUNNING.store(false, Ordering::Release);
+        let foreground_active = matches!(&result, Ok(false))
+            && crate::model_progress::foreground_operation_active();
         let mut work = INDEX_WORK
             .lock()
             .map_err(|_| anyhow::anyhow!("index work lock poisoned"))?;
@@ -212,8 +235,13 @@ pub fn index_loop_inner() -> Result<()> {
                 model_wait_started = None;
             }
             Ok(false) => {
-                let started = model_wait_started.get_or_insert_with(Instant::now);
-                if started.elapsed() >= Duration::from_secs(1800) {
+                let (started, timed_out) = model_wait_timeout(
+                    model_wait_started,
+                    Instant::now(),
+                    foreground_active,
+                );
+                model_wait_started = started;
+                if timed_out {
                     work.state = "failed";
                     work.requested = false;
                     work.error = Some(
@@ -223,6 +251,7 @@ pub fn index_loop_inner() -> Result<()> {
                     continue;
                 }
                 work.state = "waiting_model";
+                work.error = None;
                 work.requested = true;
                 work = INDEX_CV
                     .wait_timeout(work, Duration::from_secs(1))
@@ -261,6 +290,23 @@ pub fn index_loop_inner() -> Result<()> {
         }
         drop(work);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn model_progress_foreground_activity_resets_the_background_wait_timeout() {
+    let start = Instant::now();
+    let expired = start + Duration::from_secs(1800);
+    assert_eq!(
+        model_wait_timeout(Some(start), expired, false),
+        (Some(start), true)
+    );
+    let (started, timed_out) = model_wait_timeout(Some(start), expired, true);
+    assert_eq!((started, timed_out), (None, false));
+    assert_eq!(
+        model_wait_timeout(started, expired, false),
+        (Some(expired), false)
+    );
 }
 
 /// An explicit direct command releases its library lock before starting this work.

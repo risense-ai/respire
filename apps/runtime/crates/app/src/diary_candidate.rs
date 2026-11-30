@@ -20,7 +20,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned()))
 }
 
-/// Progress counts checked fragments, including ready checkpoints reused on resume.
+/// Progress counts checked fragments and the planned fragment total, including ready checkpoints reused on resume.
 pub fn rebuild_candidate_with_progress(
     store: &LocalStore,
     generation: &str,
@@ -28,13 +28,12 @@ pub fn rebuild_candidate_with_progress(
     mut open_entry: impl FnMut(&StoredMemory) -> Result<MemoryEntry>,
     mut prepare_entry: impl FnMut(&MemoryEntry) -> Result<core_sdk::Prepared>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    mut progress: impl FnMut(usize) -> Result<()>,
+    mut progress: impl FnMut(usize, usize) -> Result<()>,
 ) -> Result<()> {
     anyhow::ensure!(
         !generation.is_empty(),
         "candidate diary generation is missing"
     );
-    progress(0)?;
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
@@ -48,6 +47,14 @@ pub fn rebuild_candidate_with_progress(
         Ok(())
     })?;
     let mut db = db.context("candidate diary cache was not opened")?;
+    let mut total = 0usize;
+    for source in &sources {
+        let current_version = version(source);
+        let entry =
+            open_entry(source).with_context(|| format!("cannot decode diary {}", source.id))?;
+        total += split(&entry, &current_version).len();
+    }
+    progress(0, total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
     for source in sources {
@@ -80,7 +87,7 @@ pub fn rebuild_candidate_with_progress(
             }
             live.insert(fragment.index_id);
             completed += 1;
-            progress(completed)?;
+            progress(completed, total)?;
         }
         commit_checkpoint(&mut || {
             let tx = db.transaction()?;

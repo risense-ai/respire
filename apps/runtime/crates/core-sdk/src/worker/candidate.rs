@@ -15,24 +15,35 @@ pub struct CandidateWorker {
 }
 
 impl CandidateWorker {
-    /// The caller creates and exclusively owns both job-local directories.
-    pub fn start(data_root: &Path, index_root: &Path, selection: Selection) -> Result<Self> {
-        Self::start_inner(data_root, index_root, selection, None)
+    pub fn ensure_retired() -> Result<()> {
+        let slot = CANDIDATE
+            .lock()
+            .map_err(|_| anyhow::anyhow!("candidate worker state poisoned"))?;
+        Self::reap_previous(slot.as_deref())
     }
 
+    /// The caller creates and exclusively owns the job-local directories.
+    pub fn start(data_root: &Path, index_root: &Path, scratch_root: &Path, selection: Selection) -> Result<Self> {
+        Self::start_in(&CANDIDATE, data_root, index_root, scratch_root, selection, None)
+    }
+
+    #[cfg(test)]
     fn start_inner(
         data_root: &Path,
         index_root: &Path,
         selection: Selection,
         fixture: Option<&Path>,
     ) -> Result<Self> {
-        Self::start_in(&CANDIDATE, data_root, index_root, selection, fixture)
+        let scratch = data_root.join("scratch");
+        std::fs::create_dir_all(&scratch)?;
+        Self::start_in(&CANDIDATE, data_root, index_root, &scratch, selection, fixture)
     }
 
     fn start_in(
         slot: &Mutex<Option<Arc<Process>>>,
         data_root: &Path,
         index_root: &Path,
+        scratch_root: &Path,
         selection: Selection,
         fixture: Option<&Path>,
     ) -> Result<Self> {
@@ -42,22 +53,22 @@ impl CandidateWorker {
         );
         let data_root = data_root.canonicalize()?;
         let index_root = index_root.canonicalize()?;
+        let scratch_root = scratch_root.canonicalize()?;
         anyhow::ensure!(
             index_root != data_root && index_root.starts_with(&data_root),
             "candidate index directory is outside its private job root"
+        );
+        anyhow::ensure!(
+            scratch_root != data_root && scratch_root.starts_with(&data_root)
+                && !scratch_root.starts_with(&index_root) && !index_root.starts_with(&scratch_root),
+            "candidate scratch directory must be separate from its index and inside its private job root"
         );
         let mut slot = slot
             .lock()
             .map_err(|_| anyhow::anyhow!("candidate worker state poisoned"))?;
         anyhow::ensure!(!STOPPING.load(Ordering::Acquire), "Core is shutting down");
-        if let Some(previous) = slot.as_ref() {
-            anyhow::ensure!(
-                previous.retired.load(Ordering::Acquire),
-                "a candidate worker is already active"
-            );
-            previous.retire("previous candidate reap retry")?;
-        }
-        let process = start_process(&mut slot, Some(&data_root), fixture)?;
+        Self::reap_previous(slot.as_deref())?;
+        let process = start_process(&mut slot, Some(&scratch_root), fixture)?;
         Ok(Self {
             process,
             index_root,
@@ -65,11 +76,24 @@ impl CandidateWorker {
         })
     }
 
+    fn reap_previous(previous: Option<&Process>) -> Result<()> {
+        if let Some(previous) = previous {
+            anyhow::ensure!(
+                previous.retired.load(Ordering::Acquire),
+                "a candidate worker is already active"
+            );
+            previous.retire("previous candidate reap retry")?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn probe_report(selection: &Selection, dimensions: usize) -> Result<Value> {
         let root = tempfile::tempdir()?;
         let index = root.path().join("index");
+        let scratch = root.path().join("scratch");
         std::fs::create_dir(&index)?;
-        let mut worker = Self::start_in(&PROBE, root.path(), &index, selection.clone(), None)?;
+        std::fs::create_dir(&scratch)?;
+        let mut worker = Self::start_in(&PROBE, root.path(), &index, &scratch, selection.clone(), None)?;
         let result = worker.call("candidate_probe_report_v1", json!({"model":selection.model,"dimensions":dimensions}), || Ok(()));
         worker.close()?;
         root.close()?;
@@ -77,8 +101,12 @@ impl CandidateWorker {
     }
 
     /// Reap the owned child before disposing of its index tree.
-    pub fn close(self) -> Result<()> {
-        self.process.retire("candidate lane closed")
+    pub fn close(&self) -> Result<()> {
+        self.process.retire_with_grace("candidate lane closed", Duration::from_millis(1500))
+    }
+
+    pub fn retire(&self) -> Result<()> {
+        self.process.retire("candidate lane failed or cancelled")
     }
 
     pub fn probe(&mut self, check: impl FnMut() -> Result<()>) -> Result<Value> {
@@ -164,7 +192,9 @@ impl CandidateWorker {
         };
         let outcome = receive();
         if outcome.is_err() {
-            self.process.retire("candidate call failed or cancelled")?;
+            if let Err(error) = self.retire() {
+                eprintln!("candidate Core cleanup incomplete: {error:#}");
+            }
         }
         outcome
     }

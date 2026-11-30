@@ -39,7 +39,9 @@ impl PendingSwitch {
                 "switch-index" => {
                     20 + (done.saturating_mul(59) / total.unwrap_or(1).max(1)).min(59) as u8
                 }
-                "switch-diary" => 80,
+                "switch-diary" => {
+                    80 + (done.saturating_mul(19) / total.unwrap_or(1).max(1)).min(19) as u8
+                }
                 _ => return Ok(()),
             };
             self.job.progress(percent).map_err(unavailable)

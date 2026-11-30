@@ -42,8 +42,8 @@ export function models(root, ctx) {
     return engine?.engine ? { model: engine.variant || engine.model || "quantized", engine: engine.engine } : null;
   };
   const activeSelection = () => view.activeKnown() ? activeVariantSelection(view.runtimeActive, view.legacyEngineState || fallbackLegacy()) : null;
-  const busy = () => view.mutating || view.switchInFlight || view.indexInFlight || liveModelOperation(view, ctx.status).active ||
-    activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
+  const busy = (op = liveModelOperation(view, ctx.status)) => view.mutating || view.switchInFlight || view.indexInFlight ||
+    (op.active && op.background !== true) || activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
   let snapshot, downloadCancel;
 
   root.innerHTML = heading(i18nMessages.mc243416c93c07db7, "") +
@@ -108,11 +108,11 @@ export function models(root, ctx) {
     const downloadModel = session?.model || op.downloadModel;
     const variant = downloadModel && ctx.modelInventory.get(downloadModel)?.variants.find(
       ({ name }) => name === (session?.variant || op.downloadVariant));
-    const state = modelTaskState({ op, session, task, index, view, status, servingIndex, variant,
+    const state = modelTaskState({ op, session, task, index, view, status, active, model, servingIndex, variant,
       workerReady: inference.worker_active ?? (inference.worker_pid ? true : undefined), weightsReady: model.installed,
       mirror: ctx.desktop?.preferences?.modelMirror || "auto" });
     const shadow = state.kind === "switch" ? op : null;
-    $("[data-inference-status]", live).innerHTML = renderLiveInference({ active, model, health, status, shadow, servingIndex,
+    $("[data-inference-status]", live).innerHTML = renderLiveInference({ active, model, health, status, index, shadow, servingIndex,
       buildingShadow: state.step === 2 });
     $("[data-model-task-content]", live).innerHTML = state.markup;
     const owner = scope();
@@ -125,8 +125,11 @@ export function models(root, ctx) {
       || `<p>${h(i18nMessages.modelNoRecentActivity)}</p>`;
     $('[data-model="reopen-download"]', live).hidden = !session;
     const error = $("[data-model-task-error]", live);
-    error.hidden = !index.error;
-    error.textContent = index.error || "";
+    const { switchState } = readProfileState(view.profileState);
+    const switchFailed = switchState.state === "failed" && (!op.id || !switchState.id || switchState.id === op.id);
+    const message = state.kind === "switch" ? op.error || (switchFailed ? switchState.error : "") : index.error;
+    error.hidden = !message;
+    error.textContent = message || "";
     snapshot = { inference, index, model: op };
     cancel.textContent = t(state.cancelLabel || i18nMessages.modelCancelTask);
     syncModelCancel(live, view, op);
@@ -141,7 +144,7 @@ export function models(root, ctx) {
       cancel.hidden = cancel.disabled = !downloadCancel;
     }
     syncProfilePolling();
-    renderCatalog(root, ctx, view, active, busy());
+    renderCatalog(root, ctx, view, active, busy(op));
   }
 
   async function loadInventory(model, owner) {

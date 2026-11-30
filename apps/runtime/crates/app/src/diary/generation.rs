@@ -31,7 +31,7 @@ pub fn rebuild<E: Embedder>(
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<()> {
-    rebuild_with_progress(store, keys, provider, check, commit, |_| Ok(()))
+    rebuild_with_progress(store, keys, provider, check, commit, |_, _| Ok(()))
 }
 
 /// Incremental background rebuild: skips decryption, full-file artifact hashing, and redundant
@@ -42,19 +42,27 @@ pub fn rebuild_incremental_with_progress<E: Embedder>(
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    progress: impl FnMut(usize) -> Result<()>,
+    mut progress: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
-    rebuild_inner(store, keys, provider, check, commit, progress, false)
+    rebuild_inner(
+        store,
+        keys,
+        provider,
+        check,
+        commit,
+        |done, _| progress(done),
+        false,
+    )
 }
 
-/// Report completed fragment work so cancellation/idle accounting reflects actual progress.
+/// Report completed and planned fragment counts so cancellation/idle accounting and switch UI reflect actual progress.
 pub fn rebuild_with_progress<E: Embedder>(
     store: &LocalStore,
     keys: &SessionKeys,
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    progress: impl FnMut(usize) -> Result<()>,
+    progress: impl FnMut(usize, usize) -> Result<()>,
 ) -> Result<()> {
     rebuild_inner(store, keys, provider, check, commit, progress, true)
 }
@@ -65,11 +73,9 @@ fn rebuild_inner<E: Embedder>(
     provider: &E,
     mut check: impl FnMut() -> Result<()>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    mut progress: impl FnMut(usize) -> Result<()>,
+    mut progress: impl FnMut(usize, usize) -> Result<()>,
     verify_unchanged: bool,
 ) -> Result<()> {
-    let mut completed = 0;
-    progress(completed)?;
     let revision = store
         .meta_get("memory_revision_v1")?
         .context("memory snapshot token unavailable")?;
@@ -111,6 +117,18 @@ fn rebuild_inner<E: Embedder>(
         }
         stats
     };
+    let mut total = 0usize;
+    if verify_unchanged {
+        for source in &sources {
+            check()?;
+            let current_version = version(source);
+            let entry = MemoryEngine::open(keys, source)
+                .with_context(|| format!("cannot decode diary {}", source.id))?;
+            total += split(&entry, &current_version).len();
+        }
+    }
+    let mut completed = 0;
+    progress(completed, total)?;
     let mut live_sources = HashSet::new();
     for source in sources {
         check()?;
@@ -126,7 +144,7 @@ fn rebuild_inner<E: Embedder>(
             for _ in 0..cached_count {
                 check()?;
                 completed += 1;
-                progress(completed)?;
+                progress(completed, total)?;
             }
             continue;
         }
@@ -158,7 +176,7 @@ fn rebuild_inner<E: Embedder>(
                 })?;
             }
             completed += 1;
-            progress(completed)?;
+            progress(completed, total)?;
         }
         check()?;
         guarded(store, &revision, &mut commit, || {
@@ -170,9 +188,9 @@ fn rebuild_inner<E: Embedder>(
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 rows
             };
-            for id in ids {
-                if !live.contains(&id) {
-                    tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [id])?;
+            for stale in ids {
+                if !live.contains(&stale) {
+                    tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [stale])?;
                 }
             }
             tx.execute(

@@ -2,7 +2,7 @@ import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { h, bytes, number, currentRuntimeSwitch } from "../ui/core.js";
 import { phase } from "./overview.js";
 import { readProfileState, activeDownloadSession, variantFilename } from "./model-kit.js";
-import { statusCells, statusProgress } from "./models-status.js";
+import { servingModel, statusCells, statusProgress } from "./models-status.js";
 
 const SWITCH_PHASES = {
   queued: i18nMessages.md6f766f2adf53227,
@@ -36,7 +36,7 @@ export function liveModelOperation(view, status) {
     }
     return download;
   }
-  const profile = readProfileState(view.profileState).operation;
+  const { operation: profile, pendingSelection, switchState } = readProfileState(view.profileState);
   const observed = currentRuntimeSwitch();
   const runtime = observed ? {
     ...observed.progress,
@@ -62,7 +62,13 @@ export function liveModelOperation(view, status) {
     op.done = runtimeFields.done;
     op.total = runtimeFields.total;
   }
-  return { ...op, id, active: true };
+  if (op.background === true) return { ...op, id, active: true };
+  const observedTarget = runtimeFields && observed;
+  const switchTarget = switchState.state === "pending" && sameTask(switchState) ? switchState : null;
+  return { ...op, id, active: true,
+    targetModel: observedTarget?.model || pendingSelection?.model || switchTarget?.target || op.item,
+    targetVariant: observedTarget?.variant || pendingSelection?.variant || switchTarget?.variant,
+    targetEngine: observedTarget?.engine || pendingSelection?.engine || switchTarget?.engine };
 }
 
 export const cancellableModelID = (op) => op.active && op.cancellable !== false ? op.id : undefined;
@@ -82,8 +88,8 @@ const PIPELINE = [i18nMessages.modelPipelineVerify, i18nMessages.modelPipelinePr
   i18nMessages.modelPipelineShadow, i18nMessages.modelPipelineSwitch];
 
 export function switchStep(op) {
-  if (["switch-diary", "switch-commit", "commit", "switch"].includes(op.phase)) return 3;
-  if (["switch-index", "shadow-index"].includes(op.phase)) return 2;
+  if (["switch-commit", "commit", "switch"].includes(op.phase)) return 3;
+  if (["switch-index", "shadow-index", "switch-diary"].includes(op.phase)) return 2;
   if (["switch-load", "switch-probe", "probe"].includes(op.phase)) return 1;
   if (SWITCH_PHASES[op.phase] || op.phase === "verify") return 0;
   const percent = op.progress_percent;
@@ -101,24 +107,28 @@ export function downloadTaskProgress({ task, op, session, variant, mirror }) {
     <p><span>${h(i18nMessages.modelMirrorOrigin)}</span> · <span>${h(mirror)}</span></p>`;
 }
 
-export function modelTaskState({ op, session, task, index, view, status, workerReady, weightsReady, servingIndex, variant, mirror }) {
-  if (op.phase === "download" || session || task) {
+export function modelTaskState({ op, session, task, index, view, status, active, model, workerReady, weightsReady, servingIndex, variant, mirror }) {
+  const background = op.active && op.background === true;
+  if ((!background && op.phase === "download") || session || task) {
     return { kind: "download", label: i18nMessages.modelDownload, cancelLabel: i18nMessages.modelCancelDownload,
       markup: downloadTaskProgress({ task, op, session, variant, mirror }) };
   }
-  if ((op.active && !/^index(?:-|$)/.test(op.phase || "")) || view.switchInFlight) {
+  if (!background && ((op.active && !/^index(?:-|$)/.test(op.phase || "")) || view.switchInFlight)) {
     const step = switchStep(op);
+    const target = [servingModel({ model: op.targetModel }).title, op.targetVariant, op.targetEngine?.toUpperCase()].filter(Boolean).join(" · ");
     const pipeline = `<ol class="model-task-pipeline">${PIPELINE.map((label, position) =>
       `<li${step === position ? ' aria-current="step"' : ""}>${position + 1}. <span>${h(label)}</span></li>`).join("")}</ol>`;
-    const progress = step === 2 && ["switch-index", "shadow-index"].includes(op.phase)
-      ? statusProgress(PIPELINE[2], op.done, op.total) : statusProgress(PIPELINE[step], undefined, undefined, { percent: op.progress_percent });
+    const progress = ["switch-index", "shadow-index", "switch-diary"].includes(op.phase)
+      ? statusProgress(op.phase === "switch-diary" ? i18nMessages.modelDiaryShadowIndex : PIPELINE[2], op.done, op.total)
+      : statusProgress(PIPELINE[step], undefined, undefined, { percent: op.progress_percent });
     return { kind: "switch", step, label: PIPELINE[step], cancelLabel: i18nMessages.modelCancelSwitch,
-      markup: `${pipeline}${progress}${servingIndex ? `<p>${h(i18nMessages.modelIncumbentReady)}</p>` : ""}` };
+      markup: `${target ? `<p><strong>${h(target)}</strong></p>` : ""}${pipeline}${progress}${servingIndex ? `<p>${h(i18nMessages.modelIncumbentReady)}</p>` : ""}` };
   }
   if (op.active || index.running || index.scheduled || view.indexInFlight) {
     const label = index.scheduled && !index.running ? i18nMessages.m2fcab8f67ceeae3e : i18nMessages.m0a53c8de45a1ed4a;
+    const current = [model.title, active?.variant, active?.engine?.toUpperCase()].filter(Boolean).join(" · ");
     return { kind: "rebuild", label, cancelLabel: i18nMessages.modelCancelRebuild,
-      markup: statusProgress(label, op.done ?? status.indexed_count, op.total ?? status.local_alive) };
+      markup: `${current ? `<p><strong>${h(current)}</strong></p>` : ""}${statusProgress(label, op.done ?? status.indexed_count, op.total ?? status.local_alive)}` };
   }
   const readiness = (ready, unavailable) => ready === undefined ? "—" : ready ? i18nMessages.modelReady : unavailable;
   return { kind: "idle", label: i18nMessages.modelOnlineIdle, markup: `<dl class="model-status-cells model-readiness">

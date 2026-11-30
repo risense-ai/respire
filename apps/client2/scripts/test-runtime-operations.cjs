@@ -153,8 +153,8 @@ test("latency uses Runtime queue and execution timings with a flat empty baselin
 
 test("switch phases take precedence over SSE percentages", () => {
   const { switchStep } = modelControls(fixture());
-  assert.deepEqual(["switch-verify", "switch-load", "switch-index", "switch-diary"].map(phase =>
-    switchStep({ phase, progress_percent: 90 })), [0, 1, 2, 3]);
+  assert.deepEqual(["switch-verify", "switch-load", "switch-index", "switch-diary", "switch-commit"].map(phase =>
+    switchStep({ phase, progress_percent: 90 })), [0, 1, 2, 2, 3]);
   assert.deepEqual([5, 15, 20, 80].map(progress_percent => switchStep({ phase: "running", progress_percent })), [0, 1, 2, 3]);
 });
 

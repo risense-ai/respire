@@ -200,12 +200,15 @@ pub fn run() -> Result<()> {
                 std::thread::sleep(Duration::from_millis(250));
             }
         })?;
+    let maximum = if candidate {
+        CANDIDATE_FRAME_LIMIT
+    } else {
+        usize::MAX
+    };
     let mut input = std::io::stdin();
     loop {
-        let frame = if candidate {
-            read_frame_bounded(&mut input, CANDIDATE_FRAME_LIMIT)?
-        } else {
-            read_frame(&mut input)?
+        let Some(frame) = read_request_frame(&mut input, maximum)? else {
+            return Ok(());
         };
         let id = frame["id"]
             .as_u64()
@@ -224,4 +227,39 @@ pub fn run() -> Result<()> {
             ordinary_tx.send(frame)?;
         }
     }
+}
+
+fn read_request_frame(input: &mut impl Read, maximum: usize) -> Result<Option<Value>> {
+    let mut length = [0u8; 8];
+    let mut filled = 0usize;
+    while filled < length.len() {
+        match input.read(&mut length[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "truncated Core worker frame header",
+                )
+                .into());
+            }
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let length =
+        usize::try_from(u64::from_le_bytes(length)).context("Core worker frame length overflow")?;
+    anyhow::ensure!(
+        (1..=maximum).contains(&length),
+        "invalid Core worker frame length"
+    );
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .context("Core worker frame allocation failed")?;
+    bytes.resize(length, 0);
+    input.read_exact(&mut bytes)?;
+    serde_json::from_slice(&bytes)
+        .context("invalid Core worker frame")
+        .map(Some)
 }
