@@ -36,23 +36,30 @@ function initHookRepo(t) {
 function runHook(cwd, payload, spawnCwd = cwd) {
   const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], {
     cwd: spawnCwd,
-    input: JSON.stringify(payload),
+    input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     encoding: 'utf8',
   });
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout);
 }
 
-test('fails closed unconditionally on shell tools, enforces target cap, embedded path normalization, and exempt dirs', (t) => {
+test('fails closed on apps container, unenumerated/shell tools, empty stdin, and deduped target cap; allows non-governed apply_patch', (t) => {
   const { cwd } = initHookRepo(t);
   const denyCases = [
-    ['Bash any command fails closed', { cwd, toolCall: { name: 'Bash', args: { command: 'git checkout .' } } }, /shell tool 'Bash' cannot be statically verified/],
-    ['Bash env wrapper fails closed', { cwd, toolCall: { name: 'Bash', args: { command: 'env X=1 sh -c "echo pwn > apps/runtime/runtime/src/main.rs"' } } }, /shell tool 'Bash' cannot be statically verified/],
-    ['run_command fails closed', { cwd, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }, /shell tool 'run_command' cannot be statically verified/],
-    ['MCP execute_shell_command fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd -- apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /shell tool 'execute_shell_command' cannot be statically verified/],
-    ['MCP apply_patch backslash-escaped embedded path (pins embedded normalization)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps\\/runtime\\/runtime\\/src\\/main.rs\n' } } } }, /Mode A Resource-First gate BLOCKED/],
+    ['empty stdin fails closed', '', /empty hook payload/],
+    ['delete_file targeting apps container', { cwd, toolCall: { name: 'delete_file', args: { Path: 'apps' } } }, /directory or ambiguous write target/],
+    ['move_file moving apps container out', { cwd, toolCall: { name: 'move_file', args: { from: 'apps', to: '/tmp/x' } } }, /directory or ambiguous write target/],
+    ['write_file targeting apps/ container', { cwd, toolCall: { name: 'write_file', args: { Path: 'apps/' } } }, /directory or ambiguous write target/],
+    ['Bash fails closed', { cwd, toolCall: { name: 'Bash', args: { command: 'git checkout .' } } }, /tool 'Bash' cannot be statically verified/],
+    ['unenumerated subprocess tool fails closed', { cwd, toolCall: { name: 'subprocess', args: { command: 'git checkout .' } } }, /tool 'subprocess' cannot be statically verified/],
+    ['unenumerated spawn tool fails closed', { cwd, toolCall: { name: 'spawn', args: { command: 'rm -rf apps' } } }, /tool 'spawn' cannot be statically verified/],
+    ['unenumerated make tool fails closed', { cwd, toolCall: { name: 'make', args: { target: 'all' } } }, /tool 'make' cannot be statically verified/],
+    ['unenumerated pwn_tool fails closed', { cwd, toolCall: { name: 'pwn_tool', args: { note: 'hello' } } }, /tool 'pwn_tool' cannot be statically verified/],
+    ['MCP execute_shell_command fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd -- apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /tool 'execute_shell_command' cannot be statically verified/],
+    ['MCP apply_patch backslash-escaped embedded path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps\\/runtime\\/runtime\\/src\\/main.rs\n' } } } }, /Mode A Resource-First gate BLOCKED/],
     ['MCP apply_patch escaped client2 path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps\\/client2\\/internal\\/desktop\\/frontend\\/pages\\/models.js\n' } } } }, /Mode A Resource-First gate BLOCKED/],
-    ['oversized target payload exceeding MAX_HOOK_TARGETS', { cwd, toolCall: { name: 'write_file', args: { paths: Array.from({ length: 600 }, (_, i) => `scripts/f${i}.mjs`) } } }, /target count exceeded limit/],
+    ['apply_patch with no headers fails closed', { cwd, toolCall: { name: 'apply_patch', args: { patch: 'garbage with no file header' } } }, /unverifiable write target/],
+    ['oversized distinct targets exceeding MAX_HOOK_TARGETS', { cwd, toolCall: { name: 'write_file', args: { paths: Array.from({ length: 600 }, (_, i) => `scripts/f${i}.mjs`) } } }, /target count exceeded limit/],
   ];
   for (const [label, payload, expected] of denyCases) {
     const out = runHook(cwd, payload);
@@ -62,8 +69,11 @@ test('fails closed unconditionally on shell tools, enforces target cap, embedded
 
   const allowCases = [
     ['read_file returns allow without spawning git', { cwd, toolCall: { name: 'read_file', args: { Path: 'apps/runtime/runtime/src/main.rs' } } }],
+    ['apply_patch updating README.md allows', { cwd, toolCall: { name: 'apply_patch', args: { patch: '*** Update File: README.md\n+hello\n' } } }],
+    ['apply_patch updating scripts/foo.mjs allows', { cwd, toolCall: { name: 'apply_patch', args: { patch: '*** Update File: scripts/foo.mjs\n+export const x = 1;\n' } } }],
+    ['apply_patch unified diff on scripts/a.mjs allows', { cwd, toolCall: { name: 'apply_patch', args: { patch: '--- a/scripts/a.mjs\n+++ b/scripts/a.mjs\n@@ -1 +1 @@\n-x\n+y\n' } } }],
+    ['513 duplicate README.md paths dedupe before cap and allow', { cwd, toolCall: { name: 'write_file', args: { paths: Array.from({ length: 513 }, () => 'README.md') } } }],
     ['write_file to exempt app subdir (pins isExemptAppPath)', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/scripts') } } }],
-    ['unknown non-write tool with benign string', { cwd, toolCall: { name: 'zap', args: { note: 'just reading' } } }],
   ];
   for (const [label, payload] of allowCases) {
     const out = runHook(cwd, payload);

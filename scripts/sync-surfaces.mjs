@@ -22,6 +22,7 @@ const classifyCache = new Map();
 const resourceTruthCache = new Map();
 const modeAResourceCache = new Map();
 const inventoryReqCache = new Map();
+const gitFileCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const RESOURCE_PATHSPECS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
@@ -92,12 +93,8 @@ export function isDbOrCryptoFixture(file) {
 export function isResourceTruthFile(file) {
   const rel = normalizePath(file);
   if (resourceTruthCache.has(rel)) return resourceTruthCache.get(rel);
-  const result = isOpenSpecArtifact(rel)
-    || isOpenApi(rel)
-    || isOpenApiFixture(rel)
-    || isCoreAbi(rel)
-    || isPrototypeArtifact(rel)
-    || isUiPreviewSpec(rel);
+  const result = isOpenSpecArtifact(rel) || isOpenApi(rel) || isOpenApiFixture(rel)
+    || isCoreAbi(rel) || isPrototypeArtifact(rel) || isUiPreviewSpec(rel);
   resourceTruthCache.set(rel, result);
   return result;
 }
@@ -112,14 +109,11 @@ export function isModeAResourceFile(file) {
 
 export function isWaiverBlockingGovernanceFile(file) {
   const rel = normalizePath(file);
-  if (rel === 'prototypes/UI_PREVIEW_SPEC.md' || rel === 'openspec/config.yaml' || rel === 'openspec/feature-inventory.json') {
-    return true;
-  }
+  if (rel === 'prototypes/UI_PREVIEW_SPEC.md' || rel === 'openspec/config.yaml' || rel === 'openspec/feature-inventory.json') return true;
   if (/^(?:openspec\/(?:changes|specs)\/|contracts\/core-abi\/)/.test(rel)) return true;
   if (/^contracts\/runtime-api\//.test(rel)) return !isPlainDoc(rel);
   if (/^prototypes\/(?:pages|tokens|mock-api)\//.test(rel)) return !isPlainDoc(rel);
-  if (isDbOrCryptoFixture(rel)) return true;
-  return false;
+  return isDbOrCryptoFixture(rel);
 }
 
 export function isUnitTestFile(file) {
@@ -249,13 +243,18 @@ export function gitRunChecked(cwd, args, opts = {}) {
 }
 
 export function readFileAtGitRef(repoRoot, gitRef, relPath) {
+  const key = `${path.resolve(repoRoot)}\0${gitRef}\0${relPath}`;
+  if (gitFileCache.has(key)) return gitFileCache.get(key);
   try {
-    return gitRunChecked(repoRoot, ['show', `${gitRef}:${relPath}`]);
+    const content = gitRunChecked(repoRoot, ['show', `${gitRef}:${relPath}`]);
+    gitFileCache.set(key, content);
+    return content;
   } catch (error) {
     const errText = String(error.stderr || error.message || '').trim();
     if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
       try {
         gitRunChecked(repoRoot, ['cat-file', '-e', `${gitRef}^{commit}`]);
+        gitFileCache.set(key, null);
         return null;
       } catch {
         throw new Error(`git show ${gitRef}:${relPath} failed: invalid or unfetched git ref '${gitRef}'`);

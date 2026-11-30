@@ -101,15 +101,18 @@ export function collectBranchState(
     mergeBase = mergeBaseRes.out.trim();
   }
 
-  // Always derive history directly from Git's immutable object database (no writable cache file).
-  let history;
-  try {
-    history = precomputedHistory || (mergeBase
-      ? inspectBranchHistory(repoRoot, mergeBase, headSha)
-      : { committedResourceFiles: [], order: { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null } });
-  } catch (error) {
-    return { error: `gate failed closed: could not inspect branch commits: ${error.message}` };
-  }
+  // Lazily inspect commit history only when ordering/committed-Resource checks actually run
+  // (skipped for bugfix unlock receipts and dirty-Resource short-circuits).
+  let cachedHistory = precomputedHistory;
+  const getHistory = () => {
+    if (cachedHistory) return cachedHistory;
+    if (!mergeBase) {
+      cachedHistory = { committedResourceFiles: [], order: { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null } };
+      return cachedHistory;
+    }
+    cachedHistory = inspectBranchHistory(repoRoot, mergeBase, headSha);
+    return cachedHistory;
+  };
 
   const dirtyResourceFiles = [];
   const unstagedResourceFiles = [];
@@ -173,8 +176,9 @@ export function collectBranchState(
     mergeInProgress,
     baseRef,
     mergeBase,
-    order: history.order,
-    committedResourceFiles: history.committedResourceFiles,
+    getHistory,
+    get order() { return getHistory().order; },
+    get committedResourceFiles() { return getHistory().committedResourceFiles; },
     committedProductFiles,
     dirtyResourceFiles,
     unstagedResourceFiles,
@@ -264,23 +268,14 @@ export function evaluateSpecGate({
     };
   }
 
-  if (mode === 'pre-commit') {
-    const stagedResource = stagedNorm.filter(isModeAResourceFile);
-    if (state.committedResourceFiles.length === 0 && stagedResource.length > 0) {
-      return {
-        allowed: false,
-        triggeredRules: triggeredIds,
-        reason: 'Mode A violation: staged commit mixes initial Resource updates with apps/ product code. Unstage apps/ and commit Resource files FIRST.',
-      };
-    }
-    if (state.unstagedResourceFiles.length > 0) {
-      return {
-        allowed: false,
-        triggeredRules: triggeredIds,
-        reason: `Unstaged Resource edits detected (${state.unstagedResourceFiles.slice(0, 3).join(', ')}). Validate and commit Resource changes BEFORE committing apps/.`,
-      };
-    }
-  } else if (mode === 'pre-write' && state.dirtyResourceFiles.length > 0) {
+  if (mode === 'pre-commit' && state.unstagedResourceFiles.length > 0) {
+    return {
+      allowed: false,
+      triggeredRules: triggeredIds,
+      reason: `Unstaged Resource edits detected (${state.unstagedResourceFiles.slice(0, 3).join(', ')}). Validate and commit Resource changes BEFORE committing apps/.`,
+    };
+  }
+  if (mode === 'pre-write' && state.dirtyResourceFiles.length > 0) {
     return {
       allowed: false,
       triggeredRules: triggeredIds,
@@ -288,12 +283,37 @@ export function evaluateSpecGate({
     };
   }
 
-  const order = state.order || { ok: true, violations: [] };
-  if (!order.ok) {
-    return { allowed: false, triggeredRules: triggeredIds, reason: order.violations[0] };
+  let history;
+  try {
+    history = typeof state.getHistory === 'function'
+      ? state.getHistory()
+      : (state.order && Array.isArray(state.committedResourceFiles)
+        ? { order: state.order, committedResourceFiles: state.committedResourceFiles }
+        : null);
+  } catch (error) {
+    return { allowed: false, triggeredRules: triggeredIds, reason: `gate failed closed: could not inspect branch commits: ${error.message}` };
   }
 
-  const missing = triggered.filter((rule) => !rule.satisfiedBy(state.committedResourceFiles));
+  if (!history || !history.order || typeof history.order.ok !== 'boolean') {
+    return { allowed: false, triggeredRules: triggeredIds, reason: 'gate failed closed: missing branch commit ordering state.' };
+  }
+
+  if (mode === 'pre-commit') {
+    const stagedResource = stagedNorm.filter(isModeAResourceFile);
+    if (history.committedResourceFiles.length === 0 && stagedResource.length > 0) {
+      return {
+        allowed: false,
+        triggeredRules: triggeredIds,
+        reason: 'Mode A violation: staged commit mixes initial Resource updates with apps/ product code. Unstage apps/ and commit Resource files FIRST.',
+      };
+    }
+  }
+
+  if (!history.order.ok) {
+    return { allowed: false, triggeredRules: triggeredIds, reason: history.order.violations[0] };
+  }
+
+  const missing = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles));
   if (missing.length > 0) {
     const details = missing.map((r) => `${r.id} requires committed ${r.supportPaths}`).join('; ');
     return {
@@ -338,7 +358,7 @@ async function main(args) {
   if (isHookStdin) {
     const raw = readFileSync(0, 'utf8').trim();
     if (!raw) {
-      console.log(JSON.stringify({ decision: 'allow' }));
+      console.log(JSON.stringify({ decision: 'deny', reason: 'Spec gate failed closed: empty hook payload on stdin.' }));
       return 0;
     }
     let payload;
@@ -381,6 +401,7 @@ async function main(args) {
       mode: 'pre-commit',
       baseRef,
       head,
+      precomputedRepoRev: repoRev,
     });
     if (!verdict.allowed) {
       console.error(`Spec gate (pre-commit): ${verdict.reason}`);
@@ -437,7 +458,7 @@ async function main(args) {
     for (let i = filesIdx + 1; i < args.length && !args[i].startsWith('--'); i += 1) {
       files.push(args[i]);
     }
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: files, mode: 'pre-write', baseRef, head });
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: files, mode: 'pre-write', baseRef, head, precomputedRepoRev: repoRev });
     if (!verdict.allowed) {
       console.error(`Spec gate: ${verdict.reason}`);
       return 1;

@@ -132,6 +132,7 @@ jobs:
           node --test scripts/check-zero-cjk.test.mjs
           node --test scripts/check-sync-alignment.test.mjs
           node --test scripts/check-spec-gate.test.mjs
+          node --test scripts/spec-gate-hook.test.mjs
           node --test scripts/check-feature-inventory.test.mjs
           node scripts/check-guardrails.mjs
 

@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { evaluateSpecGate, extractHookTargetPaths } from './check-spec-gate.mjs';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
 import { grepReqAtGitRef, inspectBranchHistory, readFileAtGitRef } from './sync-surfaces.mjs';
-import './spec-gate-hook.test.mjs';
 
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
@@ -252,11 +251,11 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     midDepthDoc = { nested: midDepthDoc };
   }
   const failClosedCases = [
-    ['Bash fails closed unconditionally in pre-write hook mode', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /shell tool 'Bash' cannot be statically verified/],
-    ['MCP execute_shell_command fails closed unconditionally', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }, /shell tool 'execute_shell_command' cannot be statically verified/],
+    ['Bash fails closed unconditionally in pre-write hook mode', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /tool 'Bash' cannot be statically verified/],
+    ['MCP execute_shell_command fails closed unconditionally', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }, /tool 'execute_shell_command' cannot be statically verified/],
     ['write_file to real apps/ directory', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/runtime/src') } } }, /directory or ambiguous write target/],
     ['write_file to repo root', { cwd, toolCall: { name: 'write_file', args: { Path: '.' } } }, /directory or ambiguous write target/],
-    ['unenumerated top-level mutate_files', { cwd, toolCall: { name: 'mutate_files', args: { blob: 'nothing' } } }, /unverifiable write target/],
+    ['unenumerated top-level mutate_files', { cwd, toolCall: { name: 'mutate_files', args: { blob: 'nothing' } } }, /cannot be statically verified/],
     ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }, /unverifiable write target/],
     ['depth-10 nested product write resolves (pins MAX_WALK_DEPTH=16)', { cwd, toolCall: { name: 'write_file', args: midDepthProduct } }, /Uncommitted Resource edits/],
     ['over-deep nested path exceeding walk depth', { cwd, toolCall: { name: 'write_file', args: deepObj } }, /exceeded depth limit \(16\)/],
