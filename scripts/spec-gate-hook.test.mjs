@@ -65,6 +65,7 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     ['delete_file unenumerated Folder=apps arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', Folder: 'apps' } } }, /directory or ambiguous write target/],
     ['delete_file unenumerated TargetDir=apps/ arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', TargetDir: 'apps/' } } }, /directory or ambiguous write target/],
     ['delete_file unenumerated RootPath=apps arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', RootPath: 'apps' } } }, /directory or ambiguous write target/],
+    ['delete_file unenumerated Folder=**/apps/** glob arg key', { cwd, toolCall: { name: 'delete_file', args: { Path: 'logs/x.log', Folder: '**/apps/**' } } }, /glob pattern target/],
     ['NUL byte in target path fails closed', { cwd, toolCall: { name: 'write_file', args: { Path: 'apps\0/core/x.rs' } } }, /NUL byte in target path/],
     ['dot-prefixed hidden dir under apps/ is governed', { cwd, toolCall: { name: 'write_file', args: { Path: 'apps/core/.hidden/src/lib.rs' } } }, /Mode A Resource-First gate BLOCKED/],
     ['move_file moving apps container out', { cwd, toolCall: { name: 'move_file', args: { from: 'apps', to: '/tmp/x' } } }, /directory or ambiguous write target/],
@@ -112,6 +113,8 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
 
   const allowCases = [
     ['read_file returns allow without spawning git', { cwd, toolCall: { name: 'read_file', args: { Path: 'apps/runtime/runtime/src/main.rs' } } }],
+    ['replace_content on README.md with code braces/brackets allows', { cwd, toolCall: { name: 'replace_content', args: { relative_path: 'README.md', needle: 'function foo() { return 1; }', repl: 'const a = [1];' } } }],
+    ['edit_file on README.md with question/brackets in description allows', { cwd, toolCall: { name: 'edit_file', args: { Path: 'README.md', description: 'Fix bug? [optional]' } } }],
     ['apply_patch updating README.md mentioning apps/ and ---/+++ body lines allows', {
       cwd,
       toolCall: {

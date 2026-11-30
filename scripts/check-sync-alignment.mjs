@@ -8,6 +8,7 @@ import {
   SPEC_ANCHOR_RE,
   classifyProductFile,
   collectDeclaredSurfaces,
+  evaluatePerSurfaceOrder,
   gitRunChecked,
   hasExcludedSegment,
   inspectBranchHistory,
@@ -35,69 +36,20 @@ export function checkCommitOrdering(commits) {
   if (!Array.isArray(commits) || commits.length === 0) {
     return { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null };
   }
-  const normalized = commits.map((entry, index) => {
+  const resourceEvents = [];
+  const productEvents = [];
+  for (let pos = 0; pos < commits.length; pos += 1) {
+    const entry = commits[pos];
+    const sha = entry.sha || `#${pos + 1}`;
     const active = (entry.changedFiles || []).filter(Boolean).map(normalizePath);
     const deleted = (entry.deletedFiles || []).filter(Boolean).map(normalizePath);
-    const resources = active.filter((file) => isModeAResourceFile(file));
-    const products = [...active, ...deleted].filter((file) => Boolean(classifyProductFile(file)));
+    const files = active.filter((file) => isModeAResourceFile(file));
+    const productFiles = [...active, ...deleted].filter((file) => Boolean(classifyProductFile(file)));
     const declaredSurfaces = new Set((entry.declaredSurfaces || []).map((s) => String(s).trim().toLowerCase()).filter(Boolean));
-    return { sha: entry.sha || `#${index + 1}`, resources, products, declaredSurfaces };
-  });
-
-  const firstResIdx = normalized.findIndex((c) => c.resources.length > 0);
-  const firstProdIdx = normalized.findIndex((c) => c.products.length > 0);
-  const firstResourceCommit = firstResIdx >= 0 ? normalized[firstResIdx].sha : null;
-  const firstProductCommit = firstProdIdx >= 0 ? normalized[firstProdIdx].sha : null;
-
-  if (firstProdIdx === -1) {
-    return { ok: true, violations: [], firstResourceCommit, firstProductCommit };
+    if (files.length > 0) resourceEvents.push({ pos, sha, files, declaredSurfaces });
+    if (productFiles.length > 0) productEvents.push({ pos, sha, productFiles });
   }
-  if (firstResIdx === -1) {
-    return {
-      ok: false,
-      violations: [`Mode A violation: commit ${firstProductCommit} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
-      firstResourceCommit,
-      firstProductCommit,
-    };
-  }
-
-  const priorResources = [];
-  const priorDeclared = new Set();
-  const checkedRules = new Set();
-  for (let index = 0; index < normalized.length; index += 1) {
-    const entry = normalized[index];
-    for (const rule of triggeredRulesForFiles(entry.products)) {
-      if (checkedRules.has(rule.id)) continue;
-      checkedRules.add(rule.id);
-      if (ruleSatisfiedBy(rule, priorResources, { declaredSurfaces: priorDeclared })) continue;
-      const combinedDeclared = new Set([...priorDeclared, ...entry.declaredSurfaces]);
-      if (entry.resources.length > 0 && ruleSatisfiedBy(rule, [...priorResources, ...entry.resources], { declaredSurfaces: combinedDeclared })) {
-        return {
-          ok: false,
-          violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
-          firstResourceCommit,
-          firstProductCommit,
-        };
-      }
-      if (index < firstResIdx) {
-        return {
-          ok: false,
-          violations: [`Mode A violation: product commit ${entry.sha} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
-          firstResourceCommit,
-          firstProductCommit,
-        };
-      }
-      return {
-        ok: false,
-        violations: [`Mode A violation: commit ${entry.sha} modifies ${rule.id} product code before its required Resource update (${rule.supportPaths}) was committed in a prior commit.`],
-        firstResourceCommit,
-        firstProductCommit,
-      };
-    }
-    if (entry.resources.length > 0) priorResources.push(...entry.resources);
-    for (const s of entry.declaredSurfaces) priorDeclared.add(s);
-  }
-  return { ok: true, violations: [], firstResourceCommit, firstProductCommit };
+  return evaluatePerSurfaceOrder(resourceEvents, productEvents);
 }
 
 export function checkSyncAlignment({

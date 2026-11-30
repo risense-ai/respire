@@ -196,7 +196,10 @@ function collectEmbeddedPaths(str, addPath, state) {
     return;
   }
   const normTrimmed = normalizePathText(trimmed).replace(/^\.\//, '');
-  if (BARE_CONTAINER_OR_ANCESTOR_RE.test(normTrimmed) || GLOB_META_RE.test(normTrimmed)) {
+  if (
+    BARE_CONTAINER_OR_ANCESTOR_RE.test(normTrimmed)
+    || (!/\s/.test(normTrimmed) && GLOB_META_RE.test(normTrimmed) && /(?:apps|\.\.|\/|\*\*)/i.test(normTrimmed))
+  ) {
     addPath(trimmed);
     return;
   }

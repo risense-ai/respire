@@ -270,6 +270,73 @@ export function triggeredRulesForFiles(files) {
   return SURFACE_RULES.filter((rule) => byId.has(rule.id));
 }
 
+export function evaluatePerSurfaceOrder(resourceEvents, productEvents, { firstResourceCommit = null } = {}) {
+  const firstRes = resourceEvents[0] || null;
+  const resolvedFirstResource = firstResourceCommit || (firstRes ? firstRes.sha : null);
+  let firstProductCommit = null;
+  const checkedRules = new Set();
+  const priorResources = [];
+  const priorDeclared = new Set();
+  let resIdx = 0;
+
+  for (const entry of productEvents) {
+    if (!entry.productFiles || entry.productFiles.length === 0) continue;
+    if (!firstProductCommit) firstProductCommit = entry.sha;
+    if (!firstRes) {
+      return {
+        ok: false,
+        violations: [`Mode A violation: commit ${entry.sha} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
+        firstResourceCommit: resolvedFirstResource,
+        firstProductCommit,
+      };
+    }
+
+    while (resIdx < resourceEvents.length && resourceEvents[resIdx].pos < entry.pos) {
+      priorResources.push(...resourceEvents[resIdx].files);
+      for (const s of resourceEvents[resIdx].declaredSurfaces || []) priorDeclared.add(s);
+      resIdx += 1;
+    }
+    const sameCommitResources = [];
+    const sameDeclared = new Set();
+    let sameIdx = resIdx;
+    while (sameIdx < resourceEvents.length && resourceEvents[sameIdx].pos === entry.pos) {
+      sameCommitResources.push(...resourceEvents[sameIdx].files);
+      for (const s of resourceEvents[sameIdx].declaredSurfaces || []) sameDeclared.add(s);
+      sameIdx += 1;
+    }
+
+    for (const rule of triggeredRulesForFiles(entry.productFiles)) {
+      if (checkedRules.has(rule.id)) continue;
+      checkedRules.add(rule.id);
+      if (ruleSatisfiedBy(rule, priorResources, { declaredSurfaces: priorDeclared })) continue;
+      const combinedDeclared = new Set([...priorDeclared, ...sameDeclared]);
+      if (sameCommitResources.length > 0 && ruleSatisfiedBy(rule, [...priorResources, ...sameCommitResources], { declaredSurfaces: combinedDeclared })) {
+        return {
+          ok: false,
+          violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
+          firstResourceCommit: resolvedFirstResource,
+          firstProductCommit,
+        };
+      }
+      if (entry.pos < firstRes.pos) {
+        return {
+          ok: false,
+          violations: [`Mode A violation: product commit ${entry.sha} precedes first Resource commit ${resolvedFirstResource}. Commit Resource updates BEFORE modifying apps/.`],
+          firstResourceCommit: resolvedFirstResource,
+          firstProductCommit,
+        };
+      }
+      return {
+        ok: false,
+        violations: [`Mode A violation: commit ${entry.sha} modifies ${rule.id} product code before its required Resource update (${rule.supportPaths}) was committed in a prior commit.`],
+        firstResourceCommit: resolvedFirstResource,
+        firstProductCommit,
+      };
+    }
+  }
+  return { ok: true, violations: [], firstResourceCommit: resolvedFirstResource, firstProductCommit };
+}
+
 export {
   collectDeclaredSurfaces,
   gitRunChecked,
