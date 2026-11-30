@@ -83,7 +83,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.lane == 'macos-intel' && 135 || 50 }}
     env:
-      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.38' }}
+      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.39' }}
       RUNTIME_DRY_RUN_LANE: ${{ matrix.lane }}
       RUST_HOST: ${{ matrix.target }}
     steps:
@@ -130,7 +130,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
-      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.38' }}
+      RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag || 'runtime-v2.0.0-dev.39' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -330,7 +330,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.33' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.34' }}
       CLIENT2_PLATFORM: ${{ matrix.platform }}
       CLIENT2_ARCH: ${{ matrix.arch }}
       NATIVE_ARCH: ${{ matrix.node_arch }}
@@ -416,7 +416,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.33' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.34' }}
       CANDIDATE_SOURCE: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -493,7 +493,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.33' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.34' }}
       CANDIDATE_SOURCE: ${{ github.sha }}
       CLIENT2_TARGET: ${{ matrix.target }}
     steps:
@@ -545,7 +545,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
-      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.33' }}
+      CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version || '2.0.0-dev.34' }}
       CANDIDATE_SOURCE: ${{ github.sha }}
       COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}
     steps:
