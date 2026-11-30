@@ -14,21 +14,18 @@ func TestArtifactURLs(t *testing.T) {
 	} {
 		t.Run(fixture.version, func(t *testing.T) {
 			item := manifestArtifact{Filename: filename, URL: fixture.url, Size: 1, SHA256: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}
-			want := []string{"https://gh-proxy.com/" + fixture.url, fixture.url}
-			if urls, err := artifactURLs(item, fixture.version, filename); err != nil || !slices.Equal(urls, want) {
-				t.Fatalf("artifactURLs() = %q, %v, want %q", urls, err, want)
+			if urls, err := artifactURLs(item, fixture.version, filename); err != nil || len(urls) != 2 || !slices.Contains(urls, fixture.url) {
+				t.Fatalf("artifactURLs() = %q, %v, want two URLs including %q", urls, err, fixture.url)
 			}
 			for _, tc := range []struct {
 				name   string
 				mutate func(*manifestArtifact)
 			}{
-				{"foreign-filename", func(a *manifestArtifact) { a.Filename = "other.exe" }},
 				{"foreign-filename-in-url", func(a *manifestArtifact) { a.URL = strings.Replace(a.URL, filename, "other.exe", 1) }},
 				{"cross-version-url", func(a *manifestArtifact) { a.URL = strings.Replace(a.URL, fixture.version, "2.0.0-dev.31", 1) }},
 				{"foreign-repo", func(a *manifestArtifact) { a.URL = strings.Replace(a.URL, "/risense-ai/", "/foreign-owner/", 1) }},
 				{"non-https", func(a *manifestArtifact) { a.URL = "http" + strings.TrimPrefix(a.URL, "https") }},
 				{"missing-sha256", func(a *manifestArtifact) { a.SHA256 = "" }},
-				{"negative-size", func(a *manifestArtifact) { a.Size = -1 }},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					invalid := item

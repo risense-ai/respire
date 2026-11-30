@@ -2,11 +2,11 @@ package desktop
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -15,217 +15,305 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
 	"respire-client2/internal/host"
+	"respire-client2/internal/i18n"
 )
 
-type updateTransport func(*http.Request) (*http.Response, error)
+const (
+	updateCatalogURL = "https://api.github.com/repos/risense-ai/respire/releases?per_page=100&page=1"
+	updateReleases   = "https://github.com/risense-ai/respire/releases"
+	monorepoAssets   = updateReleases + "/download/client2-v"
+	legacyAssets     = "https://github.com/risense-ai/respire-client2/releases/download/v"
+	updateFilename   = "respire-windows-amd64.exe"
+	dev31            = "2.0.0-dev.31"
+	dev32            = "2.0.0-dev.32"
+	dev33            = "2.0.0-dev.33"
+)
 
-func (f updateTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+type updateFixture struct {
+	version     string
+	artifactURL string // Identity declared in the manifest.
+}
+
+var (
+	bridgeUpdate   = updateFixture{dev32, legacyAssets + dev32 + "/" + updateFilename}
+	monorepoUpdate = updateFixture{dev33, monorepoAssets + dev33 + "/" + updateFilename}
+)
+
+func (f updateFixture) assetURL(name string) string { return monorepoAssets + f.version + "/" + name }
+func (f updateFixture) payload() []byte             { return []byte("synthetic installer for " + f.version) }
+
+type publishedUpdate struct {
+	host.ReleaseInfo
+	PublishedAt string `json:"published_at"`
+}
+
+type updateResponse struct {
+	status int
+	body   []byte
+}
+
+type fakeUpdateServer struct {
+	catalog   []publishedUpdate
+	responses map[string]updateResponse
+	requests  []string
+}
+
+func newFakeUpdateServer(t *testing.T, fixtures ...updateFixture) *fakeUpdateServer {
+	t.Helper()
+	s := &fakeUpdateServer{responses: make(map[string]updateResponse)}
+	for _, f := range fixtures {
+		payload := f.payload()
+		digest := sha256.Sum256(payload)
+		release := manifestRelease{Version: f.version, Artifacts: []manifestArtifact{{
+			Filename: updateFilename, URL: f.artifactURL, Size: int64(len(payload)),
+			SHA256: base64.StdEncoding.EncodeToString(digest[:]),
+		}}}
+		dev := strings.Contains(f.version, "-dev.")
+		manifest := updateManifest{SchemaVersion: 1}
+		if dev {
+			manifest.Dev = release
+		} else {
+			manifest.Stable = release
+		}
+		encoded, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifestURL, assetURL := f.assetURL(updateManifestAsset), f.assetURL(updateFilename)
+		s.responses[manifestURL] = updateResponse{http.StatusOK, encoded}
+		s.responses[assetURL] = updateResponse{http.StatusOK, payload}
+		s.catalog = append(s.catalog, publishedUpdate{
+			ReleaseInfo: host.ReleaseInfo{Tag: "client2-v" + f.version, Prerelease: dev, Assets: []host.ReleaseAsset{
+				{Name: updateManifestAsset, URL: manifestURL}, {Name: updateFilename, URL: assetURL},
+			}},
+			PublishedAt: "2026-11-25T00:00:00Z",
+		})
+	}
+	return s
+}
+
+func (s *fakeUpdateServer) RoundTrip(req *http.Request) (*http.Response, error) {
+	address := req.URL.String()
+	s.requests = append(s.requests, address)
+	reply, ok := s.responses[address]
+	if !ok {
+		if address != updateCatalogURL {
+			return nil, fmt.Errorf("unexpected request: %s", address)
+		}
+		body, err := json.Marshal(s.catalog)
+		if err != nil {
+			return nil, err
+		}
+		reply = updateResponse{http.StatusOK, body}
+	}
+	return &http.Response{StatusCode: reply.status, ContentLength: int64(len(reply.body)), Body: io.NopCloser(bytes.NewReader(reply.body))}, nil
+}
+
+func (s *fakeUpdateServer) provider(channel string) releaseProvider {
+	return newReleaseProvider(&http.Client{Transport: s}, func() host.Preferences { return host.Preferences{ClientChannel: channel} })
+}
+
+func (s *fakeUpdateServer) assertRequests(t *testing.T, want ...string) {
+	t.Helper()
+	if !slices.Equal(s.requests, want) {
+		t.Fatalf("requests = %q, want %q", s.requests, want)
+	}
+}
+
+func windowsUpdateRequest(version string) updater.CheckRequest {
+	return updater.CheckRequest{CurrentVersion: version, Platform: "windows", Arch: "amd64"}
+}
+
+func assertIntactDownload(t *testing.T, p releaseProvider, release *updater.Release, want []byte) {
+	t.Helper()
+	var out bytes.Buffer
+	var written, total int64
+	err := p.Download(t.Context(), release, &out, func(n, size int64) { written, total = n, size })
+	if err != nil || !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("Download() = %q, %v, want %q", out.Bytes(), err, want)
+	}
+	size := int64(len(want))
+	if written != size || total != size {
+		t.Fatalf("final progress = (%d, %d), want (%d, %d)", written, total, size, size)
+	}
+}
 
 func TestComponentDesktopManifestAndArtifactStayOnOneRelease(t *testing.T) {
-	binary := []byte("synthetic immutable installer")
-	digest := sha256.Sum256(binary)
-	name := host.ClientAsset("windows", "amd64")
-	origin := "https://github.com/risense-ai/respire/releases/download/client2-v2.0.0/"
-	catalogURL := "https://api.github.com/repos/risense-ai/respire/releases?per_page=100&page=1"
-	for _, scenario := range []string{"valid", "valid-monorepo-url", "mirror-fallback", "catalog-error", "missing-manifest", "invalid-manifest", "foreign-asset", "hash-error", "partial"} {
-		t.Run(scenario, func(t *testing.T) {
-			client := &http.Client{Transport: updateTransport(func(req *http.Request) (*http.Response, error) {
-				reply := func(status int, raw []byte) (*http.Response, error) {
-					return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(raw))}, nil
-				}
-				switch req.URL.String() {
-				case catalogURL:
-					if scenario == "catalog-error" {
-						return nil, errors.New("synthetic network failure")
-					}
-					assets := []host.ReleaseAsset{{Name: name, URL: origin + name}}
-					if scenario != "missing-manifest" {
-						assets = append(assets, host.ReleaseAsset{Name: updateManifestAsset, URL: origin + updateManifestAsset})
-					}
-					if scenario == "foreign-asset" {
-						assets[0].URL = strings.Replace(origin, "/respire/", "/respire-client2/", 1) + name
-					}
-					bytes, _ := json.Marshal([]any{map[string]any{
-						"tag_name": "client2-v2.0.0", "published_at": "2026-11-25T00:00:00Z",
-						"draft": false, "prerelease": false, "assets": assets,
-					}})
-					return reply(200, bytes)
-				case origin + updateManifestAsset:
-					if scenario == "invalid-manifest" {
-						return reply(200, []byte("null"))
-					}
-					artifactURL := "https://github.com/risense-ai/respire-client2/releases/download/v2.0.0/" + name
-					if scenario == "valid-monorepo-url" || scenario == "mirror-fallback" {
-						artifactURL = origin + name
-					}
-					release := manifestRelease{Version: "2.0.0", Artifacts: []manifestArtifact{{
-						Filename: name, URL: artifactURL,
-						Size: int64(len(binary)), SHA256: base64.StdEncoding.EncodeToString(digest[:]),
-					}}}
-					encoded, _ := json.Marshal(updateManifest{SchemaVersion: 1, Stable: release})
-					return reply(200, encoded)
-				case origin + name:
-					if scenario == "mirror-fallback" {
-						return reply(502, nil)
-					}
-					if scenario == "hash-error" {
-						return reply(200, bytes.Repeat([]byte("x"), len(binary)))
-					}
-					if scenario == "partial" {
-						return reply(200, binary[:len(binary)-1])
-					}
-					return reply(200, binary)
-				case "https://gh-proxy.com/" + origin + name:
-					if scenario == "mirror-fallback" {
-						return reply(200, binary)
-					}
-					t.Fatalf("unexpected mirror request in scenario %s", scenario)
-					return nil, nil
-				default:
-					t.Fatalf("unexpected fallback request: %s", req.URL)
-					return nil, nil
-				}
-			})}
-			p := newReleaseProvider(client, func() host.Preferences { return host.Preferences{ClientChannel: "stable"} })
-			release, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "1.0.0", Platform: "windows", Arch: "amd64"})
-			switch scenario {
-			case "valid", "valid-monorepo-url", "mirror-fallback", "hash-error", "partial":
-				if err != nil || release == nil {
-					t.Fatal("expected bound update", err)
-				}
-				var out bytes.Buffer
-				err = p.Download(context.Background(), release, &out, func(int64, int64) {})
-				if (scenario == "valid" || scenario == "valid-monorepo-url" || scenario == "mirror-fallback") && (err != nil || !bytes.Equal(out.Bytes(), binary)) {
-					t.Fatal("exact bytes not accepted", err)
-				}
-				if (scenario == "hash-error" || scenario == "partial") && err == nil {
-					t.Fatal("corrupted or partial downloads cannot complete")
-				}
-			default:
-				if err == nil || release != nil {
-					t.Fatal("invalid primary unexpectedly accepted")
-				}
+	legacy := updateFixture{"2.0.0", legacyAssets + "2.0.0/" + updateFilename}
+	mono := updateFixture{"2.0.0", monorepoAssets + "2.0.0/" + updateFilename}
+	manifestURL, assetURL := mono.assetURL(updateManifestAsset), mono.assetURL(updateFilename)
+	for _, tc := range []struct {
+		name         string
+		fixture      updateFixture
+		directStatus int
+	}{
+		{"valid", legacy, http.StatusOK},
+		{"valid-monorepo-url", mono, http.StatusOK},
+		{"mirror-fallback", mono, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newFakeUpdateServer(t, tc.fixture)
+			want := []string{updateCatalogURL, manifestURL, assetURL}
+			if tc.directStatus != http.StatusOK {
+				mirrorURL := "https://gh-proxy.com/" + assetURL
+				s.responses[mirrorURL] = s.responses[assetURL]
+				s.responses[assetURL] = updateResponse{tc.directStatus, nil}
+				want = append(want, mirrorURL)
 			}
+			p := s.provider("stable")
+			release, err := p.Check(t.Context(), windowsUpdateRequest("1.0.0"))
+			if err != nil || release == nil || release.Version != tc.fixture.version {
+				t.Fatalf("Check() = %+v, %v, want %s", release, err, tc.fixture.version)
+			}
+			assertIntactDownload(t, p, release, tc.fixture.payload())
+			s.assertRequests(t, want...)
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		setup    func(*fakeUpdateServer)
+		requests []string
+	}{
+		{"catalog-error", func(s *fakeUpdateServer) {
+			s.responses[updateCatalogURL] = updateResponse{http.StatusServiceUnavailable, nil}
+		}, []string{updateCatalogURL}},
+		{"missing-manifest", func(s *fakeUpdateServer) {
+			s.catalog[0].Assets = s.catalog[0].Assets[1:]
+		}, []string{updateCatalogURL}},
+		{"invalid-manifest", func(s *fakeUpdateServer) {
+			s.responses[manifestURL] = updateResponse{http.StatusOK, []byte("null")}
+		}, []string{updateCatalogURL, manifestURL}},
+		{"foreign-asset", func(s *fakeUpdateServer) {
+			s.catalog[0].Assets[1].URL = legacy.artifactURL
+		}, []string{updateCatalogURL, manifestURL}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newFakeUpdateServer(t, mono)
+			tc.setup(s)
+			release, err := s.provider("stable").Check(t.Context(), windowsUpdateRequest("1.0.0"))
+			if err == nil || release != nil {
+				t.Fatalf("Check() = %+v, %v, want rejection", release, err)
+			}
+			s.assertRequests(t, tc.requests...)
 		})
 	}
 }
 
 func TestDevUpdaterMigration(t *testing.T) {
-	const (
-		dev31      = "2.0.0-dev.31"
-		bridge     = "2.0.0-dev.32"
-		monorepo   = "2.0.0-dev.33"
-		releases   = "https://github.com/risense-ai/respire/releases"
-		legacyBase = "https://github.com/risense-ai/respire-client2/releases/download/v"
-		catalogURL = "https://api.github.com/repos/risense-ai/respire/releases?per_page=100&page=1"
-		identity   = "Invalid component update artifact identity"
-	)
-	name := host.ClientAsset("windows", "amd64")
 	for _, tc := range []struct {
-		name             string
-		current, target  string
-		bridgeOnly       bool
-		legacyOnly       bool
-		foreign, corrupt bool
-		wantCheckError   bool
+		name, current string
+		catalog       []updateFixture
+		want          updateFixture
 	}{
-		{name: "dev31-rejects-dev33-with-bridge-listed", current: dev31, target: monorepo, legacyOnly: true, wantCheckError: true},
-		{name: "dev31-accepts-bridge-directly", current: dev31, target: bridge, bridgeOnly: true, legacyOnly: true},
-		{name: "bridge-updates-to-dev33-with-both-listed", current: bridge, target: monorepo},
-		{name: "unknown-url-fails-closed", current: dev31, target: monorepo, foreign: true, wantCheckError: true},
-		{name: "legacy-layout-rejects-corruption", current: dev31, target: bridge, bridgeOnly: true, corrupt: true},
-		{name: "monorepo-layout-rejects-corruption", current: bridge, target: monorepo, corrupt: true},
+		{"legacy-bridge", dev31, []updateFixture{bridgeUpdate}, bridgeUpdate},
+		{"monorepo-with-bridge-listed", dev32, []updateFixture{bridgeUpdate, monorepoUpdate}, monorepoUpdate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			responses := make(map[string][]byte)
-			manifestURLs := make(map[string]string)
-			var catalog []map[string]any
-			encode := func(value any) []byte {
-				t.Helper()
-				data, err := json.Marshal(value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return data
+			s := newFakeUpdateServer(t, tc.catalog...)
+			p := s.provider("dev")
+			release, err := p.Check(t.Context(), windowsUpdateRequest(tc.current))
+			if err != nil || release == nil || release.Version != tc.want.version || release.Channel != "dev" {
+				t.Fatalf("Check() = %+v, %v, want Dev release %s", release, err, tc.want.version)
 			}
-			for _, version := range []string{bridge, monorepo} {
-				tag := "client2-v" + version
-				origin := releases + "/download/" + tag + "/"
-				artifactURL := origin + name
-				manifestURL := origin + updateManifestAsset
-				manifestURLs[version] = artifactURL
-				if version == bridge {
-					manifestURLs[version] = legacyBase + version + "/" + name
-				} else if tc.foreign {
-					manifestURLs[version] = strings.Replace(artifactURL, "/risense-ai/respire/", "/risense-ai/other/", 1)
-				}
-				binary := []byte("synthetic installer for " + version)
-				digest := sha256.Sum256(binary)
-				responses[manifestURL] = encode(updateManifest{SchemaVersion: 1, Dev: manifestRelease{
-					Version: version,
-					Artifacts: []manifestArtifact{{
-						Filename: name, URL: manifestURLs[version], Size: int64(len(binary)),
-						SHA256: base64.StdEncoding.EncodeToString(digest[:]),
-					}},
-				}})
-				if tc.corrupt && version == tc.target {
-					binary[0] ^= 1
-				}
-				responses[artifactURL] = binary
-				if !tc.bridgeOnly || version == bridge {
-					catalog = append(catalog, map[string]any{
-						"tag_name": tag, "published_at": "2026-11-25T00:00:00Z", "draft": false, "prerelease": true,
-						"assets": []host.ReleaseAsset{{Name: updateManifestAsset, URL: manifestURL}, {Name: name, URL: artifactURL}},
-					})
-				}
-			}
-			responses[catalogURL] = encode(catalog)
-			var requests []string
-			client := &http.Client{Transport: updateTransport(func(req *http.Request) (*http.Response, error) {
-				address := req.URL.String()
-				requests = append(requests, address)
-				body, ok := responses[address]
-				if !ok {
-					t.Fatalf("unexpected request: %s", address)
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
-			})}
-			origin := releases + "/download/client2-v" + tc.target + "/"
-			wantRequests := []string{catalogURL, origin + updateManifestAsset}
-			t.Cleanup(func() {
-				if !slices.Equal(requests, wantRequests) {
-					t.Errorf("requests = %q, want %q", requests, wantRequests)
-				}
-			})
-			p := newReleaseProvider(client, func() host.Preferences { return host.Preferences{ClientChannel: "dev"} })
-			ctx := context.Background()
-			release, err := p.Check(ctx, updater.CheckRequest{CurrentVersion: tc.current, Platform: "windows", Arch: "amd64"})
-			// Reproduce dev.31's legacy-only URL gate on the selected manifest before downloading.
-			if tc.legacyOnly && err == nil && release != nil && manifestURLs[release.Version] != legacyBase+release.Version+"/"+name {
-				release, err = nil, errors.New(identity)
-			}
-			if tc.wantCheckError {
-				if release != nil || err == nil || !strings.HasPrefix(err.Error(), identity) {
-					t.Fatalf("Check() = %+v, %v, want artifact identity rejection", release, err)
-				}
-				if tc.foreign && (!strings.Contains(err.Error(), "download and install") || !strings.Contains(err.Error(), releases)) {
-					t.Fatalf("Check() error lacks manual recovery guidance: %v", err)
-				}
-				return
-			}
-			if err != nil || release == nil || release.Version != tc.target || release.Channel != "dev" {
-				t.Fatalf("Check() = %+v, %v, want Dev release %s", release, err, tc.target)
-			}
-			wantRequests = append(wantRequests, origin+name)
-			var out bytes.Buffer
-			err = p.Download(ctx, release, &out, func(int64, int64) {})
-			if tc.corrupt {
-				if err == nil || !strings.Contains(err.Error(), "digest mismatch") {
-					t.Fatalf("Download() error = %v, want digest mismatch", err)
-				}
-			} else if err != nil || out.String() != "synthetic installer for "+tc.target {
-				t.Fatalf("Download() = %q, %v, want verified installer for %s", out.String(), err, tc.target)
-			}
+			assertIntactDownload(t, p, release, tc.want.payload())
+			s.assertRequests(t, updateCatalogURL, tc.want.assetURL(updateManifestAsset), tc.want.assetURL(updateFilename))
 		})
 	}
+}
+
+func TestDevUpdaterPrimaryComponentReleaseCoexistence(t *testing.T) {
+	s := newFakeUpdateServer(t, bridgeUpdate, monorepoUpdate)
+	release, err := host.PrimaryComponentRelease(t.Context(), &http.Client{Transport: s}, "client2", "dev")
+	if err != nil || release == nil || release.Tag != "client2-v"+dev33 {
+		t.Fatalf("PrimaryComponentRelease() = %+v, %v, want dev.33", release, err)
+	}
+	s.assertRequests(t, updateCatalogURL)
+}
+
+func TestShippedDev31LegacyOnlyURLContractModel(t *testing.T) {
+	// Model the exact URL accepted by client2-v2.0.0-dev.31 for a selected component release.
+	for _, tc := range []struct {
+		fixture  updateFixture
+		accepted bool
+	}{
+		{bridgeUpdate, true}, {monorepoUpdate, false},
+	} {
+		wantURL := "https://github.com/risense-ai/respire-client2/releases/download/v" + tc.fixture.version + "/" + updateFilename
+		if got := tc.fixture.artifactURL == wantURL; got != tc.accepted {
+			t.Errorf("dev.31 model accepts %q = %t, want %t", tc.fixture.artifactURL, got, tc.accepted)
+		}
+	}
+}
+
+func TestDevUpdaterRejectsInvalidArtifactIdentity(t *testing.T) {
+	for _, tc := range []struct{ name, artifactURL, cause string }{
+		{"foreign-repo", strings.Replace(monorepoUpdate.artifactURL, "/respire/", "/other/", 1), i18n.Message71e1860911aeece1},
+		{"untrusted-scheme", strings.Replace(monorepoUpdate.artifactURL, "https:", "http:", 1), i18n.Message5ce7153f319d5aea},
+		{"untrusted-host", strings.Replace(monorepoUpdate.artifactURL, "github.com", "example.org", 1), i18n.Message5ce7153f319d5aea},
+		{"empty-url", "", i18n.Message199157d950af577d},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newFakeUpdateServer(t, bridgeUpdate, updateFixture{dev33, tc.artifactURL})
+			release, err := s.provider("dev").Check(t.Context(), windowsUpdateRequest(dev31))
+			if release != nil || err == nil {
+				t.Fatalf("Check() = %+v, %v, want identity rejection", release, err)
+			}
+			if cause := errors.Unwrap(err); cause == nil || cause.Error() != tc.cause {
+				t.Fatalf("Check() cause = %v, want %q", cause, tc.cause)
+			}
+			if !strings.Contains(err.Error(), tc.cause) || !strings.Contains(err.Error(), updateReleases) {
+				t.Fatalf("Check() error = %v, want %q and recovery URL %s", err, tc.cause, updateReleases)
+			}
+			s.assertRequests(t, updateCatalogURL, monorepoUpdate.assetURL(updateManifestAsset))
+		})
+	}
+}
+
+func TestComponentDesktopRejectsCorruptDownloads(t *testing.T) {
+	stable := updateFixture{"2.0.0", legacyAssets + "2.0.0/" + updateFilename}
+	for _, tc := range []struct {
+		fixture          updateFixture
+		channel, current string
+	}{
+		{stable, "stable", "1.0.0"}, {bridgeUpdate, "dev", dev31}, {monorepoUpdate, "dev", dev32},
+	} {
+		f := tc.fixture
+		t.Run(f.version, func(t *testing.T) {
+			s := newFakeUpdateServer(t, f)
+			assetURL := f.assetURL(updateFilename)
+			tampered := bytes.Clone(s.responses[assetURL].body)
+			tampered[0] ^= 1
+			s.responses[assetURL] = updateResponse{http.StatusOK, tampered}
+			p := s.provider(tc.channel)
+			release, err := p.Check(t.Context(), windowsUpdateRequest(tc.current))
+			if err != nil || release == nil || release.Version != f.version {
+				t.Fatalf("Check() = %+v, %v, want %s", release, err, f.version)
+			}
+			var out bytes.Buffer
+			downloadErr := p.Download(t.Context(), release, &out, func(int64, int64) {})
+			if downloadErr == nil || !strings.Contains(downloadErr.Error(), "digest mismatch") || int64(out.Len()) != release.Artifact.Size {
+				t.Fatalf("Download() wrote %d of %d bytes, error = %v, want full size and digest rejection", out.Len(), release.Artifact.Size, downloadErr)
+			}
+			s.assertRequests(t, updateCatalogURL, f.assetURL(updateManifestAsset), assetURL)
+		})
+	}
+}
+
+func TestComponentDesktopRejectsPartialDownload(t *testing.T) {
+	f := updateFixture{"2.0.0", legacyAssets + "2.0.0/" + updateFilename}
+	s := newFakeUpdateServer(t, f)
+	assetURL := f.assetURL(updateFilename)
+	payload := s.responses[assetURL].body
+	s.responses[assetURL] = updateResponse{http.StatusOK, payload[:len(payload)-1]}
+	p := s.provider("stable")
+	release, err := p.Check(t.Context(), windowsUpdateRequest("1.0.0"))
+	if err != nil || release == nil {
+		t.Fatalf("Check() = %+v, %v, want %s", release, err, f.version)
+	}
+	var out bytes.Buffer
+	downloadErr := p.Download(t.Context(), release, &out, func(int64, int64) {})
+	if downloadErr == nil || out.Len() != len(payload)-1 {
+		t.Fatalf("Download() wrote %d bytes, error = %v, want a rejected partial download", out.Len(), downloadErr)
+	}
+	s.assertRequests(t, updateCatalogURL, f.assetURL(updateManifestAsset), assetURL)
 }
