@@ -135,8 +135,14 @@ export function cmdSpecUnlock({ root }, args) {
     console.error(`Refusing spec-unlock on protected branch '${branch}'. Create a worktree feature branch first.`);
     process.exit(1);
   }
-  if (!SPEC_ANCHOR_RE.test(ref) || !verifySpecRefExists(root, ref)) {
-    console.error(`Invalid or unknown spec reference '${ref}'. Use an existing REQ-XXX-000, L-NNN, or openspec/specs/<domain>/spec.md.`);
+  const baseRef = resolveBaseRef(root);
+  if (!baseRef) {
+    console.error("Could not resolve base branch (origin/main or main) for spec-unlock.");
+    process.exit(1);
+  }
+  const mergeBase = git(root, ["merge-base", baseRef, "HEAD"]);
+  if (!SPEC_ANCHOR_RE.test(ref) || !verifySpecRefExists(root, ref, { gitRef: mergeBase })) {
+    console.error(`Invalid or non-base spec reference '${ref}'. Use a pre-existing REQ-XXX-000, L-NNN, or openspec/specs/<domain>/spec.md present at base commit ${mergeBase.slice(0, 12)}.`);
     process.exit(1);
   }
   if (reason.replace(/\s+/g, "").length < 5 || PLACEHOLDER_RE.test(reason)) {
@@ -148,13 +154,6 @@ export function cmdSpecUnlock({ root }, args) {
     cwd: root,
     stdio: "inherit",
   });
-
-  const baseRef = resolveBaseRef(root);
-  if (!baseRef) {
-    console.error("Could not resolve base branch (origin/main or main) for spec-unlock.");
-    process.exit(1);
-  }
-  const mergeBase = git(root, ["merge-base", baseRef, "HEAD"]);
   const gitDir = path.resolve(root, git(root, ["rev-parse", "--git-dir"]));
   const receiptPath = path.join(gitDir, "respire-spec-gate.json");
   const receipt = {

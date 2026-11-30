@@ -96,12 +96,20 @@ test('ratchet blocks silent removal of requirements, views, scenarios, and route
   assert.ok(partialBlocked.errors.some((e) => /REQ-MODEL-001/.test(e)));
   assert.ok(partialBlocked.errors.some((e) => /Client2 view 'models'/.test(e)));
 
-  // Documenting explicit ### REMOVED Requirements with exact tokens unlocks the ratchet
+  // Documenting explicit ### REMOVED Requirements with exact tokens unlocks the ratchet when changed in this diff
   write(
     'openspec/changes/010-retire/specs/governance/spec.md',
     '### REMOVED Requirements\n- REQ-MODEL-001\n- models\n- test-cases/scenarios/001-health.yaml\n- min_openapi_routes\n',
   );
-  const allowed = checkFeatureInventory(root, { baseInventory });
+  // Stale untouched change file (not in changedSpecFiles) MUST NOT authorize removal
+  const staleBlocked = checkFeatureInventory(root, { baseInventory, changedSpecFiles: [] });
+  assert.equal(staleBlocked.ok, false);
+  assert.ok(staleBlocked.errors.some((e) => /REQ-MODEL-001/.test(e)));
+
+  const allowed = checkFeatureInventory(root, {
+    baseInventory,
+    changedSpecFiles: ['openspec/changes/010-retire/specs/governance/spec.md'],
+  });
   assert.equal(allowed.ok, true, allowed.errors.join('\n'));
 });
 

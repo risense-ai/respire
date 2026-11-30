@@ -158,7 +158,7 @@ test('bounded bugfix waiver requires spec anchor, <= 5 modified product files, a
     prBody: 'No-Drift: internal-bugfix (Fix stale retry loop)',
   });
   assert.equal(noAnchor.ok, false);
-  assert.match(noAnchor.violations[0], /must cite an existing spec anchor/);
+  assert.match(noAnchor.violations[0], /must cite an existing base spec anchor/);
 
   const sixFiles = Array.from({ length: 6 }, (_, i) => `apps/runtime/runtime/src/f${i}.rs`);
   const tooBroad = checkSyncAlignment({
@@ -214,28 +214,33 @@ test('bugfix unlock receipt unlocks bounded edits and rejects fake refs or overs
   assert.match(addBlocked.reason, /cannot add or delete governed product files/);
 });
 
-test('extractHookTargetPaths inspects write MCP tools and ignores read-only MCP tools', () => {
-  const writePaths = extractHookTargetPaths({
-    cwd: repoRoot,
-    toolCall: {
-      name: 'call_mcp_tool',
-      args: { ToolName: 'replace_symbol_body', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } },
-    },
-  }, repoRoot);
-  assert.deepEqual(writePaths, ['apps/runtime/runtime/src/main.rs']);
+test('extractHookTargetPaths gates unknown MCP write tools and skips read-only MCP tools', () => {
+  for (const toolName of ['replace_symbol_body', 'create_text_file', 'apply_patch', 'delete_lines']) {
+    const writePaths = extractHookTargetPaths({
+      cwd: repoRoot,
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ToolName: toolName, Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } },
+      },
+    }, repoRoot);
+    assert.deepEqual(writePaths, ['apps/runtime/runtime/src/main.rs'], toolName);
+  }
 
-  const readPaths = extractHookTargetPaths({
-    cwd: repoRoot,
-    toolCall: {
-      name: 'call_mcp_tool',
-      args: { ToolName: 'find_symbol', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } },
-    },
-  }, repoRoot);
-  assert.deepEqual(readPaths, []);
+  for (const toolName of ['find_symbol', 'get_symbols_overview', 'read_memory']) {
+    const readPaths = extractHookTargetPaths({
+      cwd: repoRoot,
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ToolName: toolName, Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } },
+      },
+    }, repoRoot);
+    assert.deepEqual(readPaths, [], toolName);
+  }
 });
 
-test('merge commits bringing main updates do not trigger false Mode A violations', (t) => {
+test('merge commits bringing main updates do not trigger false Mode A violations even with log.diffMerges=true', (t) => {
   const { cwd, git, write } = initTempRepo(t);
+  git('config', 'log.diffMerges', 'first-parent');
   git('checkout', '--quiet', '-b', 'feat/long-lived');
   write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Feature spec\n');
   git('add', 'openspec/specs/model-lifecycle/spec.md');
@@ -269,7 +274,7 @@ test('merge commits bringing main updates do not trigger false Mode A violations
   assert.equal(ciGate.status, 0, ciGate.stderr);
 });
 
-test('rejects fake spec anchors in PR body waivers and malformed local unlock receipts', (t) => {
+test('rejects fake and self-minted spec anchors in PR body waivers and malformed local unlock receipts', (t) => {
   const { cwd, git, write, baseSha } = initTempRepo(t);
   const testFile = 'apps/runtime/runtime/src/main_tests.rs';
   for (const fakeBody of [
@@ -279,16 +284,27 @@ test('rejects fake spec anchors in PR body waivers and malformed local unlock re
   ]) {
     const res = checkSyncAlignment({ changedFiles: ['apps/runtime/runtime/src/main.rs', testFile], prBody: fakeBody, repoRoot: cwd });
     assert.equal(res.ok, false, fakeBody);
-    assert.match(res.violations[0], /must cite an existing spec anchor/, fakeBody);
+    assert.match(res.violations[0], /must cite an existing base spec anchor/, fakeBody);
   }
 
-  // Malformed local unlock receipt (wrong branch / missing schema / fake ref) must be ignored by --allow-local-unlock
-  git('checkout', '--quiet', '-b', 'fix/bad-receipt');
+  // Self-minted ### L-999 added to LESSONS.md on the same branch MUST NOT satisfy the base-anchor check
+  git('checkout', '--quiet', '-b', 'fix/self-minted-lesson');
+  write('LESSONS.md', '# Lessons\n### L-999: Self-minted waiver bypass\n');
   write('apps/runtime/runtime/src/main.rs', 'fn main() { let _x = 1; }\n');
   write(testFile, '#[test] fn t() {}\n');
   git('add', '-A');
-  git('commit', '--quiet', '-m', 'fix(runtime): patch without valid receipt');
+  git('commit', '--quiet', '-m', 'fix(runtime): patch with self-minted lesson');
+  const prBodyFile = join(cwd, 'pr-body.txt');
+  writeFileSync(prBodyFile, 'No-Drift: internal-bugfix (L-999: Self-minted anchor)\n');
 
+  const selfMintedSync = spawnSync(process.execPath, [syncScript, '--base', baseSha, '--pr-body-file', prBodyFile], { cwd, encoding: 'utf8' });
+  assert.equal(selfMintedSync.status, 1, selfMintedSync.stdout);
+  assert.match(selfMintedSync.stderr, /must cite an existing base spec anchor/);
+
+  const selfMintedCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', baseSha, '--head', 'HEAD', '--pr-body-file', prBodyFile], { cwd, encoding: 'utf8' });
+  assert.equal(selfMintedCi.status, 1, selfMintedCi.stdout);
+
+  // Malformed local unlock receipt (wrong branch / missing schema / fake ref) must be ignored by --allow-local-unlock
   writeFileSync(join(cwd, '.git', 'respire-spec-gate.json'), JSON.stringify({
     mode: 'bugfix', ref: 'REQ-FAKE-999', reason: 'Spoofed receipt missing schema and branch',
   }));
@@ -296,11 +312,13 @@ test('rejects fake spec anchors in PR body waivers and malformed local unlock re
   assert.equal(failed.status, 1, failed.stdout);
 });
 
-test('governs Cargo.toml, go.mod, sql, proto, blocks unstaged Resource in pre-commit, and allows MERGE_HEAD', (t) => {
-  const { cwd, git, write } = initTempRepo(t);
+test('governs manifests/lockfiles/sql/proto, satisfies runtime-storage via fixtures, rejects forged MERGE_HEAD, and fails closed on corrupt index', (t) => {
+  const { cwd, git, write, baseSha } = initTempRepo(t);
   for (const [file, expectedRule] of [
     ['apps/runtime/Cargo.toml', 'runtime-core'],
+    ['apps/runtime/Cargo.lock', 'runtime-core'],
     ['apps/client2/go.mod', 'client2-host'],
+    ['apps/client2/go.sum', 'client2-host'],
     ['apps/runtime/crates/storage/src/schema.sql', 'runtime-storage'],
     ['apps/core/crates/protocol/src/msg.proto', 'core-engine'],
   ]) {
@@ -309,8 +327,24 @@ test('governs Cargo.toml, go.mod, sql, proto, blocks unstaged Resource in pre-co
     assert.deepEqual(res.triggeredRules, [expectedRule], file);
   }
 
-  // MERGE_HEAD allows pre-commit even on main
-  writeFileSync(join(cwd, '.git', 'MERGE_HEAD'), git('rev-parse', 'HEAD') + '\n');
+  // Forged empty or HEAD-equal MERGE_HEAD must NOT bypass pre-commit on main
+  writeFileSync(join(cwd, '.git', 'MERGE_HEAD'), '');
+  assert.equal(evaluateSpecGate({
+    repoRoot: cwd, targetFiles: ['apps/runtime/runtime/src/main.rs'], mode: 'pre-commit',
+  }).allowed, false);
+  writeFileSync(join(cwd, '.git', 'MERGE_HEAD'), `${baseSha}\n`);
+  assert.equal(evaluateSpecGate({
+    repoRoot: cwd, targetFiles: ['apps/runtime/runtime/src/main.rs'], mode: 'pre-commit',
+  }).allowed, false);
+
+  // Real distinct commit SHA in MERGE_HEAD allows merge pre-commit
+  git('checkout', '--quiet', '-b', 'feat/other-parent');
+  write('README.md', '# Other parent\n');
+  git('add', 'README.md');
+  git('commit', '--quiet', '-m', 'docs: other parent');
+  const otherSha = git('rev-parse', 'HEAD');
+  git('checkout', '--quiet', 'main');
+  writeFileSync(join(cwd, '.git', 'MERGE_HEAD'), `${otherSha}\n`);
   const mergeAllowed = evaluateSpecGate({
     repoRoot: cwd, targetFiles: ['apps/runtime/runtime/src/main.rs'], mode: 'pre-commit',
   });
@@ -318,15 +352,39 @@ test('governs Cargo.toml, go.mod, sql, proto, blocks unstaged Resource in pre-co
   assert.equal(mergeAllowed.mode, 'merge-commit');
   rmSync(join(cwd, '.git', 'MERGE_HEAD'));
 
+  // runtime-storage can be satisfied by committing test-cases/fixtures/db/ first (Mode A)
+  git('checkout', '--quiet', '-b', 'feat/storage-fixture');
+  write('test-cases/fixtures/db/v1.sqlite', 'sqlite-fixture');
+  git('add', 'test-cases/fixtures/db/v1.sqlite');
+  git('commit', '--quiet', '-m', 'spec(storage): add db migration fixture');
+  write('apps/runtime/crates/storage/src/lib.rs', 'pub fn migrate() {}\n');
+  git('add', 'apps/runtime/crates/storage/src/lib.rs');
+  const storageStaged = spawnSync(process.execPath, [gateScript, '--staged'], { cwd, encoding: 'utf8' });
+  assert.equal(storageStaged.status, 0, storageStaged.stderr);
+  git('commit', '--quiet', '-m', 'feat(storage): implement migration');
+  const storageSync = spawnSync(process.execPath, [syncScript, '--base', baseSha], { cwd, encoding: 'utf8' });
+  assert.equal(storageSync.status, 0, storageSync.stderr);
+
   // Unstaged Resource edit blocks pre-commit even after an earlier Resource commit
-  git('checkout', '--quiet', '-b', 'feat/unstaged-resource');
-  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Committed\n');
-  git('add', 'openspec/specs/model-lifecycle/spec.md');
-  git('commit', '--quiet', '-m', 'spec(model): commit resource first');
   write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Unstaged draft\n');
-  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _y = 1; }\n');
-  git('add', 'apps/runtime/runtime/src/main.rs');
+  write('apps/runtime/crates/storage/src/lib.rs', 'pub fn migrate() { /* v2 */ }\n');
+  git('add', 'apps/runtime/crates/storage/src/lib.rs');
   const blocked = spawnSync(process.execPath, [gateScript, '--staged'], { cwd, encoding: 'utf8' });
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /Unstaged Resource edits detected/);
+
+  // Corrupt git index must fail closed in --hook-stdin rather than returning allow
+  writeFileSync(join(cwd, '.git', 'index'), 'not-a-valid-git-index');
+  const corruptHook = spawnSync(process.execPath, [gateScript, '--hook-stdin'], {
+    cwd,
+    input: JSON.stringify({
+      cwd,
+      toolCall: { name: 'call_mcp_tool', args: { ToolName: 'create_text_file', Arguments: { path: 'apps/runtime/runtime/src/main.rs' } } },
+    }),
+    encoding: 'utf8',
+  });
+  assert.equal(corruptHook.status, 0);
+  const corruptDecision = JSON.parse(corruptHook.stdout);
+  assert.equal(corruptDecision.decision, 'deny');
+  assert.match(corruptDecision.reason, /gate failed closed/);
 });

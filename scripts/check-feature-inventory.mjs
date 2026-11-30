@@ -81,8 +81,26 @@ function collectSpecReqIds(root) {
   return found;
 }
 
-function collectRemovedRequirementText(root) {
+function collectRemovedRequirementText(root, changedSpecFiles = null) {
   const chunks = [];
+  const readRemovedSections = (specFile) => {
+    if (!existsSync(specFile)) return;
+    const text = readFileSync(specFile, 'utf8');
+    const sections = text.split(/^#{2,3}\s+/m);
+    for (const section of sections) {
+      if (/^REMOVED\s+Requirements\b/i.test(section)) chunks.push(section);
+    }
+  };
+
+  if (Array.isArray(changedSpecFiles)) {
+    for (const rel of changedSpecFiles) {
+      if (/^openspec\/changes\/(?!archive\/)[^/]+\/specs\/[^/]+\/spec\.md$/.test(rel)) {
+        readRemovedSections(path.join(root, rel));
+      }
+    }
+    return chunks.join('\n');
+  }
+
   const changesDir = path.join(root, 'openspec', 'changes');
   if (existsSync(changesDir)) {
     for (const entry of readdirSync(changesDir, { withFileTypes: true })) {
@@ -91,13 +109,7 @@ function collectRemovedRequirementText(root) {
       if (!existsSync(specsDir)) continue;
       for (const domain of readdirSync(specsDir, { withFileTypes: true })) {
         if (!domain.isDirectory()) continue;
-        const specFile = path.join(specsDir, domain.name, 'spec.md');
-        if (!existsSync(specFile)) continue;
-        const text = readFileSync(specFile, 'utf8');
-        const sections = text.split(/^#{2,3}\s+/m);
-        for (const section of sections) {
-          if (/^REMOVED\s+Requirements\b/i.test(section)) chunks.push(section);
-        }
+        readRemovedSections(path.join(specsDir, domain.name, 'spec.md'));
       }
     }
   }
@@ -114,7 +126,7 @@ function hasTokenMatch(text, token) {
   return re.test(text);
 }
 
-export function checkFeatureInventory(root, { baseInventory = null } = {}) {
+export function checkFeatureInventory(root, { baseInventory = null, changedSpecFiles = null } = {}) {
   const errors = [];
   const invPath = path.join(root, INVENTORY_REL);
   if (!existsSync(invPath)) {
@@ -221,7 +233,7 @@ export function checkFeatureInventory(root, { baseInventory = null } = {}) {
 
   // 6. Monotonic removal ratchet against base commit
   if (baseInventory && baseInventory.schema === 1) {
-    const removedDocs = collectRemovedRequirementText(root);
+    const removedDocs = collectRemovedRequirementText(root, changedSpecFiles);
     const hasApprovedRemoval = (token) => hasTokenMatch(removedDocs, token);
 
     for (const prevReq of Object.keys(baseInventory.requirements || {})) {
@@ -300,6 +312,13 @@ export function loadBaseInventory(root, baseSha, { requireBaseFile = false } = {
   return parsed;
 }
 
+function listChangedChangeSpecs(root, baseSha) {
+  const raw = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', baseSha, '--', 'openspec/changes'], {
+    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  return raw.split('\0').map((s) => s.replaceAll('\\', '/')).filter(Boolean);
+}
+
 function main(args) {
   const root = process.cwd();
   let baseSha = null;
@@ -319,13 +338,17 @@ function main(args) {
   }
 
   const baseInventory = baseSha ? loadBaseInventory(root, baseSha, { requireBaseFile }) : null;
-  const result = checkFeatureInventory(root, { baseInventory });
+  const changedSpecFiles = baseInventory ? listChangedChangeSpecs(root, baseSha) : null;
+  const result = checkFeatureInventory(root, { baseInventory, changedSpecFiles });
   if (!result.ok) {
     console.error('Feature inventory parity check failed:');
     for (const err of result.errors) console.error(`  - ${err}`);
     return 1;
   }
   const s = result.stats;
+  if (baseSha && !baseInventory) {
+    console.log(`[INFO] Base commit ${baseSha.slice(0, 12)} predates ${INVENTORY_REL}; removal ratchet skipped until baseline lands on main.`);
+  }
   const baseNote = baseSha
     ? (baseInventory ? ', ratchet verified against base' : ', no prior inventory at base commit')
     : '';

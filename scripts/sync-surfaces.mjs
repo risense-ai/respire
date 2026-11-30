@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const EXCLUDED_SEGMENT = /(?:^|\/)(?:\.|archive(?:\/|$))/i;
 const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html|sql|proto)$/i;
-const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|go\.mod)$/i;
+const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|package-lock\.json)$/i;
 const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)\//;
 const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)\//;
 const UNIT_TEST_FILE = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:m?js|cjs|js)$|(?:^|\/)runtime_fetch_tests\/)/;
@@ -17,6 +17,9 @@ const MOCK_API_EXT = /\.(?:m?js|cjs|ts|json|ya?ml)$/i;
 const PAGE_EXT = /\.(?:html|css|m?js|svg)$/i;
 const TOKEN_EXT = /\.(?:css|json|ya?ml)$/i;
 const PLACEHOLDER_RE = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
+
+const classifyCache = new Map();
+const resourceTruthCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a-z0-9-]+\/spec\.md)\b/;
@@ -78,12 +81,17 @@ export function isDbOrCryptoFixture(file) {
 }
 
 export function isResourceTruthFile(file) {
-  return isOpenSpecArtifact(file)
-    || isOpenApi(file)
-    || isOpenApiFixture(file)
-    || isCoreAbi(file)
-    || isPrototypeArtifact(file)
-    || isUiPreviewSpec(file);
+  const rel = normalizePath(file);
+  if (resourceTruthCache.has(rel)) return resourceTruthCache.get(rel);
+  const result = isOpenSpecArtifact(rel)
+    || isOpenApi(rel)
+    || isOpenApiFixture(rel)
+    || isCoreAbi(rel)
+    || isPrototypeArtifact(rel)
+    || isUiPreviewSpec(rel)
+    || isDbOrCryptoFixture(rel);
+  resourceTruthCache.set(rel, result);
+  return result;
 }
 
 export function isWaiverBlockingGovernanceFile(file) {
@@ -94,6 +102,7 @@ export function isWaiverBlockingGovernanceFile(file) {
   if (/^(?:openspec\/(?:changes|specs)\/|contracts\/core-abi\/)/.test(rel)) return true;
   if (/^contracts\/runtime-api\//.test(rel)) return !isPlainDoc(rel);
   if (/^prototypes\/(?:pages|tokens|mock-api)\//.test(rel)) return !isPlainDoc(rel);
+  if (isDbOrCryptoFixture(rel)) return true;
   return false;
 }
 
@@ -126,14 +135,14 @@ export const SURFACE_RULES = [
   },
   {
     id: 'runtime-storage',
-    match: /^apps\/runtime\/crates\/(?:storage|crypto)\/(?:src\/|Cargo\.toml$)/,
+    match: /^apps\/runtime\/crates\/(?:storage|crypto)\/(?:src\/|Cargo\.(?:toml|lock)$)/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isDbOrCryptoFixture(f)),
     supportPaths: 'openspec/ specs/changes or test-cases/fixtures/{db,crypto}/',
     recommendedSpecs: ['openspec/specs/storage-and-vault/spec.md', 'openspec/specs/architecture-guardrails/spec.md'],
   },
   {
     id: 'runtime-core',
-    match: /^apps\/runtime\/(?:Cargo\.toml$|(?:runtime|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.toml$))/,
+    match: /^apps\/runtime\/(?:Cargo\.(?:toml|lock)$|(?:runtime|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
     recommendedSpecs: ['openspec/specs/model-lifecycle/spec.md', 'openspec/specs/architecture-guardrails/spec.md', 'openspec/specs/runtime-api/spec.md'],
@@ -148,21 +157,21 @@ export const SURFACE_RULES = [
   },
   {
     id: 'client2-host',
-    match: /^apps\/client2\/(?:go\.mod$|(?:internal|cmd)\/)/,
+    match: /^apps\/client2\/(?:go\.(?:mod|sum)$|(?:internal|cmd)\/)/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/openapi.yaml',
     recommendedSpecs: ['openspec/specs/desktop-ui/spec.md', 'openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'cli-surface',
-    match: /^apps\/cli\/(?:Cargo\.toml$|(?:cli|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.toml$))/,
+    match: /^apps\/cli\/(?:Cargo\.(?:toml|lock)$|(?:cli|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
     recommendedSpecs: ['openspec/specs/cli-and-mcp/spec.md', 'openspec/specs/runtime-api/spec.md', 'test-cases/cli-e2e/legacy-help-inventory.json'],
   },
   {
     id: 'core-engine',
-    match: /^apps\/core\/(?:Cargo\.toml$|crates\/[^/]+\/(?:src\/|Cargo\.toml$))/,
+    match: /^apps\/core\/(?:Cargo\.(?:toml|lock)$|crates\/[^/]+\/(?:src\/|Cargo\.(?:toml|lock)$))/,
     satisfiedBy: (files) => files.some((f) => isCoreAbi(f) || isOpenSpecArtifact(f)),
     supportPaths: 'contracts/core-abi/ or openspec/ specs/changes',
     recommendedSpecs: ['contracts/core-abi/README.md', 'openspec/specs/architecture-guardrails/spec.md', 'openspec/specs/storage-and-vault/spec.md'],
@@ -178,8 +187,12 @@ export const SURFACE_RULES = [
 
 export function classifyProductFile(file) {
   const rel = normalizePath(file);
-  if (!isGovernedProductCandidate(rel)) return null;
-  return SURFACE_RULES.find((rule) => rule.match.test(rel)) ?? null;
+  if (classifyCache.has(rel)) return classifyCache.get(rel);
+  const result = isGovernedProductCandidate(rel)
+    ? (SURFACE_RULES.find((rule) => rule.match.test(rel)) ?? null)
+    : null;
+  classifyCache.set(rel, result);
+  return result;
 }
 
 export function triggeredRulesForFiles(files) {
@@ -191,8 +204,56 @@ export function triggeredRulesForFiles(files) {
   return SURFACE_RULES.filter((rule) => byId.has(rule.id));
 }
 
-export function verifySpecRefExists(repoRoot, ref) {
+function readFileAtGitRef(repoRoot, gitRef, relPath) {
+  try {
+    return execFileSync('git', ['show', `${gitRef}:${relPath}`], {
+      cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function listSpecFilesAtGitRef(repoRoot, gitRef) {
+  try {
+    const out = execFileSync('git', ['ls-tree', '-r', '--name-only', gitRef, '--', 'openspec/specs'], {
+      cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    return out.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^openspec\/specs\/[^/]+\/spec\.md$/.test(s));
+  } catch {
+    return [];
+  }
+}
+
+export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
   if (!repoRoot || !ref || !SPEC_ANCHOR_RE.test(ref)) return false;
+  if (gitRef) {
+    if (ref.startsWith('openspec/specs/')) {
+      return readFileAtGitRef(repoRoot, gitRef, ref) !== null;
+    }
+    if (/^L-\d{3}$/.test(ref)) {
+      const lessonsText = readFileAtGitRef(repoRoot, gitRef, 'LESSONS.md');
+      return lessonsText !== null && new RegExp(`^###\\s+${ref}\\b`, 'm').test(lessonsText);
+    }
+    if (/^REQ-[A-Z]+-\d{3}$/.test(ref)) {
+      const invText = readFileAtGitRef(repoRoot, gitRef, 'openspec/feature-inventory.json');
+      if (invText !== null) {
+        try {
+          const inv = JSON.parse(invText);
+          if (inv?.requirements && Object.prototype.hasOwnProperty.call(inv.requirements, ref)) return true;
+        } catch {
+          return false;
+        }
+      }
+      const reqRe = new RegExp(`^#{2,4}\\s+Requirement:\\s+\\[${ref}\\]`, 'm');
+      for (const specRel of listSpecFilesAtGitRef(repoRoot, gitRef)) {
+        const text = readFileAtGitRef(repoRoot, gitRef, specRel);
+        if (text && reqRe.test(text)) return true;
+      }
+    }
+    return false;
+  }
+
   if (ref.startsWith('openspec/specs/')) {
     return existsSync(path.join(repoRoot, ref));
   }
@@ -212,12 +273,11 @@ export function verifySpecRefExists(repoRoot, ref) {
     }
     const specsDir = path.join(repoRoot, 'openspec', 'specs');
     if (existsSync(specsDir)) {
+      const reqRe = new RegExp(`^#{2,4}\\s+Requirement:\\s+\\[${ref}\\]`, 'm');
       for (const entry of readdirSync(specsDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         const specFile = path.join(specsDir, entry.name, 'spec.md');
-        if (existsSync(specFile) && new RegExp(`^#{2,4}\\s+Requirement:\\s+\\[${ref}\\]`, 'm').test(readFileSync(specFile, 'utf8'))) {
-          return true;
-        }
+        if (existsSync(specFile) && reqRe.test(readFileSync(specFile, 'utf8'))) return true;
       }
     }
   }
@@ -244,7 +304,7 @@ export function loadUnlockReceipt(repoRoot, branch, mergeBase, resolvedGitDir = 
     if (receipt.branch !== branch || receipt.merge_base !== mergeBase) return null;
     const reason = String(receipt.reason || '').trim();
     if (reason.replace(/\s+/g, '').length < 5 || PLACEHOLDER_RE.test(reason)) return null;
-    if (!verifySpecRefExists(repoRoot, String(receipt.ref || ''))) return null;
+    if (!verifySpecRefExists(repoRoot, String(receipt.ref || ''), { gitRef: mergeBase })) return null;
     return receipt;
   } catch {
     return null;

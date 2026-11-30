@@ -60,7 +60,7 @@ export function checkCommitOrdering(commits) {
   if (firstResourceIndex === -1) {
     return {
       ok: false,
-      violations: [`Mode A violation: commit ${firstProductCommit} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, or prototypes/).`],
+      violations: [`Mode A violation: commit ${firstProductCommit} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
       firstResourceCommit,
       firstProductCommit,
     };
@@ -91,6 +91,7 @@ export function checkSyncAlignment({
   prBody = '',
   commits = null,
   repoRoot = DEFAULT_REPO_ROOT,
+  baseRef = null,
 }) {
   const activePaths = (changedFiles || []).filter(Boolean).map(normalizePath);
   const addedPaths = (addedFiles || []).filter(Boolean).map(normalizePath);
@@ -122,7 +123,7 @@ export function checkSyncAlignment({
           .filter(({ segment }) => segment.replace(nonVisibleChar, '')).length;
         if (visibleCount < 5 || placeholderReason.test(cleaned)) return false;
         const anchors = [...cleaned.matchAll(SPEC_ANCHOR_GLOBAL_RE)].map((m) => m[0]);
-        if (anchors.length === 0 || !anchors.some((anchor) => verifySpecRefExists(repoRoot, anchor))) {
+        if (anchors.length === 0 || !anchors.some((anchor) => verifySpecRefExists(repoRoot, anchor, { gitRef: baseRef }))) {
           hasExistingSpecAnchor = false;
         }
         return true;
@@ -135,7 +136,7 @@ export function checkSyncAlignment({
       if (!hasReason) {
         violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters without placeholders.');
       } else if (!hasExistingSpecAnchor) {
-        violations.push('No-Drift: internal-bugfix must cite an existing spec anchor (REQ-XXX-000, L-NNN, or openspec/specs/<domain>/spec.md).');
+        violations.push('No-Drift: internal-bugfix must cite an existing base spec anchor (REQ-XXX-000, L-NNN, or openspec/specs/<domain>/spec.md).');
       }
       if (!hasRegressionTest) {
         violations.push('No-Drift: internal-bugfix requires a changed fail-first regression test.');
@@ -226,6 +227,7 @@ function main(args) {
     deletedFiles,
     prBody,
     repoRoot: cwd,
+    baseRef: mergeBase,
     commits: () => collectCommitsSinglePass(cwd, mergeBase, head),
   });
 

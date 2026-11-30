@@ -2,7 +2,7 @@
 // Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, CI, and CLI checks.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
@@ -21,18 +21,30 @@ import {
 
 export { loadUnlockReceipt, verifySpecRefExists };
 
-const WRITE_MCP_TOOLS = new Set([
-  'replace_content',
-  'replace_in_files',
-  'replace_symbol_body',
-  'insert_after_symbol',
-  'insert_before_symbol',
-  'rename_symbol',
-  'safe_delete_symbol',
-  'write_file',
-  'edit_file',
+// Fail-closed MCP tool classification: only explicitly read-only tools skip path gating;
+// any unrecognised or write-capable MCP tool has its path arguments inspected and gated.
+const READ_ONLY_MCP_TOOLS = new Set([
+  'find_symbol',
+  'find_referencing_symbols',
+  'find_implementations',
+  'find_declaration',
+  'get_symbols_overview',
+  'get_diagnostics_for_file',
+  'read_memory',
+  'list_memories',
+  'get_current_config',
+  'initial_instructions',
+  'onboarding',
+  'activate_project',
+  'read_file',
+  'read_resource',
+  'list_resources',
+  'whoami',
+  'docs',
+  'search',
 ]);
-const RESOURCE_DIRS = ['openspec', 'contracts', 'prototypes'];
+const READ_ONLY_MCP_PREFIX = /^(?:get_|list_|search_|read_|find_|inspect_|lookup_|disassemble|resolve_|scan_|ntdoc_|intel_instr_|Stream|Prometheus|GetLatest|Search)/;
+const RESOURCE_DIRS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
 const baseRefCache = new Map();
 
 function git(cwd, args) {
@@ -43,7 +55,7 @@ function tryGit(cwd, args) {
   try {
     return { ok: true, out: git(cwd, args) };
   } catch (error) {
-    return { ok: false, out: '', err: String(error.stderr || error.message || '') };
+    return { ok: false, out: '', err: String(error.stderr || error.message || '').trim() };
   }
 }
 
@@ -64,18 +76,68 @@ export function resolveBaseRef(cwd, explicitBase = null) {
   return chosen;
 }
 
-export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD') {
-  const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', '--abbrev-ref', 'HEAD']);
-  const revLines = revRes.ok ? revRes.out.trim().split(/\r?\n/) : [];
-  const gitDir = revLines[0] ? path.resolve(repoRoot, revLines[0].trim()) : path.join(repoRoot, '.git');
-  const branch = (revLines[1] || '').trim();
-  const mergeInProgress = existsSync(path.join(gitDir, 'MERGE_HEAD'));
+function hasValidMergeHead(repoRoot, gitDir, headSha) {
+  const mergeHeadPath = path.join(gitDir, 'MERGE_HEAD');
+  if (!existsSync(mergeHeadPath)) return false;
+  const candidate = readFileSync(mergeHeadPath, 'utf8').trim().split(/\r?\n/)[0]?.trim() || '';
+  if (!/^[a-f\d]{40}$/i.test(candidate) || candidate === headSha) return false;
+  const check = tryGit(repoRoot, ['cat-file', '-t', candidate]);
+  return check.ok && check.out.trim() === 'commit';
+}
 
+function loadOrComputeBranchCommits(repoRoot, gitDir, headSha, mergeBase, precomputedCommits = null) {
+  if (Array.isArray(precomputedCommits)) return precomputedCommits;
+  if (!mergeBase) return [];
+  const cachePath = path.join(gitDir, 'respire-branch-state.json');
+  if (headSha && existsSync(cachePath)) {
+    try {
+      const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
+      if (cached?.schema === 1 && cached.head === headSha && cached.merge_base === mergeBase && Array.isArray(cached.commits)) {
+        return cached.commits;
+      }
+    } catch {
+      // Ignore corrupt cache and recompute cleanly.
+    }
+  }
+  const commits = collectCommitsSinglePass(repoRoot, mergeBase, headSha || 'HEAD');
+  if (headSha && existsSync(gitDir)) {
+    try {
+      writeFileSync(cachePath, JSON.stringify({ schema: 1, head: headSha, merge_base: mergeBase, commits }), 'utf8');
+    } catch {
+      // Read-only gitDir is non-fatal.
+    }
+  }
+  return commits;
+}
+
+export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD', { skipWorktreeStatus = false, precomputedCommits = null } = {}) {
+  const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', head, '--abbrev-ref', 'HEAD']);
+  if (!revRes.ok) {
+    return { error: `gate failed closed: git rev-parse failed: ${revRes.err || 'unreadable repository or unborn HEAD'}` };
+  }
+  const revLines = revRes.out.trim().split(/\r?\n/);
+  const gitDir = path.resolve(repoRoot, (revLines[0] || '').trim());
+  const headSha = (revLines[1] || '').trim();
+  const branch = (revLines[2] || '').trim();
+  if (!branch || !/^[a-f\d]{40}$/i.test(headSha)) {
+    return { error: 'gate failed closed: could not resolve active branch and HEAD commit.' };
+  }
+
+  const mergeInProgress = !skipWorktreeStatus && hasValidMergeHead(repoRoot, gitDir, headSha);
   const baseRef = resolveBaseRef(repoRoot, explicitBase);
-  const mergeBaseRes = baseRef ? tryGit(repoRoot, ['merge-base', baseRef, head]) : { ok: false, out: '' };
+  const mergeBaseRes = baseRef ? tryGit(repoRoot, ['merge-base', baseRef, headSha]) : { ok: false, out: '', err: 'no base ref resolved' };
+  if (baseRef && !mergeBaseRes.ok) {
+    return { error: `gate failed closed: git merge-base failed for '${baseRef}': ${mergeBaseRes.err}` };
+  }
   const mergeBase = mergeBaseRes.ok ? mergeBaseRes.out.trim() : '';
 
-  const commits = mergeBase ? collectCommitsSinglePass(repoRoot, mergeBase, head) : [];
+  let commits;
+  try {
+    commits = loadOrComputeBranchCommits(repoRoot, gitDir, headSha, mergeBase, precomputedCommits);
+  } catch (error) {
+    return { error: `gate failed closed: could not inspect branch commits: ${error.message}` };
+  }
+
   const committedResourceFiles = [];
   const committedProductFiles = new Set();
   for (const entry of commits) {
@@ -88,28 +150,35 @@ export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD')
     }
   }
 
-  const dirtyStatus = tryGit(repoRoot, ['status', '--porcelain', '-z', '--', ...RESOURCE_DIRS]);
   const dirtyResourceFiles = [];
-  if (dirtyStatus.ok && dirtyStatus.out) {
-    for (const entry of dirtyStatus.out.split('\0')) {
-      if (!entry || entry.length < 4) continue;
-      const rel = normalizePath(entry.slice(3));
-      if (isResourceTruthFile(rel)) dirtyResourceFiles.push(rel);
-    }
-  }
-
-  const unstagedRes = tryGit(repoRoot, ['diff', '--name-only', '-z', '--', ...RESOURCE_DIRS]);
   const unstagedResourceFiles = [];
-  if (unstagedRes.ok && unstagedRes.out) {
-    for (const file of unstagedRes.out.split('\0')) {
-      if (file && isResourceTruthFile(file)) unstagedResourceFiles.push(normalizePath(file));
+  if (!skipWorktreeStatus) {
+    const dirtyStatus = tryGit(repoRoot, ['status', '--porcelain', '-z', '--', ...RESOURCE_DIRS]);
+    if (!dirtyStatus.ok) {
+      return { error: `gate failed closed: git status failed: ${dirtyStatus.err || 'corrupt or locked index'}` };
+    }
+    if (dirtyStatus.out) {
+      const entries = dirtyStatus.out.split('\0');
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (!entry || entry.length < 4) continue;
+        const x = entry[0];
+        const y = entry[1];
+        const rel = normalizePath(entry.slice(3));
+        if (x === 'R' || x === 'C') i += 1;
+        if (!isResourceTruthFile(rel)) continue;
+        dirtyResourceFiles.push(rel);
+        if (y !== ' ') unstagedResourceFiles.push(rel);
+      }
     }
   }
 
-  const receipt = mergeBase ? loadUnlockReceipt(repoRoot, branch, mergeBase, gitDir) : null;
+  const receipt = (!skipWorktreeStatus && mergeBase) ? loadUnlockReceipt(repoRoot, branch, mergeBase, gitDir) : null;
   return {
+    error: null,
     gitDir,
     branch,
+    headSha,
     mergeInProgress,
     baseRef,
     mergeBase,
@@ -141,14 +210,18 @@ export function evaluateSpecGate({
 
   const triggered = triggeredRulesForFiles(governedTargets);
   const triggeredIds = triggered.map((r) => r.id);
-  const state = branchState || collectBranchState(repoRoot, baseRef, head);
+  const state = branchState || collectBranchState(repoRoot, baseRef, head, { skipWorktreeStatus: mode === 'ci-range' });
+
+  if (state.error) {
+    return { allowed: false, triggeredRules: triggeredIds, reason: state.error };
+  }
 
   if (mode === 'pre-commit' && state.mergeInProgress) {
     return {
       allowed: true,
       triggeredRules: triggeredIds,
       mode: 'merge-commit',
-      reason: 'Allowed: git merge in progress (MERGE_HEAD present).',
+      reason: 'Allowed: verified git merge in progress (valid MERGE_HEAD commit).',
     };
   }
 
@@ -243,6 +316,10 @@ export function evaluateSpecGate({
   };
 }
 
+function isReadOnlyMcpTool(mcpTool) {
+  return Boolean(mcpTool) && (READ_ONLY_MCP_TOOLS.has(mcpTool) || READ_ONLY_MCP_PREFIX.test(mcpTool));
+}
+
 export function extractHookTargetPaths(payload, repoRoot) {
   const toolCall = payload?.toolCall || payload?.tool_call || {};
   const toolName = String(toolCall.name || payload?.tool_name || payload?.toolName || '');
@@ -252,7 +329,7 @@ export function extractHookTargetPaths(payload, repoRoot) {
 
   const collectFromObject = (obj) => {
     if (!obj || typeof obj !== 'object') return;
-    for (const key of ['Path', 'path', 'TargetFile', 'targetFile', 'file_path', 'filePath', 'relative_path', 'relativePath', 'FilePath']) {
+    for (const key of ['Path', 'path', 'TargetFile', 'targetFile', 'file_path', 'filePath', 'relative_path', 'relativePath', 'FilePath', 'filename']) {
       if (typeof obj[key] === 'string' && obj[key].trim()) rawPaths.push(obj[key].trim());
     }
     for (const key of ['paths', 'files', 'file_paths', 'target_files']) {
@@ -266,7 +343,7 @@ export function extractHookTargetPaths(payload, repoRoot) {
 
   if (toolName === 'call_mcp_tool') {
     const mcpTool = String(args.ToolName || args.tool_name || '');
-    if (!WRITE_MCP_TOOLS.has(mcpTool)) return [];
+    if (isReadOnlyMcpTool(mcpTool)) return [];
     collectFromObject(args.Arguments || args.arguments);
   } else {
     collectFromObject(args);
@@ -285,6 +362,7 @@ export function extractHookTargetPaths(payload, repoRoot) {
 
 function main(args) {
   const repoRoot = process.cwd();
+  const isHookStdin = args.includes('--hook-stdin');
   const getOpt = (flag) => {
     const idx = args.indexOf(flag);
     return idx >= 0 && args[idx + 1] && !args[idx + 1].startsWith('--') ? args[idx + 1] : null;
@@ -293,7 +371,7 @@ function main(args) {
   const head = getOpt('--head') || 'HEAD';
   const prBodyFile = getOpt('--pr-body-file');
 
-  if (args.includes('--hook-stdin')) {
+  if (isHookStdin) {
     const raw = readFileSync(0, 'utf8').trim();
     if (!raw) {
       console.log(JSON.stringify({ decision: 'allow' }));
@@ -342,19 +420,30 @@ function main(args) {
     const mergeBase = git(repoRoot, ['merge-base', baseRef, head]).trim();
     const diffRaw = git(repoRoot, ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--']);
     const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(diffRaw);
+    const allChanged = [...new Set([...changedFiles, ...deletedFiles])];
+    const governedChanged = allChanged.filter((file) => Boolean(classifyProductFile(file)));
+    if (governedChanged.length === 0) {
+      console.log('Spec gate (ci-range) passed: No governed apps/ product files targeted.');
+      return 0;
+    }
+
+    const commits = collectCommitsSinglePass(repoRoot, mergeBase, head);
     const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
     if (prBody) {
       const syncCheck = checkSyncAlignment({
-        changedFiles, addedFiles, deletedFiles, prBody, repoRoot,
-        commits: () => collectCommitsSinglePass(repoRoot, mergeBase, head),
+        changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, commits,
       });
       if (syncCheck.waived) {
         console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
         return 0;
       }
+      if (!syncCheck.ok && /No-Drift:/i.test(prBody)) {
+        for (const v of syncCheck.violations) console.error(`Spec gate (ci-range): ${v}`);
+        return 1;
+      }
     }
-    const allChanged = [...new Set([...changedFiles, ...deletedFiles])];
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: allChanged, mode: 'ci-range', baseRef: mergeBase, head });
+    const branchState = collectBranchState(repoRoot, mergeBase, head, { skipWorktreeStatus: true, precomputedCommits: commits });
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, mode: 'ci-range', baseRef: mergeBase, head, branchState });
     if (!verdict.allowed) {
       console.error(`Spec gate (ci-range): ${verdict.reason}`);
       return 1;
@@ -383,10 +472,16 @@ function main(args) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const cliArgs = process.argv.slice(2);
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = main(cliArgs);
   } catch (error) {
-    console.error(`Spec gate error: ${error.message}`);
-    process.exitCode = 1;
+    if (cliArgs.includes('--hook-stdin')) {
+      console.log(JSON.stringify({ decision: 'deny', reason: `Spec gate failed closed: ${error.message}` }));
+      process.exitCode = 0;
+    } else {
+      console.error(`Spec gate error: ${error.message}`);
+      process.exitCode = 1;
+    }
   }
 }
