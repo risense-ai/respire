@@ -111,8 +111,8 @@
     },
     {
       "path": "apps/client2/internal/i18n/messages_02.go",
-      "lines": 244,
-      "sha256": "94cb9a85579b8aca6b563e74fdbaa820e9f441e1f1646194ae5363a2bb0a87fe",
+      "lines": 245,
+      "sha256": "e7ce445142d534af46df87b2cddc5e704ca755ab58a3f3c73181c7f66739ce1f",
       "reason": "Translated UI catalog"
     },
     {
