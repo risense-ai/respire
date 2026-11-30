@@ -1,10 +1,10 @@
-# Respire Transformation Master Roadmap (OpenSpec 001–008)
+# Respire Transformation Master Roadmap (OpenSpec 001–009)
 
 Read the [execution guide](AGENT_EXECUTION_GUIDE.md) and [feature lifecycle](FEATURE_LIFECYCLE.md), then run `node process/scripts/respire-process.mjs next` from the monorepo root.
 
 ---
 
-## 1. Stage Dependency DAG (`001` -> `008`)
+## 1. Stage Dependency DAG (`001` -> `009`)
 
 ```mermaid
 flowchart LR
@@ -16,6 +16,7 @@ flowchart LR
     C05 --> C06
     C06 --> C07["M7: 007 Client2 Models & Layout Stability"]
     C07 --> C08["008 Governance & Contract Hardening"]
+    C08 --> C09["009 Mode A Spec-First Gate & Feature Inventory Parity"]
 ```
 
 - **Repository**: `risense-ai/respire` owns the product, OpenSpec, contracts, prototypes, acceptance tests, and process tooling. The `risense-ai/respire-resources` archive preserves M1–M6 governance history and the [original Change 007 proposal](https://github.com/risense-ai/respire-resources/pull/56). Active cards live in `risense-ai/respire` and use [Project #1](https://github.com/orgs/risense-ai/projects/1). Legacy `risense-ai/respire-core` remains private.
@@ -34,6 +35,7 @@ flowchart LR
 | [006-multi-agent-automation-workflow](changes/archive/2026-11-28-006-multi-agent-automation-workflow/proposal.md) | `M6` | Six-role separation, `respire-process` CLI, Bot Evidence registration, nightly `LESSONS.md` audits | `archived`; see the [canonical agent workflow spec](specs/agent-workflow/spec.md) |
 | [007-client2-models-and-layout-stability](changes/archive/2026-11-29-007-client2-models-and-layout-stability/proposal.md) | `M7` | Client2 desktop stability, curated model catalog and variant lifecycle, Models and Overview cards | `archived`; see the [canonical Runtime API](specs/runtime-api/spec.md) and [prototypes specs](specs/prototypes-and-e2e/spec.md) |
 | [008-governance-and-contract-hardening](changes/archive/2026-11-29-008-governance-and-contract-hardening/proposal.md) | `—` | HTTP v1 `46/46` route parity, SHA-pinned workflows, two-phase Evidence gate, frontend budgets & No-Drift expansion | `archived`; see [governance](specs/governance/spec.md), [Runtime API](specs/runtime-api/spec.md), and [prototypes specs](specs/prototypes-and-e2e/spec.md) |
+| [009-spec-first-resource-gate](changes/009-spec-first-resource-gate/proposal.md) | `—` | Mode A Resource-First commit ordering, pre-write & Git hook gates, full-surface No-Drift, bounded bugfix waivers & feature inventory ratchet | `in_progress`; see [governance](specs/governance/spec.md) and [feature-inventory.json](feature-inventory.json) |
 
 ---
 

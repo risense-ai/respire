@@ -22,6 +22,8 @@ Run local checks from the `risense-ai/respire` worktree root.
 ```sh
 node process/scripts/validate-openspec.mjs
 node scripts/check-guardrails.mjs
+node scripts/check-feature-inventory.mjs
+node --test scripts/check-sync-alignment.test.mjs scripts/check-spec-gate.test.mjs scripts/check-feature-inventory.test.mjs
 node --test process/scripts/respire-process.test.mjs process/scripts/lessons-audit.test.mjs
 node --test prototypes/mock-api/*.test.mjs
 node test-cases/runner.test.mjs

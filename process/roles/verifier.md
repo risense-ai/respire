@@ -14,7 +14,7 @@
    - Audit sibling callers, handlers, and branches for bugfixes, and verify unreadable/unparseable configs or state fail closed instead of defaulting to empty;
    - Verify `validate-openspec.mjs`, `check-guardrails.mjs` (including Zero-CJK and SHA-pinned workflows), `oasdiff`, and `ci-gate` all succeeded.
 2. **Contract & Visual Parity**:
-   - **Monorepo No-Drift Parity** is mandatory. Check that code changes and affected `openspec/` specs, `contracts/` and generated SDKs, `prototypes/`, and `test-cases/` agree in the same PR. For a pure internal bugfix, require a fail-first regression test and verify that the PR's `No-Drift: internal-bugfix (<reason>)` explains why specs, contracts, and UI stay unchanged. Require a `LESSONS.md` update if the bug is non-trivial or recurring.
+   - **Mode A Resource-First & Monorepo No-Drift Parity** is mandatory. Confirm Resource updates (`openspec/`, `contracts/`, `prototypes/`) were committed before `apps/` product edits, code changes agree 100% with the updated Resource artifacts, and `scripts/check-feature-inventory.mjs` passes with zero silent removals. For a pure internal bugfix, require a fail-first regression test, verify the PR's `No-Drift: internal-bugfix (<ref>: <reason>)` cites a real spec/REQ/lesson anchor within the 5-file blast-radius cap, and require a `LESSONS.md` update if non-trivial or recurring.
    - For Runtime API changes, verify `openapi.yaml` matches registered routes (`apps/runtime/scripts/v1-reviewed-route-gaps.json` equals `[]`) and legacy compatibility holds;
    - For Client2 UI changes, inspect PR UI Preview screenshots and MP4 demos (`en` and `zh`) against `prototypes/pages/` and confirm `apps/client2/scripts/test-prototype-and-budget.mjs` passes.
 3. **Black-Box E2E Execution**:

@@ -57,3 +57,35 @@ Automated `evidence-register` in `.github/workflows/verify.yml` SHALL require a 
 - **GIVEN** a merged commit on `main` whose `ci-gate` check run is missing, pending, cancelled, or failed
 - **WHEN** `evidence-register --require-main-ci` runs
 - **THEN** no Evidence marker is posted and the linked card remains open.
+
+### Requirement: [REQ-GOV-001] Mode A Resource-First Commit Ordering
+Every non-waived branch modifying governed product code under `apps/` MUST commit its governing Resource updates (`openspec/`, `contracts/`, or `prototypes/`) in an earlier commit than the first commit modifying `apps/` product code. Mixing initial Resource updates and `apps/` edits in the first commit MUST fail closed.
+
+#### Scenario: Product edits before or mixed with initial Resource commit are rejected
+- **GIVEN** a feature branch from `main` without a prior Resource commit
+- **WHEN** `scripts/check-spec-gate.mjs --staged` or `scripts/check-sync-alignment.mjs` evaluates a commit touching `apps/` product code
+- **THEN** the check fails closed until Resource updates are committed first.
+
+### Requirement: [REQ-GOV-002] Pre-Write Tool Gate and Repository Git Hooks
+`scripts/check-spec-gate.mjs`, `.githooks/pre-commit`, `.githooks/pre-push`, and `process/scripts/respire-process.mjs` (`hooks-install`, `spec-check`, `spec-unlock`, `spec-status`) MUST enforce Resource-first verification before governed `apps/` product code is edited or committed, accepting either a clean prior Resource commit covering the target surface or a valid worktree-local bugfix unlock receipt citing an existing spec anchor.
+
+#### Scenario: Pre-write hook blocks unverified product code edits
+- **GIVEN** a worktree lacking a prior Resource commit and lacking a valid bugfix unlock receipt
+- **WHEN** a pre-write hook invokes `node scripts/check-spec-gate.mjs --hook-stdin` targeting governed `apps/` product code
+- **THEN** the gate returns `{"decision":"deny",...}` with remediation commands.
+
+### Requirement: [REQ-GOV-003] Full-Surface No-Drift Coverage and Bounded Bugfix Waivers
+`scripts/check-sync-alignment.mjs` SHALL cover all non-test product code across `apps/{core,runtime,cli,client2}/`, SHALL reject test-only substitutes for spec/contract/prototype updates, SHALL require `client2-ui` changes to sync both `prototypes/` and `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`), and SHALL restrict `No-Drift: internal-bugfix (<reason>)` waivers to at most 5 modified (non-added, non-deleted) product files citing an existing `REQ-*`, `L-*`, or `openspec/specs/` anchor.
+
+#### Scenario: Broad or unreferenced bugfix waiver fails closed
+- **GIVEN** a PR declaring `No-Drift: internal-bugfix` without a spec anchor, deleting a product file, or editing more than 5 product files
+- **WHEN** `scripts/check-sync-alignment.mjs` runs
+- **THEN** the check fails closed and reports the exact waiver violation.
+
+### Requirement: [REQ-GOV-004] Feature Inventory Parity Ratchet
+`openspec/feature-inventory.json` and `scripts/check-feature-inventory.mjs` MUST maintain bidirectional parity with canonical `REQ-*` requirements, all 16 Client2 views, core black-box scenarios, CLI baseline inventory, and the OpenAPI v1 route floor, failing CI if any inventoried capability is removed without an explicit `## REMOVED Requirements` OpenSpec delta.
+
+#### Scenario: Removing an inventoried capability without an OpenSpec removal delta fails CI
+- **GIVEN** a branch drops an inventoried `REQ-*` requirement, Client2 view, scenario, or OpenAPI route
+- **WHEN** `scripts/check-feature-inventory.mjs --base <base-sha>` runs
+- **THEN** the ratchet fails closed and identifies each missing item.
