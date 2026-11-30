@@ -74,6 +74,7 @@ const (
 	Messageca75d0960b16d647 = "恢复操作无法绑定原账户身份"
 	Messageca7908c746916e6b = "缺少原空间移除请求，只能核对原操作"
 	Messagecac1928247ade13f = "启动后的 Runtime 与配置授权不匹配"
+	Messagecaf25328f0d70fcb = "%w。请从 https://github.com/risense-ai/respire/releases 手动下载并安装适合当前平台的 Client2 安装包。"
 	Messagecb0f21866c35c602 = "无法核对当前空间的解密材料"
 	Messagecba822bf038facd8 = "分类 API 地址不能为空"
 	Messagecbe317051b6cc395 = "核心配置应用回执与原参数或修订号不一致"

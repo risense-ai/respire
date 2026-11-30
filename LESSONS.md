@@ -99,3 +99,11 @@
 - **Guardrail Target**: Validate scratch and clean it after activation. This includes eligible Unix sockets and FIFOs and Windows scratch entries whose explicit DACL passes the managed ACL policy. Skip unsafe slots, continue claiming healthy capacity, and publish retained slot names and reasons in index status and doctor. Keep routine indexing in `waiting_model` and clear stale errors on re-entry.
 - **Client2 Rule**: Match operation IDs before consuming errors or settling a switch. Resolve the target from one record and use an explicit phase allowlist. Label the index error under Local Index, keep it on the Overview KPI during active shadow progress, and preserve the foreground activity badge alongside the shadow badge.
 - **Status**: Documented in the architecture and UI specs for #163, extending the Runtime API and UI rules for #157.
+
+### L-014: Client2 Dev Updater Repository Migration
+<!-- respire-lessons-audit: category=client2-dev-updater-migration -->
+
+- **Symptom**: With dev.32 and dev.33 both listed, dev.31 selected dev.33 and rejected its monorepo artifact URL.
+- **Root Cause**: The legacy updater accepted only legacy manifest URLs. The Dev catalog selected the newest release, so listing a bridge did not make older clients install it first.
+- **Guardrail Target**: Ship the bridge first with legacy URLs in its manifest and verified monorepo assets. The bridge must accept both URL layouts before the next release switches its manifest to monorepo URLs. Test both upgrade steps and direct users to the official releases page for manual recovery after an identity rejection.
+- **Status**: Documented only — not enforced. Release tooling still needs a bridge mode that emits legacy manifest URLs and a check that the bridge ships first. Client2 tests for #159 model the shipped dev.31 URL rule. They verify that the current updater selects dev.33 when both releases are listed, checks SHA-256 with either manifest layout, and provides manual recovery guidance when it rejects an artifact identity.
