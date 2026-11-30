@@ -244,8 +244,8 @@ test('resolves repoRoot via git rev-parse from subdirectory, rejects external cw
 
   // Case-insensitive git pathspecs: Apps/core product commit before Resource MUST still fail ci-range
   git('checkout', '--quiet', '-b', 'feat/case-pathspec-check', baseSha);
-  write('Apps/core/crates/engine/src/lib.rs', 'pub fn upper() {}\n');
-  git('add', 'Apps/core/crates/engine/src/lib.rs');
+  const upperBlob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: 'pub fn upper() {}\n', encoding: 'utf8' }).trim();
+  git('update-index', '--add', '--cacheinfo', `100644,${upperBlob},Apps/core/crates/engine/src/upper_only.rs`);
   git('commit', '--quiet', '-m', 'feat(core): uppercase Apps dir before resource');
   write('contracts/core-abi/README.md', '# Core ABI\n');
   git('add', 'contracts/core-abi/README.md');
@@ -253,6 +253,8 @@ test('resolves repoRoot via git rev-parse from subdirectory, rejects external cw
   const upperCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', baseSha, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
   assert.equal(upperCi.status, 1, upperCi.stdout);
   assert.match(upperCi.stderr, /Mode A violation/);
+  git('rm', '-rf', '--quiet', '--cached', 'Apps');
+  git('commit', '--quiet', '--allow-empty', '-m', 'chore: clean index');
 
   // Pin --base-is-merge-base on diverged branches
   git('checkout', '--quiet', 'main');
