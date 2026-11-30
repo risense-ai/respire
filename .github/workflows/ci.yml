@@ -100,7 +100,7 @@ jobs:
           if match_path '^(contracts/|packages/|\.github/workflows/ci\.yml$|scripts/check-guardrails\.mjs$|process/scripts/validate-runtime-fixtures\.mjs$)'; then
             contracts=true
           fi
-          if match_path '^(openspec/|prototypes/|test-cases/|process/|contracts/|scripts/((e2e|pr-preview)/|check-sync-alignment(\.test)?\.mjs$)|(AGENTS|LESSONS|README)\.md$|\.github/(agents\.yml$|ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e|verify|lessons-audit)\.yml$))'; then
+          if match_path '^(openspec/|prototypes/|test-cases/|process/|contracts/|\.githooks/|scripts/((e2e|pr-preview)/|(check-sync-alignment|check-spec-gate|check-feature-inventory|sync-surfaces)(\.test)?\.mjs$)|(AGENTS|LESSONS|README)\.md$|\.github/(agents\.yml$|ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e|verify|lessons-audit)\.yml$))'; then
             resources=true
           fi
 
@@ -131,7 +131,20 @@ jobs:
         run: |
           node --test scripts/check-zero-cjk.test.mjs
           node --test scripts/check-sync-alignment.test.mjs
+          node --test scripts/check-spec-gate.test.mjs
+          node --test scripts/check-feature-inventory.test.mjs
           node scripts/check-guardrails.mjs
+
+      - name: Check feature inventory parity ratchet
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ -n "$PR_BASE_SHA" ]; then
+            node scripts/check-feature-inventory.mjs --base "$PR_BASE_SHA"
+          else
+            node scripts/check-feature-inventory.mjs
+          fi
 
       - name: Check pull request sync alignment
         if: github.event_name == 'pull_request'

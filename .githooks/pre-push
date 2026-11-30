@@ -1,0 +1,24 @@
+#!/usr/bin/env sh
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+node process/scripts/validate-openspec.mjs
+node scripts/check-guardrails.mjs
+
+base_ref=""
+for candidate in origin/main main origin/master master; do
+  if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
+    base_ref="$candidate"
+    break
+  fi
+done
+
+if [ -n "$base_ref" ]; then
+  base_sha="$(git merge-base "$base_ref" HEAD)"
+  node scripts/check-feature-inventory.mjs --base "$base_sha"
+  node scripts/check-sync-alignment.mjs --base "$base_sha" --head "$(git rev-parse HEAD)" --allow-local-unlock
+else
+  node scripts/check-feature-inventory.mjs
+fi
