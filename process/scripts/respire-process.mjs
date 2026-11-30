@@ -470,7 +470,7 @@ switch (cmd) {
   case "complete": cmdComplete(rest); break;
   case "sync": cmdSync(); break;
   case "approve-milestone": cmdApproveMilestone(rest[0]); break;
-  case "hooks-install": cmdHooksInstall({ root: ROOT }); break;
+  case "hooks-install": cmdHooksInstall({ root: ROOT }, rest); break;
   case "spec-check": cmdSpecCheck({ root: ROOT }, rest); break;
   case "spec-unlock": cmdSpecUnlock({ root: ROOT }, rest); break;
   case "spec-status": cmdSpecStatus({ root: ROOT }); break;

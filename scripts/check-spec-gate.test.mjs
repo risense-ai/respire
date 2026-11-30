@@ -230,7 +230,6 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     ['apply_patch via client2 path (no apps/cli truncation)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps/client2/internal/desktop/frontend/pages/models.js\n@@\n' } } } }, /Uncommitted Resource edits/],
     ['move_file via old_path/new_path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'move_file', Arguments: { old_path: 'apps/runtime/runtime/src/main.rs', new_path: 'apps/runtime/runtime/src/main2.rs' } } } }, /Uncommitted Resource edits/],
     ['split path + name keys', { cwd, toolCall: { name: 'write_file', args: { path: 'apps/runtime/runtime/src', name: 'main.rs', content: 'pwn' } } }, /Uncommitted Resource edits/],
-    ['read_and_replace (no prefix allow)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_and_replace', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } } } }, /Uncommitted Resource edits/],
     ['toolCall.arguments transport key', { cwd, toolCall: { name: 'write_file', arguments: { file_path: 'apps/runtime/runtime/src/main.rs' } } }, /Uncommitted Resource edits/],
   ];
   for (const [label, payload, expectedReason] of pathExtractedCases) {
@@ -256,7 +255,9 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     ['write_file to real apps/ directory', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/runtime/src') } } }, /directory or ambiguous write target/],
     ['write_file to repo root', { cwd, toolCall: { name: 'write_file', args: { Path: '.' } } }, /directory or ambiguous write target/],
     ['unenumerated top-level mutate_files', { cwd, toolCall: { name: 'mutate_files', args: { blob: 'nothing' } } }, /cannot be statically verified/],
-    ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }, /unverifiable write target/],
+    ['unenumerated MCP read_and_replace fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_and_replace', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } } } }, /cannot be statically verified/],
+    ['opaque unverifiable MCP tool fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }, /cannot be statically verified/],
+    ['Task subagent tool fails closed', { cwd, toolCall: { name: 'Task', args: { prompt: 'delete apps/core' } } }, /cannot be statically verified/],
     ['depth-10 nested product write resolves (pins MAX_WALK_DEPTH=16)', { cwd, toolCall: { name: 'write_file', args: midDepthProduct } }, /Uncommitted Resource edits/],
     ['over-deep nested path exceeding walk depth', { cwd, toolCall: { name: 'write_file', args: deepObj } }, /exceeded depth limit \(16\)/],
   ];
@@ -272,7 +273,6 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
   const extTmpFile = join(tmpdir(), 'respire-spec-gate-ext.txt');
   const allowedCases = [
     ['web_fetch tool', { cwd, toolCall: { name: 'web_fetch', args: { url: 'https://example.com' } } }],
-    ['Task tool', { cwd, toolCall: { name: 'Task', args: { prompt: 'inspect docs' } } }],
     ['write_file external file', { cwd, toolCall: { name: 'write_file', args: { Path: extTmpFile } } }],
     ['write_file repo script', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'scripts/foo.mjs') } } }],
     ['write_file apps/runtime/LICENSE (dotless file)', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/LICENSE') } } }],

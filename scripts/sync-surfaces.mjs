@@ -8,21 +8,28 @@ import path from 'node:path';
 const EXCLUDED_SEGMENT = /(?:^|\/)(?:\.|archive(?:\/|$))/i;
 const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html|sql|proto)$/i;
 const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|package-lock\.json)$/i;
-const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/;
-const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)(?:\/|$)/;
-const UNIT_TEST_FILE = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:m?js|cjs|js)$|(?:^|\/)runtime_fetch_tests\/)/;
+const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/i;
+const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)(?:\/|$)/i;
+const UNIT_TEST_FILE = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:m?js|cjs|js)$|(?:^|\/)runtime_fetch_tests\/)/i;
 
 const FIXTURE_EXT = /\.(?:json|ya?ml)$/i;
 const MOCK_API_EXT = /\.(?:m?js|cjs|ts|json|ya?ml)$/i;
 const PAGE_EXT = /\.(?:html|css|m?js|svg)$/i;
 const TOKEN_EXT = /\.(?:css|json|ya?ml)$/i;
 const PLACEHOLDER_RE = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
+const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
+const MAX_CACHE_ENTRIES = 128;
 
 const classifyCache = new Map();
 const resourceTruthCache = new Map();
 const modeAResourceCache = new Map();
 const inventoryReqCache = new Map();
 const gitFileCache = new Map();
+
+function boundedSet(map, key, value, limit = MAX_CACHE_ENTRIES) {
+  if (map.size >= limit && !map.has(key)) map.delete(map.keys().next().value);
+  map.set(key, value);
+}
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const RESOURCE_PATHSPECS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
@@ -122,7 +129,7 @@ export function isUnitTestFile(file) {
 
 export function isGovernedProductCandidate(file) {
   const rel = normalizePath(file);
-  if (!/^apps\/(?:core|runtime|cli|client2)\//.test(rel)) return false;
+  if (!/^apps\/(?:core|runtime|cli|client2)\//i.test(rel)) return false;
   if (isExemptAppPath(rel)) return false;
   if ((!PRODUCT_EXT.test(rel) && !PRODUCT_MANIFEST.test(rel)) || isUnitTestFile(rel)) return false;
   return true;
@@ -131,35 +138,35 @@ export function isGovernedProductCandidate(file) {
 export const SURFACE_RULES = [
   {
     id: 'runtime-http',
-    match: /^apps\/runtime\/crates\/commands\/src\/runtime_http\/v1\//,
+    match: /^apps\/runtime\/crates\/commands\/src\/runtime_http\/v1\//i,
     satisfiedBy: (files) => files.some((f) => isOpenApi(f) || isOpenApiFixture(f) || isOpenSpecArtifact(f)),
     supportPaths: 'contracts/runtime-api/openapi.yaml, contracts/runtime-api/fixtures/, or openspec/ specs/changes',
     recommendedSpecs: ['openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'model-catalog',
-    match: /^(?:apps\/runtime\/crates\/app\/src\/embedding\/|apps\/runtime\/crates\/core-sdk\/src\/model_probe\/|apps\/runtime\/runtime\/src\/model_control\/|apps\/client2\/internal\/host\/models_catalog\.go$)/,
+    match: /^(?:apps\/runtime\/crates\/app\/src\/embedding\/|apps\/runtime\/crates\/core-sdk\/src\/model_probe\/|apps\/runtime\/runtime\/src\/model_control\/|apps\/client2\/internal\/host\/models_catalog\.go$)/i,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f) || isPrototypeArtifact(f)),
     supportPaths: 'openspec/ specs/changes, contracts/runtime-api/, or prototypes/{pages,mock-api}/',
     recommendedSpecs: ['openspec/specs/model-lifecycle/spec.md', 'openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'runtime-storage',
-    match: /^apps\/runtime\/crates\/(?:storage|crypto)\/(?:src\/|Cargo\.(?:toml|lock)$)/,
+    match: /^apps\/runtime\/crates\/(?:storage|crypto)\/(?:src\/|Cargo\.(?:toml|lock)$)/i,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isDbOrCryptoFixture(f)),
     supportPaths: 'openspec/ specs/changes or test-cases/fixtures/{db,crypto}/',
     recommendedSpecs: ['openspec/specs/storage-and-vault/spec.md', 'openspec/specs/architecture-guardrails/spec.md'],
   },
   {
     id: 'runtime-core',
-    match: /^apps\/runtime\/(?:Cargo\.(?:toml|lock)$|(?:runtime|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/,
+    match: /^apps\/runtime\/(?:Cargo\.(?:toml|lock)$|(?:runtime|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/i,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
     recommendedSpecs: ['openspec/specs/model-lifecycle/spec.md', 'openspec/specs/architecture-guardrails/spec.md', 'openspec/specs/runtime-api/spec.md'],
   },
   {
     id: 'client2-ui',
-    match: /^apps\/client2\/internal\/desktop\/frontend\//,
+    match: /^apps\/client2\/internal\/desktop\/frontend\//i,
     satisfiedBy: (files) => files.some((f) => isPrototypeArtifact(f))
       && files.some((f) => isOpenSpecArtifact(f) || isUiPreviewSpec(f)),
     supportPaths: 'both prototypes/{pages,tokens,mock-api}/ AND openspec/ specs/changes (or prototypes/UI_PREVIEW_SPEC.md)',
@@ -167,28 +174,28 @@ export const SURFACE_RULES = [
   },
   {
     id: 'client2-host',
-    match: /^apps\/client2\/(?:go\.(?:mod|sum)$|(?:internal|cmd)\/)/,
+    match: /^apps\/client2\/(?:go\.(?:mod|sum)$|(?:internal|cmd)\/)/i,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/openapi.yaml',
     recommendedSpecs: ['openspec/specs/desktop-ui/spec.md', 'openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'cli-surface',
-    match: /^apps\/cli\/(?:Cargo\.(?:toml|lock)$|(?:cli|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/,
+    match: /^apps\/cli\/(?:Cargo\.(?:toml|lock)$|(?:cli|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/i,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
     recommendedSpecs: ['openspec/specs/cli-and-mcp/spec.md', 'openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'core-engine',
-    match: /^apps\/core\/(?:Cargo\.(?:toml|lock)$|crates\/[^/]+\/(?:src\/|Cargo\.(?:toml|lock)$))/,
+    match: /^apps\/core\/(?:Cargo\.(?:toml|lock)$|crates\/[^/]+\/(?:src\/|Cargo\.(?:toml|lock)$))/i,
     satisfiedBy: (files) => files.some((f) => isCoreAbi(f) || isOpenSpecArtifact(f)),
     supportPaths: 'contracts/core-abi/ or openspec/ specs/changes',
     recommendedSpecs: ['contracts/core-abi/README.md', 'openspec/specs/architecture-guardrails/spec.md', 'openspec/specs/storage-and-vault/spec.md'],
   },
   {
     id: 'apps-product',
-    match: /^apps\/(?:core|runtime|cli|client2)\//,
+    match: /^apps\/(?:core|runtime|cli|client2)\//i,
     satisfiedBy: (files) => files.some((f) => isResourceTruthFile(f)),
     supportPaths: 'openspec/, contracts/, or prototypes/ Resource artifacts',
     recommendedSpecs: ['openspec/specs/governance/spec.md', 'openspec/specs/architecture-guardrails/spec.md'],
@@ -243,18 +250,19 @@ export function gitRunChecked(cwd, args, opts = {}) {
 }
 
 export function readFileAtGitRef(repoRoot, gitRef, relPath) {
-  const key = `${path.resolve(repoRoot)}\0${gitRef}\0${relPath}`;
-  if (gitFileCache.has(key)) return gitFileCache.get(key);
+  const cacheable = FULL_SHA_RE.test(String(gitRef || ''));
+  const key = cacheable ? `${path.resolve(repoRoot)}\0${gitRef}\0${relPath}` : null;
+  if (cacheable && gitFileCache.has(key)) return gitFileCache.get(key);
   try {
     const content = gitRunChecked(repoRoot, ['show', `${gitRef}:${relPath}`]);
-    gitFileCache.set(key, content);
+    if (cacheable) boundedSet(gitFileCache, key, content);
     return content;
   } catch (error) {
     const errText = String(error.stderr || error.message || '').trim();
     if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
       try {
         gitRunChecked(repoRoot, ['cat-file', '-e', `${gitRef}^{commit}`]);
-        gitFileCache.set(key, null);
+        if (cacheable) boundedSet(gitFileCache, key, null);
         return null;
       } catch {
         throw new Error(`git show ${gitRef}:${relPath} failed: invalid or unfetched git ref '${gitRef}'`);
@@ -279,8 +287,9 @@ export function grepReqAtGitRef(repoRoot, gitRef, ref) {
 function getInventoryReqSet(repoRoot, gitRef = null) {
   const rootKey = path.resolve(repoRoot);
   if (gitRef) {
-    const cacheKey = `${rootKey}\0ref:${gitRef}`;
-    if (inventoryReqCache.has(cacheKey)) return inventoryReqCache.get(cacheKey);
+    const cacheable = FULL_SHA_RE.test(String(gitRef));
+    const cacheKey = cacheable ? `${rootKey}\0ref:${gitRef}` : null;
+    if (cacheable && inventoryReqCache.has(cacheKey)) return inventoryReqCache.get(cacheKey);
     const invText = readFileAtGitRef(repoRoot, gitRef, 'openspec/feature-inventory.json');
     let result = null;
     if (invText !== null) {
@@ -293,7 +302,7 @@ function getInventoryReqSet(repoRoot, gitRef = null) {
         result = 'invalid';
       }
     }
-    inventoryReqCache.set(cacheKey, result);
+    if (cacheable) boundedSet(inventoryReqCache, cacheKey, result, 64);
     return result;
   }
 
@@ -314,7 +323,7 @@ function getInventoryReqSet(repoRoot, gitRef = null) {
   } catch {
     value = 'invalid';
   }
-  inventoryReqCache.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, value });
+  boundedSet(inventoryReqCache, cacheKey, { mtimeMs: st.mtimeMs, size: st.size, value }, 64);
   return value;
 }
 
@@ -479,7 +488,7 @@ function parseCommitNameStatusZ(raw) {
   return commits;
 }
 
-function findFirstProductCommit(cwd, shas) {
+function inspectProductEntries(cwd, shas, onProductCommit) {
   let chunkSize = 32;
   for (let offset = 0; offset < shas.length; ) {
     const chunk = shas.slice(offset, offset + chunkSize);
@@ -489,11 +498,11 @@ function findFirstProductCommit(cwd, shas) {
       ['diff-tree', '--stdin', '--name-status', '-z', '--no-renames', '-r', '--root', '--format=%x1e%H', '--', ...APP_PATHSPECS],
       { input: `${chunk.join('\n')}\n` },
     );
-    const parsed = parseCommitNameStatusZ(diffRaw);
-    for (const entry of parsed) {
-      const touchesProduct = entry.changedFiles.some((f) => Boolean(classifyProductFile(f)))
-        || entry.deletedFiles.some((f) => Boolean(classifyProductFile(f)));
-      if (touchesProduct) return entry;
+    for (const entry of parseCommitNameStatusZ(diffRaw)) {
+      const productFiles = [...entry.changedFiles, ...entry.deletedFiles].filter((f) => Boolean(classifyProductFile(f)));
+      if (productFiles.length === 0) continue;
+      const stop = onProductCommit(entry, productFiles);
+      if (stop) return stop;
     }
     chunkSize = Math.min(256, chunkSize * 2);
   }
@@ -506,92 +515,103 @@ export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
     return { committedResourceFiles: [], order: emptyOrder };
   }
 
-  // 1. Targeted Resource-only log (small even on 800+ commit branches).
+  // 1. Targeted Resource-only log (small even on 3000+ commit branches).
   const resRaw = gitRunChecked(cwd, [
     'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
     `${mergeBase}..${head}`, '--', ...RESOURCE_PATHSPECS,
   ]);
   const resourceCommits = parseCommitNameStatusZ(resRaw);
-  const committedResourceFiles = [];
-  let firstResourceEntry = null;
-  for (const entry of resourceCommits) {
-    let hasModeAResource = false;
-    for (const file of entry.changedFiles) {
-      if (isModeAResourceFile(file)) {
-        committedResourceFiles.push(file);
-        hasModeAResource = true;
-      }
-    }
-    if (hasModeAResource && !firstResourceEntry) {
-      firstResourceEntry = entry;
-    }
-  }
 
   // 2. SHA-only commit ordering; avoid pathspec rev-list on the common fast path.
   const allShas = gitRunChecked(cwd, ['rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`])
     .trim().split(/\r?\n/).filter(Boolean);
+  const posBySha = new Map(allShas.map((sha, idx) => [sha, idx]));
+
+  const committedResourceFiles = [];
+  const resourceEvents = [];
+  for (const entry of resourceCommits) {
+    const files = entry.changedFiles.filter((file) => isModeAResourceFile(file));
+    if (files.length === 0) continue;
+    committedResourceFiles.push(...files);
+    const pos = posBySha.get(entry.fullSha);
+    if (pos !== undefined) resourceEvents.push({ pos, sha: entry.sha, fullSha: entry.fullSha, files });
+  }
+  resourceEvents.sort((a, b) => a.pos - b.pos);
   if (allShas.length === 0) {
     return { committedResourceFiles, order: emptyOrder };
   }
-  const posBySha = new Map(allShas.map((sha, idx) => [sha, idx]));
-  const firstResourcePos = firstResourceEntry ? (posBySha.get(firstResourceEntry.fullSha) ?? (allShas.length - 1)) : (allShas.length - 1);
-  const windowLimit = firstResourcePos + 1;
 
-  // Inspect the leading chunk directly (saves the 47ms pathspec rev-list on Mode A branches
-  // where Resource is commit #1 and on branches whose early commits touch product code).
+  const firstRes = resourceEvents[0] || null;
+  const lastRes = resourceEvents[resourceEvents.length - 1] || null;
+  const firstResourceCommit = firstRes ? firstRes.sha : null;
+  const windowLimit = lastRes ? (lastRes.pos + 1) : allShas.length;
+
+  let firstProductCommit = null;
+  const checkedRules = new Set();
+  const checkEntry = (entry, productFiles) => {
+    if (!firstProductCommit) firstProductCommit = entry.sha;
+    const pos = posBySha.get(entry.fullSha) ?? -1;
+    if (!firstRes) {
+      return {
+        ok: false,
+        violations: [`Mode A violation: commit ${entry.sha} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
+        firstResourceCommit,
+        firstProductCommit,
+      };
+    }
+    const priorResources = [];
+    const sameCommitResources = [];
+    for (const ev of resourceEvents) {
+      if (ev.pos < pos) priorResources.push(...ev.files);
+      else if (ev.pos === pos) sameCommitResources.push(...ev.files);
+      else break;
+    }
+    for (const rule of triggeredRulesForFiles(productFiles)) {
+      if (checkedRules.has(rule.id)) continue;
+      checkedRules.add(rule.id);
+      if (rule.satisfiedBy(priorResources)) continue;
+      if (sameCommitResources.length > 0 && rule.satisfiedBy([...priorResources, ...sameCommitResources])) {
+        return {
+          ok: false,
+          violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
+          firstResourceCommit,
+          firstProductCommit,
+        };
+      }
+      if (pos < firstRes.pos) {
+        return {
+          ok: false,
+          violations: [`Mode A violation: product commit ${entry.sha} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
+          firstResourceCommit,
+          firstProductCommit,
+        };
+      }
+      return {
+        ok: false,
+        violations: [`Mode A violation: commit ${entry.sha} modifies ${rule.id} product code before its required Resource update (${rule.supportPaths}) was committed in a prior commit.`],
+        firstResourceCommit,
+        firstProductCommit,
+      };
+    }
+    return null;
+  };
+
+  // Only commits up to lastResourcePos can ever violate per-surface ordering (commits after lastRes have all resources strictly prior).
   const initialWindow = allShas.slice(0, Math.min(windowLimit, 32));
-  let firstProductEntry = findFirstProductCommit(cwd, initialWindow);
-
-  if (!firstProductEntry && windowLimit > initialWindow.length) {
+  let violationOrder = inspectProductEntries(cwd, initialWindow, checkEntry);
+  if (!violationOrder && windowLimit > initialWindow.length) {
     const appShas = gitRunChecked(cwd, [
       'rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`, '--', ...APP_PATHSPECS,
     ]).trim().split(/\r?\n/).filter(Boolean);
     const remaining = appShas.filter((sha) => {
       const pos = posBySha.get(sha);
-      return pos !== undefined && pos >= initialWindow.length && pos <= firstResourcePos;
+      return pos !== undefined && pos >= initialWindow.length && pos < windowLimit;
     });
-    firstProductEntry = findFirstProductCommit(cwd, remaining);
+    violationOrder = inspectProductEntries(cwd, remaining, checkEntry);
   }
 
-  const firstResourceCommit = firstResourceEntry ? firstResourceEntry.sha : null;
-  if (!firstProductEntry) {
-    return {
-      committedResourceFiles,
-      order: { ok: true, violations: [], firstResourceCommit, firstProductCommit: null },
-    };
-  }
-
-  const firstProductCommit = firstProductEntry.sha;
-  const firstProductPos = posBySha.get(firstProductEntry.fullSha) ?? -1;
-  if (!firstResourceEntry) {
-    return {
-      committedResourceFiles,
-      order: {
-        ok: false,
-        violations: [`Mode A violation: commit ${firstProductCommit} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
-        firstResourceCommit,
-        firstProductCommit,
-      },
-    };
-  }
-  if (firstProductPos === firstResourcePos) {
-    return {
-      committedResourceFiles,
-      order: {
-        ok: false,
-        violations: [`Mode A violation: commit ${firstProductCommit} mixes initial Resource updates with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
-        firstResourceCommit,
-        firstProductCommit,
-      },
-    };
-  }
   return {
     committedResourceFiles,
-    order: {
-      ok: false,
-      violations: [`Mode A violation: product commit ${firstProductCommit} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
-      firstResourceCommit,
-      firstProductCommit,
-    },
+    order: violationOrder || { ok: true, violations: [], firstResourceCommit, firstProductCommit },
   };
 }

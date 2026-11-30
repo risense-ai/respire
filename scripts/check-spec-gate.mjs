@@ -177,8 +177,6 @@ export function collectBranchState(
     baseRef,
     mergeBase,
     getHistory,
-    get order() { return getHistory().order; },
-    get committedResourceFiles() { return getHistory().committedResourceFiles; },
     committedProductFiles,
     dirtyResourceFiles,
     unstagedResourceFiles,
@@ -300,11 +298,12 @@ export function evaluateSpecGate({
 
   if (mode === 'pre-commit') {
     const stagedResource = stagedNorm.filter(isModeAResourceFile);
-    if (history.committedResourceFiles.length === 0 && stagedResource.length > 0) {
+    const unsatisfiedByPrior = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles));
+    if (unsatisfiedByPrior.length > 0 && stagedResource.length > 0) {
       return {
         allowed: false,
         triggeredRules: triggeredIds,
-        reason: 'Mode A violation: staged commit mixes initial Resource updates with apps/ product code. Unstage apps/ and commit Resource files FIRST.',
+        reason: `Mode A violation: staged commit mixes initial Resource updates for ${unsatisfiedByPrior[0].id} with apps/ product code. Unstage apps/ and commit Resource files FIRST.`,
       };
     }
   }

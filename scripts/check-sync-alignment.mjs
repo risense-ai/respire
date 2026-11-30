@@ -33,33 +33,23 @@ export function checkCommitOrdering(commits) {
   if (!Array.isArray(commits) || commits.length === 0) {
     return { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null };
   }
-  let firstResourceIndex = -1;
-  let firstProductIndex = -1;
-  let firstResourceCommit = null;
-  let firstProductCommit = null;
-
-  for (let index = 0; index < commits.length; index += 1) {
-    const entry = commits[index];
+  const normalized = commits.map((entry, index) => {
     const active = (entry.changedFiles || []).filter(Boolean).map(normalizePath);
     const deleted = (entry.deletedFiles || []).filter(Boolean).map(normalizePath);
-    const all = [...active, ...deleted];
-    const hasResource = active.some((file) => isModeAResourceFile(file));
-    const hasProduct = all.some((file) => Boolean(classifyProductFile(file)));
+    const resources = active.filter((file) => isModeAResourceFile(file));
+    const products = [...active, ...deleted].filter((file) => Boolean(classifyProductFile(file)));
+    return { sha: entry.sha || `#${index + 1}`, resources, products };
+  });
 
-    if (hasResource && firstResourceIndex === -1) {
-      firstResourceIndex = index;
-      firstResourceCommit = entry.sha || `#${index + 1}`;
-    }
-    if (hasProduct && firstProductIndex === -1) {
-      firstProductIndex = index;
-      firstProductCommit = entry.sha || `#${index + 1}`;
-    }
-  }
+  const firstResIdx = normalized.findIndex((c) => c.resources.length > 0);
+  const firstProdIdx = normalized.findIndex((c) => c.products.length > 0);
+  const firstResourceCommit = firstResIdx >= 0 ? normalized[firstResIdx].sha : null;
+  const firstProductCommit = firstProdIdx >= 0 ? normalized[firstProdIdx].sha : null;
 
-  if (firstProductIndex === -1) {
+  if (firstProdIdx === -1) {
     return { ok: true, violations: [], firstResourceCommit, firstProductCommit };
   }
-  if (firstResourceIndex === -1) {
+  if (firstResIdx === -1) {
     return {
       ok: false,
       violations: [`Mode A violation: commit ${firstProductCommit} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
@@ -67,21 +57,39 @@ export function checkCommitOrdering(commits) {
       firstProductCommit,
     };
   }
-  if (firstResourceIndex === firstProductIndex) {
-    return {
-      ok: false,
-      violations: [`Mode A violation: commit ${firstProductCommit} mixes initial Resource updates with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
-      firstResourceCommit,
-      firstProductCommit,
-    };
-  }
-  if (firstResourceIndex > firstProductIndex) {
-    return {
-      ok: false,
-      violations: [`Mode A violation: product commit ${firstProductCommit} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
-      firstResourceCommit,
-      firstProductCommit,
-    };
+
+  const priorResources = [];
+  const checkedRules = new Set();
+  for (let index = 0; index < normalized.length; index += 1) {
+    const entry = normalized[index];
+    for (const rule of triggeredRulesForFiles(entry.products)) {
+      if (checkedRules.has(rule.id)) continue;
+      checkedRules.add(rule.id);
+      if (rule.satisfiedBy(priorResources)) continue;
+      if (entry.resources.length > 0 && rule.satisfiedBy([...priorResources, ...entry.resources])) {
+        return {
+          ok: false,
+          violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
+          firstResourceCommit,
+          firstProductCommit,
+        };
+      }
+      if (index < firstResIdx) {
+        return {
+          ok: false,
+          violations: [`Mode A violation: product commit ${entry.sha} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
+          firstResourceCommit,
+          firstProductCommit,
+        };
+      }
+      return {
+        ok: false,
+        violations: [`Mode A violation: commit ${entry.sha} modifies ${rule.id} product code before its required Resource update (${rule.supportPaths}) was committed in a prior commit.`],
+        firstResourceCommit,
+        firstProductCommit,
+      };
+    }
+    if (entry.resources.length > 0) priorResources.push(...entry.resources);
   }
   return { ok: true, violations: [], firstResourceCommit, firstProductCommit };
 }

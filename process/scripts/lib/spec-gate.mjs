@@ -32,7 +32,17 @@ function loadFeatureInventory(root) {
   }
 }
 
-export function cmdHooksInstall({ root }) {
+function tryGit(cwd, args) {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function cmdHooksInstall({ root }, args = []) {
+  const force = args.includes("--force");
+  const shared = args.includes("--shared");
   const hooksDir = path.join(root, ".githooks");
   for (const hook of ["pre-commit", "pre-push"]) {
     if (!fs.existsSync(path.join(hooksDir, hook))) {
@@ -40,8 +50,46 @@ export function cmdHooksInstall({ root }) {
       process.exit(1);
     }
   }
-  git(root, ["config", "core.hooksPath", ".githooks"]);
-  console.log("Installed repository Git hooks (core.hooksPath=.githooks).");
+
+  const currentHooksPath = tryGit(root, ["config", "--get", "core.hooksPath"]);
+  if (currentHooksPath === ".githooks") {
+    console.log("Repository Git hooks are already installed (core.hooksPath=.githooks).");
+    return;
+  }
+  if (currentHooksPath && !force) {
+    console.error(`Refusing to overwrite existing core.hooksPath='${currentHooksPath}'. Re-run with --force to replace it.`);
+    process.exit(1);
+  }
+
+  const gitDir = path.resolve(root, git(root, ["rev-parse", "--git-dir"]));
+  const gitCommonDir = path.resolve(root, git(root, ["rev-parse", "--git-common-dir"]));
+  const defaultHooksDir = path.join(gitCommonDir, "hooks");
+  const activeDefaultHooks = fs.existsSync(defaultHooksDir)
+    ? fs.readdirSync(defaultHooksDir, { withFileTypes: true })
+        .filter((d) => (d.isFile() || d.isSymbolicLink()) && !d.name.endsWith(".sample"))
+        .map((d) => d.name)
+    : [];
+  if (!currentHooksPath && activeDefaultHooks.length > 0 && !force) {
+    console.error(`Refusing to shadow active default Git hooks (${activeDefaultHooks.join(", ")}) in ${defaultHooksDir}. Re-run with --force to opt in.`);
+    process.exit(1);
+  }
+
+  const wtList = tryGit(root, ["worktree", "list", "--porcelain"]) || "";
+  const worktreeCount = wtList.split(/\r?\n/).filter((l) => l.startsWith("worktree ")).length;
+  const isMultiWorktree = gitDir !== gitCommonDir || worktreeCount > 1;
+
+  if (isMultiWorktree && !shared) {
+    const repoFmt = tryGit(root, ["config", "--get", "core.repositoryformatversion"]);
+    if (!repoFmt || repoFmt === "0") {
+      git(root, ["config", "core.repositoryformatversion", "1"]);
+    }
+    git(root, ["config", "extensions.worktreeConfig", "true"]);
+    git(root, ["config", "--worktree", "core.hooksPath", ".githooks"]);
+    console.log("Installed worktree-scoped Git hooks (core.hooksPath=.githooks; other worktrees unchanged).");
+  } else {
+    git(root, ["config", "core.hooksPath", ".githooks"]);
+    console.log("Installed repository Git hooks (core.hooksPath=.githooks).");
+  }
   console.log("  - pre-commit: enforces Mode A Resource-First gate (scripts/check-spec-gate.mjs --staged)");
   console.log("  - pre-push  : runs validate-openspec, check-guardrails, check-feature-inventory, and check-sync-alignment");
 }
