@@ -29,7 +29,7 @@ head_sha="$(git rev-parse HEAD)"
 node scripts/check-feature-inventory.mjs --base "$base_sha"
 
 if [ -n "${RESPIRE_PR_BODY_FILE:-}" ]; then
-  node scripts/check-sync-alignment.mjs --base "$base_sha" --head "$head_sha" --pr-body-file "$RESPIRE_PR_BODY_FILE" --allow-local-unlock
+  node scripts/check-sync-alignment.mjs --base "$base_sha" --base-is-merge-base --head "$head_sha" --pr-body-file "$RESPIRE_PR_BODY_FILE" --allow-local-unlock
 else
-  node scripts/check-sync-alignment.mjs --base "$base_sha" --head "$head_sha" --allow-local-unlock
+  node scripts/check-sync-alignment.mjs --base "$base_sha" --base-is-merge-base --head "$head_sha" --allow-local-unlock
 fi

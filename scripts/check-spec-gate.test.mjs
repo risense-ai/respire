@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { evaluateSpecGate, extractHookTargetPaths } from './check-spec-gate.mjs';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
+import { grepReqAtGitRef, inspectBranchHistory, readFileAtGitRef } from './sync-surfaces.mjs';
 
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
@@ -129,6 +130,8 @@ test('Mode A pre-write and pre-commit enforce Resource commit strictly before ap
 
   const syncOk = spawnSync(process.execPath, [syncScript, '--base', baseSha], { cwd, encoding: 'utf8' });
   assert.equal(syncOk.status, 0, syncOk.stderr);
+  const syncMergeBaseOk = spawnSync(process.execPath, [syncScript, '--base', baseSha, '--base-is-merge-base'], { cwd, encoding: 'utf8' });
+  assert.equal(syncMergeBaseOk.status, 0, syncMergeBaseOk.stderr);
 });
 
 test('Mode A checkCommitOrdering rejects product-before-resource and mixed initial commits', () => {
@@ -236,15 +239,26 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     assert.match(out.reason, expectedReason, `${label}: expected path-based deny, got ${out.reason}`);
   }
 
-  // Directory-only shell commands, unenumerated write tools, and over-deep nesting MUST fail closed
+  // Directory-only shell commands, cd relative escapes, unenumerated write tools, and over-deep nesting MUST fail closed
   let deepObj = { file_path: 'apps/runtime/runtime/src/main.rs' };
   for (let i = 0; i < 18; i += 1) deepObj = { nested: deepObj };
+  let midDepthProduct = { file_path: 'apps/runtime/runtime/src/main.rs' };
+  let midDepthDoc = { file_path: 'README.md' };
+  for (let i = 0; i < 10; i += 1) {
+    midDepthProduct = { nested: midDepthProduct };
+    midDepthDoc = { nested: midDepthDoc };
+  }
   const failClosedCases = [
-    ['Bash cd apps/ dir && redirect', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /directory or ambiguous write target/],
-    ['MCP execute_shell_command cd apps/ dir', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /directory or ambiguous write target/],
+    ['Bash cd apps/ dir && redirect', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /Uncommitted Resource edits/],
+    ['MCP execute_shell_command cd apps/ dir', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /Uncommitted Resource edits/],
+    ['Bash cd exempt subdir + ../ escape (runtime)', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/scripts && echo pwn > ../runtime/src/main.rs' } } }, /Uncommitted Resource edits/],
+    ['Bash cd exempt subdir + ../ escape (core)', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/core/vendor && echo pwn > ../crates/protocol/src/lib.rs' } } }, /Uncommitted Resource edits/],
+    ['Bash cd apps/ + opaque patch', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && patch -p1 < /tmp/x.patch' } } }, /directory or ambiguous write target/],
+    ['write_file to real apps/ directory', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/runtime/src') } } }, /directory or ambiguous write target/],
     ['unenumerated top-level mutate_files', { cwd, toolCall: { name: 'mutate_files', args: { blob: 'nothing' } } }, /unverifiable write target/],
     ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }, /unverifiable write target/],
-    ['over-deep nested path exceeding walk depth', { cwd, toolCall: { name: 'write_file', args: deepObj } }, /exceeded depth limit/],
+    ['depth-10 nested product write resolves (pins MAX_WALK_DEPTH=16)', { cwd, toolCall: { name: 'write_file', args: midDepthProduct } }, /Uncommitted Resource edits/],
+    ['over-deep nested path exceeding walk depth', { cwd, toolCall: { name: 'write_file', args: deepObj } }, /exceeded depth limit \(16\)/],
   ];
   for (const [label, payload, expectedReason] of failClosedCases) {
     const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], { cwd, input: JSON.stringify(payload), encoding: 'utf8' });
@@ -254,9 +268,75 @@ test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/dee
     assert.match(out.reason, expectedReason, `${label}: got ${out.reason}`);
   }
 
-  // Missing --pr-body-file fails closed instead of degrading to empty string
-  const missingBody = spawnSync(process.execPath, [syncScript, '--base', git('rev-parse', 'HEAD'), '--pr-body-file', join(cwd, 'does-not-exist.txt')], { cwd, encoding: 'utf8' });
-  assert.equal(missingBody.status, 1);
+  // Read-only shell commands, non-write tools, verified non-product writes, dotless non-product files, and client2 tests/i18n MUST allow
+  const extTmpFile = join(tmpdir(), 'respire-spec-gate-ext.txt');
+  const allowedCases = [
+    ['Bash git status', { cwd, toolCall: { name: 'Bash', args: { command: 'git status' } } }],
+    ['Bash npm test', { cwd, toolCall: { name: 'Bash', args: { command: 'npm test' } } }],
+    ['Bash ls -la', { cwd, toolCall: { name: 'Bash', args: { command: 'ls -la' } } }],
+    ['Bash redirect to external file', { cwd, toolCall: { name: 'Bash', args: { command: `echo hi > "${extTmpFile}"` } } }],
+    ['Bash redirect to repo script', { cwd, toolCall: { name: 'Bash', args: { command: 'echo hi > scripts/foo.mjs' } } }],
+    ['Bash cd exempt subdir local write', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/scripts && echo ok > local.sh' } } }],
+    ['web_fetch tool', { cwd, toolCall: { name: 'web_fetch', args: { url: 'https://example.com' } } }],
+    ['Task tool', { cwd, toolCall: { name: 'Task', args: { prompt: 'inspect docs' } } }],
+    ['write_file apps/runtime/LICENSE (dotless file)', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/LICENSE') } } }],
+    ['write_file apps/runtime/Dockerfile (dotless file)', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/Dockerfile') } } }],
+    ['write_file apps/client2 unit test', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/client2/internal/desktop/frontend/pages/models.test.js') } } }],
+    ['write_file apps/client2 i18n json', { cwd, toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/client2/internal/i18n/en.json') } } }],
+    ['depth-10 nested non-product write allowed', { cwd, toolCall: { name: 'write_file', args: midDepthDoc } }],
+  ];
+  for (const [label, payload] of allowedCases) {
+    const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], { cwd, input: JSON.stringify(payload), encoding: 'utf8' });
+    assert.equal(res.status, 0, label);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.decision, 'allow', `${label}: expected allow, got ${res.stdout}`);
+  }
+
+  // apps/client2 embedded path extraction MUST NOT truncate to apps/cli and MUST trigger client2-ui
+  const cpTargets = extractHookTargetPaths({
+    cwd,
+    toolCall: { name: 'Bash', args: { command: 'cp apps/runtime/runtime/src/main.rs apps/client2/internal/desktop/frontend/pages/models.js' } },
+  }, cwd);
+  assert.deepEqual(
+    cpTargets.sort(),
+    ['apps/client2/internal/desktop/frontend/pages/models.js', 'apps/runtime/runtime/src/main.rs'],
+  );
+
+  // External symlink pointing into apps/ MUST resolve and fail closed
+  const extLinkRoot = mkdtempSync(join(tmpdir(), 'respire-symlink-'));
+  t.after(() => rmSync(extLinkRoot, { recursive: true, force: true }));
+  const linkDir = join(extLinkRoot, 'lnk');
+  symlinkSync(join(cwd, 'apps/runtime/runtime'), linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const symlinkRes = spawnSync(process.execPath, [gateScript, '--hook-stdin'], {
+    cwd,
+    input: JSON.stringify({ cwd, toolCall: { name: 'write_file', args: { Path: join(linkDir, 'src', 'main.rs') } } }),
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(symlinkRes.stdout).decision, 'deny');
+  assert.match(JSON.parse(symlinkRes.stdout).reason, /Uncommitted Resource edits/);
+
+  // Missing --pr-body-file fails closed on BOTH check-sync-alignment and check-spec-gate --ci-range
+  const headSha = git('rev-parse', 'HEAD');
+  const missingBodySync = spawnSync(process.execPath, [syncScript, '--base', headSha, '--pr-body-file', join(cwd, 'does-not-exist.txt')], { cwd, encoding: 'utf8' });
+  assert.equal(missingBodySync.status, 1);
+  git('checkout', '--quiet', '--', 'openspec/specs/model-lifecycle/spec.md');
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _z = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  git('commit', '--quiet', '-m', 'feat(runtime): probe missing pr-body-file');
+  const missingBodyCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', headSha, '--head', 'HEAD', '--pr-body-file', join(cwd, 'does-not-exist.txt')], { cwd, encoding: 'utf8' });
+  assert.equal(missingBodyCi.status, 1);
+
+  // readFileAtGitRef and grepReqAtGitRef distinguish absent content from real git failures
+  assert.equal(readFileAtGitRef(cwd, headSha, 'does-not-exist.md'), null);
+  assert.throws(() => readFileAtGitRef(cwd, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef', 'README.md'), /git show .* failed/);
+  assert.equal(grepReqAtGitRef(cwd, headSha, 'REQ-MODEL-001'), true);
+  assert.equal(grepReqAtGitRef(cwd, headSha, 'REQ-NONE-999'), false);
+  assert.throws(() => grepReqAtGitRef(cwd, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef', 'REQ-MODEL-001'), /git grep .* failed/);
+
+  // inspectBranchHistory detects product-before-resource without full apps/ --name-status walk
+  const hist = inspectBranchHistory(cwd, headSha, 'HEAD');
+  assert.equal(hist.order.ok, false);
+  assert.match(hist.order.violations[0], /no prior Resource commit/);
 
   for (const toolName of ['find_symbol', 'get_symbols_overview', 'read_memory', 'read_file']) {
     const readPaths = extractHookTargetPaths({

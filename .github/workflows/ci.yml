@@ -100,7 +100,7 @@ jobs:
           if match_path '^(contracts/|packages/|\.github/workflows/ci\.yml$|scripts/check-guardrails\.mjs$|process/scripts/validate-runtime-fixtures\.mjs$)'; then
             contracts=true
           fi
-          if match_path '^(openspec/|prototypes/|test-cases/|process/|contracts/|\.githooks/|scripts/((e2e|pr-preview)/|(check-sync-alignment|check-spec-gate|check-feature-inventory|sync-surfaces)(\.test)?\.mjs$)|(AGENTS|LESSONS|README)\.md$|\.github/(agents\.yml$|ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e|verify|lessons-audit)\.yml$))'; then
+          if match_path '^(openspec/|prototypes/|test-cases/|process/|contracts/|\.githooks/|scripts/((e2e|pr-preview)/|(check-sync-alignment|check-spec-gate|spec-gate-hook|check-feature-inventory|sync-surfaces)(\.test)?\.mjs$)|(AGENTS|LESSONS|README)\.md$|\.github/(agents\.yml$|ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e|verify|lessons-audit)\.yml$))'; then
             resources=true
           fi
 

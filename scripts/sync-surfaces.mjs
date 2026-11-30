@@ -1,15 +1,15 @@
 // Shared surface classification, Resource Truth rules, spec-anchor verification,
-// worktree unlock receipt validation, and single-pass git history helpers.
+// worktree unlock receipt validation, and targeted git history helpers.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 const EXCLUDED_SEGMENT = /(?:^|\/)(?:\.|archive(?:\/|$))/i;
 const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html|sql|proto)$/i;
 const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|package-lock\.json)$/i;
-const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)\//;
-const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)\//;
+const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/;
+const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)(?:\/|$)/;
 const UNIT_TEST_FILE = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:m?js|cjs|js)$|(?:^|\/)runtime_fetch_tests\/)/;
 
 const FIXTURE_EXT = /\.(?:json|ya?ml)$/i;
@@ -23,6 +23,8 @@ const resourceTruthCache = new Map();
 const modeAResourceCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
+export const RESOURCE_PATHSPECS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
+export const APP_PATHSPECS = ['apps/core', 'apps/runtime', 'apps/cli', 'apps/client2'];
 export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a-z0-9-]+\/spec\.md)\b/;
 export const REGRESSION_TEST_RE = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 
@@ -32,6 +34,11 @@ export function normalizePath(file) {
 
 export function hasExcludedSegment(file) {
   return EXCLUDED_SEGMENT.test(normalizePath(file));
+}
+
+export function isExemptAppPath(file) {
+  const rel = normalizePath(file);
+  return hasExcludedSegment(rel) || NON_PRODUCT_APP_DIR.test(rel) || NESTED_NON_PRODUCT_DIR.test(rel);
 }
 
 export function isPlainDoc(file) {
@@ -121,7 +128,7 @@ export function isUnitTestFile(file) {
 export function isGovernedProductCandidate(file) {
   const rel = normalizePath(file);
   if (!/^apps\/(?:core|runtime|cli|client2)\//.test(rel)) return false;
-  if (hasExcludedSegment(rel) || NON_PRODUCT_APP_DIR.test(rel) || NESTED_NON_PRODUCT_DIR.test(rel)) return false;
+  if (isExemptAppPath(rel)) return false;
   if ((!PRODUCT_EXT.test(rel) && !PRODUCT_MANIFEST.test(rel)) || isUnitTestFile(rel)) return false;
   return true;
 }
@@ -212,7 +219,22 @@ export function triggeredRulesForFiles(files) {
   return SURFACE_RULES.filter((rule) => byId.has(rule.id));
 }
 
-function readFileAtGitRef(repoRoot, gitRef, relPath) {
+export function resolveGitDirFast(cwd) {
+  const dotGit = path.join(cwd, '.git');
+  try {
+    const st = statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
+    if (st.isFile()) {
+      const m = readFileSync(dotGit, 'utf8').trim().match(/^gitdir:\s*(.+)$/i);
+      if (m) return path.resolve(cwd, m[1].trim());
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function readFileAtGitRef(repoRoot, gitRef, relPath) {
   try {
     return execFileSync('git', ['show', `${gitRef}:${relPath}`], {
       cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
@@ -220,13 +242,20 @@ function readFileAtGitRef(repoRoot, gitRef, relPath) {
   } catch (error) {
     const errText = String(error.stderr || error.message || '').trim();
     if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
-      return null;
+      try {
+        execFileSync('git', ['cat-file', '-e', `${gitRef}^{commit}`], {
+          cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        return null;
+      } catch {
+        throw new Error(`git show ${gitRef}:${relPath} failed: invalid or unfetched git ref '${gitRef}'`);
+      }
     }
     throw new Error(`git show ${gitRef}:${relPath} failed: ${errText}`);
   }
 }
 
-function grepReqAtGitRef(repoRoot, gitRef, ref) {
+export function grepReqAtGitRef(repoRoot, gitRef, ref) {
   const pattern = `^#{2,4}[[:space:]]+Requirement:[[:space:]]+\\[${ref}\\]`;
   try {
     execFileSync('git', ['grep', '-q', '-E', pattern, gitRef, '--', 'openspec/specs'], {
@@ -296,7 +325,7 @@ export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
 }
 
 export function loadUnlockReceipt(repoRoot, branch, mergeBase, resolvedGitDir = null) {
-  let gitDir = resolvedGitDir;
+  let gitDir = resolvedGitDir || resolveGitDirFast(repoRoot);
   if (!gitDir) {
     try {
       const raw = execFileSync('git', ['rev-parse', '--git-dir'], {
@@ -342,17 +371,20 @@ export function parseNameStatusZ(raw) {
   return { changedFiles, addedFiles, deletedFiles };
 }
 
-export function collectCommitsSinglePass(cwd, mergeBase, head = 'HEAD') {
-  if (!mergeBase) return [];
-  const raw = execFileSync(
-    'git',
-    [
-      'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
-      `${mergeBase}..${head}`,
-      '--', 'openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto', 'apps',
-    ],
-    { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] },
-  );
+function gitRunChecked(cwd, args, opts = {}) {
+  try {
+    return execFileSync('git', args, {
+      cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], ...opts,
+    });
+  } catch (error) {
+    if (error?.code === 'ENOBUFS') {
+      throw new Error('branch history too large to inspect in memory (git output exceeded buffer limit); rebase onto latest main or split the branch');
+    }
+    throw error;
+  }
+}
+
+function parseCommitNameStatusZ(raw) {
   if (!raw) return [];
   const tokens = raw.split('\0');
   const commits = [];
@@ -363,7 +395,13 @@ export function collectCommitsSinglePass(cwd, mergeBase, head = 'HEAD') {
     const token = tokens[i];
     const headerMatch = token.match(headerRe);
     if (headerMatch) {
-      current = { sha: headerMatch[1].slice(0, 12), changedFiles: [], addedFiles: [], deletedFiles: [] };
+      current = {
+        fullSha: headerMatch[1],
+        sha: headerMatch[1].slice(0, 12),
+        changedFiles: [],
+        addedFiles: [],
+        deletedFiles: [],
+      };
       commits.push(current);
       i += 1;
       continue;
@@ -386,4 +424,109 @@ export function collectCommitsSinglePass(cwd, mergeBase, head = 'HEAD') {
     }
   }
   return commits;
+}
+
+export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
+  const emptyOrder = { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null };
+  if (!mergeBase) {
+    return { committedResourceFiles: [], order: emptyOrder };
+  }
+
+  // 1. Targeted Resource-only log (small even on 700+ commit branches).
+  const resRaw = gitRunChecked(cwd, [
+    'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
+    `${mergeBase}..${head}`, '--', ...RESOURCE_PATHSPECS,
+  ]);
+  const resourceCommits = parseCommitNameStatusZ(resRaw);
+  const committedResourceFiles = [];
+  let firstResourceEntry = null;
+  for (const entry of resourceCommits) {
+    let hasModeAResource = false;
+    for (const file of entry.changedFiles) {
+      if (isModeAResourceFile(file)) {
+        committedResourceFiles.push(file);
+        hasModeAResource = true;
+      }
+    }
+    if (hasModeAResource && !firstResourceEntry) {
+      firstResourceEntry = entry;
+    }
+  }
+
+  // 2. SHA-only commit ordering (no --name-status over full apps/ history).
+  const allShas = gitRunChecked(cwd, ['rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`])
+    .trim().split(/\r?\n/).filter(Boolean);
+  if (allShas.length === 0) {
+    return { committedResourceFiles, order: emptyOrder };
+  }
+  const posBySha = new Map(allShas.map((sha, idx) => [sha, idx]));
+  const firstResourcePos = firstResourceEntry ? (posBySha.get(firstResourceEntry.fullSha) ?? Infinity) : Infinity;
+
+  const appShas = gitRunChecked(cwd, [
+    'rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`, '--', ...APP_PATHSPECS,
+  ]).trim().split(/\r?\n/).filter(Boolean);
+
+  // Only commits at or before the first Resource commit can violate Mode A ordering.
+  const candidateShas = appShas.filter((sha) => (posBySha.get(sha) ?? Infinity) <= firstResourcePos);
+  let firstProductEntry = null;
+  const CHUNK_SIZE = 32;
+  for (let offset = 0; offset < candidateShas.length && !firstProductEntry; offset += CHUNK_SIZE) {
+    const chunk = candidateShas.slice(offset, offset + CHUNK_SIZE);
+    const diffRaw = gitRunChecked(
+      cwd,
+      ['diff-tree', '--stdin', '--name-status', '-z', '--no-renames', '-r', '--root', '--format=%x1e%H', '--', ...APP_PATHSPECS],
+      { input: `${chunk.join('\n')}\n` },
+    );
+    const parsed = parseCommitNameStatusZ(diffRaw);
+    for (const entry of parsed) {
+      const touchesProduct = entry.changedFiles.some((f) => Boolean(classifyProductFile(f)))
+        || entry.deletedFiles.some((f) => Boolean(classifyProductFile(f)));
+      if (touchesProduct) {
+        firstProductEntry = entry;
+        break;
+      }
+    }
+  }
+
+  const firstResourceCommit = firstResourceEntry ? firstResourceEntry.sha : null;
+  if (!firstProductEntry) {
+    return {
+      committedResourceFiles,
+      order: { ok: true, violations: [], firstResourceCommit, firstProductCommit: null },
+    };
+  }
+
+  const firstProductCommit = firstProductEntry.sha;
+  const firstProductPos = posBySha.get(firstProductEntry.fullSha) ?? -1;
+  if (!firstResourceEntry) {
+    return {
+      committedResourceFiles,
+      order: {
+        ok: false,
+        violations: [`Mode A violation: commit ${firstProductCommit} modifies product code under apps/ with no prior Resource commit (openspec/, contracts/, prototypes/, or test-cases/fixtures/{db,crypto}/).`],
+        firstResourceCommit,
+        firstProductCommit,
+      },
+    };
+  }
+  if (firstProductPos === firstResourcePos) {
+    return {
+      committedResourceFiles,
+      order: {
+        ok: false,
+        violations: [`Mode A violation: commit ${firstProductCommit} mixes initial Resource updates with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
+        firstResourceCommit,
+        firstProductCommit,
+      },
+    };
+  }
+  return {
+    committedResourceFiles,
+    order: {
+      ok: false,
+      violations: [`Mode A violation: product commit ${firstProductCommit} precedes first Resource commit ${firstResourceCommit}. Commit Resource updates BEFORE modifying apps/.`],
+      firstResourceCommit,
+      firstProductCommit,
+    },
+  };
 }

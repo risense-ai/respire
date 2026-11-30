@@ -67,7 +67,7 @@ Every non-waived branch modifying governed product code under `apps/` MUST commi
 - **THEN** the check fails closed until Resource updates are committed first.
 
 ### Requirement: [REQ-GOV-002] Pre-Write Tool Gate and Repository Git Hooks
-`scripts/check-spec-gate.mjs`, `.githooks/pre-commit`, `.githooks/pre-push`, and `process/scripts/respire-process.mjs` (`hooks-install`, `spec-check`, `spec-unlock`, `spec-status`) MUST enforce Resource-first verification before governed `apps/` product code is edited or committed, accepting either a clean prior Resource commit covering the target surface or a valid worktree-local bugfix unlock receipt citing an existing spec anchor.
+`scripts/check-spec-gate.mjs`, `.githooks/pre-commit`, `.githooks/pre-push`, and `process/scripts/respire-process.mjs` (`hooks-install`, `spec-check`, `spec-unlock`, `spec-status`) MUST enforce Resource-first verification before governed `apps/` product code is edited or committed, accepting either a clean prior Resource commit covering the target surface or a valid worktree-local bugfix unlock receipt citing an existing spec anchor. In `--hook-stdin` mode, read-only tools, read-only shell commands, and verified non-product writes SHALL return `allow`, while unverifiable or >16-deep write tool calls, symlinks resolving into `apps/`, and shell write commands targeting `apps/` (including via `cd`/`pushd` relative traversal) MUST fail closed with `deny`.
 
 #### Scenario: Pre-write hook blocks unverified product code edits
 - **GIVEN** a worktree lacking a prior Resource commit and lacking a valid bugfix unlock receipt

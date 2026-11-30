@@ -18,6 +18,11 @@ The repository MUST provide a tool-agnostic pre-write and pre-commit gate (`scri
 - **WHEN** a pre-write hook invokes `node scripts/check-spec-gate.mjs --hook-stdin` for a target path under `apps/client2/internal/desktop/frontend/pages/models.js`
 - **THEN** the gate MUST output `{"decision":"deny",...}` directing the caller to inspect and commit Resource changes or run `spec-unlock --bugfix`.
 
+#### Scenario: Unverifiable write targets and shell cd escapes fail closed while read-only commands pass
+- **GIVEN** an active worktree branch without prior Resource commits
+- **WHEN** `--hook-stdin` receives a write-capable tool with unverifiable or >16-deep arguments, a symlink resolving into `apps/`, or a shell write command that `cd`s under `apps/` (including exempt subdirectories) and redirects into a governed product file via relative `../` traversal
+- **THEN** the gate MUST fail closed with `{"decision":"deny",...}`, while read-only tools/commands (`git status`, `npm test`, `ls`) and verified non-product writes (`apps/runtime/LICENSE`, unit tests, i18n files, `scripts/`, or real external files) MUST return `{"decision":"allow"}`.
+
 ### Requirement: Full-Surface Coverage and Bounded Internal-Bugfix Waivers
 `scripts/check-sync-alignment.mjs` SHALL cover all non-test product source files across `apps/core/`, `apps/runtime/`, `apps/cli/`, and `apps/client2/`, SHALL NOT allow test-only changes to satisfy spec or prototype requirements, and SHALL require `client2-ui` changes to update both `prototypes/` and `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`). `No-Drift: internal-bugfix (<reason>)` waivers MUST cite an existing canonical spec or `REQ-*`/`L-*` anchor, MUST NOT add or delete product files, and MUST touch at most 5 non-test product files.
 

@@ -2,14 +2,17 @@
 // Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, CI, and CLI checks.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
+import { extractHookTargetInfo, extractHookTargetPaths } from './spec-gate-hook.mjs';
 import {
+  APP_PATHSPECS,
   MAX_WAIVER_PRODUCT_FILES,
+  RESOURCE_PATHSPECS,
   classifyProductFile,
-  collectCommitsSinglePass,
+  inspectBranchHistory,
   isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
   loadUnlockReceipt,
@@ -19,31 +22,8 @@ import {
   verifySpecRefExists,
 } from './sync-surfaces.mjs';
 
-export { loadUnlockReceipt, verifySpecRefExists };
+export { extractHookTargetInfo, extractHookTargetPaths, loadUnlockReceipt, verifySpecRefExists };
 
-// Fail-closed tool classification: ONLY explicitly enumerated read-only tools skip gating.
-// Any other tool (top-level or MCP) is treated as write-capable and fails closed on
-// unverifiable, truncated, or apps/ directory targets.
-const READ_ONLY_TOOLS = new Set([
-  'find_symbol', 'find_referencing_symbols', 'find_implementations', 'find_declaration',
-  'get_symbols_overview', 'get_diagnostics_for_file', 'read_memory', 'list_memories',
-  'get_current_config', 'initial_instructions', 'onboarding', 'activate_project',
-  'read_file', 'read_resource', 'list_resources', 'search_web', 'whoami', 'docs', 'search',
-]);
-const DIRECT_FILE_TOOLS = new Set([
-  'write_file', 'edit_file', 'write_to_file', 'replace_file_content',
-  'multi_replace_file_content', 'Write', 'Edit', 'MultiEdit',
-]);
-const MAX_WALK_DEPTH = 16;
-const PATH_STRING_KEYS = new Set([
-  'Path', 'path', 'TargetFile', 'targetFile', 'file_path', 'filePath', 'relative_path',
-  'relativePath', 'FilePath', 'filename', 'file', 'old_path', 'new_path', 'oldPath',
-  'newPath', 'source', 'destination', 'src', 'dst', 'from', 'to', 'target', 'dir', 'directory',
-]);
-const PATH_ARRAY_KEYS = new Set(['paths', 'files', 'file_paths', 'target_files']);
-const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/(?:core|runtime|cli|client2)(?:\/[^\s"'`<>|;,)]+)?|(?:openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+))/g;
-const EXEMPT_APP_SUBDIR_RE = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/;
-const RESOURCE_DIRS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
 const baseRefCache = new Map();
 
 function git(cwd, args) {
@@ -88,7 +68,7 @@ export function collectBranchState(
   repoRoot,
   explicitBase = null,
   head = 'HEAD',
-  { skipWorktreeStatus = false, precomputedCommits = null, knownMergeBase = null } = {},
+  { skipWorktreeStatus = false, precomputedHistory = null, knownMergeBase = null } = {},
 ) {
   const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', head, '--abbrev-ref', 'HEAD']);
   if (!revRes.ok) {
@@ -115,32 +95,20 @@ export function collectBranchState(
     mergeBase = mergeBaseRes.out.trim();
   }
 
-  // Always derive commits directly from Git's immutable object database (no writable cache file).
-  let commits;
+  // Always derive history directly from Git's immutable object database (no writable cache file).
+  let history;
   try {
-    commits = Array.isArray(precomputedCommits)
-      ? precomputedCommits
-      : (mergeBase ? collectCommitsSinglePass(repoRoot, mergeBase, headSha) : []);
+    history = precomputedHistory || (mergeBase
+      ? inspectBranchHistory(repoRoot, mergeBase, headSha)
+      : { committedResourceFiles: [], order: { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null } });
   } catch (error) {
     return { error: `gate failed closed: could not inspect branch commits: ${error.message}` };
-  }
-
-  const committedResourceFiles = [];
-  const committedProductFiles = new Set();
-  for (const entry of commits) {
-    for (const file of entry.changedFiles) {
-      if (isModeAResourceFile(file)) committedResourceFiles.push(file);
-      if (classifyProductFile(file)) committedProductFiles.add(file);
-    }
-    for (const file of entry.deletedFiles) {
-      if (classifyProductFile(file)) committedProductFiles.add(file);
-    }
   }
 
   const dirtyResourceFiles = [];
   const unstagedResourceFiles = [];
   if (!skipWorktreeStatus) {
-    const dirtyStatus = tryGit(repoRoot, ['status', '--porcelain', '-z', '--', ...RESOURCE_DIRS]);
+    const dirtyStatus = tryGit(repoRoot, ['status', '--porcelain', '-z', '--', ...RESOURCE_PATHSPECS]);
     if (!dirtyStatus.ok) {
       return { error: `gate failed closed: git status failed: ${dirtyStatus.err || 'corrupt or locked index'}` };
     }
@@ -160,7 +128,7 @@ export function collectBranchState(
     }
 
     // Fail closed if --assume-unchanged (lowercase tag) or --skip-worktree ('S') hides Resource edits.
-    const lsFlags = tryGit(repoRoot, ['ls-files', '-v', '-z', '--', ...RESOURCE_DIRS]);
+    const lsFlags = tryGit(repoRoot, ['ls-files', '-v', '-z', '--', ...RESOURCE_PATHSPECS]);
     if (!lsFlags.ok) {
       return { error: `gate failed closed: git ls-files failed: ${lsFlags.err}` };
     }
@@ -179,6 +147,18 @@ export function collectBranchState(
   }
 
   const receipt = (!skipWorktreeStatus && mergeBase) ? loadUnlockReceipt(repoRoot, branch, mergeBase, gitDir) : null;
+  const committedProductFiles = new Set();
+  if (receipt && mergeBase) {
+    const prodDiff = tryGit(repoRoot, ['diff', '--name-status', '-z', '--no-renames', mergeBase, headSha, '--', ...APP_PATHSPECS]);
+    if (!prodDiff.ok) {
+      return { error: `gate failed closed: git diff failed: ${prodDiff.err}` };
+    }
+    const parsed = parseNameStatusZ(prodDiff.out);
+    for (const file of [...parsed.changedFiles, ...parsed.deletedFiles]) {
+      if (classifyProductFile(file)) committedProductFiles.add(file);
+    }
+  }
+
   return {
     error: null,
     gitDir,
@@ -187,8 +167,8 @@ export function collectBranchState(
     mergeInProgress,
     baseRef,
     mergeBase,
-    commits,
-    committedResourceFiles,
+    order: history.order,
+    committedResourceFiles: history.committedResourceFiles,
     committedProductFiles,
     dirtyResourceFiles,
     unstagedResourceFiles,
@@ -298,7 +278,7 @@ export function evaluateSpecGate({
     };
   }
 
-  const order = checkCommitOrdering(state.commits);
+  const order = state.order || checkCommitOrdering(state.commits);
   if (!order.ok) {
     return { allowed: false, triggeredRules: triggeredIds, reason: order.violations[0] };
   }
@@ -319,134 +299,6 @@ export function evaluateSpecGate({
     mode: 'resource-first',
     reason: `Allowed: prior Resource commit(s) satisfy ${triggeredIds.join(', ')}.`,
   };
-}
-
-function collectEmbeddedPaths(str, out) {
-  const normalized = str.replaceAll('\\', '/');
-  for (const match of normalized.matchAll(EMBEDDED_REPO_PATH_RE)) {
-    const candidate = match[1].replace(/[.,;:!?'"`]+$/, '');
-    if (candidate) out.push(candidate);
-  }
-}
-
-function walkArgumentPaths(value, out, state, depth = 0) {
-  if (value == null) return;
-  if (depth > MAX_WALK_DEPTH) {
-    state.truncated = true;
-    return;
-  }
-  if (typeof value === 'string') {
-    collectEmbeddedPaths(value, out);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) walkArgumentPaths(item, out, state, depth + 1);
-    return;
-  }
-  if (typeof value === 'object') {
-    const dirBase = typeof value.path === 'string' ? value.path.trim()
-      : (typeof value.dir === 'string' ? value.dir.trim()
-        : (typeof value.directory === 'string' ? value.directory.trim() : ''));
-    const childName = typeof value.name === 'string' ? value.name.trim()
-      : (typeof value.filename === 'string' ? value.filename.trim() : '');
-    if (dirBase && childName && !path.isAbsolute(childName)) {
-      out.push(`${dirBase.replace(/[/\\]+$/, '')}/${childName}`);
-    }
-    for (const [key, val] of Object.entries(value)) {
-      if (PATH_STRING_KEYS.has(key) && typeof val === 'string' && val.trim()) {
-        out.push(val.trim());
-      } else if (PATH_ARRAY_KEYS.has(key) && Array.isArray(val)) {
-        for (const item of val) {
-          if (typeof item === 'string' && item.trim()) out.push(item.trim());
-        }
-      }
-      walkArgumentPaths(val, out, state, depth + 1);
-    }
-  }
-}
-
-function isAmbiguousAppDirectory(rel, abs) {
-  const norm = normalizePath(rel).replace(/\/+$/, '');
-  if (!/^apps\/(?:core|runtime|cli|client2)(?:\/|$)/.test(norm)) return false;
-  if (EXEMPT_APP_SUBDIR_RE.test(norm)) return false;
-  if (existsSync(abs)) {
-    try {
-      if (statSync(abs).isDirectory()) return true;
-    } catch {
-      return true;
-    }
-  }
-  const base = path.posix.basename(norm);
-  return !base.includes('.');
-}
-
-export function extractHookTargetInfo(payload, repoRoot) {
-  const toolCall = payload?.toolCall || payload?.tool_call || {};
-  const toolName = String(toolCall.name || payload?.tool_name || payload?.toolName || '');
-  const args = toolCall.args || toolCall.arguments || toolCall.input
-    || payload?.tool_input || payload?.args || payload?.arguments || payload?.input || {};
-  const cwd = payload?.cwd ? path.resolve(payload.cwd) : repoRoot;
-  const rawPaths = [];
-  const walkState = { truncated: false };
-  const isMcp = toolName === 'call_mcp_tool';
-  const effectiveTool = isMcp ? String(args.ToolName || args.tool_name || args.tool || 'call_mcp_tool') : (toolName || 'unknown_tool');
-
-  if (READ_ONLY_TOOLS.has(effectiveTool)) {
-    return { targets: [], unverifiableReason: null };
-  }
-
-  const scanRoot = isMcp ? (args.Arguments || args.arguments || args.input || args) : args;
-  walkArgumentPaths(scanRoot, rawPaths, walkState, 0);
-
-  if (walkState.truncated) {
-    return {
-      targets: [],
-      unverifiableReason: `Spec gate failed closed: argument nesting exceeded depth limit (${MAX_WALK_DEPTH}) for '${effectiveTool}'.`,
-    };
-  }
-
-  const repoResolved = path.resolve(repoRoot);
-  const relPaths = [];
-  let hasExternalFile = false;
-  let ambiguousDir = null;
-
-  for (const raw of rawPaths) {
-    const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(cwd, raw);
-    const rel = path.relative(repoResolved, abs);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      if (DIRECT_FILE_TOOLS.has(effectiveTool) && path.basename(raw).includes('.')) {
-        hasExternalFile = true;
-      }
-      continue;
-    }
-    const norm = normalizePath(rel);
-    if (isAmbiguousAppDirectory(norm, abs)) {
-      ambiguousDir = norm;
-    }
-    relPaths.push(norm);
-  }
-
-  const targets = [...new Set(relPaths)];
-  if (ambiguousDir && !targets.some((file) => Boolean(classifyProductFile(file)))) {
-    return {
-      targets,
-      unverifiableReason: `Spec gate failed closed: directory or ambiguous write target under apps/ ('${ambiguousDir}') for '${effectiveTool}'.`,
-    };
-  }
-  if (targets.length === 0) {
-    if (DIRECT_FILE_TOOLS.has(effectiveTool) && hasExternalFile) {
-      return { targets: [], unverifiableReason: null };
-    }
-    return {
-      targets: [],
-      unverifiableReason: `Spec gate failed closed: unverifiable write target for '${effectiveTool}'. Pass explicit repo file paths or use a path-addressable file tool.`,
-    };
-  }
-  return { targets, unverifiableReason: null };
-}
-
-export function extractHookTargetPaths(payload, repoRoot) {
-  return extractHookTargetInfo(payload, repoRoot).targets;
 }
 
 function main(args) {
@@ -520,10 +372,10 @@ function main(args) {
       return 0;
     }
 
-    const commits = collectCommitsSinglePass(repoRoot, mergeBase, head);
     const prBody = prBodyFile ? readFileSync(prBodyFile, 'utf8') : '';
+    const history = inspectBranchHistory(repoRoot, mergeBase, head);
     const syncCheck = checkSyncAlignment({
-      changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, commits,
+      changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, branchOrder: history.order,
     });
     if (syncCheck.waived) {
       console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
@@ -534,7 +386,7 @@ function main(args) {
       return 1;
     }
     const branchState = collectBranchState(repoRoot, mergeBase, head, {
-      skipWorktreeStatus: true, precomputedCommits: commits, knownMergeBase: mergeBase,
+      skipWorktreeStatus: true, precomputedHistory: history, knownMergeBase: mergeBase,
     });
     const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, mode: 'ci-range', baseRef: mergeBase, head, branchState });
     if (!verdict.allowed) {

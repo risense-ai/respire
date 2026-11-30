@@ -8,13 +8,14 @@ import {
   REGRESSION_TEST_RE,
   SPEC_ANCHOR_RE,
   classifyProductFile,
-  collectCommitsSinglePass,
   hasExcludedSegment,
+  inspectBranchHistory,
   isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
   loadUnlockReceipt,
   normalizePath,
   parseNameStatusZ,
+  resolveGitDirFast,
   triggeredRulesForFiles,
   verifySpecRefExists,
 } from './sync-surfaces.mjs';
@@ -90,6 +91,7 @@ export function checkSyncAlignment({
   deletedFiles = [],
   prBody = '',
   commits = null,
+  branchOrder = null,
   repoRoot = DEFAULT_REPO_ROOT,
   baseRef = null,
 }) {
@@ -154,10 +156,15 @@ export function checkSyncAlignment({
     }
 
     if (!waived) {
-      const resolvedCommits = typeof commits === 'function' ? commits() : commits;
-      if (Array.isArray(resolvedCommits) && resolvedCommits.length > 0) {
-        const order = checkCommitOrdering(resolvedCommits);
-        if (!order.ok) violations.push(...order.violations);
+      const resolvedOrder = typeof branchOrder === 'function' ? branchOrder() : branchOrder;
+      if (resolvedOrder && typeof resolvedOrder.ok === 'boolean') {
+        if (!resolvedOrder.ok) violations.push(...resolvedOrder.violations);
+      } else {
+        const resolvedCommits = typeof commits === 'function' ? commits() : commits;
+        if (Array.isArray(resolvedCommits) && resolvedCommits.length > 0) {
+          const order = checkCommitOrdering(resolvedCommits);
+          if (!order.ok) violations.push(...order.violations);
+        }
       }
       for (const { id, satisfiedBy, supportPaths } of triggered) {
         if (!satisfiedBy(activePaths)) {
@@ -171,6 +178,10 @@ export function checkSyncAlignment({
 }
 
 function loadLocalUnlockWaiver(cwd, mergeBase) {
+  const fastGitDir = resolveGitDirFast(cwd);
+  if (fastGitDir && !existsSync(path.join(fastGitDir, 'respire-spec-gate.json'))) {
+    return '';
+  }
   try {
     const revOut = execFileSync('git', ['rev-parse', '--git-dir', '--abbrev-ref', 'HEAD'], {
       cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
@@ -188,13 +199,18 @@ function loadLocalUnlockWaiver(cwd, mergeBase) {
 }
 
 function main(args) {
-  const usage = 'Usage: node scripts/check-sync-alignment.mjs --base <40-hex-sha> [--head <40-hex-sha>] [--pr-body-file <path>] [--allow-local-unlock]';
+  const usage = 'Usage: node scripts/check-sync-alignment.mjs --base <40-hex-sha> [--base-is-merge-base] [--head <40-hex-sha>] [--pr-body-file <path>] [--allow-local-unlock]';
   const options = new Map();
   let allowLocalUnlock = false;
+  let baseIsMergeBase = false;
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     if (flag === '--allow-local-unlock') {
       allowLocalUnlock = true;
+      continue;
+    }
+    if (flag === '--base-is-merge-base') {
+      baseIsMergeBase = true;
       continue;
     }
     const value = args[index + 1];
@@ -213,7 +229,9 @@ function main(args) {
   }
 
   const cwd = process.cwd();
-  const mergeBase = execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
+  const mergeBase = baseIsMergeBase
+    ? base
+    : execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
   const prBodyFile = options.get('--pr-body-file');
   let prBody = prBodyFile ? readFileSync(prBodyFile, 'utf8') : '';
   if (!prBody && allowLocalUnlock) {
@@ -228,7 +246,7 @@ function main(args) {
     prBody,
     repoRoot: cwd,
     baseRef: mergeBase,
-    commits: () => collectCommitsSinglePass(cwd, mergeBase, head),
+    branchOrder: () => inspectBranchHistory(cwd, mergeBase, head).order,
   });
 
   if (!result.ok) {
