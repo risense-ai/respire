@@ -1,11 +1,12 @@
 use super::*;
+use crate::owner_credential::model_job::{scan, EntryFailures, ReclaimReport};
 use std::os::fd::IntoRawFd;
 use std::path::PathBuf;
-
 /// Retains exact private directory identities for a single staged model job.
 pub struct ModelJobRoot {
     base: File,
     slot: File,
+    pub(in crate::owner_credential) slot_name: &'static str,
     slot_leaf: CString,
     slot_identity: Identity,
     directory: File,
@@ -29,6 +30,14 @@ impl ModelJobRoot {
         base: &Path,
         after_claim: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Self> {
+        Self::create_with_lock(base, after_claim, lock_slot)
+    }
+
+    pub(in crate::owner_credential) fn create_with_lock(
+        base: &Path,
+        after_claim: impl FnOnce() -> io::Result<()>,
+        mut lock: impl FnMut(&File) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let parent = open_base(base)?;
         use crate::owner_credential::model_job::{job_name, limit, SLOTS};
         let name = job_name()?;
@@ -37,8 +46,14 @@ impl ModelJobRoot {
         for slot_name in SLOTS {
             let slot_leaf = CString::new(slot_name).map_err(|_| denied())?;
             match CreatedDirectory::create(&parent, &slot_leaf) {
-                Ok(slot) => {
-                    lock_slot(slot.file()?)?;
+                Ok(mut slot) => {
+                    match lock(slot.file()?) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            slot.identity = None;
+                            continue;
+                        }
+                        result => result?,
+                    }
                     claim = Some((slot_name, slot_leaf, slot));
                     break;
                 }
@@ -59,6 +74,7 @@ impl ModelJobRoot {
         let job = Self {
             base: parent,
             slot,
+            slot_name,
             slot_leaf,
             slot_identity,
             directory,
@@ -167,36 +183,32 @@ impl ModelJobRoot {
                 return Err(io::Error::last_os_error());
             }
         }
-        clear_scratch(&self.scratch, self.scratch_identity.dev, None, true)?;
-        remove_checked_dir(&self.directory, c"scratch", &self.scratch)?;
-        remove_checked_dir(&self.directory, c"index", &self.index)?;
-        remove_checked_dir(&self.slot, &self.leaf, &self.directory)?;
-        remove_checked_dir(&self.base, &self.slot_leaf, &self.slot)
+        let mut failures = EntryFailures::default();
+        ScratchSweep {
+            device: self.scratch_identity.dev,
+            uid: unsafe { libc::geteuid() },
+            index: Some((self.index_identity.dev, self.index_identity.ino)),
+            remove_entries: true,
+            root_mount_id: mount_id(&self.scratch)?,
+        }
+        .clear(&self.scratch, false, &mut failures)?;
+        failures.result()?;
+        remove_checked_dir(&self.directory, c"scratch", &self.scratch_identity)?;
+        remove_checked_dir(&self.directory, c"index", &self.index_identity)?;
+        remove_checked_dir(&self.slot, &self.leaf, &self.identity)?;
+        remove_checked_dir(&self.base, &self.slot_leaf, &self.slot_identity)
     }
 
     /// Caller serializes reclamation and job admission under the serving owner lock.
-    pub fn reclaim_stale_slots(base: &Path) -> io::Result<usize> {
-        use crate::owner_credential::model_job::SLOTS;
+    pub(in crate::owner_credential) fn scan_slots(base: &Path, remove_entries: bool) -> io::Result<ReclaimReport> {
         let base = open_base(base)?;
-        let mut reclaimed = 0;
-        for name in SLOTS {
-            match reclaim_slot(&base, name) {
-                Ok(true) => reclaimed += 1,
-                Ok(false) => {}
-                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
-                Err(error) => {
-                    eprintln!("retaining private model switch slot {name}: {error}");
-                }
-            }
-        }
-        Ok(reclaimed)
+        Ok(scan(|name, failures| {
+            reclaim_slot(&base, name, remove_entries, failures)
+        }))
     }
 
     #[cfg(all(test, feature = "test-private-space-root"))]
-    pub(in crate::owner_credential) fn make_non_private_slot_fixture(
-        base: &Path,
-        slot_name: &str,
-    ) -> io::Result<PathBuf> {
+    pub(in crate::owner_credential) fn make_non_private_slot_fixture(base: &Path, slot_name: &str) -> io::Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let path = base.join(slot_name);
         std::fs::create_dir(&path)?;
@@ -205,50 +217,88 @@ impl ModelJobRoot {
     }
 }
 
-fn reclaim_slot(base: &File, name: &str) -> io::Result<bool> {
+fn reclaim_slot(
+    base: &File,
+    name: &str,
+    remove_entries: bool,
+    failures: &mut EntryFailures,
+) -> io::Result<bool> {
     use crate::owner_credential::model_job::is_job_name;
     let leaf = CString::new(name).map_err(|_| denied())?;
     let Some(slot) = open_private_dir(base, &leaf)? else {
         return Ok(false);
     };
+    let slot_mount_id = mount_id(&slot)?;
+    check_mount(mount_id(base)?, slot_mount_id)?;
+    let uid = unsafe { libc::geteuid() };
     match lock_slot(&slot) {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
         result => result?,
     }
-    for job_name in directory_names(&slot)? {
-        if !job_name.to_str().is_ok_and(is_job_name) {
-            continue;
-        }
-        let Some(job) = open_private_dir(&slot, &job_name)? else {
-            continue;
-        };
-        let index = open_private_dir(&job, c"index")?;
-        let index_identity = index
-            .as_ref()
-            .map(File::metadata)
-            .transpose()?
-            .map(|metadata| (metadata.dev(), metadata.ino()));
-        let device = job.metadata()?.dev();
-        clear_scratch(&job, device, index_identity, false)?;
-        clear_scratch(&job, device, index_identity, true)?;
-        if let Some(index) = index {
-            remove_checked_dir(&job, c"index", &index)?;
-        }
-        remove_checked_dir(&slot, &job_name, &job)?;
+    if !remove_entries {
+        check_unlink_access(base)?;
+        check_unlink_access(&slot)?;
     }
-    remove_checked_dir(base, &leaf, &slot)?;
-    Ok(true)
+    walk_entries(&slot, |name| {
+        let result = (|| {
+            if !name.to_str().is_ok_and(is_job_name) {
+                return Err(io::Error::other("unexpected entry in slot"));
+            }
+            let job = open_private_dir(&slot, name)?.ok_or(io::ErrorKind::NotFound)?;
+            let root_mount_id = mount_id(&job)?;
+            check_mount(slot_mount_id, root_mount_id)?;
+            let identity = Identity::from_metadata(&job.metadata()?);
+            let index = match entry_stat(&job, c"index") {
+                Ok(stat) => Some((stat.st_dev as u64, stat.st_ino as u64)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let before = failures.count;
+            ScratchSweep {
+                device: identity.dev,
+                uid,
+                index,
+                remove_entries,
+                root_mount_id,
+            }
+            .clear(&job, true, failures)?;
+            if remove_entries && failures.count == before {
+                remove_checked_dir(&slot, name, &identity)?;
+                failures.removed_any = true;
+            }
+            Ok(())
+        })();
+        failures.record(&name, result);
+        Ok(())
+    })?;
+    if failures.count != 0 {
+        return Ok(false);
+    }
+    if remove_entries {
+        remove_checked_dir(base, &leaf, &Identity::from_metadata(&slot.metadata()?))?;
+    }
+    Ok(remove_entries)
 }
 
-fn lock_slot(slot: &File) -> io::Result<()> {
-    if unsafe { libc::flock(slot.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::last_os_error());
+pub(in crate::owner_credential) fn lock_slot(slot: &File) -> io::Result<()> {
+    loop {
+        if unsafe { libc::flock(slot.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
-    Ok(())
 }
 
 fn open_private_dir(parent: &File, name: &CStr) -> io::Result<Option<File>> {
-    match named_file(parent.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
+    match named_file(
+        parent.as_raw_fd(),
+        name,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        0,
+    ) {
         Ok(directory) => {
             let metadata = check(&directory, 0o700, true)?;
             if metadata.dev() != parent.metadata()?.dev() {
@@ -261,21 +311,62 @@ fn open_private_dir(parent: &File, name: &CStr) -> io::Result<Option<File>> {
     }
 }
 
-fn remove_checked_dir(parent: &File, name: &CStr, directory: &File) -> io::Result<()> {
-    if !Identity::from_metadata(&directory.metadata()?).still_names(parent.as_raw_fd(), name) {
+#[cfg(target_os = "linux")]
+fn mount_id(file: &File) -> io::Result<Option<u64>> {
+    let mut stat: libc::statx = unsafe { std::mem::zeroed() };
+    // A bind mount can share its parent's device number.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_MNT_ID,
+            &mut stat as *mut libc::statx,
+        )
+    };
+    if status != 0 {
+        return match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(libc::ENOSYS) => Ok(None),
+            error => Err(error),
+        };
+    }
+    Ok((stat.stx_mask & libc::STATX_MNT_ID != 0).then_some(stat.stx_mnt_id))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_id(_: &File) -> io::Result<Option<u64>> {
+    Ok(None)
+}
+
+fn check_mount(root_mount_id: Option<u64>, child_mount_id: Option<u64>) -> io::Result<()> {
+    match (root_mount_id, child_mount_id) {
+        (Some(parent), Some(child)) if parent != child => Err(io::Error::other("foreign mount")),
+        _ => Ok(()),
+    }
+}
+
+fn remove_checked_dir(parent: &File, name: &CStr, identity: &Identity) -> io::Result<()> {
+    let stat = entry_stat(parent, name)?;
+    if (stat.st_dev as u64, stat.st_ino as u64) != (identity.dev, identity.ino) {
         return Err(denied());
     }
     remove_dir(parent, name)
 }
 
-fn directory_names(directory: &File) -> io::Result<Vec<CString>> {
+fn walk_entries(directory: &File, mut visit: impl FnMut(&CStr) -> io::Result<()>) -> io::Result<()> {
     struct Entries(*mut libc::DIR);
     impl Drop for Entries {
         fn drop(&mut self) {
             unsafe { libc::closedir(self.0) };
         }
     }
-    let descriptor = named_file(directory.as_raw_fd(), c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+    let descriptor = named_file(
+        directory.as_raw_fd(),
+        c".",
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        0,
+    )?;
     let entries = unsafe { libc::fdopendir(descriptor.as_raw_fd()) };
     if entries.is_null() {
         return Err(io::Error::last_os_error());
@@ -286,70 +377,140 @@ fn directory_names(directory: &File) -> io::Result<Vec<CString>> {
     let errno = unsafe { libc::__errno_location() };
     #[cfg(target_os = "macos")]
     let errno = unsafe { libc::__error() };
-    let mut names = Vec::new();
     loop {
         unsafe { *errno = 0 };
         let entry = unsafe { libc::readdir(entries.0) };
         if entry.is_null() {
             return match unsafe { *errno } {
-                0 => Ok(names),
+                0 => Ok(()),
                 code => Err(io::Error::from_raw_os_error(code)),
             };
         }
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
         if name != c"." && name != c".." {
-            names.push(name.to_owned());
+            visit(name)?;
         }
     }
 }
 
-fn clear_scratch(
-    directory: &File,
+fn check_unlink_access(parent: &File) -> io::Result<()> {
+    if unsafe {
+        libc::faccessat(
+            parent.as_raw_fd(),
+            c".".as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn entry_stat(directory: &File, name: &CStr) -> io::Result<libc::stat> {
+    let mut stat = MaybeUninit::uninit();
+    if unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { stat.assume_init() })
+}
+
+struct ScratchSweep {
     device: u64,
-    index_identity: Option<(u64, u64)>,
+    uid: libc::uid_t,
+    index: Option<(u64, u64)>,
     remove_entries: bool,
-) -> io::Result<()> {
-    for name in directory_names(directory)? {
-        let parent = directory.as_raw_fd();
-        let mut stat = MaybeUninit::<libc::stat>::uninit();
-        if unsafe { libc::fstatat(parent, name.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let stat = unsafe { stat.assume_init() };
-        if index_identity.is_some()
-            && (name.as_c_str() == c"index"
-                || index_identity == Some((stat.st_dev as u64, stat.st_ino as u64)))
-        {
-            continue;
-        }
-        if stat.st_uid != unsafe { libc::geteuid() } || stat.st_dev as u64 != device {
+    root_mount_id: Option<u64>,
+}
+
+impl ScratchSweep {
+    fn clear(&self, directory: &File, job_root: bool, failures: &mut EntryFailures) -> io::Result<()> {
+        let mut check_access = !self.remove_entries;
+        walk_entries(directory, |name| {
+            if std::mem::take(&mut check_access) {
+                check_unlink_access(directory)?;
+            }
+            let result = if job_root && name == c"index" {
+                self.clear_index(directory, name)
+                    .map(|()| failures.removed_any |= self.remove_entries)
+            } else {
+                self.clear_entry(directory, name, failures)
+            };
+            failures.record(&name, result);
+            Ok(())
+        })
+    }
+
+    fn clear_index(&self, directory: &File, name: &CStr) -> io::Result<()> {
+        let child = open_private_dir(directory, name)?.ok_or(io::ErrorKind::NotFound)?;
+        check_mount(self.root_mount_id, mount_id(&child)?)?;
+        let identity = Identity::from_metadata(&child.metadata()?);
+        if Some((identity.dev, identity.ino)) != self.index {
             return Err(denied());
         }
-        match stat.st_mode & libc::S_IFMT {
+        if self.remove_entries {
+            match remove_checked_dir(directory, name, &identity) {
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                    Err(io::Error::other("index is not empty"))
+                }
+                result => result,
+            }
+        } else {
+            walk_entries(&child, |_| Err(io::Error::other("index is not empty")))
+        }
+    }
+
+    fn clear_entry(&self, directory: &File, name: &CStr, failures: &mut EntryFailures) -> io::Result<()> {
+        let parent = directory.as_raw_fd();
+        let stat = entry_stat(directory, name)?;
+        if stat.st_uid != self.uid || stat.st_dev as u64 != self.device {
+            return Err(io::Error::other("foreign owner or device"));
+        }
+        if self.index == Some((self.device, stat.st_ino as u64)) {
+            return Err(io::Error::other("index alias"));
+        }
+        let kind = stat.st_mode & libc::S_IFMT;
+        match kind {
             libc::S_IFDIR => {
-                let child = named_file(parent, &name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+                let child = named_file(parent, name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
                 let metadata = child.metadata()?;
-                if (metadata.dev(), metadata.ino()) != (device, stat.st_ino as u64)
+                let identity = Identity::from_metadata(&metadata);
+                if (identity.dev, identity.ino) != (self.device, stat.st_ino as u64)
                     || metadata.uid() != stat.st_uid
                     || metadata.mode() & 0o002 != 0
                 {
                     return Err(denied());
                 }
+                check_mount(self.root_mount_id, mount_id(&child)?)?;
                 reject_extended_acl(&child)?;
-                clear_scratch(&child, device, None, remove_entries)?;
-                if remove_entries {
-                    remove_checked_dir(directory, &name, &child)?;
+                let before = failures.count;
+                self.clear(&child, false, failures)?;
+                if self.remove_entries && failures.count == before {
+                    remove_checked_dir(directory, name, &identity)?;
+                    failures.removed_any = true;
                 }
             }
-            libc::S_IFREG if stat.st_nlink == 1 => {
-                if remove_entries && unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
-                    return Err(io::Error::last_os_error());
+            libc::S_IFREG | libc::S_IFLNK | libc::S_IFSOCK | libc::S_IFIFO => {
+                if self.remove_entries {
+                    if unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    failures.removed_any = true;
                 }
             }
-            _ => return Err(denied()),
+            _ => return Err(io::Error::other("unsupported entry type")),
         }
+        Ok(())
     }
-    Ok(())
 }
 
 struct CreatedDirectory<'a> {
@@ -408,11 +569,32 @@ fn create_dir(parent: &File, name: &CStr) -> io::Result<()> {
     }
     Ok(())
 }
-
 fn remove_dir(parent: &File, name: &CStr) -> io::Result<()> {
     // SAFETY: held parent; removal applies only to an empty checked directory.
     if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "test-private-space-root"))]
+mod tests {
+    use super::*;
+    use crate::owner_credential::model_job::tests::fixture;
+    #[test]
+    fn streaming_visitor_counts_a_vanished_entry() -> io::Result<()> {
+        let (parent, base) = fixture()?;
+        std::fs::write(base.join("vanishing"), b"scratch")?;
+        let directory = open_base(&base)?;
+        let report = scan(|_, failures| {
+            walk_entries(&directory, |name| {
+                std::fs::remove_file(base.join("vanishing"))?;
+                failures.record(&name, entry_stat(&directory, name).map(|_| ()));
+                Ok(())
+            })?;
+            Ok(false)
+        });
+        assert_eq!((report.skipped, report.retained.len()), (1, 0));
+        std::fs::remove_dir_all(parent)
+    }
 }

@@ -18,12 +18,13 @@ Never execute untrusted PR code with repository write credentials:
 
 ## 2. Deterministic Mock Runtime Seeds (`prototypes/mock-api/`)
 
-To surface edge-case states reliably without downloading real GB-scale models in CI, `mock-api/server.mjs` implements five deterministic scenarios selectable via query/header:
+To surface edge-case states reliably without downloading real GB-scale models in CI, `mock-api/server.mjs` implements six deterministic scenarios selectable via query/header:
 1. **`empty`**: Fresh workspace onboarding (`wizard.html`)
 2. **`rich-1k`**: Populated workspace (tree/list/card/graph views, diary entries, multi-space grants)
 3. **`downloading-sse`**: Active model download emitting throttled SSE progress + cancel button test
-4. **`switch-rollback-error`**: Failed model switch returning RFC 9457 `ProblemDetails` and `unchanged` rollback state
-5. **`multi-account`**: Multiple accounts and sync outbox indicators
+4. **`shadow-indexing`**: Active shadow indexing with a stale index error and foreground inference activity.
+5. **`switch-rollback-error`**: Failed model switch returning RFC 9457 `ProblemDetails` and `unchanged` rollback state
+6. **`multi-account`**: Multiple accounts and sync outbox indicators
 
 ---
 

@@ -1,6 +1,6 @@
 /* Shared by file previews and the loopback HTTP adapter. */
 (() => {
-  const scenarios = ["empty", "rich-1k", "downloading-sse", "switch-rollback-error", "multi-account"];
+  const scenarios = ["empty", "rich-1k", "downloading-sse", "switch-rollback-error", "shadow-indexing", "multi-account"];
   const date = "2026-11-23";
   const stamp = date + "T09:30:00Z";
   const topics = ["Field research", "Design systems", "Reading notes", "Project decisions"];
@@ -132,6 +132,10 @@
       return {operation_id, status:"running"};
     }
     if (scenario === "downloading-sse") start("model_download", {model_id:models[1].id,variant:models[1].default_variant,engine:"cpu",mirror:config.model_mirror});
+    if (scenario === "shadow-indexing") {
+      const {operation_id} = start("model_switch", {model_id:"m3",variant:"q4f16",engine:"cpu"});
+      ops.get(operation_id).progress_percent = 50;
+    }
     function operationStatus({target, space, syncAccount, ...status}) {
       return status;
     }
@@ -506,7 +510,8 @@
       if (key === "GET /preview/scope") return ok(scope());
       if (key === "GET /preview/library") return ok({installed:installedModels(),operations:[...ops.values()].filter(canAccessOperation).map(op=>({
         ...operationStatus(op),...(["model_download","model_switch"].includes(op.kind) ? {target:op.target} : {})})),
-        accounts:account ? [...profiles.keys()] : [], inference:{latency_ms:empty ? null : {p50:14,p95:21},foreground_queued:0}});
+        accounts:account ? [...profiles.keys()] : [], inference:{latency_ms:empty ? null : {p50:14,p95:21},foreground_queued:0, foreground_active:empty ? 0 : 1},
+        retrieval_index:scenario === "shadow-indexing" ? {error:"Previous index rebuild failed."} : {}});
       if (key === "POST /preview/owner-challenge") {
         if (!account) problem(401,"owner_proof_rejected","Synthetic owner proof rejected.");
         const now = currentTime();

@@ -6,7 +6,8 @@ import { recallChecks } from "./recall.js";
 import {
   activeDownloadSession, activeModelScope, activeVariantSelection, CURATED_MODELS, DEFAULT_MODEL,
   defaultVariantForModel, engineAvailable, fetchProfileState, marksActiveVariant, openDownloadModal,
-  probeComboKey, profileStateSettled, readProfileState, submitProfileSwitch,
+  isForegroundOperation, operationID, probeComboKey, profileStateSettled, readProfileState,
+  sameOperation, submitProfileSwitch,
 } from "./model-kit.js";
 import { bindDownloadMirror, catalogMarkup, curatedModel, downloadedVariant, renderCatalog } from "./models-catalog-view.js";
 import { openModelProbeModal } from "./model-probe-modal.js";
@@ -43,7 +44,7 @@ export function models(root, ctx) {
   };
   const activeSelection = () => view.activeKnown() ? activeVariantSelection(view.runtimeActive, view.legacyEngineState || fallbackLegacy()) : null;
   const busy = (op = liveModelOperation(view, ctx.status)) => view.mutating || view.switchInFlight || view.indexInFlight ||
-    (op.active && op.background !== true) || activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
+    isForegroundOperation(op) || activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
   let snapshot, downloadCancel;
 
   root.innerHTML = heading(i18nMessages.mc243416c93c07db7, "") +
@@ -126,8 +127,8 @@ export function models(root, ctx) {
     $('[data-model="reopen-download"]', live).hidden = !session;
     const error = $("[data-model-task-error]", live);
     const { switchState } = readProfileState(view.profileState);
-    const switchFailed = switchState.state === "failed" && (!op.id || !switchState.id || switchState.id === op.id);
-    const message = state.kind === "switch" ? op.error || (switchFailed ? switchState.error : "") : index.error;
+    const switchFailed = state.kind === "switch" && switchState.state === "failed" && sameOperation(op, switchState);
+    const message = op.active ? op.error || (switchFailed ? switchState.error : "") : "";
     error.hidden = !message;
     error.textContent = message || "";
     snapshot = { inference, index, model: op };
@@ -180,7 +181,8 @@ export function models(root, ctx) {
     if (initial) {
       mirror.sync();
       view.profileState = view.runtimeProgress = null;
-      view.profileSwitchPending = view.switchInFlight = false;
+      view.profileSwitchPending = view.followingSwitch = view.switchInFlight = view.switchSubmitting = false;
+      view.switchOperationID = undefined;
       view.rebuildJobID = null;
       view.indexInFlight = false;
       view.probed.clear();
@@ -226,8 +228,10 @@ export function models(root, ctx) {
         const current = curatedModel(activeSelection()?.model);
         selectModel(savedModel?.id || current?.id || DEFAULT_MODEL);
       }
-      if (!view.switchInFlight && readProfileState(state).switchState.state === "pending") {
-        view.switchInFlight = view.profileSwitchPending = true;
+      const { switchState } = readProfileState(state);
+      if (!view.switchInFlight && switchState.state === "pending" && operationID(switchState)) {
+        view.switchOperationID = operationID(switchState);
+        view.switchInFlight = view.profileSwitchPending = view.followingSwitch = true;
         switchProgress = { key: "", ticks: 0 };
       }
       update();
@@ -270,10 +274,24 @@ export function models(root, ctx) {
       if (state) acceptProfileState(state, owner, snapshot);
       if (view.profileSwitchPending) {
         const { switchState, operation } = readProfileState(state);
-        const verdict = profileStateSettled(state);
-        switchProgress = nextSwitchStallState(switchProgress.key, switchProgress.ticks, operation);
+        const reportedID = operationID(switchState);
+        if (view.followingSwitch && reportedID && reportedID !== view.switchOperationID) {
+          if (switchState.state !== "pending") {
+            view.profileSwitchPending = view.followingSwitch = view.switchInFlight = false;
+            view.switchOperationID = undefined;
+            update();
+            return;
+          }
+          view.switchOperationID = reportedID;
+          switchProgress = { key: "", ticks: 0 };
+        }
+        const expected = { id: view.switchOperationID };
+        const verdict = profileStateSettled(state, expected.id);
+        switchProgress = nextSwitchStallState(switchProgress.key, switchProgress.ticks,
+          sameOperation(expected, operation) ? operation : {});
         if (verdict.settled || switchProgress.expired) {
-          view.switchInFlight = view.profileSwitchPending = false;
+          view.switchInFlight = view.profileSwitchPending = view.followingSwitch = false;
+          view.switchOperationID = undefined;
           notify(switchProgress.expired ? i18nMessages.m1fdbb18d383794e2 : verdict.failed
             ? switchState.error || i18nMessages.m96cf31ee716f8903 : i18nMessages.modelEnabled,
           switchProgress.expired || verdict.failed);
@@ -360,12 +378,19 @@ export function models(root, ctx) {
       }
     } else if (operation === "enable" && !marksActiveVariant(active, model, variantID, engine) &&
         engineAvailable(ctx.desktop.platform, engine) && view.isProbed(model, variantID, engine, variant)) {
-      view.switchInFlight = true;
+      view.switchInFlight = view.switchSubmitting = true;
+      view.switchOperationID = undefined;
       update();
       try {
-        const receipt = await submitProfileSwitch(model, engine, variantID);
+        const receipt = await submitProfileSwitch(model, engine, variantID, (id) => {
+          if (!isCurrent(owner)) return;
+          view.switchOperationID = id;
+          view.switchSubmitting = false;
+          update();
+        });
         if (isCurrent(owner)) {
-          view.profileSwitchPending = !receipt?.settled;
+          view.switchOperationID = operationID(receipt);
+          view.profileSwitchPending = Boolean(view.switchOperationID && !receipt?.settled);
           switchProgress = { key: "", ticks: 0 };
           if (receipt?.settled) notify(i18nMessages.modelEnabled);
         }
@@ -373,8 +398,10 @@ export function models(root, ctx) {
         view.probed.delete(probeComboKey(owner, model, variantID, engine, variant));
         throw error;
       } finally {
-        view.switchInFlight = Boolean(view.profileSwitchPending);
         if (isCurrent(owner)) {
+          view.switchSubmitting = false;
+          view.switchInFlight = Boolean(view.profileSwitchPending);
+          if (!view.profileSwitchPending) view.switchOperationID = undefined;
           await refreshProfileState();
           await ctx.refresh();
         }

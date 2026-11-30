@@ -94,10 +94,11 @@
 ### L-013: Shadow Switch Scratch, Stale Slots, and Background Index Waits
 <!-- respire-lessons-audit: category=shadow-switch-scratch-slots-and-background-wait -->
 
-- **Symptom**: Candidate jobs left temporary files and stale slots, cleanup could disrupt activation, and routine indexing could fail after 1800 seconds of waiting. Models could confuse background rebuilds and their errors with switch progress and errors.
-- **Root Cause**: Candidate cache paths lacked a separate managed scratch directory, dead slots lacked safe reclamation, and cleanup was coupled to activation. Background indexing used a timed wait and retained stale errors, while the UI did not consistently distinguish routine indexing from switch work.
-- **Guardrail Target**: Isolate and clean verified scratch after activation, safely reclaim dead slots before admission, and keep routine indexing in `waiting_model` with stale errors cleared on re-entry. Show the switch target and live diary fragment count while keeping background rebuilds and their errors separate from switch activity.
-- **Status**: Documented in the architecture, UI, and Runtime API specs for #157.
+- **Symptom**: Candidate jobs left temporary files and stale slots, and a single retained slot could obstruct healthy capacity. Routine indexing could time out while waiting for a model operation. In Client2, a retry could show a previous error, mix target fields, or classify asset verification as a switch. A stale index error could also mask active shadow progress.
+- **Root Cause**: Candidate cleanup lacked a separate managed scratch policy and reliable per-slot reporting. Background indexing used a timed wait and retained stale errors. Client2 accepted missing operation IDs, combined fields across records, and inferred switch phases from unrelated foreground work.
+- **Guardrail Target**: Validate scratch and clean it after activation. For dead jobs, validate entries regardless of filename and unlink verified links without following them. Remove only verified, private, empty indexes and preserve index aliases. Continue removing safe siblings when an entry must be retained. Publish bounded retained-slot reasons for the current generation and clear old slot data when inspection fails without a report. Keep routine indexing in `waiting_model` and clear stale errors on re-entry.
+- **Client2 Rule**: Match operation IDs before consuming errors or settling a switch. Resolve the target from one record and use an explicit phase allowlist. Label the index error under Local Index, keep it on the Overview KPI during active shadow progress, and preserve the foreground activity badge alongside the shadow badge.
+- **Status**: Documented in the architecture and UI specs for #163, extending the Runtime API and UI rules for #157.
 
 ### L-014: Client2 Dev Updater Repository Migration
 <!-- respire-lessons-audit: category=client2-dev-updater-migration -->

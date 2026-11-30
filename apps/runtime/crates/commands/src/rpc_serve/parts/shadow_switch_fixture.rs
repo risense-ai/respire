@@ -1,33 +1,54 @@
 use respire_app::core_sdk::{Core, Prepared};
 use std::path::Path;
 
+static CALLS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn record(event: &'static str) -> std::io::Result<()> {
+    CALLS.lock().map_err(|_| std::io::Error::other("fixture call log poisoned"))?.push(event);
+    Ok(())
+}
+
+pub(crate) fn take_shadow_calls() -> Result<Vec<&'static str>> {
+    let mut calls = CALLS.lock().map_err(|_| anyhow::anyhow!("fixture call log poisoned"))?;
+    Ok(std::mem::take(&mut *calls))
+}
+
+#[test]
+fn model_switch_cancelled_ipc_preserves_operation_stopped() {
+    let stopped = anyhow::Error::new(model_progress::OperationStopped::Cancelled);
+    let error = candidate_failure(stopped.context("candidate Core cleanup incomplete"));
+    let error = after_pending_cleanup(error, Err(anyhow::anyhow!("database write failed")));
+    assert_eq!(error.to_string(), "model operation cancelled");
+    assert!(matches!(error.downcast_ref(), Some(model_progress::OperationStopped::Cancelled)));
+}
+
 pub(super) struct ModelJobRoot(tempfile::TempDir);
 
 impl ModelJobRoot {
-    pub(super) fn create(base: &Path) -> std::io::Result<Self> {
+    fn create(base: &Path) -> std::io::Result<Self> {
+        record("create")?;
         let root = tempfile::Builder::new().prefix("candidate-fixture-").tempdir_in(base)?;
         std::fs::create_dir(root.path().join("index"))?;
         std::fs::create_dir(root.path().join("scratch"))?;
         Ok(Self(root))
     }
 
-    pub(super) fn reclaim_stale_slots(_: &Path) -> std::io::Result<usize> {
-        Ok(0)
+    pub(super) fn claim_after_reclaim(base: &Path) -> std::io::Result<(Self, respire_spawn::owner_credential::ReclaimReport)> {
+        record("reclaim")?;
+        Ok((Self::create(base)?, Default::default()))
     }
 
-    pub(super) fn root(&self) -> std::io::Result<&Path> {
-        Ok(self.0.path())
+    pub(super) fn slot_name(&self) -> &'static str {
+        ".model-switch-slot-0"
     }
 
-    pub(super) fn index_root(&self) -> std::io::Result<std::path::PathBuf> {
-        Ok(self.0.path().join("index"))
-    }
-
-    pub(super) fn scratch_root(&self) -> std::io::Result<std::path::PathBuf> {
-        Ok(self.0.path().join("scratch"))
+    pub(super) fn paths(&self) -> std::io::Result<(&Path, std::path::PathBuf, std::path::PathBuf)> {
+        let root = self.0.path();
+        Ok((root, root.join("index"), root.join("scratch")))
     }
 
     pub(super) fn remove_empty(self) -> std::io::Result<()> {
+        record("cleanup")?;
         let path = self.0.keep();
         std::fs::remove_dir(path.join("scratch"))?;
         std::fs::remove_dir(path.join("index"))?;
@@ -37,11 +58,13 @@ impl ModelJobRoot {
 
 pub(super) struct CandidateWorker {
     core: Core,
+    closed: bool,
     target: Selection,
 }
 
 impl CandidateWorker {
     pub(super) fn ensure_retired() -> Result<()> {
+        record("ensure_retired")?;
         Ok(())
     }
 
@@ -63,7 +86,7 @@ impl CandidateWorker {
             &std::fs::read(&weights.path)?,
             &std::fs::read(&tokenizer.path)?,
         )?;
-        Ok(Self { core, target })
+        Ok(Self { core, target, closed: false })
     }
 
     pub(super) fn probe(&mut self, check: impl Fn() -> Result<()>) -> Result<Value> {
@@ -87,11 +110,17 @@ impl CandidateWorker {
         Ok(serde_json::from_value(artifact)?)
     }
 
-    pub(super) fn close(&self) -> Result<()> {
+    pub(super) fn is_closed(&self) -> bool { self.closed }
+
+    pub(super) fn close(&mut self) -> Result<()> {
+        record("close")?;
+        self.closed = true;
         Ok(())
     }
 
-    pub(super) fn retire(&self) -> Result<()> {
+    pub(super) fn retire(&mut self) -> Result<()> {
+        record("retire")?;
+        self.closed = true;
         Ok(())
     }
 }

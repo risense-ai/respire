@@ -329,14 +329,22 @@ fn relative_open(
     owned(handle)
 }
 
-fn metadata(h: HANDLE) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+fn raw_file_info(h: HANDLE) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     if unsafe { GetFileType(h) } != FILE_TYPE_DISK {
         return Err(denied("owner credential must be a disk object"));
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     win(unsafe { GetFileInformationByHandle(h, &mut info) })?;
-    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0 {
-        return Err(denied("owner credential cannot use any reparse or device"));
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE != 0 {
+        return Err(denied("owner credential cannot use a device"));
+    }
+    Ok(info)
+}
+
+fn metadata(h: HANDLE) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let info = raw_file_info(h)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(denied("owner credential cannot use a reparse point"));
     }
     Ok(info)
 }

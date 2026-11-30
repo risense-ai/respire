@@ -162,15 +162,16 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "l
     const catalog = ":is(.catalog-card, [data-catalog-model])";
     const variant = ":is([data-variant], [data-catalog-variant])";
     await navigate("models", variant);
-    const taskError = "[data-model-task-error]";
-    await page.locator(taskError).filter({ hasText: longToken }).waitFor();
+    const indexError = "[data-local-index-error]";
+    await page.locator(indexError).filter({ hasText: longToken }).waitFor();
+    assert.ok(await page.locator("[data-model-task-error]").isHidden(), "Model task error should be hidden");
     await assertModeContract(page);
     await assertBounds(page, "Models", [
       { text: `${catalog} > strong`, card: catalog, inject: true },
       { text: `${variant} > strong`, card: variant, inject: true },
       { text: `${variant} > code`, card: variant, inject: true, ellipsis: true },
       { text: "[data-models-live-card] .model-status-identity strong", card: "[data-models-live-card]", inject: true },
-      { text: taskError, card: "[data-models-tasks-card]" },
+      { text: indexError, card: "[data-models-live-card]" },
     ]);
 
     for (const [route, ready] of [["accounts", "[data-session] > .panel"], ["settings", ".panel:has([data-proxy])"]]) {

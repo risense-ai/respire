@@ -15,6 +15,7 @@ export const messages04 = {
   modelLatencyLatest: "最近延迟",
   modelLatencyAvg: "平均延迟",
   modelLatencyAvgTitle: "平均 RPC 执行耗时",
+  modelLocalIndexError: "本地向量索引错误：",
   modelLocalIndex: "本地向量索引",
   modelIncumbentReady: "现有索引继续提供服务",
   modelTileWeights: "权重",

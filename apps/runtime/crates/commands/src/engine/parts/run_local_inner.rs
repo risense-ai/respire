@@ -214,7 +214,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
         Command::Sync => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync.rs")),
         Command::Status => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_status.rs")),
         Command::Reembed => {
-            let _operation = crate::model_progress::Operation::try_begin_background_index()?
+            let _operation = crate::model_progress::Operation::try_begin_background_index()?.acquired()
                 .ok_or_else(|| anyhow::anyhow!("another model operation is running"))?;
             let session = build_session()?;
             let store = build_local()?;

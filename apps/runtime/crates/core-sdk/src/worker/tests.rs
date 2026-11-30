@@ -24,7 +24,7 @@
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &request)?;
-        let decoded = read_frame(&mut bytes.as_slice())?;
+        let decoded = read_frame(&mut bytes.as_slice(), usize::MAX)?.context("missing test frame")?;
         assert_eq!(decoded["id"].as_u64(), Some(u64::MAX));
         assert_eq!(decoded["operation"], "query");
         assert_eq!(decoded["payload"], payload);
@@ -54,7 +54,7 @@
         ] {
             bytes.clear();
             write_frame(&mut bytes, &ResponseFrame { id: 9, body })?;
-            let decoded = read_frame(&mut bytes.as_slice())?;
+            let decoded = read_frame(&mut bytes.as_slice(), usize::MAX)?.context("missing test frame")?;
             assert_eq!(decoded["id"], 9);
             assert_eq!(decoded.as_object().map(|object| object.len()), Some(2));
             if key.ends_with("error") {
@@ -70,7 +70,7 @@
                 heartbeat: &payload,
             },
         )?;
-        let decoded = read_frame(&mut bytes.as_slice())?;
+        let decoded = read_frame(&mut bytes.as_slice(), usize::MAX)?.context("missing test frame")?;
         assert_eq!(decoded["heartbeat"], payload);
         assert!(decoded.get("id").is_none());
         Ok(())
@@ -81,8 +81,8 @@
         let value = json!({"id":9,"result":{"text":"synthetic unicode fixture \u{4e2d}\u{6587}"}});
         let mut bytes = Vec::new();
         assert!(write_frame(&mut bytes, &value).is_ok());
-        assert_eq!(read_frame(&mut bytes.as_slice()).ok(), Some(value));
+        assert_eq!(read_frame(&mut bytes.as_slice(), usize::MAX).ok().flatten(), Some(value));
         bytes.pop();
-        assert!(read_frame(&mut bytes.as_slice()).is_err());
-        assert!(read_frame(&mut [0u8; 8].as_slice()).is_err());
+        assert!(read_frame(&mut bytes.as_slice(), usize::MAX).is_err());
+        assert!(read_frame(&mut [0u8; 8].as_slice(), usize::MAX).is_err());
     }

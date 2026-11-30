@@ -1,6 +1,6 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { $, bytes, h, number, notify } from "../ui/core.js";
-import { CURATED_MODELS, DEFAULT_MODEL, MIRROR_OPTIONS, engineAvailable, marksActiveVariant, variantFilename } from "./model-kit.js";
+import { CURATED_MODELS, DEFAULT_MODEL, MIRROR_OPTIONS, engineAvailable, formatModelCombo, marksActiveVariant, variantFilename } from "./model-kit.js";
 
 const engines = ["cpu", "gpu", "npu"];
 const backends = {
@@ -97,7 +97,7 @@ export function renderCatalog(root, ctx, view, active, busy) {
   const model = curatedModel(modelID);
   const legacy = $("[data-legacy-model]", root);
   legacy.hidden = active?.model !== "bge-m3-distill-8l";
-  if (!legacy.hidden) setMarkup(legacy, `${badge(i18nMessages.modelLegacyActive, true)} <span>${h(active.model)} · ${h(active.variant || "—")} · ${h(active.engine?.toUpperCase() || "—")}</span>`);
+  if (!legacy.hidden) setMarkup(legacy, `${badge(i18nMessages.modelLegacyActive, true)} <span>${h(formatModelCombo(active, active.model))}</span>`);
 
   setMarkup($("[data-catalog-models]", root), CURATED_MODELS.map((entry) => {
     const files = ctx.modelInventory.get(entry.id);
@@ -143,7 +143,7 @@ export function renderCatalog(root, ctx, view, active, busy) {
           probed ? "primary" : "", probed ? "" : i18nMessages.modelProbeRequired) + probe +
         button("delete", h(i18nMessages.modelDelete), actionDisabled || activeVariant || !known, "danger")
       : button("download", `<span>${h(i18nMessages.modelDownload)}</span>${variant ? ` (${h(bytes(variant.size))})` : ""}`, actionDisabled, "primary");
-  const combo = `${model.title} · ${variantID} · ${engine.toUpperCase()}`;
+  const combo = formatModelCombo({ model: modelID, variant: variantID, engine }, model.title);
   const probeHint = installed && !activeCombo && !probed
     ? `<small class="model-dock-hint">${h(i18nMessages.modelProbeRequired)}</small>` : "";
   setMarkup($("[data-model-dock]", root), `<div class="model-combo-wrap"><strong class="model-combo" title="${h(combo)}">${h(combo)}</strong>${probeHint}</div>

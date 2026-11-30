@@ -16,6 +16,7 @@ export const translations3 = [
   ["平均延迟", "Average Latency"],
   ["平均 RPC 执行耗时", "Average RPC execution time"],
   ["本地向量索引", "Local Vector Index"],
+  ["本地向量索引错误：", "Local Vector Index error:"],
   ["现有索引继续提供服务", "Incumbent index remains online"],
   ["权重", "Weights"],
   ["工作进程", "Worker"],

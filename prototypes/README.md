@@ -13,7 +13,9 @@ and open `http://127.0.0.1:4173/`. Restart the server to restore all seeds.
 
 The scenario menu travels with navigation links. On Models, select
 `downloading-sse` to cancel the seeded download, or `switch-rollback-error`
-and enable BGE-M3 to inspect a failed switch. On Workspace, change
+and enable BGE-M3 to inspect a failed switch. Open `shadow-indexing` on
+Overview to see active shadow progress alongside a previous index error.
+On Workspace, change
 the view and advance through the collection. Select `multi-account` on
 Accounts to switch profiles. Each profile remembers its active space. The
 Studio notebook and Personal archive are shared seed spaces that can be

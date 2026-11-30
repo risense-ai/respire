@@ -65,7 +65,7 @@ fn native_owned_candidate_can_be_reaped_without_retiring_foreground() -> Result<
         .expect_err("candidate must reject a cancelled reply");
     assert!(error.to_string().contains("fixture cancelled"));
     assert!(candidate.process.reaped.load(Ordering::Acquire));
-    let second = start()?;
+    let mut second = start()?;
     assert_ne!(second.process.pid, pid);
     second.close()?;
     candidate.close()?;

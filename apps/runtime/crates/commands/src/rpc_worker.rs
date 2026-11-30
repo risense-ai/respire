@@ -535,15 +535,21 @@ pub fn check_sync_context(generation: usize) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn retained_switch_slots(slots: &[respire_spawn::owner_credential::RetainedSlot]) -> Value {
+    Value::Array(slots.iter().map(|s| json!({"slot": s.slot, "reason": s.reason})).collect())
+}
+
 pub fn index_status() -> Value {
     let state = match INDEX_WORK.lock() {
         Ok(state) => state,
         Err(_) => return json!({"state":"failed", "error":"index work lock poisoned"}),
     };
-    json!({"state": state.state, "scheduled": state.requested,
+    let mut status = json!({"state": state.state, "scheduled": state.requested,
         "worker_active": INDEX_ON.load(Ordering::Acquire),
         "running": INDEX_RUNNING.load(Ordering::Acquire), "error": state.error,
-        "model_setup": (state.state == "failed").then_some("Automatic BGE-M3 preparation or indexing failed; inspect the reported error and download source settings.")})
+        "model_setup": (state.state == "failed").then_some("Automatic BGE-M3 preparation or indexing failed; inspect the reported error and download source settings.")});
+    retained_slots::append_to(&mut status);
+    status
 }
 
 pub fn kick_index() {
@@ -577,4 +583,6 @@ fn schedule_index(batched: bool) {
 
 #[path = "rpc_worker/index_schedule.rs"]
 mod index_schedule;
+#[path = "rpc_worker/retained_slots.rs"]
+pub(crate) mod retained_slots;
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_worker/parts/index_yield_to_foreground.rs"));

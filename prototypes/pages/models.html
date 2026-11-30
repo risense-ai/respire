@@ -17,8 +17,13 @@
     <section class="twin-cards">
       <article class="fixed-card">
         <h2>Active Model &amp; Live Inference Activity</h2>
-        <p id="active-model"></p><span id="legacy-active" class="pill" hidden>Active legacy model (read-only)</span><p id="index-coverage"></p>
+        <p id="active-model"></p><span id="legacy-active" class="pill" hidden>Active legacy model (read-only)</span>
+        <div class="chip-row"><span id="inference-activity" class="pill"></span><span id="shadow-activity" class="pill" hidden>Building Shadow Index</span></div>
         <p id="inference-latency"></p><p id="inference-queues"></p>
+        <footer>
+          <p id="index-coverage"></p><p id="local-index-error" hidden></p>
+          <div id="live-shadow" hidden><span id="live-shadow-target"></span><progress id="live-shadow-progress" max="100" aria-label="Shadow index progress"></progress></div>
+        </footer>
       </article>
       <article class="fixed-card">
         <header><h2>Model Tasks &amp; Switch Pipeline</h2><button id="copy-snapshot" class="secondary">Copy Snapshot JSON</button></header>

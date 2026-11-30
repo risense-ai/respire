@@ -60,6 +60,7 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     drop(reservation);
     let (checkpoint, release) = crate::rpc_serve::pause_after_checkpoint(CANCELLED_MODEL)?;
     super::probe_model(CANCELLED_MODEL, "quantized", "cpu")?;
+    rpc_serve::take_shadow_calls()?;
     let operation = accept(app, CANCELLED_MODEL).await?;
     tokio::task::spawn_blocking(move || checkpoint.recv_timeout(WAIT)).await??;
     drop(read);
@@ -114,10 +115,28 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     );
     crate::rpc_serve::check_shadow_admission_fixture()?;
 
+    let mut candidate = None;
+    for entry in std::fs::read_dir(service::data_dir())? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with("candidate-fixture-") {
+            candidate = Some(entry.path());
+            break;
+        }
+    }
+    let candidate = candidate.context("candidate directory missing at checkpoint")?;
+    let retained_file = candidate.join("index").join("unfinished");
+    std::fs::write(&retained_file, b"keeps the candidate index nonempty")?;
     let response = request(app, "DELETE", &operation, Some(TOKEN)).await?;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     finish(app, &operation, "cancelled").await?;
+    assert_eq!(rpc_serve::take_shadow_calls()?, ["ensure_retired", "reclaim", "create", "retire", "cleanup"]);
     assert_eq!(legacy_state()?["error"], "model operation cancelled");
+    let slots = crate::rpc_worker::index_status()["retained_switch_slots"].clone();
+    assert_eq!(slots[0]["slot"], ".model-switch-slot-0");
+    assert!(slots[0]["reason"].as_str().is_some_and(|reason| reason.contains("private candidate directory retained")));
+    std::fs::remove_file(retained_file)?;
+    std::fs::remove_dir(candidate.join("index"))?;
+    std::fs::remove_dir(candidate)?;
     drop(release);
     assert_eq!(
         store.active_selection()?.context("incumbent")?.generation,
@@ -141,6 +160,7 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     )?;
     tokio::task::spawn_blocking(move || checkpoint.recv_timeout(WAIT)).await??;
     assert!(store.pending_candidate_counts(&generation)?.0 > done);
+    assert_eq!(crate::rpc_worker::index_status()["retained_switch_slots"], json!([]));
     let added = json_response(
         send(
             app,
@@ -194,6 +214,8 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     );
     drop(read);
     finish_legacy(&resumed).await?;
+    assert_eq!(legacy_state()?["result"]["reclaim_skipped"], 0);
+    assert_eq!(rpc_serve::take_shadow_calls()?, ["ensure_retired", "reclaim", "create", "close", "cleanup"]);
     assert_eq!(
         store
             .active_selection()?

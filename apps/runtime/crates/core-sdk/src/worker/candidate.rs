@@ -10,6 +10,7 @@ static PROBE: Mutex<Option<Arc<Process>>> = Mutex::new(None);
 /// typed prepare operation, never a Vault, database, or transport callback.
 pub struct CandidateWorker {
     process: Arc<Process>,
+    closed: bool,
     index_root: PathBuf,
     selection: Selection,
 }
@@ -71,6 +72,7 @@ impl CandidateWorker {
         let process = start_process(&mut slot, Some(&scratch_root), fixture)?;
         Ok(Self {
             process,
+            closed: false,
             index_root,
             selection,
         })
@@ -101,12 +103,22 @@ impl CandidateWorker {
     }
 
     /// Reap the owned child before disposing of its index tree.
-    pub fn close(&self) -> Result<()> {
-        self.process.retire_with_grace("candidate lane closed", Duration::from_millis(1500))
+    pub fn close(&mut self) -> Result<()> {
+        if !self.closed {
+            self.process.retire_with_grace("candidate lane closed", Duration::from_millis(1500))?;
+            self.closed = true;
+        }
+        Ok(())
     }
 
-    pub fn retire(&self) -> Result<()> {
-        self.process.retire("candidate lane failed or cancelled")
+    pub fn is_closed(&self) -> bool { self.closed }
+
+    pub fn retire(&mut self) -> Result<()> {
+        if !self.closed {
+            self.process.retire("candidate lane failed or cancelled")?;
+            self.closed = true;
+        }
+        Ok(())
     }
 
     pub fn probe(&mut self, check: impl FnMut() -> Result<()>) -> Result<Value> {
@@ -190,20 +202,19 @@ impl CandidateWorker {
                 }
             }
         };
-        let outcome = receive();
-        if outcome.is_err() {
-            if let Err(error) = self.retire() {
-                eprintln!("candidate Core cleanup incomplete: {error:#}");
-            }
-        }
-        outcome
+        receive().or_else(|error| match self.retire() {
+            Ok(()) => Err(error),
+            Err(retire) => Err(error.context(format!("candidate Core cleanup incomplete: {retire:#}"))),
+        })
     }
 }
 
 impl Drop for CandidateWorker {
     fn drop(&mut self) {
-        if let Err(error) = self.process.retire("candidate lane closed") {
-            eprintln!("candidate Core cleanup incomplete: {error}");
+        if !self.closed {
+            if let Err(error) = self.retire() {
+                eprintln!("candidate Core cleanup incomplete: {error}");
+            }
         }
     }
 }
