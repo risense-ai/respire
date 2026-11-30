@@ -101,7 +101,7 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 	// always downloading from the verified monorepo release asset.
 	urls, err := artifactURLs(artifact, version, filename)
 	if err != nil || artifact.URL == "" || len(urls) != 2 {
-		return nil, errors.New("Invalid component update artifact identity")
+		return nil, errors.New("Invalid component update artifact identity. To recover, manually download and install the Client2 installer for your platform from https://github.com/risense-ai/respire/releases")
 	}
 	digest, err := base64.StdEncoding.DecodeString(artifact.SHA256)
 	if err != nil || len(digest) != sha256.Size {
