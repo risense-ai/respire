@@ -55,14 +55,14 @@ pub fn rebuild_incremental_with_progress<E: Embedder>(
     )
 }
 
-/// Report completed and planned fragment counts so cancellation/idle accounting and switch UI reflect actual progress.
+/// Report completed fragments and a planned total when cache metadata can supply one.
 pub fn rebuild_with_progress<E: Embedder>(
     store: &LocalStore,
     keys: &SessionKeys,
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    progress: impl FnMut(usize, usize) -> Result<()>,
+    progress: impl FnMut(usize, Option<usize>) -> Result<()>,
 ) -> Result<()> {
     rebuild_inner(store, keys, provider, check, commit, progress, true)
 }
@@ -73,7 +73,7 @@ fn rebuild_inner<E: Embedder>(
     provider: &E,
     mut check: impl FnMut() -> Result<()>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    mut progress: impl FnMut(usize, usize) -> Result<()>,
+    mut progress: impl FnMut(usize, Option<usize>) -> Result<()>,
     verify_unchanged: bool,
 ) -> Result<()> {
     let revision = store
@@ -89,64 +89,28 @@ fn rebuild_inner<E: Embedder>(
     })?;
     let mut db = db.context("diary commit guard did not initialize cache")?;
     let generation = core_sdk::generation_key(provider.model_name())?;
-    let recorded_sources: HashMap<String, String> = {
-        let mut stmt = db.prepare("SELECT id,source FROM diary_sources")?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        rows
+    let counts = cached_fragment_counts(&db, Some(&generation))?;
+    let sources = versioned_sources(sources);
+    let mut total = if verify_unchanged {
+        planned_fragment_total(store, &path, &sources, &counts)
+    } else {
+        None
     };
-    let artifact_stats: HashMap<String, (usize, bool)> = {
-        let mut stmt = db.prepare("SELECT source_id,generation,length(artifact) FROM diary_artifacts")?;
-        let mut stats: HashMap<String, (usize, bool)> = HashMap::new();
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (source_id, row_gen, len) = row?;
-            let entry = stats.entry(source_id).or_insert((0, false));
-            if row_gen == generation && len > 0 {
-                entry.0 += 1;
-            } else {
-                entry.1 = true;
-            }
-        }
-        stats
-    };
-    let mut total = 0usize;
-    if verify_unchanged {
-        for source in &sources {
-            check()?;
-            let current_version = version(source);
-            let entry = MemoryEngine::open(keys, source)
-                .with_context(|| format!("cannot decode diary {}", source.id))?;
-            total += split(&entry, &current_version).len();
-        }
-    }
     let mut completed = 0;
-    progress(completed, total)?;
     let mut live_sources = HashSet::new();
-    for source in sources {
+    progress(0, total)?;
+    for (source, current_version) in sources {
         check()?;
         live_sources.insert(source.id.clone());
-        let current_version = version(&source);
-        let source_unchanged =
-            recorded_sources.get(&source.id).map(String::as_str) == Some(current_version.as_str());
-        let (cached_count, has_invalid) = artifact_stats
-            .get(&source.id)
-            .copied()
-            .unwrap_or((0, false));
-        if !verify_unchanged && source_unchanged && !has_invalid {
-            for _ in 0..cached_count {
-                check()?;
-                completed += 1;
-                progress(completed, total)?;
+        if !verify_unchanged {
+            if let Some(cached_count) = counts.get(&source.id, &current_version) {
+                for _ in 0..cached_count {
+                    check()?;
+                    completed += 1;
+                    progress(completed, total)?;
+                }
+                continue;
             }
-            continue;
         }
         let entry = MemoryEngine::open(keys, &source)
             .with_context(|| format!("cannot decode diary {}", source.id))?;
@@ -176,6 +140,9 @@ fn rebuild_inner<E: Embedder>(
                 })?;
             }
             completed += 1;
+            if total.is_some_and(|planned| completed > planned) {
+                total = None;
+            }
             progress(completed, total)?;
         }
         check()?;
@@ -213,19 +180,115 @@ fn rebuild_inner<E: Embedder>(
             .filter(|id| !live_sources.contains(id))
             .collect()
     };
-    if stale_ids.is_empty() {
-        return Ok(());
+    if !stale_ids.is_empty() {
+        guarded(store, &revision, &mut commit, || {
+            let tx = db.transaction()?;
+            for id in &stale_ids {
+                tx.execute("DELETE FROM diary_artifacts WHERE source_id=?1", [id])?;
+                tx.execute("DELETE FROM diary_sources WHERE id=?1", [id])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })?;
     }
-    guarded(store, &revision, &mut commit, || {
-        let tx = db.transaction()?;
-        for id in &stale_ids {
-            tx.execute("DELETE FROM diary_artifacts WHERE source_id=?1", [id])?;
-            tx.execute("DELETE FROM diary_sources WHERE id=?1", [id])?;
-        }
-        tx.commit()?;
-        Ok(())
-    })
+    if verify_unchanged && total != Some(completed) {
+        progress(completed, Some(completed))?;
+    }
+    Ok(())
 }
+
+struct CachedFragmentCounts(HashMap<String, (String, Option<usize>)>);
+
+impl CachedFragmentCounts {
+    fn get(&self, id: &str, version: &str) -> Option<usize> {
+        let (recorded_version, count) = self.0.get(id)?;
+        if recorded_version == version {
+            *count
+        } else {
+            None
+        }
+    }
+}
+
+fn cached_fragment_counts(
+    db: &Connection,
+    expected_generation: Option<&str>,
+) -> Result<CachedFragmentCounts> {
+    let mut stmt = db.prepare(
+        "SELECT s.id, s.source, CASE WHEN a.valid OR a.total IS NULL
+                                    THEN coalesce(a.total, 0) END
+         FROM diary_sources s LEFT JOIN (
+             SELECT source_id, count(*) AS total,
+                    (?1 IS NOT NULL OR count(DISTINCT generation) = 1)
+                    AND count(CASE WHEN (?1 IS NULL OR generation = ?1)
+                                   AND length(artifact) > 0 THEN 1 END) = count(*) AS valid
+             FROM diary_artifacts GROUP BY source_id
+         ) a ON a.source_id = s.id",
+    )?;
+    let rows = stmt.query_map([expected_generation], |row| {
+        Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+    })?;
+    Ok(CachedFragmentCounts(rows.collect::<rusqlite::Result<_>>()?))
+}
+
+fn versioned_sources(sources: Vec<StoredMemory>) -> Vec<(StoredMemory, String)> {
+    sources
+        .into_iter()
+        .map(|source| {
+            let current_version = version(&source);
+            (source, current_version)
+        })
+        .collect()
+}
+
+fn planned_fragment_total(
+    store: &LocalStore,
+    current_path: &std::path::Path,
+    sources: &[(StoredMemory, String)],
+    counts: &CachedFragmentCounts,
+) -> Option<usize> {
+    let mut total = 0;
+    let mut missing = Vec::new();
+    for (source, version) in sources {
+        match counts.get(&source.id, version) {
+            Some(count) => total += count,
+            None => missing.push((&source.id, version)),
+        }
+    }
+    if !missing.is_empty() {
+        let active_filename = match store.active_selection() {
+            Ok(Some(active)) if !active.generation.is_empty() => {
+                Some(candidate::candidate_filename(&active.generation))
+            }
+            _ => None,
+        };
+        for filename in active_filename.into_iter().chain(["diary-fragments-v1.db".into()]) {
+            let path = current_path.with_file_name(filename);
+            if path == current_path {
+                continue;
+            }
+            let Some(hint) = cache_at(&path, true)
+                .ok()
+                .flatten()
+                .and_then(|db| cached_fragment_counts(&db, None).ok())
+            else {
+                continue;
+            };
+            missing.retain(|(id, version)| match hint.get(id, version) {
+                Some(count) => {
+                    total += count;
+                    false
+                }
+                None => true,
+            });
+            if missing.is_empty() {
+                break;
+            }
+        }
+    }
+    missing.is_empty().then_some(total)
+}
+
 fn guarded(
     store: &LocalStore,
     revision: &str,

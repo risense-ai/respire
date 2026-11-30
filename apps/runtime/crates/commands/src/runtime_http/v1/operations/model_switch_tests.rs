@@ -2,6 +2,7 @@ use super::{
     events, fs, json, json_response, production_router_fixture, request, send, service, thread,
     Context, Result, Router, StatusCode, Value, TOKEN, WAIT,
 };
+use futures_util::StreamExt;
 use respire_app::{embedding, transport::local::LocalStore};
 use sha2::{Digest, Sha256};
 
@@ -239,8 +240,22 @@ async fn accept(app: &Router, model: &str) -> Result<String> {
 
 async fn finish(app: &Router, operation: &str, state: &str) -> Result<()> {
     let response = events(app, operation, TOKEN).await?;
-    let bytes =
-        tokio::time::timeout(WAIT, axum::body::to_bytes(response.into_body(), 8192)).await??;
+    let mut stream = response.into_body().into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(WAIT, stream.next())
+        .await
+        .with_context(|| {
+            let received = String::from_utf8_lossy(&bytes);
+            format!("model switch SSE stalled while waiting for {state} or EOF. Received: {received}")
+        })?
+    {
+        let chunk = chunk?;
+        anyhow::ensure!(
+            bytes.len() + chunk.len() <= 8192,
+            "model switch SSE exceeds 8192 bytes"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
     let wire = std::str::from_utf8(&bytes)?;
     assert!(
         wire.lines().any(|line| line == format!("event: {state}")),

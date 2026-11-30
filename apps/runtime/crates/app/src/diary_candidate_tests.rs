@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use std::cell::Cell;
 
 fn source(id: &str, content: &str) -> Result<MemoryEntry> {
     Ok(serde_json::from_value(json!({
@@ -52,7 +53,11 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     let active_wire = serde_json::to_string(&active)?;
     store.meta_set(core_sdk::profiles::ACTIVE_SELECTION_KEY, &active_wire)?;
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
-    let open = |row: &StoredMemory| MemoryEngine::open(&keys, row);
+    let opened = Cell::new(0);
+    let open = |row: &StoredMemory| {
+        opened.set(opened.get() + 1);
+        MemoryEngine::open(&keys, row)
+    };
     let incumbent_paths = [cache_path(), candidate_cache_path(&active.generation)?];
     for path in &incumbent_paths {
         writable_cache(path)?.execute(
@@ -97,7 +102,8 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         &mut prepare,
         |action| action(),
         |done, total| {
-            assert_eq!(total, 2);
+            assert_eq!(total, None);
+            assert_eq!(opened.get(), done);
             anyhow::ensure!(done < 1, "fixture interrupted after a checkpoint");
             Ok(())
         },
@@ -106,6 +112,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         .unwrap_err()
         .to_string()
         .contains("fixture interrupted"));
+    assert_eq!(opened.replace(0), 1);
     assert!(candidate_needs_rebuild(&store, generation)?);
     let mut progress = Vec::new();
     rebuild_candidate_with_progress(
@@ -120,7 +127,8 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
             Ok(())
         },
     )?;
-    assert_eq!(progress, [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(progress, [(0, None), (1, None), (2, None), (2, Some(2))]);
+    assert_eq!(opened.replace(0), 1);
     assert!(!candidate_needs_rebuild(&store, generation)?);
     rebuild_candidate_with_progress(
         &store,
@@ -129,8 +137,12 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("already cached"),
         |action| action(),
-        |_, _| Ok(()),
+        |_, total| {
+            assert_eq!(total, Some(2));
+            Ok(())
+        },
     )?;
+    assert_eq!(opened.get(), 1);
 
     let added = source("added", "new diary added during catch-up")?;
     rebuild_candidate_with_progress(
@@ -194,7 +206,10 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("no sources"),
         |action| action(),
-        |_, _| Ok(()),
+        |done, total| {
+            assert_eq!((done, total), (0, Some(0)));
+            Ok(())
+        },
     )?;
     assert!(!candidate_needs_rebuild(&store, generation)?);
 
@@ -218,6 +233,104 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     for (path, before) in incumbent_paths.iter().zip(incumbents) {
         assert_eq!(std::fs::read(path)?, before);
     }
+    Ok(())
+}
+
+#[test]
+fn diary_candidate_uses_read_only_incumbent_count_hints() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let library = isolate.path().join("diary.db");
+    let store = LocalStore::open(&library)?;
+    let keys = SessionKeys::from_urk([37; 32])?;
+    let provider = core_sdk::search::HashingEmbedder::new(8);
+    let active = selection(provider.model_name(), "fixture-incumbent")?;
+    store.meta_set(
+        core_sdk::profiles::ACTIVE_SELECTION_KEY,
+        &serde_json::to_string(&active)?,
+    )?;
+    let entry = source("original", "first record\n[10:00] second record")?;
+    put(&store, &keys, &entry)?;
+    let stored = store.active_diary_entries(None, |_| String::new())?;
+    let revision = version(stored.first().context("diary source missing")?);
+    let legacy_path = library.with_file_name("diary-fragments-v1.db");
+    let incumbent_path = library.with_file_name(candidate_filename(&active.generation));
+    let db = writable_cache(&incumbent_path)?;
+    db.execute(
+        "INSERT INTO diary_sources VALUES(?1,?2)",
+        params![entry.id, revision],
+    )?;
+    for fragment in split(&entry, &revision) {
+        db.execute(
+            "INSERT INTO diary_artifacts VALUES(?1,?2,?3,x'01')",
+            params![fragment.index_id, entry.id, active.generation],
+        )?;
+    }
+    drop(db);
+    let incumbent_bytes = std::fs::read(&incumbent_path)?;
+    let run = |generation, expected_opens| -> Result<Vec<_>> {
+        let task_id = "fixture-switch";
+        store.queue_selection(&selection("candidate", generation)?, task_id)?;
+        let mut opened = 0;
+        let mut progress = Vec::new();
+        rebuild_candidate_with_progress(
+            &store,
+            generation,
+            task_id,
+            |row| {
+                opened += 1;
+                MemoryEngine::open(&keys, row)
+            },
+            |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
+            |action| action(),
+            |done, total| {
+                progress.push((done, total));
+                Ok(())
+            },
+        )?;
+        assert_eq!(opened, expected_opens);
+        Ok(progress)
+    };
+    let known = [(0, Some(2)), (1, Some(2)), (2, Some(2))];
+    assert_eq!(run("fixture-candidate", 1)?, known);
+    assert_eq!(std::fs::read(&incumbent_path)?, incumbent_bytes);
+
+    std::fs::rename(&incumbent_path, &legacy_path)?;
+    std::fs::write(&incumbent_path, b"invalid SQLite cache")?;
+    let db = writable_cache(&legacy_path)?;
+    db.execute("UPDATE diary_artifacts SET generation = 'fixture-legacy'", [])?;
+    drop(db);
+    let legacy_bytes = std::fs::read(&legacy_path)?;
+    assert_eq!(run("fixture-legacy-hint", 1)?, known);
+    assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
+
+    let unknown = [(0, None), (1, None), (2, None), (2, Some(2))];
+    let db = writable_cache(&legacy_path)?;
+    db.execute(
+        "UPDATE diary_artifacts SET generation = 'fixture-other'
+         WHERE id = (SELECT min(id) FROM diary_artifacts)",
+        [],
+    )?;
+    drop(db);
+    assert_eq!(run("fixture-mixed-hint", 1)?, unknown);
+
+    let db = writable_cache(&legacy_path)?;
+    db.execute("UPDATE diary_artifacts SET generation = 'fixture-legacy'", [])?;
+    db.execute(
+        "UPDATE diary_artifacts SET artifact = x''
+         WHERE id = (SELECT min(id) FROM diary_artifacts)",
+        [],
+    )?;
+    drop(db);
+    assert_eq!(run("fixture-empty-artifact-hint", 1)?, unknown);
+    std::fs::write(&legacy_path, &legacy_bytes)?;
+
+    put(&store, &keys, &source("unindexed", "one more record")?)?;
+    assert_eq!(
+        run("fixture-legacy-hint", 2)?,
+        [(0, None), (1, None), (2, None), (3, None), (3, Some(3))]
+    );
+    assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
+    assert_eq!(std::fs::read(&incumbent_path)?, b"invalid SQLite cache");
     Ok(())
 }
 
@@ -255,7 +368,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         result.unwrap_err().to_string(),
         "fixture cancelled before the second fragment"
     );
-    assert_eq!(progress, [(0, 2), (1, 2)]);
+    assert_eq!(progress, [(0, None), (1, None)]);
     let db = cache_at(&library.with_file_name(candidate_filename(generation)), true)?
         .context("candidate cache missing")?;
     let ids = db
