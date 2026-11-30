@@ -55,16 +55,167 @@ pub fn rebuild_incremental_with_progress<E: Embedder>(
     )
 }
 
-/// Report completed and planned fragment counts so cancellation/idle accounting and switch UI reflect actual progress.
+/// Report completed and optional planned fragment counts without pre-decrypting diaries.
+/// When cached metadata covers all sources, `total` is `Some(count)` from the start;
+/// otherwise streaming reports `None` and emits `Some(completed)` at completion.
 pub fn rebuild_with_progress<E: Embedder>(
     store: &LocalStore,
     keys: &SessionKeys,
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    progress: impl FnMut(usize, usize) -> Result<()>,
+    progress: impl FnMut(usize, Option<usize>) -> Result<()>,
 ) -> Result<()> {
     rebuild_inner(store, keys, provider, check, commit, progress, true)
+}
+
+fn incumbent_cache_paths(
+    store: &LocalStore,
+    current_path: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(Some(active)) = store.active_selection() {
+        if !active.generation.is_empty() {
+            let candidate =
+                current_path.with_file_name(candidate::candidate_filename(&active.generation));
+            if candidate != current_path {
+                paths.push(candidate);
+            }
+        }
+    }
+    let legacy = current_path.with_file_name("diary-fragments-v1.db");
+    if legacy != current_path && !paths.iter().any(|path| path == &legacy) {
+        paths.push(legacy);
+    }
+    paths
+}
+
+fn db_source_fragment_counts(
+    db: &Connection,
+    expected_generation: Option<&str>,
+) -> Result<HashMap<String, (String, usize)>> {
+    let recorded_sources: HashMap<String, String> = {
+        let mut stmt = db.prepare("SELECT id,source FROM diary_sources")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        rows
+    };
+    let mut stats: HashMap<String, (Option<String>, usize, bool)> = HashMap::new();
+    {
+        let mut stmt =
+            db.prepare("SELECT source_id,generation,length(artifact) FROM diary_artifacts")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (source_id, row_gen, len) = row?;
+            let entry = stats.entry(source_id).or_insert((None, 0, false));
+            let gen_ok = match (expected_generation, &entry.0) {
+                (Some(expected), _) => row_gen == expected,
+                (None, None) => {
+                    entry.0 = Some(row_gen);
+                    true
+                }
+                (None, Some(seen)) => seen == &row_gen,
+            };
+            if gen_ok && len > 0 {
+                entry.1 += 1;
+            } else {
+                entry.2 = true;
+            }
+        }
+    }
+    let mut known = HashMap::with_capacity(recorded_sources.len());
+    for (id, source_version) in recorded_sources {
+        let (_, count, invalid) = stats.remove(&id).unwrap_or((None, 0, false));
+        if !invalid {
+            known.insert(id, (source_version, count));
+        }
+    }
+    Ok(known)
+}
+
+fn known_fragment_total_from_maps(
+    store: &LocalStore,
+    current_path: &std::path::Path,
+    sources: &[StoredMemory],
+    recorded_sources: &HashMap<String, String>,
+    artifact_stats: &HashMap<String, (usize, bool)>,
+) -> Option<usize> {
+    if sources.is_empty() {
+        return Some(0);
+    }
+    let mut sum = 0usize;
+    let mut missing: Vec<(&str, String)> = Vec::new();
+    for source in sources {
+        let current_version = version(source);
+        let unchanged = recorded_sources.get(&source.id).map(String::as_str)
+            == Some(current_version.as_str());
+        let (cached_count, has_invalid) = artifact_stats
+            .get(&source.id)
+            .copied()
+            .unwrap_or((0, false));
+        if unchanged && !has_invalid {
+            sum += cached_count;
+        } else {
+            missing.push((source.id.as_str(), current_version));
+        }
+    }
+    if missing.is_empty() {
+        return Some(sum);
+    }
+    for hint_path in incumbent_cache_paths(store, current_path) {
+        let Some(hint_db) = cache_at(&hint_path, true).ok().flatten() else {
+            continue;
+        };
+        let Ok(hint_counts) = db_source_fragment_counts(&hint_db, None) else {
+            continue;
+        };
+        missing.retain(|(id, expected_version)| {
+            match hint_counts.get(*id) {
+                Some((recorded_version, count)) if recorded_version == expected_version => {
+                    sum += *count;
+                    false
+                }
+                _ => true,
+            }
+        });
+        if missing.is_empty() {
+            return Some(sum);
+        }
+    }
+    None
+}
+
+fn known_fragment_total(
+    store: &LocalStore,
+    db: &Connection,
+    current_path: &std::path::Path,
+    generation: &str,
+    sources: &[StoredMemory],
+) -> Result<Option<usize>> {
+    if sources.is_empty() {
+        return Ok(Some(0));
+    }
+    let current_counts = db_source_fragment_counts(db, Some(generation))?;
+    let mut recorded_sources = HashMap::with_capacity(current_counts.len());
+    let mut artifact_stats = HashMap::with_capacity(current_counts.len());
+    for (id, (source_version, count)) in current_counts {
+        recorded_sources.insert(id.clone(), source_version);
+        artifact_stats.insert(id, (count, false));
+    }
+    Ok(known_fragment_total_from_maps(
+        store,
+        current_path,
+        sources,
+        &recorded_sources,
+        &artifact_stats,
+    ))
 }
 
 fn rebuild_inner<E: Embedder>(
@@ -73,7 +224,7 @@ fn rebuild_inner<E: Embedder>(
     provider: &E,
     mut check: impl FnMut() -> Result<()>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    mut progress: impl FnMut(usize, usize) -> Result<()>,
+    mut progress: impl FnMut(usize, Option<usize>) -> Result<()>,
     verify_unchanged: bool,
 ) -> Result<()> {
     let revision = store
@@ -117,16 +268,11 @@ fn rebuild_inner<E: Embedder>(
         }
         stats
     };
-    let mut total = 0usize;
-    if verify_unchanged {
-        for source in &sources {
-            check()?;
-            let current_version = version(source);
-            let entry = MemoryEngine::open(keys, source)
-                .with_context(|| format!("cannot decode diary {}", source.id))?;
-            total += split(&entry, &current_version).len();
-        }
-    }
+    let mut total = if verify_unchanged {
+        known_fragment_total_from_maps(store, &path, &sources, &recorded_sources, &artifact_stats)
+    } else {
+        None
+    };
     let mut completed = 0;
     progress(completed, total)?;
     let mut live_sources = HashSet::new();
@@ -176,6 +322,9 @@ fn rebuild_inner<E: Embedder>(
                 })?;
             }
             completed += 1;
+            if total.is_some_and(|planned| completed > planned) {
+                total = None;
+            }
             progress(completed, total)?;
         }
         check()?;
@@ -200,6 +349,9 @@ fn rebuild_inner<E: Embedder>(
             tx.commit()?;
             Ok(())
         })?;
+    }
+    if verify_unchanged && total != Some(completed) {
+        progress(completed, Some(completed))?;
     }
     check()?;
     let stale_ids: Vec<String> = {

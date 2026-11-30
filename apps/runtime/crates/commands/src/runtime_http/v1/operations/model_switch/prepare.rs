@@ -33,16 +33,8 @@ impl PendingSwitch {
             model_progress::check()
         };
         let progress = |phase: &str, done: u64, total: Option<u64>| {
-            let percent = match phase {
-                "switch-verify" => 5,
-                "switch-load" => 15,
-                "switch-index" => {
-                    20 + (done.saturating_mul(59) / total.unwrap_or(1).max(1)).min(59) as u8
-                }
-                "switch-diary" => {
-                    80 + (done.saturating_mul(19) / total.unwrap_or(1).max(1)).min(19) as u8
-                }
-                _ => return Ok(()),
+            let Some(percent) = switch_phase_percent(phase, done, total) else {
+                return Ok(());
             };
             self.job.progress(percent).map_err(unavailable)
         };
@@ -95,5 +87,41 @@ impl PendingSwitch {
                 )
             })
         }
+    }
+}
+
+fn switch_phase_percent(phase: &str, done: u64, total: Option<u64>) -> Option<u8> {
+    Some(match phase {
+        "switch-verify" => 5,
+        "switch-load" => 15,
+        "switch-index" => match total {
+            Some(total) if total > 0 => 20 + (done.saturating_mul(59) / total).min(59) as u8,
+            Some(_) => 79,
+            None => 20,
+        },
+        "switch-diary" => match total {
+            Some(total) if total > 0 => 80 + (done.saturating_mul(19) / total).min(19) as u8,
+            Some(_) => 99,
+            None => 80,
+        },
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::switch_phase_percent;
+
+    #[test]
+    fn switch_diary_percent_handles_unknown_zero_and_known_totals() {
+        assert_eq!(switch_phase_percent("switch-diary", 0, None), Some(80));
+        assert_eq!(switch_phase_percent("switch-diary", 5, None), Some(80));
+        assert_eq!(switch_phase_percent("switch-diary", 0, Some(0)), Some(99));
+        assert_eq!(switch_phase_percent("switch-diary", 0, Some(4)), Some(80));
+        assert_eq!(switch_phase_percent("switch-diary", 2, Some(4)), Some(89));
+        assert_eq!(switch_phase_percent("switch-diary", 4, Some(4)), Some(99));
+        assert_eq!(switch_phase_percent("switch-index", 3, None), Some(20));
+        assert_eq!(switch_phase_percent("switch-index", 0, Some(0)), Some(79));
+        assert_eq!(switch_phase_percent("other", 1, Some(2)), None);
     }
 }

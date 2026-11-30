@@ -214,7 +214,11 @@ pub fn update(phase: &str, item: &str, done: u64, total: Option<u64>) -> Result<
     {
         let progress = slot.as_mut().ok_or(OperationStopped::Preempted)?;
         check_progress(progress)?;
-        if progress.phase != phase || progress.item != item || progress.done != done {
+        if progress.phase != phase
+            || progress.item != item
+            || progress.done != done
+            || progress.total != total
+        {
             progress.updated = Instant::now();
         }
         progress.phase = phase.to_owned();

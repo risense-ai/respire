@@ -468,30 +468,33 @@ fn promoting_the_final_diary_cleans_derived_cache_and_excludes_the_source() -> R
 
 #[test]
 fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
-    let (_isolate, store, keys) = fixture("synthetic diary content ".repeat(100))?;
+    let text = "synthetic diary content ".repeat(100);
+    let expected_total = fragments::ranges(&text).len();
+    assert!(expected_total >= 3);
+    let (_isolate, store, keys) = fixture(text)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
-    for _ in 0..2 {
-        let mut progress = Vec::new();
-        rebuild_with_progress(
-            &store,
-            &keys,
-            &provider,
-            || Ok(()),
-            |action| action(),
-            |done, total| {
-                progress.push((done, total));
-                Ok(())
-            },
-        )?;
-        assert!(progress.len() > 2);
-        let expected_total = progress.len() - 1;
-        assert_eq!(
-            progress,
-            (0..=expected_total)
-                .map(|done| (done, expected_total))
-                .collect::<Vec<_>>()
-        );
-    }
+    let run = || -> Result<Vec<(usize, Option<usize>)>> {
+        let mut events = Vec::new();
+        rebuild_with_progress(&store, &keys, &provider, || Ok(()), |a| a(), |done, total| {
+            if let Some(planned) = total {
+                assert!(done <= planned, "done {done} exceeded planned {planned}");
+            }
+            events.push((done, total));
+            Ok(())
+        })?;
+        Ok(events)
+    };
+    let mut expected_first: Vec<_> = (0..=expected_total).map(|d| (d, None)).collect();
+    expected_first.push((expected_total, Some(expected_total)));
+    assert_eq!(run()?, expected_first);
+    assert_eq!(run()?, (0..=expected_total).map(|d| (d, Some(expected_total))).collect::<Vec<_>>());
+    writable_cache(&cache_path())?.execute(
+        "DELETE FROM diary_artifacts WHERE id=(SELECT id FROM diary_artifacts LIMIT 1)",
+        [],
+    )?;
+    let repaired = run()?;
+    assert_eq!(repaired.first(), Some(&(0, Some(expected_total - 1))));
+    assert_eq!(repaired.last(), Some(&(expected_total, Some(expected_total))));
     Ok(())
 }
 

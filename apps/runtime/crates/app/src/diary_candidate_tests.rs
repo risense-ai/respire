@@ -52,7 +52,11 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     let active_wire = serde_json::to_string(&active)?;
     store.meta_set(core_sdk::profiles::ACTIVE_SELECTION_KEY, &active_wire)?;
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
-    let open = |row: &StoredMemory| MemoryEngine::open(&keys, row);
+    let open_calls = std::sync::atomic::AtomicUsize::new(0);
+    let open = |row: &StoredMemory| {
+        open_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        MemoryEngine::open(&keys, row)
+    };
     let incumbent_paths = [cache_path(), candidate_cache_path(&active.generation)?];
     for path in &incumbent_paths {
         writable_cache(path)?.execute(
@@ -97,7 +101,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         &mut prepare,
         |action| action(),
         |done, total| {
-            assert_eq!(total, 2);
+            assert_eq!(total, None);
             anyhow::ensure!(done < 1, "fixture interrupted after a checkpoint");
             Ok(())
         },
@@ -106,6 +110,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         .unwrap_err()
         .to_string()
         .contains("fixture interrupted"));
+    assert_eq!(open_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(candidate_needs_rebuild(&store, generation)?);
     let mut progress = Vec::new();
     rebuild_candidate_with_progress(
@@ -120,8 +125,13 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
             Ok(())
         },
     )?;
-    assert_eq!(progress, [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(
+        progress,
+        [(0, None), (1, None), (2, None), (2, Some(2))]
+    );
+    assert_eq!(open_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(!candidate_needs_rebuild(&store, generation)?);
+    let mut cached_progress = Vec::new();
     rebuild_candidate_with_progress(
         &store,
         generation,
@@ -129,8 +139,13 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("already cached"),
         |action| action(),
-        |_, _| Ok(()),
+        |done, total| {
+            cached_progress.push((done, total));
+            Ok(())
+        },
     )?;
+    assert_eq!(cached_progress, [(0, Some(2)), (1, Some(2)), (2, Some(2))]);
+    assert_eq!(open_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
 
     let added = source("added", "new diary added during catch-up")?;
     rebuild_candidate_with_progress(
@@ -255,7 +270,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         result.unwrap_err().to_string(),
         "fixture cancelled before the second fragment"
     );
-    assert_eq!(progress, [(0, 2), (1, 2)]);
+    assert_eq!(progress, [(0, None), (1, None)]);
     let db = cache_at(&library.with_file_name(candidate_filename(generation)), true)?
         .context("candidate cache missing")?;
     let ids = db
@@ -309,4 +324,92 @@ fn diary_search_and_readiness_accept_locators_and_raw_core_artifacts() -> Result
     )?;
     drop(db);
     check()
+}
+
+#[test]
+fn diary_candidate_derives_total_from_incumbent_cache_and_opens_each_source_once() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let library = isolate.path().join("diary.db");
+    let store = LocalStore::open(&library)?;
+    let keys = SessionKeys::from_urk([41; 32])?;
+    let provider = core_sdk::search::HashingEmbedder::new(8);
+    let active_generation = core_sdk::generation_key(provider.model_name())?;
+    let active = selection(provider.model_name(), &active_generation)?;
+    store.meta_set(
+        core_sdk::profiles::ACTIVE_SELECTION_KEY,
+        &serde_json::to_string(&active)?,
+    )?;
+
+    let first = source("day-1", "morning note\n[10:00] afternoon note")?;
+    let second = source("day-2", "single fragment note")?;
+    put(&store, &keys, &first)?;
+    put(&store, &keys, &second)?;
+    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+
+    let incumbent_path = cache_path();
+    let incumbent_before = std::fs::read(&incumbent_path)?;
+
+    let candidate_generation = "fixture-candidate-hint";
+    let task_id = "fixture-switch-hint";
+    store.queue_selection(&selection("candidate", candidate_generation)?, task_id)?;
+
+    let open_calls = std::sync::atomic::AtomicUsize::new(0);
+    let mut progress = Vec::new();
+    rebuild_candidate_with_progress(
+        &store,
+        candidate_generation,
+        task_id,
+        |row| {
+            open_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            MemoryEngine::open(&keys, row)
+        },
+        |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
+        |action| action(),
+        |done, total| {
+            progress.push((done, total));
+            Ok(())
+        },
+    )?;
+
+    assert_eq!(open_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(
+        progress,
+        [(0, Some(3)), (1, Some(3)), (2, Some(3)), (3, Some(3))]
+    );
+    assert_eq!(std::fs::read(&incumbent_path)?, incumbent_before);
+
+    // Adding an unindexed diary falls back to streaming (`None`) without pre-decrypting,
+    // still opening each source exactly once, then closes with `Some(completed)`.
+    let third = source("day-3", "brand new unindexed diary")?;
+    put(&store, &keys, &third)?;
+    open_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+    let mut mixed_progress = Vec::new();
+    rebuild_candidate_with_progress(
+        &store,
+        candidate_generation,
+        task_id,
+        |row| {
+            open_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            MemoryEngine::open(&keys, row)
+        },
+        |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
+        |action| action(),
+        |done, total| {
+            mixed_progress.push((done, total));
+            Ok(())
+        },
+    )?;
+    assert_eq!(open_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(
+        mixed_progress,
+        [
+            (0, None),
+            (1, None),
+            (2, None),
+            (3, None),
+            (4, None),
+            (4, Some(4)),
+        ]
+    );
+    Ok(())
 }

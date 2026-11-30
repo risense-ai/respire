@@ -197,7 +197,9 @@ pub(crate) fn run_shadow_switch(
                     decode_scoped,
                     |entry| worker.prepare(entry, check),
                     |action| switch_store_fence(&check, || commit(false, action)),
-                    |done, total| report("switch-diary", done as u64, Some(total as u64)),
+                    |done, total| {
+                        report("switch-diary", done as u64, total.map(|count| count as u64))
+                    },
                 )?;
             }
             ShadowServing::pause_when_background_idle(&check)?;
