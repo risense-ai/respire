@@ -42,12 +42,21 @@ Read-only status and inspection RPCs (`status`, `memory-revision`, context queri
 ### Requirement: Shadow Switch Scratch Cleanup, Stale Slot Reclamation, and Non-Blocking Background Indexing Wait
 Runtime MUST direct candidate worker cache and temporary paths (`TEMP`, `TMP`, `TMPDIR`, `LOCALAPPDATA`, `APPDATA`, and applicable `XDG_*` variables) into a dedicated, managed `scratch/` child of `ModelJobRoot`, separate from `index/`. Cleanup MUST sweep only verified owner-managed scratch entries and MUST neither traverse reparse points or symbolic links nor remove unknown files outside `scratch/`. Before creating a candidate job, Runtime MUST reclaim verified dead slots `.model-switch-slot-0` through `.model-switch-slot-3`, including legacy jobs without `scratch/`, without sweeping `index/`. If an individual slot fails permission, type, or file validation during reclamation, Runtime MUST retain that slot and its contents untouched while continuing to reclaim and allocate remaining healthy slots. On successful activation, Runtime MUST run scratch cleanup after `commit(true)` and preserve the committed switch if cleanup fails.
 
+On Unix, verified owner-managed scratch may contain single-link regular files, sockets, and FIFOs. Runtime MUST unlink eligible socket and FIFO entries without opening them as data. On Windows, eligible scratch descendants MAY have explicit DACLs. Runtime MUST verify the managed owner and ACL policy, type, and link safety for those entries without requiring an inherited ACE. This tolerance applies to scratch cleanup; index and job-root boundaries remain subject to their own validation.
+
+A bounded slot pool MUST expose retained capacity with a slot identifier and reason for each retained slot. Runtime MUST publish `retained_switch_slots` in `index_status` and doctor diagnostics for the current Runtime generation. Inspection failures MUST be visible in `retained_switch_slots_error`. Reading index status MUST use the recorded diagnostics without waiting for a disk scan.
+
 Routine background indexing MUST stay in `waiting_model` while an active non-background model operation holds it, including beyond 1800 seconds. Runtime MUST clear stale indexing errors when background indexing re-enters `running` or `waiting_model`.
 
 #### Scenario: Reclaim a dead slot before starting another switch
 - **GIVEN** a dead candidate job with managed scratch data or a legacy job without `scratch/`, alongside a live slot, a slot containing unknown files, or an unreclaimable slot failing permission or file validation
 - **WHEN** Runtime prepares a new candidate job
 - **THEN** Runtime MUST reclaim the healthy dead slot where verified cleanup leaves it empty, removing `index/` only if verified and empty, while preserving live slots, unreclaimable slots and their contents, index contents, and unknown files outside `scratch/`, and allocating an available healthy slot
+
+#### Scenario: Retained slots remain visible while healthy capacity is available
+- **GIVEN** a bounded switch pool contains an unreclaimable slot and a healthy slot
+- **WHEN** Runtime claims the healthy slot and later reports index or doctor status
+- **THEN** the retained slot and its reason remain visible, and any inspection failure is reported separately
 
 #### Scenario: Scratch cleanup fails after activation
 - **GIVEN** the candidate worker exits and activation succeeds with `commit(true)`

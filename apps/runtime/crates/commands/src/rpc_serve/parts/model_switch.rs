@@ -22,7 +22,7 @@ pub(crate) use shadow_switch::{
     pause_shadow_serving, run_shadow_switch, shadow_target, switch_store_fence,
 };
 #[cfg(test)]
-pub(crate) use shadow_switch::{check_shadow_admission_fixture, legacy_model_fixture, pause_after_checkpoint};
+pub(crate) use shadow_switch::{check_shadow_admission_fixture, legacy_model_fixture, pause_after_checkpoint, take_shadow_calls};
 
 pub(crate) fn model_switch_running() -> bool {
     PROFILE_SWITCH_RUNNING.load(Ordering::Acquire)
@@ -38,17 +38,16 @@ impl Drop for ModelSwitchReservation {
 impl ModelSwitchReservation {
     /// The serving dispatcher already holds the foreground store fence.
     pub(crate) fn reserve(task_id: String) -> Result<Option<Self>> {
-        Self::reserve_inner(task_id, None, false)
+        Self::reserve_inner(task_id, None)
     }
 
     pub(crate) fn reserve_switch(task_id: String, target: &Selection) -> Result<Option<Self>> {
-        Self::reserve_inner(task_id, Some(target), true)
+        Self::reserve_inner(task_id, Some(target))
     }
 
     fn reserve_inner(
         task_id: String,
         target: Option<&Selection>,
-        shadow_eligible: bool,
     ) -> Result<Option<Self>> {
         let admission = begin_admission(task_id.clone(), "model_switch")
             .context("runtime is draining and rejected new business")?;
@@ -70,7 +69,7 @@ impl ModelSwitchReservation {
         if let Some(target) = target {
             record_switch_pending(&task_id, target);
         }
-        SHADOW_SERVING.store(shadow_eligible, Ordering::Release);
+        SHADOW_SERVING.store(target.is_some(), Ordering::Release);
         PROFILE_SWITCH_RUNNING.store(true, Ordering::Release);
         Ok(Some(Self {
             operation,
@@ -230,12 +229,18 @@ pub(crate) fn run_model_switch(
             Ok(json!({"selection":target,"active_changed":true,"semantic":"ready"}))
         })
     })();
-    if let Err(error) = &result {
-        store
-            .clear_pending_selection(Some(task_id))
-            .with_context(|| format!("model switch failed: {error:#}; pending cleanup failed"))?;
+    result.map_err(|error| after_pending_cleanup(error, store.clear_pending_selection(Some(task_id))))
+}
+
+pub(crate) fn after_pending_cleanup(failure: anyhow::Error, cleanup: Result<()>) -> anyhow::Error {
+    match cleanup {
+        Err(error) if failure.is::<crate::model_progress::OperationStopped>() => {
+            eprintln!("{failure:#}; pending cleanup failed: {error:#}");
+            failure
+        }
+        Err(error) => error.context(format!("{failure:#}; pending cleanup failed")),
+        Ok(()) => failure,
     }
-    result
 }
 
 pub(crate) fn record_switch_result(task_id: &str, result: Result<&Value, &anyhow::Error>) -> Value {

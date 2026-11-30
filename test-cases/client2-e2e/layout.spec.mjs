@@ -282,6 +282,11 @@ test("MOCK RENDER model selection reconciles after SSE completion", async ({page
   await page.setViewportSize(compact);
   await page.locator("#results").getByRole("button", {name: /BGE-M3/}).click();
   await page.locator("#variants [data-id=q4f16]").click();
+  await expect(page.locator("#enable")).toBeDisabled();
+  await page.locator("#probe").click();
+  const probe = page.locator("#probe-modal");
+  await expect(probe).toBeVisible();
+  await probe.getByRole("button", {name: "Close"}).click();
   const geometry = () => page.evaluate(() => [document.querySelector(".twin-cards").offsetHeight,
     document.querySelector("main").offsetHeight, document.querySelector("main").scrollHeight]);
   const initialGeometry = await geometry();
@@ -289,11 +294,28 @@ test("MOCK RENDER model selection reconciles after SSE completion", async ({page
   await expect(page.locator("#op-state")).toContainText("model switch / running");
   await expect(page.locator("#op-target")).toHaveText("m3 / q4f16 / cpu");
   await expect(page.locator("#pipeline-steps li")).toHaveText(["Verify", "Probe", "Shadow Index", "Switch"]);
-  await page.waitForFunction(() => document.querySelector("#pipeline-steps [aria-current=step]")?.textContent === "Shadow Index");
+  await page.waitForFunction(() => document.querySelector("#pipeline-steps [aria-current=step]")?.textContent === "Shadow Index" &&
+    !document.querySelector("#shadow-activity").hidden &&
+    document.querySelector("#inference-activity").textContent === "Foreground Active (1)" &&
+    document.querySelector("#live-shadow-target").textContent === "m3 / q4f16 / cpu");
   expect(await geometry()).toEqual(initialGeometry);
   await expect(page.locator("#notice")).toContainText("Operation completed.");
   await expect(page.locator("#active-model")).toHaveText("m3 \u00b7 q4f16 \u00b7 cpu");
   await expect(page.locator("#variants [data-id=q4f16]")).toContainText("Active");
   await expect(page.locator("#notice[data-error]")).toHaveCount(0);
   expect(errors).toEqual([]);
+
+  const overviewErrors = await open(page, "overview", info.project.name, "shadow-indexing");
+  await expect(page.locator("#index-state")).toHaveText("Shadow Indexing");
+  await expect(page.locator("#index-error")).toHaveText("Previous index rebuild failed.");
+  await expect(page.locator("#overview-shadow-progress")).toBeVisible();
+  await expect(page.locator("#overview-shadow-progress")).toHaveJSProperty("value", 50);
+  expect(overviewErrors).toEqual([]);
+
+  await page.goto(base + "/pages/models.html?scenario=shadow-indexing&locale=" + info.project.name);
+  await expect(page.locator("#notice")).toContainText("Operation completed.");
+  await expect(page.locator("#shadow-activity")).toBeHidden();
+  await expect(page.locator("#local-index-error")).toHaveText("Local Vector Index error: Previous index rebuild failed.");
+  await expect(page.getByText("Previous index rebuild failed.", {exact: false})).toHaveCount(1);
+  expect(overviewErrors).toEqual([]);
 });

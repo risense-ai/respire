@@ -149,13 +149,18 @@ pub fn status() -> Result<Value> {
     Ok(status)
 }
 
-fn read_frame(input: &mut impl Read) -> Result<Value> {
-    read_frame_bounded(input, usize::MAX)
-}
-
-fn read_frame_bounded(input: &mut impl Read, maximum: usize) -> Result<Value> {
+// A clean EOF is allowed between requests; the reply reader requires a frame.
+fn read_frame(input: &mut impl Read, maximum: usize) -> Result<Option<Value>> {
     let mut length = [0; 8];
-    input.read_exact(&mut length)?;
+    loop {
+        match input.read(&mut length[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    input.read_exact(&mut length[1..])?;
     let length =
         usize::try_from(u64::from_le_bytes(length)).context("Core worker frame length overflow")?;
     anyhow::ensure!(
@@ -168,7 +173,7 @@ fn read_frame_bounded(input: &mut impl Read, maximum: usize) -> Result<Value> {
         .context("Core worker frame allocation failed")?;
     bytes.resize(length, 0);
     input.read_exact(&mut bytes)?;
-    serde_json::from_slice(&bytes).context("invalid Core worker frame")
+    serde_json::from_slice(&bytes).context("invalid Core worker frame").map(Some)
 }
 
 fn write_frame<T: serde::Serialize + ?Sized>(output: &mut impl Write, value: &T) -> Result<()> {
@@ -380,11 +385,8 @@ fn start_process(
     *slot = Some(Arc::clone(&process));
     let reader = Arc::clone(&process);
     spawn_control_thread("respire-core-replies", move || loop {
-        let reply = if reader.foreground {
-            read_frame(&mut output)
-        } else {
-            read_frame_bounded(&mut output, CANDIDATE_FRAME_LIMIT)
-        };
+        let maximum = if reader.foreground { usize::MAX } else { CANDIDATE_FRAME_LIMIT };
+        let reply = read_frame(&mut output, maximum).and_then(|frame| frame.context("Core worker reply stream ended"));
         let mut frame = match reply {
             Ok(frame) => frame,
             Err(error) => {

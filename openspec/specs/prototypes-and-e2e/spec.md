@@ -48,14 +48,28 @@ Models MUST show four family cards, a wrapping variant grid without nested verti
 - **THEN** Enable remains disabled until the probe passes, no nested vertical scrollbars appear, and the modal shows the probe result
 
 ### Requirement: Overview and Model Activity Cards
-Overview MUST show the active model and accurate index status in an equal-height card. `Ready` requires no pending partial coverage, and `Shadow Indexing` applies only during active switch indexing. Overview and Models MUST classify routine indexing with `background: true` as a background rebuild, including during verification.
+Overview MUST show the active model and accurate index status in an equal-height card. `Ready` requires no pending partial coverage, and `Shadow Indexing` applies only during active switch indexing and takes precedence over index failure in both the KPI badge and the progress strip. The KPI error line still shows `retrieval_index.error`. Overview and Models MUST classify routine indexing with `background: true` as a background rebuild, including during verification.
 
-Models MUST show equal-height live inference and task cards, using structured fields and SSE progress. During a shadow switch, the live inference card MUST retain the serving model identity, and both the task card and the live shadow progress bar MUST show the target model, quantization variant, and engine, matching the target display in `prototypes/pages/screens.js`. The switch pipeline MUST map `switch-diary` to `Shadow Index` and show the live fragment count. The switch card error slot MUST show only switch errors and keep `retrieval_index.error` separate. Background indexing alone MUST never disable Probe, Enable, or Delete. Snapshot JSON MUST be available through a copy action only.
+Models MUST show equal-height live inference and task cards, using structured fields and SSE progress. During a shadow switch, the live inference card MUST retain the serving model identity, and both the task card and the live shadow progress bar MUST show the target model, quantization variant, and engine, matching the target display in `prototypes/pages/screens.js`. The switch pipeline MUST map `switch-diary` to `Shadow Index` and show the live fragment count. The Live Inference card MUST keep `Foreground Active (N)` or `Online Idle` as its primary activity badge and show `Building Shadow Index` as a separate badge while shadow indexing is active. The Models task error slot MUST show only the active task error. Models MUST display `retrieval_index.error` once in a labelled line under Local Index in the Live Inference footer, during and after switching. Background indexing alone MUST never disable Probe, Enable, or Delete. Snapshot JSON MUST be available through a copy action only.
+
+Client2 MUST use matching non-empty operation IDs for switch errors, progress records, and settlement. Before an Enable retry receives its operation ID, the task card MUST suppress previous errors. After acceptance, only the submitted operation can settle the retry. A receipt without a valid operation ID MUST be reported as an error. A remounted page following a Runtime switch MUST follow a newer pending switch when the current Runtime record advances. Client2 MUST classify switch phases using an explicit allowlist. Bare download `verify` is outside that allowlist.
+
+Resolve a switch target as one model, variant, and engine record. Use the matching observed submission first, then the matching pending switch record, then the pending selection bound to the matching pending task. A legacy pending selection without a pending task can be used only during an allowlisted switch phase with no switch ID. Only an allowlisted switch phase can use a known catalog model from the operation item as a last resort. Keep absent fields absent.
 
 #### Scenario: Follow a model switch
 - **GIVEN** a shadow switch is running and `retrieval_index.error` is set independently of the switch
 - **WHEN** Models receives a `switch-diary` progress event
-- **THEN** the live inference card retains the serving model identity, the task card and live shadow bar show the target model, quantization variant, and engine, `Shadow Index` shows the updated fragment count, and the switch error slot excludes the index error. The activity log updates and the snapshot can be copied.
+- **THEN** the live inference card retains the serving model identity, the task card and live shadow bar show the target model, quantization variant, and engine, `Shadow Index` shows the updated fragment count, and the index error appears only under Local Index. The live card keeps its primary activity badge and adds a shadow indexing badge. Overview keeps Shadow Indexing and the progress strip while showing the index error on the KPI. The activity log updates and the snapshot can be copied.
+
+#### Scenario: Retry after a failed switch
+- **GIVEN** a previous switch failed and its terminal record is still present
+- **WHEN** the user clicks Enable again and the new operation is accepted
+- **THEN** Models never displays the previous error during the retry, only the new operation can settle it, and a partial target from the new operation cannot inherit fields from the previous one
+
+#### Scenario: Verify a download asset
+- **GIVEN** an active model asset download reports a bare `verify` phase
+- **WHEN** Models renders that operation
+- **THEN** it shows download progress and omits the switch target and switch pipeline
 
 #### Scenario: Routine verification stays a background rebuild
 - **GIVEN** only routine indexing with `background: true` is active

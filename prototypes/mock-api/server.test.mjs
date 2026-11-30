@@ -13,8 +13,8 @@ test("16 exact offline entry filenames",async()=>{
     "settings","space-members","stats","storage","wizard","workspace"
   ].map(p=>p+".html"));
 });
-test("all five seeds replay identically, including cancellation and rollback",()=>{
-  const expected = {"empty":0,"rich-1k":1000,"downloading-sse":1000,"switch-rollback-error":1000,"multi-account":500};
+test("all six seeds replay identically, including cancellation and rollback",()=>{
+  const expected = {"empty":0,"rich-1k":1000,"downloading-sse":1000,"switch-rollback-error":1000,"shadow-indexing":1000,"multi-account":500};
   for (const [name,count] of Object.entries(expected)) {
     function replay() {
       const f = globalThis.RespireFixture.create(name);
@@ -24,6 +24,13 @@ test("all five seeds replay identically, including cancellation and rollback",()
         assert.equal(f.tick("op-1").progress_percent,25);
         assert.equal(f.request("DELETE","/v1/operations/op-1").status,202);
         assert.equal(f.tick("op-1").state,"cancelled");
+      }
+      if (name === "shadow-indexing") {
+        const library = read("/preview/library");
+        assert.equal(library.operations[0].progress_percent,50);
+        assert.equal(library.inference.foreground_active,1);
+        assert.equal(library.retrieval_index.error,"Previous index rebuild failed.");
+        assert.equal(f.request("DELETE","/v1/operations/op-1").status,202);
       }
       const before = read("/v1/models/catalog").active_model_id;
       assert.throws(()=>f.request("POST","/v1/models/switch",{model_id:"m3",engine:"cpu"}),e=>e.problem.status === 409 && e.problem.code === "probe_required");

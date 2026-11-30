@@ -93,8 +93,8 @@ test("profile switch waits on Runtime SSE instead of configuring or polling", as
   const source = readFrontend("pages/model-kit.js");
   const body = source.slice(source.indexOf("export async function submitProfileSwitch("), source.indexOf("// profileStateSettled"));
   const calls = [];
-  const submit = new Function("api", "observeRuntimeSwitch", body.replace(/^export /gm, "") + "\nreturn submitProfileSwitch;")(
-    async (path, body) => { calls.push({ path, body }); return { operation_id: "op", stream: true }; }, f.observeRuntimeSwitch,
+  const submit = new Function("api", "observeRuntimeSwitch", "operationID", body.replace(/^export /gm, "") + "\nreturn submitProfileSwitch;")(
+    async (path, body) => { calls.push({ path, body }); return { operation_id: "op", stream: true }; }, f.observeRuntimeSwitch, runtimeModelKit().operationID,
   );
   const pending = submit("m3", "cpu", "quantized");
   await new Promise(resolve => setImmediate(resolve));
@@ -108,10 +108,13 @@ test("profile switch waits on Runtime SSE instead of configuring or polling", as
 test("legacy profile switch returns its receipt for existing progress fallback", async () => {
   const source = readFrontend("pages/model-kit.js");
   const body = source.slice(source.indexOf("export async function submitProfileSwitch("), source.indexOf("// profileStateSettled"));
-  const submit = new Function("api", "watchRuntimeOperation", body.replace(/^export /gm, "") + "\nreturn submitProfileSwitch;")(
-    async () => ({}), () => { throw Error("legacy Runtime must not use operation SSE"); },
+  let receipt = { id: "legacy" };
+  const submit = new Function("api", "observeRuntimeSwitch", "operationID", body.replace(/^export /gm, "") + "\nreturn submitProfileSwitch;")(
+    async () => receipt, () => { throw Error("legacy Runtime must not use operation SSE"); }, runtimeModelKit().operationID,
   );
-  assert.deepEqual(await submit("model", "gpu", "fp16"), {});
+  assert.deepEqual(await submit("model", "gpu", "fp16"), receipt);
+  receipt = {};
+  await assert.rejects(submit("model", "gpu", "fp16"), /operation ID/);
 });
 
 test("a remounted model page reuses the pending stream and its terminal receipt", async () => {
@@ -133,13 +136,19 @@ function loadFunctions(file, dependencies, exports) {
   return new Function(...Object.keys(dependencies), `${source}\nreturn {${exports}};`)(...Object.values(dependencies));
 }
 
+function runtimeModelKit() {
+  return loadFunctions("pages/model-kit.js", { i18nMessages },
+    "readProfileState, profileStateSettled, sameOperation, operationID, MODEL_CARDS, isForegroundOperation, isShadowPhase, isSwitchPhase, formatModelCombo, variantFilename");
+}
+
 function modelControls(f) {
   const { $, h, bytes, number } = loadFunctions("ui/core.js", {}, "$, h, bytes, number");
-  const { readProfileState } = loadFunctions("pages/model-kit.js", { i18nMessages }, "readProfileState");
+  const kit = runtimeModelKit();
+  const { statusProgress } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress");
   const { activeDownloadSession } = loadFunctions("pages/model-download-modal.js", {}, "activeDownloadSession");
-  return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, readProfileState,
+  return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, ...kit, statusProgress,
     activeDownloadSession, currentRuntimeSwitch: f.currentRuntimeSwitch, phase: value => value },
-  "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchStep");
+  "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchStep, modelTaskState");
 }
 
 test("latency uses Runtime queue and execution timings with a flat empty baseline", () => {
@@ -149,6 +158,44 @@ test("latency uses Runtime queue and execution timings with a flat empty baselin
   assert.equal(timings.latest, 3);
   assert.equal(timings.average, 2);
   assert.equal(timings.points, "1.00,15.67 99.00,1.00");
+});
+
+test("switch settlement requires the submitted operation identity", () => {
+  const verdict = (record, expectedId) => runtimeModelKit().profileStateSettled(
+    { progress: { summary: { switch: record } } }, expectedId);
+  for (const id of ["previous", "", " ", undefined, 1]) {
+    assert.equal(verdict({ id, state: "failed" }, "retry").settled, false);
+  }
+  assert.equal(verdict({ id: "retry", state: "failed" }).settled, false);
+  assert.deepEqual(verdict({ operation_id: "retry", state: "failed" }, "retry"), { settled: true, failed: true });
+  assert.deepEqual(verdict({ id: "retry", state: "ready" }, "retry"), { settled: true, failed: false });
+});
+
+test("switch targets come from a single matching record, and asset verify is a download", async () => {
+  const f = fixture();
+  const { liveModelOperation, modelTaskState } = modelControls(f);
+  const operation = { id: "retry", active: true, phase: "switch-index", item: "granite-311m-r2" };
+  const selection = { model: "granite-97m-r2", variant: "stale-variant", engine: "gpu" };
+  const render = fields => liveModelOperation({ profileState: { progress: { summary: {
+    operation, pending_selection: selection, ...fields,
+  } } } }, {});
+  const target = op => [op.targetModel, op.targetVariant, op.targetEngine];
+  assert.deepEqual(target(render({ pending_task: { id: "previous" } })), [operation.item, undefined, undefined]);
+  assert.deepEqual(target(render({ switch: { id: operation.id, state: "pending", target: operation.item },
+    pending_task: { id: operation.id } })), [operation.item, undefined, undefined]);
+  assert.deepEqual(target(render({ pending_task: { operation_id: operation.id } })), Object.values(selection));
+  assert.deepEqual(target(render({})), Object.values(selection));
+  assert.deepEqual(target(render({ switch: { operation_id: "previous", state: "failed" } })),
+    [operation.item, undefined, undefined]);
+  const observing = f.observeRuntimeSwitch({ operation_id: operation.id, stream: true }, { model: operation.item });
+  assert.deepEqual(target(render({ pending_task: { id: operation.id } })), [operation.item, undefined, undefined]);
+  f.streams[0].frame("completed", "completed", operation.id);
+  await observing;
+  for (const item of ["model_quantized.onnx", operation.item]) {
+    const verify = render({ operation: { ...operation, phase: "verify", item } });
+    assert.deepEqual(target(verify), [undefined, undefined, undefined]);
+    assert.equal(modelTaskState({ op: verify, index: {}, view: {}, model: {} }).kind, "download");
+  }
 });
 
 test("switch phases take precedence over SSE percentages", () => {
@@ -222,7 +269,7 @@ test("overview uses the shared progress formatter for active model operations", 
 
 test("the three-second profile poll publishes fresh counts and stops at idle", async () => {
   const controls = modelControls(fixture());
-  const { readProfileState, profileStateSettled } = loadFunctions("pages/model-kit.js", { i18nMessages }, "readProfileState, profileStateSettled");
+  const { readProfileState, profileStateSettled, sameOperation, operationID } = runtimeModelKit();
   const source = readFrontend("pages/models.js");
   const acceptSrc = source.slice(source.indexOf("  function acceptProfileState("), source.indexOf("  async function load("));
   const polling = source.slice(source.indexOf("  function syncProfilePolling("), source.indexOf("  async function runIndexedAction("));
@@ -231,7 +278,7 @@ test("the three-second profile poll publishes fresh counts and stops at idle", a
   const ctx = { status: { summary: { model_operation: snapshot } }, refresh: async () => {} };
   const view = { modelID: "granite-311m-r2", profileSwitchPending: false, switchInFlight: false, indexInFlight: false };
   let tick, interval;
-  const start = new Function("view", "ctx", "fetchProfileState", "readProfileState", "profileStateSettled",
+  const start = new Function("view", "ctx", "fetchProfileState", "readProfileState", "profileStateSettled", "sameOperation", "operationID",
     "setInterval", "clearInterval", "liveModelOperation", "nextSwitchStallState", "i18nMessages", "notify", "activeDownloadSession", `
     let disposed = false, profileRefreshing = false, switchTimer;
     let switchProgress = { key: "", ticks: 0 };
@@ -242,7 +289,7 @@ test("the three-second profile poll publishes fresh counts and stops at idle", a
     function update() { syncProfilePolling(); }
     return update;
   `)(view, ctx, async () => ({ progress: { summary: { operation: { ...operation }, switch: { state: "pending" } } } }),
-    readProfileState, profileStateSettled,
+    readProfileState, profileStateSettled, sameOperation, operationID,
     (fn, ms) => { tick = fn; interval = ms; return 1; }, id => { assert.equal(id, 1); tick = null; switchTimer = null; },
     controls.liveModelOperation, controls.nextSwitchStallState, i18nMessages, assert.fail, () => null);
   start();

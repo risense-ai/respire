@@ -1,7 +1,7 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { bytes, h, number } from "../ui/core.js";
 import { t } from "../ui/i18n.js";
-import { CURATED_MODELS, MODEL_CARDS, variantFilename } from "./model-kit.js";
+import { CURATED_MODELS, formatModelCombo, MODEL_CARDS, variantFilename } from "./model-kit.js";
 
 export function servingModel(active, inventory) {
   const model = CURATED_MODELS.find(({ id }) => id === active?.model) ||
@@ -53,17 +53,20 @@ export function renderLiveInference({ active, model, health, status, index, shad
   const latency = rpcLatency(health?.rpc?.recent_timing_micros);
   const lane = (active, capacity) => `${number(active)} / ${number(capacity)}`;
   const ms = (value) => value === undefined ? "—" : `${value.toFixed(1)} ms`;
-  const activity = buildingShadow ? i18nMessages.modelBuildingShadow : foregroundActive > 0 ? i18nMessages.modelForegroundActive
+  const activity = foregroundActive > 0 ? i18nMessages.modelForegroundActive
     : active ? i18nMessages.modelOnlineIdle : "—";
-  const shadowLabel = [t(shadow?.phase === "switch-diary" ? i18nMessages.modelDiaryShadowIndex : i18nMessages.modelPipelineShadow),
-    servingModel({ model: shadow?.targetModel }).title, shadow?.targetVariant, shadow?.targetEngine?.toUpperCase()].filter(Boolean).join(" · ");
+  const shadowLabel = buildingShadow ? [
+    t(shadow.phase === "switch-diary" ? i18nMessages.modelDiaryShadowIndex : i18nMessages.modelPipelineShadow),
+    formatModelCombo({ model: shadow.targetModel, variant: shadow.targetVariant, engine: shadow.targetEngine }),
+  ].filter(Boolean).join(" · ") : "";
   return `<section class="panel model-status-card" data-models-live-card>
     <header class="panel-heading"><h2>${h(i18nMessages.modelLiveInference)}</h2></header>
     <div class="model-status-body">
       <div class="model-status-identity"><strong>${h(model.title || "—")}</strong>
         ${active?.variant ? `<span class="model-badge">${h(active.variant)}</span>` : ""}
         ${active?.engine ? `<span class="model-badge">${h(active.engine.toUpperCase())}</span>` : ""}
-        <span class="model-badge ${active ? "current" : ""}"><span>${h(activity)}</span>${!buildingShadow && foregroundActive > 0 ? ` (${number(foregroundActive)})` : ""}</span>
+        <span class="model-badge ${active ? "current" : ""}"><span>${h(activity)}</span>${foregroundActive > 0 ? ` (${number(foregroundActive)})` : ""}</span>
+        ${buildingShadow ? `<span class="model-badge">${h(i18nMessages.modelBuildingShadow)}</span>` : ""}
       </div>
       ${model.dims ? `<p>${number(model.dims)} <span>${h(i18nMessages.modelDims)}</span> · ${number(model.context)} <span>${h(i18nMessages.modelContext)}</span></p>` : ""}
       ${model.filename ? `<p><code>${h(model.filename)}</code> · ${h(bytes(model.size))}</p>` : ""}
@@ -82,7 +85,7 @@ export function renderLiveInference({ active, model, health, status, index, shad
     <footer class="model-status-footer">
       ${statusProgress(i18nMessages.modelLocalIndex, status.indexed_count, status.local_alive,
         { percent: status.indexed_count === 0 && status.local_alive === 0 ? 0 : undefined })}
-      ${shadow && index?.error ? `<p class="form-error">${h(index.error)}</p>` : ""}
+      <p class="form-error" data-local-index-error${index?.error ? "" : " hidden"}><strong>${h(i18nMessages.modelLocalIndexError)}</strong> ${h(index?.error || "")}</p>
       ${shadow && servingIndex ? `<p>${h(i18nMessages.modelIncumbentReady)}</p>` : ""}
       ${buildingShadow ? statusProgress(shadowLabel, shadow.done, shadow.total) : ""}
     </footer>

@@ -112,15 +112,14 @@ impl RunningSwitch {
         if let Some(worker) = self.worker.take() {
             match worker.join() {
                 Ok((pending, result)) => {
-                    let result = result.or_else(|error| {
-                        cleanup_pending(
+                    let result = result.map_err(|error| {
+                        let cleanup = cleanup_pending(
                             store,
                             ownership,
                             &pending.job.scope().canonical_profile,
                             &self.task_id,
-                        )
-                        .with_context(|| format!("{error:#}; pending cleanup failed"))?;
-                        Err(error)
+                        );
+                        rpc_serve::after_pending_cleanup(error, cleanup)
                     });
                     pending.finish(result);
                 }

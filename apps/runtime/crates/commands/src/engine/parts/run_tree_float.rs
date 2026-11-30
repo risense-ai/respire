@@ -163,8 +163,45 @@ pub fn run_defrag(min: f32, top: usize) -> Result<()> {
     Ok(())
 }
 
+fn doctor_switch_slots(slots: &std::io::Result<Vec<respire_spawn::owner_credential::RetainedSlot>>) -> Option<OutputItem> {
+    let detail = match slots {
+        Ok(slots) if slots.is_empty() => return None,
+        Ok(slots) => {
+            let reasons = slots.iter().map(|s| format!("{}: {}", s.slot, s.reason)).collect::<Vec<_>>();
+            format!("{} retained: {}", slots.len(), reasons.join(", "))
+        }
+        Err(error) => format!("Cannot inspect private slots: {error}"),
+    };
+    Some(OutputItem::new("model switch slots", OutputStatus::Warn, detail))
+}
+
+#[cfg(test)]
+#[test]
+fn doctor_reports_retained_switch_slots_and_inspection_errors() -> Result<()> {
+    use crate::rpc_worker::{index_status, retained_slots::scan, sync_generation};
+    let _serial = crate::TEST_ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("test lock poisoned"))?;
+    let generation = sync_generation();
+    let retained = scan(generation, || Ok(vec![respire_spawn::owner_credential::RetainedSlot {
+        slot: ".model-switch-slot-1".into(), reason: "index is not empty".into(),
+    }]), Vec::as_slice);
+    let row = doctor_switch_slots(&retained).context("retained slot warning missing")?;
+    assert!(matches!(row.status, OutputStatus::Warn));
+    assert!(row.value.contains(".model-switch-slot-1: index is not empty"));
+    let status = index_status();
+    assert_eq!(status["retained_switch_slots"][0]["reason"], "index is not empty");
+    assert!(doctor_switch_slots(&Ok(Vec::new())).is_none());
+    let denied = scan(generation, || Err(std::io::Error::other("permission denied")), Vec::as_slice);
+    assert!(doctor_switch_slots(&denied).is_some());
+    assert_eq!(index_status()["retained_switch_slots_error"], "permission denied");
+    scan(generation, || Ok(Vec::new()), Vec::as_slice)?;
+    assert_eq!(index_status()["retained_switch_slots"], serde_json::json!([]));
+    assert!(index_status().get("retained_switch_slots_error").is_none());
+    Ok(())
+}
+
 fn run_runtime_doctor(check_remote: bool) -> Result<()> {
     let mut rows = Vec::new();
+    let generation = crate::rpc_worker::sync_generation();
     let roots = respire_app::service::resolved_roots()?;
     progress::phase("Checking local data and files", "Checking local data and files");
     let store = build_local();
@@ -177,7 +214,13 @@ fn run_runtime_doctor(check_remote: bool) -> Result<()> {
     }
     rows.push(OutputItem::new("data dir", OutputStatus::Ok, roots.account_data_root.display().to_string()));
     let model_task = crate::model_progress::status()?;
-    let index_state = rpc::index_status();
+    let slots = crate::rpc_worker::retained_slots::scan(
+        generation,
+        || respire_spawn::owner_credential::ModelJobRoot::inspect_retained_slots(&roots.account_data_root),
+        Vec::as_slice,
+    );
+    let index_state = crate::rpc_worker::index_status();
+    if let Some(row) = doctor_switch_slots(&slots) { rows.push(row); }
     progress::phase("Checking model and index", "Checking model and index");
     if model_task["active"] == true {
         rows.push(OutputItem::new("embedder", OutputStatus::Warn, "Model operation in progress; inference check deferred"));

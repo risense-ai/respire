@@ -166,10 +166,36 @@ export function readProfileState(state) {
   return {
     switchState: progress.switch || {},
     pendingSelection: progress.pending_selection || null,
+    pendingTask: progress.pending_task || null,
     operation: progress.operation || {},
     active: catalog.active || null,
     activeKnown: Object.hasOwn(catalog, "active"),
   };
+}
+
+export function operationID(record) {
+  return [record?.id, record?.operation_id].find((id) => typeof id === "string" && id.trim());
+}
+
+export function sameOperation(op, record) {
+  const id = operationID(op);
+  return id !== undefined && id === operationID(record);
+}
+
+export const isBackgroundOperation = (op) => Boolean(op?.active && op.background === true);
+export const isForegroundOperation = (op) => Boolean(op?.active && !isBackgroundOperation(op));
+const SHADOW_PHASES = ["switch-index", "switch-diary", "shadow-index"];
+const SWITCH_PHASES = new Set([
+  "queued", "switch-verify", "switch-download", "switch-load", "switch-probe",
+  ...SHADOW_PHASES, "switch-commit", "probe", "commit", "switch",
+]);
+export const isSwitchPhase = (phase) => SWITCH_PHASES.has(phase);
+export const isShadowPhase = (phase) => SHADOW_PHASES.includes(phase);
+
+export function formatModelCombo(selection, titleOverride) {
+  const model = selection?.model;
+  const title = titleOverride || MODEL_CARDS.find(({ id }) => id === model)?.title || model;
+  return [title, selection?.variant, selection?.engine?.toUpperCase()].filter(Boolean).join(" · ");
 }
 
 const canonicalModelID = (id) => (id === "bge-m3" ? "m3" : id);
@@ -227,34 +253,40 @@ export async function applyLegacyEngine(engine, variant) {
   return { envelope, result: summary(envelope) };
 }
 
-export async function submitProfileSwitch(model, engine, variant, onProgress) {
+export async function submitProfileSwitch(model, engine, variant, onAccepted) {
   const receipt = await api("model-switch", { model, engine, variant });
-  if (receipt?.operation_id) {
-    await observeRuntimeSwitch(receipt, { model, engine, variant }, onProgress);
-    return { ...receipt, settled: true };
+  const id = operationID(receipt);
+  if (!id) throw new Error("Runtime model switch receipt is missing an operation ID");
+  if (id !== receipt.operation_id) {
+    onAccepted?.(id);
+    return receipt;
   }
-  return receipt;
+  const done = observeRuntimeSwitch(receipt, { model, engine, variant });
+  onAccepted?.(id);
+  await done;
+  return { ...receipt, settled: true };
 }
 
 // profileStateSettled reports whether a switch task reached a terminal
 // state, and whether that state is success. Only switch.state is authoritative:
 // pending → ready | failed; the live operation phase never settles.
-export function profileStateSettled(state) {
+export function profileStateSettled(state, expectedId) {
   const { switchState } = readProfileState(state);
-  const text = String(switchState.state || "");
-  if (/failed/i.test(text)) return { settled: true, failed: true };
-  if (/ready/i.test(text)) return { settled: true, failed: false };
+  if (sameOperation({ id: expectedId }, switchState)) {
+    if (switchState.state === "failed") return { settled: true, failed: true };
+    if (switchState.state === "ready") return { settled: true, failed: false };
+  }
   return { settled: false, failed: false };
 }
 
 // waitForProfileSwitch polls model-profile-state until the switch settles or
 // the deadline passes; it never reports success without a runtime receipt.
-export async function waitForProfileSwitch({ onTick, timeoutMs = 15 * 60_000 } = {}) {
+export async function waitForProfileSwitch({ expectedId, onTick, timeoutMs = 15 * 60_000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const state = await fetchProfileState();
     onTick?.(state);
-    const verdict = profileStateSettled(state);
+    const verdict = profileStateSettled(state, expectedId);
     if (verdict.settled) return { ...verdict, details: readProfileState(state) };
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
@@ -279,7 +311,7 @@ export function fallbackMessage(engine, result) {
 export async function applyEngineChoice({ model, engine, variant }) {
   if (isProfileModel(model)) {
     const receipt = await submitProfileSwitch(model, engine, variant);
-    const verdict = receipt?.settled ? { settled: true, failed: false, details: readProfileState(await fetchProfileState()) } : await waitForProfileSwitch();
+    const verdict = receipt?.settled ? { settled: true, failed: false, details: readProfileState(await fetchProfileState()) } : await waitForProfileSwitch({ expectedId: operationID(receipt) });
     return {
       engine,
       variant,

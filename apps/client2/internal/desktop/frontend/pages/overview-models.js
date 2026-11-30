@@ -1,7 +1,9 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { t } from "../ui/i18n.js";
 import { h, number, panel } from "../ui/core.js";
-import { activeVariantSelection, CURATED_MODELS, MODEL_CARDS } from "./model-kit.js";
+import {
+  activeVariantSelection, CURATED_MODELS, formatModelCombo, isBackgroundOperation, isForegroundOperation, isShadowPhase,
+} from "./model-kit.js";
 import { modelOperationProgress, modelTaskBusy } from "./models-view.js";
 import { statusProgress } from "./models-status.js";
 
@@ -13,10 +15,10 @@ function servingModel(active, snapshot) {
     model: snapshot.variant ?? snapshot.model, engine: snapshot.engine,
   } : undefined);
   if (!selection) return null;
-  const metadata = CURATED_MODELS.find(({ id }) => id === selection.model)
-    ?? MODEL_CARDS.find(({ id }) => id === selection.model);
+  const { model, variant } = selection;
+  const metadata = CURATED_MODELS.find(({ id }) => id === model);
   return { ...metadata, ...selection,
-    label: `${metadata?.title ?? selection.model} \u00b7 ${selection.variant}`,
+    label: formatModelCombo({ model, variant }, metadata?.title),
   };
 }
 
@@ -55,22 +57,22 @@ export function overviewModelStatus(state, summary, active, op, operationProgres
   const coverage = `${counts} (${percent == null ? "\u2014" : `${percent}%`})`;
   const failed = Boolean(index.error) || ["failed", "error"].includes(index.state);
   const paused = index.state === "paused";
-  const shadow = Boolean(op.active && ["switch-index", "switch-diary"].includes(op.phase));
-  const indexing = !paused && !shadow && (index.running || (op.active &&
-    (op.background === true || ["index", "index-load", "running"].includes(op.phase))));
+  const shadow = isForegroundOperation(op) && isShadowPhase(op.phase);
+  const indexing = !paused && !shadow && (index.running || isBackgroundOperation(op) ||
+    (isForegroundOperation(op) && ["index", "index-load", "running"].includes(op.phase)));
   const queued = !failed && !paused && !shadow && !indexing && index.state === "pending" &&
     summary.local_alive > 0 && summary.indexed_count < summary.local_alive;
   const ready = state.connected && !shadow && !indexing && !queued && !paused && !failed && (
     index.state === "ready" || percent != null
   );
-  const status = failed ? t(i18nMessages.m0bc1fb72ae1be5c5) :
-    shadow ? t(i18nMessages.overviewShadowIndexing || "Shadow Indexing") :
+  const status = shadow ? t(i18nMessages.overviewShadowIndexing || "Shadow Indexing") :
+    failed ? t(i18nMessages.m0bc1fb72ae1be5c5) :
       indexing ? t(i18nMessages.m0a53c8de45a1ed4a || "Indexing") :
         queued ? t(i18nMessages.m4f021f59121c6827 || "Queued") :
           paused ? t(i18nMessages.modelPaused || "Paused") :
             ready ? t(i18nMessages.overviewIndexReady || "Ready") : t(i18nMessages.m460b3574e4bdb8ca);
-  const statusTone = failed ? "danger-text" : (shadow || indexing || queued) ? "warning-text" : ready ? "good" : "";
-  const shadowIndexCounts = op.active && op.phase === "switch-index" && op.total > 0 && op.done != null;
+  const statusTone = shadow ? "warning-text" : failed ? "danger-text" : (indexing || queued) ? "warning-text" : ready ? "good" : "";
+  const shadowIndexCounts = shadow && op.phase === "switch-index" && op.total > 0 && op.done != null;
   const kpiCounts = shadowIndexCounts ? `${number(op.done)} / ${number(op.total)}` : counts;
   const kpiPercent = shadowIndexCounts ? Math.round(100 * op.done / op.total) : percent;
   const kpiCoverage = `${kpiCounts} (${kpiPercent == null ? "\u2014" : `${kpiPercent}%`})`;
@@ -79,12 +81,11 @@ export function overviewModelStatus(state, summary, active, op, operationProgres
     <small>${h(label)}</small>${index.error ? `<small class="form-error">${h(index.error)}</small>` : ""}</div>`;
 
   const task = state.task || {};
-  const taskOp = modelTaskBusy(task) ? { phase: "download", item: task.stage } : { phase: task.stage };
-  const progress = operationProgress || (task.busy && modelTaskBusy(task) ?
-    modelOperationProgress({ ...taskOp, done: task.done, total: task.total }) : shadow && !failed ?
-      (shadowIndexCounts
-        ? statusProgress(t(i18nMessages.modelBuildingShadow || "Building Shadow Index"), op.done, op.total)
-        : modelOperationProgress(op)) : "");
+  const progress = operationProgress || (shadow
+    ? shadowIndexCounts
+      ? statusProgress(t(i18nMessages.modelBuildingShadow || "Building Shadow Index"), op.done, op.total)
+      : modelOperationProgress(op)
+    : modelTaskBusy(task) ? modelOperationProgress({ phase: "download", item: task.stage, done: task.done, total: task.total }) : "");
   const activity = (inference.foreground?.active ?? inference.active)
     ? t(i18nMessages.modelForegroundActive || "Foreground Active") : t(i18nMessages.modelOnlineIdle || "Online Idle");
   const steady = `<p class="hint"><span class="${statusTone}">${h(status)}</span>${model && ready && !failed ? ` \u00b7 <span>${h(activity)}</span>` : ""}</p>`;

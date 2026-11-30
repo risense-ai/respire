@@ -289,7 +289,7 @@ macro_rules! dispatch_light {
                 ModelAction::Catalog | ModelAction::Configure { .. } | ModelAction::Switch { .. } | ModelAction::Progress | ModelAction::Resume => anyhow::bail!("model profile command must use the runtime interface"),
                 ModelAction::Activate { model } => {
                     use crate::model_progress;
-                    let _operation = model_progress::Operation::try_begin_background_index()?
+                    let _operation = model_progress::Operation::try_begin_background_index()?.acquired()
                         .ok_or_else(|| anyhow::anyhow!("another model operation is running"))?;
                     let store = build_local()?;
                     anyhow::ensure!(store.retrieval_model()? == *model,"legacy model activate cannot change a profile selection; use model switch m3");

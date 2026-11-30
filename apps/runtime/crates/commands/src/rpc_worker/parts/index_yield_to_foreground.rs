@@ -104,6 +104,7 @@ pub fn index_loop_inner() -> Result<()> {
         }
         INDEX_RUNNING.store(true, Ordering::Release);
         let generation = GENERATION.load(Ordering::Acquire);
+        let mut foreground_active = false;
         let result = (|| -> Result<bool> {
             check_sync_context(generation)?;
             let store = respire_app::service::open_store()?;
@@ -121,9 +122,14 @@ pub fn index_loop_inner() -> Result<()> {
             if !pending && !diary_pending && !cpu_upgrade {
                 return Ok(true);
             }
-            let Some(_operation) = crate::model_progress::Operation::try_begin_background_index()?
-            else {
-                return Ok(false);
+            use crate::model_progress::BackgroundIndexAdmission;
+            let _operation = match crate::model_progress::Operation::try_begin_background_index()? {
+                BackgroundIndexAdmission::Acquired(operation) => operation,
+                BackgroundIndexAdmission::ForegroundBusy => {
+                    foreground_active = true;
+                    return Ok(false);
+                }
+                BackgroundIndexAdmission::BackgroundBusy => return Ok(false),
             };
             index_yield_to_foreground(generation)?;
             if diary_pending
@@ -223,8 +229,6 @@ pub fn index_loop_inner() -> Result<()> {
             Ok(true)
         })();
         INDEX_RUNNING.store(false, Ordering::Release);
-        let foreground_active = matches!(&result, Ok(false))
-            && crate::model_progress::foreground_operation_active();
         let mut work = INDEX_WORK
             .lock()
             .map_err(|_| anyhow::anyhow!("index work lock poisoned"))?;

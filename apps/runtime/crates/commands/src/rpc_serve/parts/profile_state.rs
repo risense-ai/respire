@@ -145,12 +145,11 @@ fn start_profile_switch_target(
                 let vault = ModelSwitchVault::from_session(crate::engine::build_session()?);
                 run_model_switch(store, &vault, &task_id, &mut target, check, |_, _, _| Ok(()), commit)
             })
-        }).or_else(|error| {
-            let store = LocalStore::open_existing(&worker_database)
-                .with_context(|| format!("{error:#}; pending cleanup store unavailable"))?;
-            store.clear_pending_selection(Some(&task_id))
-                .with_context(|| format!("{error:#}; pending cleanup failed"))?;
-            Err(error)
+        }).map_err(|error| {
+            let cleanup = LocalStore::open_existing(&worker_database)
+                .context("pending cleanup store unavailable")
+                .and_then(|store| store.clear_pending_selection(Some(&task_id)));
+            after_pending_cleanup(error, cleanup)
         });
         let final_state = record_switch_result(&task_id, result.as_ref());
         let completion = result.map(|_| crate::output_state::Captured {

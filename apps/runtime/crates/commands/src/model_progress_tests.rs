@@ -6,16 +6,19 @@ fn foreground_operation_active_requires_live_foreground_progress() -> Result<()>
     let _serial = crate::TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    assert!(!foreground_operation_active());
-    let background = Operation::try_begin_background_index()?.context("background not admitted")?;
-    assert!(!foreground_operation_active());
+    assert!(!foreground_operation_active()?);
+    let background = Operation::try_begin_background_index()?.acquired().context("background not admitted")?;
+    assert!(!foreground_operation_active()?);
+    assert!(matches!(Operation::try_begin_background_index()?, BackgroundIndexAdmission::BackgroundBusy));
     drop(background);
 
     let task = "foreground-activity";
     let foreground = Operation::reserve_task(task.to_owned())?;
-    assert!(foreground_operation_active());
+    assert!(foreground_operation_active()?);
+    assert!(matches!(Operation::try_begin_background_index()?, BackgroundIndexAdmission::ForegroundBusy));
     control(task, true)?;
-    assert!(!foreground_operation_active());
+    assert!(!foreground_operation_active()?);
+    assert!(matches!(Operation::try_begin_background_index()?, BackgroundIndexAdmission::BackgroundBusy));
     drop(foreground);
 
     let _foreground = Operation::reserve_task(task.to_owned())?;
@@ -25,7 +28,8 @@ fn foreground_operation_active_requires_live_foreground_progress() -> Result<()>
         .as_mut()
         .context("foreground operation missing")?
         .updated = Instant::now() - std::time::Duration::from_secs(1800);
-    assert!(!foreground_operation_active());
+    assert!(!foreground_operation_active()?);
+    assert!(matches!(Operation::try_begin_background_index()?, BackgroundIndexAdmission::BackgroundBusy));
     Ok(())
 }
 
@@ -38,7 +42,7 @@ fn foreground_preempts_background_without_releasing_its_replacement() -> Result<
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
     let background = std::thread::spawn(move || -> Result<()> {
         let operation =
-            Operation::try_begin_background_index()?.context("background not admitted")?;
+            Operation::try_begin_background_index()?.acquired().context("background not admitted")?;
         assert_eq!(status()?["background"], true);
         ready_tx.send(())?;
         resume_rx.recv()?;
@@ -58,7 +62,7 @@ fn foreground_preempts_background_without_releasing_its_replacement() -> Result<
     let _scope = TaskScope::new(Some("foreground-preemption".into()));
     let foreground = Operation::begin_load()?;
     assert_eq!(status()?["background"], false);
-    assert!(Operation::try_begin_background_index()?.is_none());
+    assert!(matches!(Operation::try_begin_background_index()?, BackgroundIndexAdmission::ForegroundBusy));
     assert!(Operation::try_begin("second-foreground")?.is_none());
     resume_tx.send(())?;
     background.join().map_err(|_| anyhow::anyhow!("background worker panicked"))??;

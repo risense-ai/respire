@@ -126,6 +126,8 @@ pub use windows::restore_stage::PrivateRestoreStage;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod model_job;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use model_job::{ReclaimReport, RetainedSlot};
 #[cfg(windows)]
 pub use windows::model_job::ModelJobRoot;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

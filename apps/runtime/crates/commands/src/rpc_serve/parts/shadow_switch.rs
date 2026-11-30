@@ -16,7 +16,7 @@ mod native_fixture {
 }
 #[cfg(test)]
 pub(crate) use native_fixture::{
-    check_shadow_admission_fixture, legacy_model_fixture, pause_after_checkpoint,
+    check_shadow_admission_fixture, legacy_model_fixture, pause_after_checkpoint, take_shadow_calls,
 };
 #[cfg(test)]
 use native_fixture::{CandidateWorker, ModelJobRoot};
@@ -100,6 +100,7 @@ pub(crate) fn run_shadow_switch(
     progress: impl Fn(&str, u64, Option<u64>) -> Result<()>,
     commit: impl Fn(bool, &mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<Value> {
+    let generation = crate::rpc_worker::sync_generation();
     let _serving = ShadowServing;
     ShadowServing::set(true)?;
     let reuse_generation = store.active_generation_key()? == target.generation;
@@ -118,15 +119,25 @@ pub(crate) fn run_shadow_switch(
     report("switch-load", 0, None)?;
     let base = database.parent().context("model switch library missing")?;
     CandidateWorker::ensure_retired().context("previous candidate Core worker has not exited")?;
-    ModelJobRoot::reclaim_stale_slots(base).context("cannot reclaim private candidate slots")?;
-    let root = ModelJobRoot::create(base)
-        .context("cannot create private candidate directory")?;
-    let start = || CandidateWorker::start(root.root()?, &root.index_root()?, &root.scratch_root()?, target.clone());
+    let (root, reclaim) = crate::rpc_worker::retained_slots::scan(
+        generation,
+        || ModelJobRoot::claim_after_reclaim(base),
+        |(_, report)| &report.retained,
+    )
+    .context("cannot reclaim and claim a private candidate directory")?;
+    let start = || {
+        let (data, index, scratch) = root.paths()?;
+        CandidateWorker::start(data, &index, &scratch, target.clone())
+    };
     let mut worker = match start() {
         Ok(worker) => worker,
         Err(error) => {
-            cleanup_candidate_root(root);
-            return Err(error).context("cannot start candidate Core worker");
+            let failure = Err(error).context("cannot start candidate Core worker");
+            if let Err(retire) = CandidateWorker::ensure_retired() {
+                let warning = format!("candidate startup cleanup failed; private directory retained: {retire:#}");
+                return retained_candidate_result(generation, root.slot_name(), warning, failure);
+            }
+            return cleanup_candidate_root(generation, root, failure);
         }
     };
     let result = (|| {
@@ -273,7 +284,8 @@ pub(crate) fn run_shadow_switch(
                 match activated {
                     Ok(Some(Ok(true))) => {
                         return Ok(
-                            json!({"selection":target,"active_changed":true,"semantic":"ready"}),
+                            json!({"selection":target,"active_changed":true,"semantic":"ready",
+                                "retained_switch_slots": crate::rpc_worker::retained_switch_slots(&reclaim.retained)}),
                         )
                     }
                     Ok(Some(Err(error))) => return Err(error),
@@ -284,20 +296,61 @@ pub(crate) fn run_shadow_switch(
             ShadowServing::set(true)?;
         }
         anyhow::bail!("candidate did not catch up with the serving library; resume the switch")
-    })();
-    if result.is_err() {
+    })()
+    .map_err(candidate_failure);
+    if result.is_err() && !worker.is_closed() {
         if let Err(error) = worker.retire() {
-            eprintln!("candidate worker cleanup failed; private candidate directory retained: {error:#}");
-            return result;
+            let warning = format!("candidate retirement failed; private directory retained: {error:#}");
+            return retained_candidate_result(generation, root.slot_name(), warning, result);
         }
     }
-    cleanup_candidate_root(root);
-    result
+    cleanup_candidate_root(generation, root, result)
 }
 
-fn cleanup_candidate_root(root: ModelJobRoot) {
-    if let Err(error) = root.remove_empty() {
-        eprintln!("private candidate directory cleanup failed: {error:#}");
+fn candidate_failure(error: anyhow::Error) -> anyhow::Error {
+    // Core may attach a retirement error to a cancelled IPC call.
+    if error.is::<model_progress::OperationStopped>() && error.chain().nth(1).is_some() {
+        eprintln!("candidate worker stopped: {error:#}");
+        return match error.downcast::<model_progress::OperationStopped>() {
+            Ok(stopped) => stopped.into(),
+            Err(error) => error,
+        };
+    }
+    error
+}
+
+fn cleanup_candidate_root(
+    generation: usize,
+    root: ModelJobRoot,
+    result: Result<Value>,
+) -> Result<Value> {
+    let slot = root.slot_name();
+    match root.remove_empty() {
+        Ok(()) => result,
+        Err(error) => {
+            let warning = format!("private candidate directory retained: {error}");
+            retained_candidate_result(generation, slot, warning, result)
+        }
+    }
+}
+
+fn retained_candidate_result(
+    generation: usize,
+    slot: &str,
+    warning: String,
+    result: Result<Value>,
+) -> Result<Value> {
+    eprintln!("{slot}: {warning}");
+    if let Err(error) = crate::rpc_worker::retained_slots::record(generation, slot, &warning) {
+        eprintln!("cannot record retained model switch slot {slot}: {error}");
+    }
+    match result {
+        Ok(mut committed) => {
+            committed["cleanup_warning"] = json!(warning);
+            Ok(committed)
+        }
+        Err(failure) if failure.is::<model_progress::OperationStopped>() => Err(failure),
+        Err(failure) => Err(failure.context(warning)),
     }
 }
 

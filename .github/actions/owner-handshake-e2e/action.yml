@@ -80,6 +80,13 @@ runs:
           run_native_case respire_spawn "owner_credential::model_job::tests::$case_name"
         done
 
+        if [ "$RUNNER_OS" = Windows ]; then
+          run_native_case respire_spawn owner_credential::model_job::tests::explicit_dacl_scratch_files_are_removed
+        else
+          run_native_case respire_spawn owner_credential::model_job::tests::scratch_socket_and_fifo_are_removed
+          run_native_case respire_spawn owner_credential::model_job::tests::contended_new_slot_is_preserved_and_skipped
+        fi
+
         if [ "$RUNNER_OS" = macOS ]; then
           export RSRS_NATIVE_CANDIDATE_TEST_BINARY="$binary"
           run_native_case respire_core_sdk \

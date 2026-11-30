@@ -20,6 +20,9 @@ async function storageModels({el,notice,run,api,result}) {
 
 const modelSummary = catalog => [catalog.active_model_id,catalog.active_variant,catalog.active_engine].filter(Boolean).join(" \u00b7 ");
 const indexCoverage = status => status ? `${status.indexed_count} / ${status.memory_count} indexed` : "No active space";
+const shadowProgress = operation => operation.state === "running" && operation.kind === "model_switch" &&
+  operation.progress_percent >= 50 && operation.progress_percent < 75;
+const targetSummary = target => [target?.model_id,target?.variant,target?.engine].filter(Boolean).join(" / ");
 const mirrorAliases = {"hf-mirror":"https://hf-mirror.com",huggingface:"https://huggingface.co"};
 const mirrorPresets = ["auto",...Object.values(mirrorAliases),"https://hf-mirror.net"];
 
@@ -62,8 +65,12 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     const running = operations.filter(status=>status.state === "running").length;
     const verified = families.flatMap(model=>model.variants).find(variant=>variant.active)?.verified;
     el("pipeline-state").textContent = `Integrity: ${verified ? "Verified" : "Unknown"} / Workers: ${running} running / Active weights: ${assets.locked ? "Locked" : "Unlocked"}`;
-    const indexing = operations.filter(status=>status.state === "running" && status.kind === "model_switch").length;
-    el("inference-queues").textContent = `Preview lanes: Foreground ${inference.foreground_queued} queued / Background ${indexing} index builds`;
+    const shadow = operations.find(shadowProgress);
+    el("inference-activity").textContent = inference.foreground_active > 0 ? `Foreground Active (${inference.foreground_active})` : "Online Idle";
+    el("shadow-activity").hidden = el("live-shadow").hidden = !shadow;
+    el("live-shadow-target").textContent = targetSummary(shadow?.target);
+    el("live-shadow-progress").value = shadow?.progress_percent ?? 0;
+    el("inference-queues").textContent = `Preview lanes: Foreground ${inference.foreground_queued} queued / Background ${Number(Boolean(shadow))} index builds`;
   }
   async function refresh() {
     const [next,assets,library,status] = await Promise.all([api("/v1/models/catalog"),api("/v1/models/active-assets"),
@@ -88,6 +95,9 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     el("active-model").textContent = modelSummary(catalog);
     el("legacy-active").hidden = !!activeFamily || !catalog.active_model_id;
     el("index-coverage").textContent = indexCoverage(status);
+    const error = library.retrieval_index?.error;
+    el("local-index-error").hidden = !error;
+    el("local-index-error").textContent = error ? "Local Vector Index error: " + error : "";
     showPipeline();
     draw();
     return operations.find(status=>status.state === "running");
@@ -96,7 +106,7 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     operation = id;
     el("operation").hidden = false;
     el("cancel").disabled = false;
-    el("op-target").textContent = target ? [target.model_id,target.variant,target.engine].join(" / ") : "Target unavailable";
+    el("op-target").textContent = target ? targetSummary(target) : "Target unavailable";
     draw();
     try {
       const end = await stream(id,status=>{
@@ -246,9 +256,13 @@ async function setup(view) {
   if (page === "overview") {
     const [catalog,status,lib] = await Promise.all([api("/v1/models/catalog"),
       scope.activeSpaceId ? light() : null,scope.activeSpaceId ? library() : null]);
-    const switches = lib?.operations.filter(operation=>operation.kind === "model_switch") ?? [];
-    const running = switches.some(operation=>operation.state === "running");
-    el("index-state").textContent = running ? "Shadow Indexing" : switches.at(-1)?.state === "failed" ? "Error" : status ? "Ready" : "No active space";
+    const shadow = lib?.operations.find(shadowProgress);
+    const error = lib?.retrieval_index?.error;
+    el("index-state").textContent = shadow ? "Shadow Indexing" : error ? "Error" : status ? "Ready" : "No active space";
+    el("index-error").hidden = !error;
+    el("index-error").textContent = error ?? "";
+    el("overview-shadow").hidden = !shadow;
+    el("overview-shadow-progress").value = shadow?.progress_percent ?? 0;
     const percent = status?.memory_count ? Math.round(100 * status.indexed_count / status.memory_count) : 0;
     el("index-coverage").textContent = status ? `${indexCoverage(status)} (${percent}%)` : "";
     el("index-progress").value = percent;

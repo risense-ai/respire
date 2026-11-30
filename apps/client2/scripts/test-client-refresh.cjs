@@ -341,6 +341,13 @@ async function test(name, fn) { await fn(); console.log(`PASS ${++count}: ${name
     const failed = overviewModelStatus(state, { ...summary, retrieval_index: { state: 'failed', error: '<index error>' } }, active, {});
     assert.match(failed.metric, />Error</);
     assert.match(failed.metric, /&lt;index error&gt;/);
+    const failedIndex = { ...summary, retrieval_index: { state: 'failed', error: '<index error>' } };
+    for (const phase of ['switch-index', 'switch-diary']) {
+      const shadow = overviewModelStatus(state, failedIndex, active, { active: true, phase, done: 3, total: 12 });
+      assert.match(shadow.metric, />Shadow Indexing</);
+      assert.match(shadow.metric, /<small class="form-error">&lt;index error&gt;<\/small>/);
+      assert.match(shadow.details, /overview-model-strip[\s\S]*<progress [^>]*value="3" max="12"/);
+    }
     const paused = overviewModelStatus(state, { ...summary, retrieval_index: { state: 'paused', scheduled: true } }, active, {});
     assert.match(paused.metric, />Paused</);
     const partialPending = overviewModelStatus(state, { ...summary, retrieval_index: { state: 'pending' } }, active, {});

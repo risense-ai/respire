@@ -44,6 +44,21 @@ pub struct Operation {
     id: String,
 }
 
+pub enum BackgroundIndexAdmission {
+    Acquired(Operation),
+    ForegroundBusy,
+    BackgroundBusy,
+}
+
+impl BackgroundIndexAdmission {
+    pub fn acquired(self) -> Option<Operation> {
+        match self {
+            Self::Acquired(operation) => Some(operation),
+            Self::ForegroundBusy | Self::BackgroundBusy => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum OperationStopped {
     Preempted,
@@ -94,7 +109,7 @@ impl Operation {
 
     pub(crate) fn try_reserve_task(id: String) -> Result<Option<Self>> {
         let _scope = TaskScope::new(Some(id));
-        let operation = Self::try_begin_inner("queued", true, true, false)?;
+        let operation = Self::try_begin_inner("queued", true, true, false)?.acquired();
         if operation.is_some() {
             TRACKED.set(false);
         }
@@ -107,7 +122,7 @@ impl Operation {
     /// Loading crosses a native replacement boundary and commits inside the
     /// isolated SDK worker. Do not acknowledge a cancellation it cannot honor.
     pub fn begin_load() -> Result<Self> {
-        Self::try_begin_inner("verify", false, false, false)?
+        Self::try_begin_inner("verify", false, false, false)?.acquired()
             .ok_or_else(|| anyhow!("another model operation is running"))
     }
     pub fn begin(phase: &str) -> Result<Self> {
@@ -120,27 +135,28 @@ impl Operation {
     }
 
     /// Large libraries may take hours; only a lack of progress pauses indexing.
-    pub fn try_begin_background_index() -> Result<Option<Self>> {
+    pub fn try_begin_background_index() -> Result<BackgroundIndexAdmission> {
         Self::try_begin_inner("index-load", true, true, true)
     }
 
     fn try_begin_with_idle_timeout(phase: &str, idle_timeout: bool) -> Result<Option<Self>> {
-        Self::try_begin_inner(phase, idle_timeout, true, false)
+        Ok(Self::try_begin_inner(phase, idle_timeout, true, false)?.acquired())
     }
     fn try_begin_inner(
         phase: &str,
         idle_timeout: bool,
         cancellable: bool,
         background: bool,
-    ) -> Result<Option<Self>> {
+    ) -> Result<BackgroundIndexAdmission> {
         let mut slot = CURRENT
             .lock()
             .map_err(|_| anyhow!("model progress lock poisoned"))?;
-        if slot
-            .as_ref()
-            .is_some_and(|active| background || !active.background)
-        {
-            return Ok(None);
+        if let Some(active) = slot.as_ref().filter(|active| background || !active.background) {
+            return Ok(if live_foreground(active) {
+                BackgroundIndexAdmission::ForegroundBusy
+            } else {
+                BackgroundIndexAdmission::BackgroundBusy
+            });
         }
         let id = TASK_ID
             .with_borrow(Clone::clone)
@@ -160,18 +176,17 @@ impl Operation {
         });
         TRACKED.set(true);
         OWNER_ID.set(Some(id.clone()));
-        Ok(Some(Self { id }))
+        Ok(BackgroundIndexAdmission::Acquired(Self { id }))
     }
 }
 
-pub fn foreground_operation_active() -> bool {
-    CURRENT.lock().is_ok_and(|slot| {
-        slot.as_ref().is_some_and(|progress| {
-            !progress.background
-                && !progress.cancelled
-                && check_progress_at(progress, Instant::now()).is_ok()
-        })
-    })
+fn live_foreground(progress: &Progress) -> bool {
+    !progress.background && check_progress_at(progress, Instant::now()).is_ok()
+}
+
+pub fn foreground_operation_active() -> Result<bool> {
+    let slot = CURRENT.lock().map_err(|_| anyhow!("model progress lock poisoned"))?;
+    Ok(slot.as_ref().is_some_and(live_foreground))
 }
 
 pub fn status() -> Result<Value> {
