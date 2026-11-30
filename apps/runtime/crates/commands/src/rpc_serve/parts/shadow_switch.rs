@@ -122,7 +122,7 @@ pub(crate) fn run_shadow_switch(
     let (root, reclaim) = crate::rpc_worker::retained_slots::scan(
         generation,
         || ModelJobRoot::claim_after_reclaim(base),
-        |(_, report)| &report.retained,
+        |(_, report)| report,
     )
     .context("cannot reclaim and claim a private candidate directory")?;
     let start = || {
@@ -285,6 +285,7 @@ pub(crate) fn run_shadow_switch(
                     Ok(Some(Ok(true))) => {
                         return Ok(
                             json!({"selection":target,"active_changed":true,"semantic":"ready",
+                                "reclaim_skipped": reclaim.skipped,
                                 "retained_switch_slots": crate::rpc_worker::retained_switch_slots(&reclaim.retained)}),
                         )
                     }

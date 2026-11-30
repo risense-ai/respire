@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn claim_failure_displays_only_positive_skipped_counts() {
+    let mut failure = ClaimFailure {
+        cause: limit(),
+        report: ReclaimReport::default(),
+    };
+    assert_eq!(failure.to_string(), "too many retained private model jobs");
+    failure.report.skipped = 2;
+    assert!(failure.to_string().ends_with("; skipped missing entries: 2"));
+}
+
+#[test]
+fn scan_reports_partial_sweep_when_slot_removal_fails() {
+    let report = scan(|name, failures| {
+        if name == SLOTS[0] {
+            failures.removed_any = true;
+            return Err(io::Error::other("slot removal failed"));
+        }
+        Ok(false)
+    });
+    assert_eq!(report.retained[0].reason, "slot removal failed (partially swept)");
+}
+
 pub(in crate::owner_credential) fn fixture() -> io::Result<(std::path::PathBuf, std::path::PathBuf)>
 {
     let parent = std::env::temp_dir().canonicalize()?;
@@ -75,7 +98,13 @@ fn native_job_root_reserves_only_bounded_owner_private_children() -> io::Result<
     assert!(new.remove_empty().is_err());
     assert_eq!(std::fs::read(&unknown)?, b"must survive native job cleanup");
     assert!(legacy.exists());
-    assert_eq!(ModelJobRoot::reclaim_stale_slots(&base)?.reclaimed, 0);
+    let inspected = ModelJobRoot::inspect_retained_slots(&base)?;
+    assert_eq!(inspected.retained.len(), 1);
+    assert!(inspected.retained[0].reason.ends_with("index is not empty"));
+    let reclaimed = ModelJobRoot::reclaim_stale_slots(&base)?;
+    assert_eq!(reclaimed.reclaimed, 0);
+    assert_eq!(reclaimed.retained.len(), 1);
+    assert!(reclaimed.retained[0].reason.ends_with("index is not empty (partially swept)"));
     assert_eq!(std::fs::read(&unknown)?, b"must survive native job cleanup");
     assert!(!legacy.exists());
     for job in jobs {
@@ -127,7 +156,9 @@ fn reclaims_all_four_dead_slots_with_legacy_worker_files() -> io::Result<()> {
             std::os::unix::fs::symlink(&outside, directory.join("outside-symlink"))?;
         }
     }
-    assert!(ModelJobRoot::inspect_retained_slots(&base)?.is_empty());
+    let inspected = ModelJobRoot::inspect_retained_slots(&base)?;
+    assert!(inspected.retained.is_empty());
+    assert_eq!(inspected.skipped, 0);
     assert!(ModelJobRoot::create(&base).is_err());
     let report = ModelJobRoot::reclaim_stale_slots(&base)?;
     assert_eq!(report.reclaimed, SLOTS.len(), "{report:?}");
@@ -167,6 +198,7 @@ fn malformed_index_and_its_hardlink_alias_are_preserved() -> io::Result<()> {
     assert_eq!(std::fs::read(index)?, b"reserved data");
     assert_eq!(std::fs::read(alias)?, b"reserved data");
     assert!(!scratch.exists());
+    assert!(report.retained[0].reason.ends_with(" (partially swept)"));
     std::fs::remove_dir_all(parent)
 }
 #[test]
@@ -213,7 +245,7 @@ fn reclaim_preserves_broken_slots_and_uses_healthy_slots() -> io::Result<()> {
     std::fs::write(healthy_dead.root()?.join("legacy.tmp"), b"stale temp")?;
     drop(healthy_dead);
 
-    let inspected = ModelJobRoot::inspect_retained_slots(&base)?;
+    let inspected = ModelJobRoot::inspect_retained_slots(&base)?.retained;
     assert_eq!(
         inspected
             .iter()
@@ -240,7 +272,7 @@ fn reclaim_preserves_broken_slots_and_uses_healthy_slots() -> io::Result<()> {
     assert_eq!(std::fs::read(&slot0_keep)?, b"bad slot permissions");
     assert!(!bad_keep.exists());
     assert_eq!(report.retained[1].reason.matches("blocked-").count(), 8);
-    assert!(report.retained[1].reason.ends_with(", +3 more"));
+    assert!(report.retained[1].reason.ends_with(", +3 more (partially swept)"));
     for path in &blocked_entries {
         #[cfg(unix)]
         assert_eq!(

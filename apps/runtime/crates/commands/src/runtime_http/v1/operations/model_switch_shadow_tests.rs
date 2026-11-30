@@ -214,6 +214,7 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     );
     drop(read);
     finish_legacy(&resumed).await?;
+    assert_eq!(legacy_state()?["result"]["reclaim_skipped"], 0);
     assert_eq!(rpc_serve::take_shadow_calls()?, ["ensure_retired", "reclaim", "create", "close", "cleanup"]);
     assert_eq!(
         store

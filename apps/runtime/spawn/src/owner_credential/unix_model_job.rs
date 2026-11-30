@@ -189,6 +189,7 @@ impl ModelJobRoot {
             uid: unsafe { libc::geteuid() },
             index: Some((self.index_identity.dev, self.index_identity.ino)),
             remove_entries: true,
+            root_mount_id: mount_id(&self.scratch)?,
         }
         .clear(&self.scratch, false, &mut failures)?;
         failures.result()?;
@@ -199,21 +200,15 @@ impl ModelJobRoot {
     }
 
     /// Caller serializes reclamation and job admission under the serving owner lock.
-    pub(in crate::owner_credential) fn scan_slots(
-        base: &Path,
-        remove_entries: bool,
-    ) -> io::Result<ReclaimReport> {
+    pub(in crate::owner_credential) fn scan_slots(base: &Path, remove_entries: bool) -> io::Result<ReclaimReport> {
         let base = open_base(base)?;
-        scan(remove_entries, |name, failures| {
+        Ok(scan(|name, failures| {
             reclaim_slot(&base, name, remove_entries, failures)
-        })
+        }))
     }
 
     #[cfg(all(test, feature = "test-private-space-root"))]
-    pub(in crate::owner_credential) fn make_non_private_slot_fixture(
-        base: &Path,
-        slot_name: &str,
-    ) -> io::Result<PathBuf> {
+    pub(in crate::owner_credential) fn make_non_private_slot_fixture(base: &Path, slot_name: &str) -> io::Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let path = base.join(slot_name);
         std::fs::create_dir(&path)?;
@@ -233,6 +228,8 @@ fn reclaim_slot(
     let Some(slot) = open_private_dir(base, &leaf)? else {
         return Ok(false);
     };
+    let slot_mount_id = mount_id(&slot)?;
+    check_mount(mount_id(base)?, slot_mount_id)?;
     let uid = unsafe { libc::geteuid() };
     match lock_slot(&slot) {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
@@ -248,6 +245,8 @@ fn reclaim_slot(
                 return Err(io::Error::other("unexpected entry in slot"));
             }
             let job = open_private_dir(&slot, name)?.ok_or(io::ErrorKind::NotFound)?;
+            let root_mount_id = mount_id(&job)?;
+            check_mount(slot_mount_id, root_mount_id)?;
             let identity = Identity::from_metadata(&job.metadata()?);
             let index = match entry_stat(&job, c"index") {
                 Ok(stat) => Some((stat.st_dev as u64, stat.st_ino as u64)),
@@ -260,10 +259,12 @@ fn reclaim_slot(
                 uid,
                 index,
                 remove_entries,
+                root_mount_id,
             }
             .clear(&job, true, failures)?;
             if remove_entries && failures.count == before {
                 remove_checked_dir(&slot, name, &identity)?;
+                failures.removed_any = true;
             }
             Ok(())
         })();
@@ -303,8 +304,6 @@ fn open_private_dir(parent: &File, name: &CStr) -> io::Result<Option<File>> {
             if metadata.dev() != parent.metadata()?.dev() {
                 return Err(denied());
             }
-            #[cfg(target_os = "linux")]
-            check_mount(parent, &directory)?;
             Ok(Some(directory))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -313,31 +312,35 @@ fn open_private_dir(parent: &File, name: &CStr) -> io::Result<Option<File>> {
 }
 
 #[cfg(target_os = "linux")]
-fn check_mount(parent: &File, child: &File) -> io::Result<()> {
-    fn mount_id(file: &File) -> io::Result<Option<u64>> {
-        let mut stat: libc::statx = unsafe { std::mem::zeroed() };
-        // A bind mount can share its parent's device number.
-        let status = unsafe {
-            libc::syscall(
-                libc::SYS_statx,
-                file.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH,
-                libc::STATX_MNT_ID,
-                &mut stat as *mut libc::statx,
-            )
+fn mount_id(file: &File) -> io::Result<Option<u64>> {
+    let mut stat: libc::statx = unsafe { std::mem::zeroed() };
+    // A bind mount can share its parent's device number.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_MNT_ID,
+            &mut stat as *mut libc::statx,
+        )
+    };
+    if status != 0 {
+        return match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(libc::ENOSYS) => Ok(None),
+            error => Err(error),
         };
-        if status != 0 {
-            let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(libc::ENOSYS) {
-                Ok(None)
-            } else {
-                Err(error)
-            };
-        }
-        Ok((stat.stx_mask & libc::STATX_MNT_ID != 0).then_some(stat.stx_mnt_id))
     }
-    match (mount_id(parent)?, mount_id(child)?) {
+    Ok((stat.stx_mask & libc::STATX_MNT_ID != 0).then_some(stat.stx_mnt_id))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_id(_: &File) -> io::Result<Option<u64>> {
+    Ok(None)
+}
+
+fn check_mount(root_mount_id: Option<u64>, child_mount_id: Option<u64>) -> io::Result<()> {
+    match (root_mount_id, child_mount_id) {
         (Some(parent), Some(child)) if parent != child => Err(io::Error::other("foreign mount")),
         _ => Ok(()),
     }
@@ -351,10 +354,7 @@ fn remove_checked_dir(parent: &File, name: &CStr, identity: &Identity) -> io::Re
     remove_dir(parent, name)
 }
 
-fn walk_entries(
-    directory: &File,
-    mut visit: impl FnMut(&CStr) -> io::Result<()>,
-) -> io::Result<()> {
+fn walk_entries(directory: &File, mut visit: impl FnMut(&CStr) -> io::Result<()>) -> io::Result<()> {
     struct Entries(*mut libc::DIR);
     impl Drop for Entries {
         fn drop(&mut self) {
@@ -429,15 +429,11 @@ struct ScratchSweep {
     uid: libc::uid_t,
     index: Option<(u64, u64)>,
     remove_entries: bool,
+    root_mount_id: Option<u64>,
 }
 
 impl ScratchSweep {
-    fn clear(
-        &self,
-        directory: &File,
-        job_root: bool,
-        failures: &mut EntryFailures,
-    ) -> io::Result<()> {
+    fn clear(&self, directory: &File, job_root: bool, failures: &mut EntryFailures) -> io::Result<()> {
         let mut check_access = !self.remove_entries;
         walk_entries(directory, |name| {
             if std::mem::take(&mut check_access) {
@@ -445,6 +441,7 @@ impl ScratchSweep {
             }
             let result = if job_root && name == c"index" {
                 self.clear_index(directory, name)
+                    .map(|()| failures.removed_any |= self.remove_entries)
             } else {
                 self.clear_entry(directory, name, failures)
             };
@@ -455,23 +452,24 @@ impl ScratchSweep {
 
     fn clear_index(&self, directory: &File, name: &CStr) -> io::Result<()> {
         let child = open_private_dir(directory, name)?.ok_or(io::ErrorKind::NotFound)?;
+        check_mount(self.root_mount_id, mount_id(&child)?)?;
         let identity = Identity::from_metadata(&child.metadata()?);
         if Some((identity.dev, identity.ino)) != self.index {
             return Err(denied());
         }
-        walk_entries(&child, |_| Err(io::Error::other("index is not empty")))?;
         if self.remove_entries {
-            remove_checked_dir(directory, name, &identity)?;
+            match remove_checked_dir(directory, name, &identity) {
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                    Err(io::Error::other("index is not empty"))
+                }
+                result => result,
+            }
+        } else {
+            walk_entries(&child, |_| Err(io::Error::other("index is not empty")))
         }
-        Ok(())
     }
 
-    fn clear_entry(
-        &self,
-        directory: &File,
-        name: &CStr,
-        failures: &mut EntryFailures,
-    ) -> io::Result<()> {
+    fn clear_entry(&self, directory: &File, name: &CStr, failures: &mut EntryFailures) -> io::Result<()> {
         let parent = directory.as_raw_fd();
         let stat = entry_stat(directory, name)?;
         if stat.st_uid != self.uid || stat.st_dev as u64 != self.device {
@@ -492,18 +490,21 @@ impl ScratchSweep {
                 {
                     return Err(denied());
                 }
-                #[cfg(target_os = "linux")]
-                check_mount(directory, &child)?;
+                check_mount(self.root_mount_id, mount_id(&child)?)?;
                 reject_extended_acl(&child)?;
                 let before = failures.count;
                 self.clear(&child, false, failures)?;
                 if self.remove_entries && failures.count == before {
                     remove_checked_dir(directory, name, &identity)?;
+                    failures.removed_any = true;
                 }
             }
             libc::S_IFREG | libc::S_IFLNK | libc::S_IFSOCK | libc::S_IFIFO => {
-                if self.remove_entries && unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
-                    return Err(io::Error::last_os_error());
+                if self.remove_entries {
+                    if unsafe { libc::unlinkat(parent, name.as_ptr(), 0) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    failures.removed_any = true;
                 }
             }
             _ => return Err(io::Error::other("unsupported entry type")),
@@ -585,14 +586,14 @@ mod tests {
         let (parent, base) = fixture()?;
         std::fs::write(base.join("vanishing"), b"scratch")?;
         let directory = open_base(&base)?;
-        let report = scan(false, |_, failures| {
+        let report = scan(|_, failures| {
             walk_entries(&directory, |name| {
                 std::fs::remove_file(base.join("vanishing"))?;
                 failures.record(&name, entry_stat(&directory, name).map(|_| ()));
                 Ok(())
             })?;
             Ok(false)
-        })?;
+        });
         assert_eq!((report.skipped, report.retained.len()), (1, 0));
         std::fs::remove_dir_all(parent)
     }

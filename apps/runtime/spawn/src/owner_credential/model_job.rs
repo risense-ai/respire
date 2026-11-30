@@ -35,6 +35,9 @@ impl std::fmt::Display for ClaimFailure {
             }
             write!(formatter, "{}: {}", entry.slot, entry.reason)?;
         }
+        if self.report.skipped > 0 {
+            write!(formatter, "; skipped missing entries: {}", self.report.skipped)?;
+        }
         Ok(())
     }
 }
@@ -69,8 +72,9 @@ impl ModelJobRoot {
         Ok((root, root.join("index"), root.join("scratch")))
     }
 
-    pub fn inspect_retained_slots(base: &Path) -> io::Result<Vec<RetainedSlot>> {
-        Ok(Self::scan_slots(base, false)?.retained)
+    pub fn inspect_retained_slots(base: &Path) -> io::Result<ReclaimReport> {
+        let _guard = scan_guard()?;
+        Self::scan_slots(base, false)
     }
 
     pub fn reclaim_stale_slots(base: &Path) -> io::Result<ReclaimReport> {
@@ -89,29 +93,25 @@ impl ModelJobRoot {
 }
 
 pub(super) fn scan(
-    remove_entries: bool,
     mut slot: impl FnMut(&str, &mut EntryFailures) -> io::Result<bool>,
-) -> io::Result<ReclaimReport> {
+) -> ReclaimReport {
     let mut report = ReclaimReport::default();
     for name in SLOTS {
-        let _guard = if remove_entries {
-            None
-        } else {
-            Some(scan_guard()?)
-        };
         let mut failures = EntryFailures::default();
-        match slot(name, &mut failures).and_then(|removed| failures.result().map(|()| removed)) {
+        let result = slot(name, &mut failures);
+        let suffix = if result.is_err() { failures.sweep_suffix() } else { "" };
+        match result.and_then(|removed| failures.result().map(|()| removed)) {
             Ok(true) => report.reclaimed += 1,
             Ok(false) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => failures.skipped += 1,
             Err(error) => report.retained.push(RetainedSlot {
                 slot: name.to_owned(),
-                reason: error.to_string(),
+                reason: format!("{error}{suffix}"),
             }),
         }
         report.skipped += failures.skipped;
     }
-    Ok(report)
+    report
 }
 
 // Sweep verified entries in one pass, even if an unremovable sibling or
@@ -119,6 +119,7 @@ pub(super) fn scan(
 #[derive(Default)]
 pub(super) struct EntryFailures {
     pub(super) count: usize,
+    pub(super) removed_any: bool,
     reasons: Vec<String>,
     skipped: usize,
 }
@@ -145,7 +146,12 @@ impl EntryFailures {
         if omitted > 0 {
             reason.push_str(&format!(", +{omitted} more"));
         }
+        reason.push_str(self.sweep_suffix());
         Err(io::Error::other(reason))
+    }
+
+    fn sweep_suffix(&self) -> &'static str {
+        if self.removed_any { " (partially swept)" } else { "" }
     }
 }
 

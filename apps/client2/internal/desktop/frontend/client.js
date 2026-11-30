@@ -391,7 +391,6 @@ document.addEventListener("respire-runtime-progress", ({ detail: operation }) =>
     const active = ["pending", "running"].includes(operation.state);
     if (active && diary && diary[2] == null && previous?.active && previous.id && previous.id === operation.operation_id &&
         previous.phase === "switch-diary" && previous.total != null) {
-      view?.update?.();
       return;
     }
     ctx.status.summary.model_operation = {

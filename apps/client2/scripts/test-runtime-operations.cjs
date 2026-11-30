@@ -214,7 +214,9 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
   const ctx = { status: { summary: {} } };
   const client = readFrontend("client.js");
   const listener = client.match(/document\.addEventListener\("respire-runtime-progress", ([\s\S]*?)\r?\n\}\);/)[1] + "\n}";
-  const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, {});
+  let updates = 0;
+  const view = { update() { updates += 1; } };
+  const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, view);
   let stall = { key: "", ticks: 0 };
   for (const [count, total, progress_percent, message] of [
     [0, null, 80, "switch-diary"],
@@ -227,7 +229,9 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
     assert.equal(switchStep({ phase: message, progress_percent }), 2);
     source.frame("progress", "running", "op", { kind: "model_switch", progress_percent, message });
     if (count === 0) ctx.status.summary.model_operation = { id: "previous", active: true, ...diary, total: 2 };
+    const previousUpdates = updates;
     render(f.events.at(-1));
+    assert.equal(updates, previousUpdates + 1);
     const snapshot = ctx.status.summary.model_operation;
     assert.deepEqual(snapshot, { id: "op", active: true, ...diary });
     const op = liveModelOperation({}, {});
@@ -242,6 +246,7 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
       assert.deepEqual([streamed.phase, streamed.done], ["switch-diary", 1]);
       ctx.status.summary.model_operation = { ...snapshot, done: 2, total: 2 };
       render(f.events.at(-1));
+      assert.equal(updates, previousUpdates + 1);
       assert.deepEqual(ctx.status.summary.model_operation, { ...snapshot, done: 2, total: 2 });
       const measured = liveModelOperation({ profileState }, ctx.status);
       assert.equal(measured.done, 2);

@@ -2,7 +2,7 @@ use super::*;
 use crate::owner_credential::model_job::{scan, EntryFailures, ReclaimReport};
 use std::os::windows::ffi::OsStringExt;
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION},
+    Foundation::{ERROR_DIR_NOT_EMPTY, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION},
     Storage::FileSystem::{
         FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
         FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
@@ -171,9 +171,9 @@ impl ModelJobRoot {
         let base = pinned_base_with_sharing(base, SHARE, true)?;
         let user = CurrentUser::query_managed()?;
         user.verify_legacy_profile_owner(base.as_raw_handle())?;
-        scan(remove_entries, |name, failures| {
+        Ok(scan(|name, failures| {
             reclaim_slot(base.as_raw_handle(), name, &user, remove_entries, failures)
-        })
+        }))
     }
 
     #[cfg(all(test, feature = "test-private-space-root"))]
@@ -249,6 +249,7 @@ fn reclaim_slot(
             .clear(handle, true, entries, failures);
             if remove_entries && failures.count == before {
                 remove(job)?;
+                failures.removed_any = true;
             }
             Ok(())
         })();
@@ -366,6 +367,7 @@ impl ScratchSweep<'_> {
         for (name, _) in entries {
             let result = if job_root && name.eq_ignore_ascii_case("index") {
                 self.clear_index(directory, &name)
+                    .map(|()| failures.removed_any |= self.remove_entries)
             } else {
                 self.clear_entry(directory, &name, failures)
             };
@@ -379,13 +381,18 @@ impl ScratchSweep<'_> {
         if identity.0 != self.volume || Some(file_id(identity.1, identity.2)) != self.index {
             return Err(denied("index identity changed"));
         }
-        if !directory_entries(index.as_raw_handle())?.is_empty() {
-            return Err(io::Error::other("index is not empty"));
-        }
         if self.remove_entries {
-            remove(index)?;
+            match remove(index) {
+                Err(error) if error.raw_os_error() == Some(ERROR_DIR_NOT_EMPTY as i32) => {
+                    Err(io::Error::other("index is not empty"))
+                }
+                result => result,
+            }
+        } else if directory_entries(index.as_raw_handle())?.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other("index is not empty"))
         }
-        Ok(())
     }
 
     fn clear_entry(
@@ -410,6 +417,8 @@ impl ScratchSweep<'_> {
         if info.dwVolumeSerialNumber != self.volume {
             return Err(denied("foreign volume"));
         }
+        // Post-activation remove_empty and stale-slot reclamation use verify_managed_base.
+        // Neither requires INHERITED_ACE because DirectML/D3D shader caches write explicit DACLs (Issue #163).
         self.user.verify_managed_base(handle)?;
         if self.index == Some(file_id(info.nFileIndexHigh, info.nFileIndexLow)) {
             return Err(denied("index alias"));
@@ -425,6 +434,7 @@ impl ScratchSweep<'_> {
         }
         if self.remove_entries && failures.count == before {
             remove(child)?;
+            failures.removed_any = true;
         }
         Ok(())
     }
