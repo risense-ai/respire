@@ -7,24 +7,56 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const INVENTORY_REL = 'openspec/feature-inventory.json';
-const REQ_TAG_RE = /\[REQ-[A-Z]+-\d{3}\]/g;
+const REQ_HEADING_RE = /^#{2,4}\s+Requirement:\s+\[(REQ-[A-Z]+-\d{3})\]/gm;
 const REQ_ID_RE = /^REQ-[A-Z]+-\d{3}$/;
+const HTTP_METHOD_RE = /^(?:get|post|put|patch|delete|head|options)$/i;
 
-function countOpenApiRoutes(yamlText) {
-  let currentRoute = null;
+export function countOpenApiRoutes(yamlText) {
+  const lines = yamlText.split(/\r?\n/);
+  let inPaths = false;
+  let pathsIndent = -1;
+  let pathKeyIndent = -1;
+  let currentPathIndent = -1;
   let count = 0;
-  for (const line of yamlText.split(/\r?\n/)) {
-    const pathMatch = line.match(/^  (\/v1\/[^:\s]+):\s*$/);
-    if (pathMatch) {
-      currentRoute = pathMatch[1];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+
+    if (!inPaths) {
+      if (/^paths\s*:\s*(?:#.*)?$/.test(trimmed)) {
+        inPaths = true;
+        pathsIndent = indent;
+        pathKeyIndent = -1;
+        currentPathIndent = -1;
+      }
       continue;
     }
-    if (/^  \S/.test(line) || /^\S/.test(line)) {
-      currentRoute = null;
+
+    if (indent <= pathsIndent) {
+      inPaths = false;
+      currentPathIndent = -1;
       continue;
     }
-    if (currentRoute && /^    (get|post|put|patch|delete):\s*$/i.test(line)) {
-      count += 1;
+
+    const keyMatch = trimmed.match(/^(['"]?)(\/[^'"\s:]*)\1\s*:\s*(?:#.*)?$/);
+    if (keyMatch && (pathKeyIndent === -1 || indent === pathKeyIndent)) {
+      pathKeyIndent = indent;
+      currentPathIndent = indent;
+      continue;
+    }
+
+    if (currentPathIndent !== -1 && indent <= currentPathIndent) {
+      currentPathIndent = -1;
+      continue;
+    }
+
+    if (currentPathIndent !== -1) {
+      const methodMatch = trimmed.match(/^([A-Za-z]+)\s*:\s*(?:#.*)?$/);
+      if (methodMatch && HTTP_METHOD_RE.test(methodMatch[1])) {
+        count += 1;
+      }
     }
   }
   return count;
@@ -40,10 +72,10 @@ function collectSpecReqIds(root) {
     const full = path.join(root, rel);
     if (!existsSync(full)) continue;
     const text = readFileSync(full, 'utf8');
-    for (const match of text.matchAll(REQ_TAG_RE)) {
-      const id = match[0].slice(1, -1);
-      if (!found.has(id)) found.set(id, []);
-      found.get(id).push(rel);
+    for (const match of text.matchAll(REQ_HEADING_RE)) {
+      const id = match[1];
+      if (!found.has(id)) found.set(id, new Set());
+      found.get(id).add(rel);
     }
   }
   return found;
@@ -62,7 +94,7 @@ function collectRemovedRequirementText(root) {
         const specFile = path.join(specsDir, domain.name, 'spec.md');
         if (!existsSync(specFile)) continue;
         const text = readFileSync(specFile, 'utf8');
-        const sections = text.split(/^##\s+/m);
+        const sections = text.split(/^#{2,3}\s+/m);
         for (const section of sections) {
           if (/^REMOVED\s+Requirements\b/i.test(section)) chunks.push(section);
         }
@@ -70,6 +102,16 @@ function collectRemovedRequirementText(root) {
     }
   }
   return chunks.join('\n');
+}
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasTokenMatch(text, token) {
+  if (!text || !token) return false;
+  const re = new RegExp(`(?:^|[^A-Za-z0-9_./-])${escapeRegex(token)}(?=$|[^A-Za-z0-9_./-])`);
+  return re.test(text);
 }
 
 export function checkFeatureInventory(root, { baseInventory = null } = {}) {
@@ -151,10 +193,10 @@ export function checkFeatureInventory(root, { baseInventory = null } = {}) {
       errors.push(`Invalid requirement ID format in ${INVENTORY_REL}: ${reqId}`);
       continue;
     }
-    const specLocations = specReqIds.get(reqId) || [];
+    const specLocations = specReqIds.get(reqId) || new Set();
     if (!entry?.spec || !existsSync(path.join(root, entry.spec))) {
       errors.push(`Requirement ${reqId} references missing spec file: ${entry?.spec}`);
-    } else if (!specLocations.includes(entry.spec)) {
+    } else if (!specLocations.has(entry.spec)) {
       errors.push(`Requirement ${reqId} is missing heading tag [${reqId}] in ${entry.spec}`);
     }
     if (!Array.isArray(entry.proofs) || entry.proofs.length === 0) {
@@ -167,7 +209,8 @@ export function checkFeatureInventory(root, { baseInventory = null } = {}) {
       }
     }
   }
-  for (const [reqId, files] of specReqIds.entries()) {
+  for (const [reqId, filesSet] of specReqIds.entries()) {
+    const files = [...filesSet];
     if (files.length > 1) {
       errors.push(`Duplicate requirement tag [${reqId}] defined in multiple specs: ${files.join(', ')}`);
     }
@@ -179,7 +222,7 @@ export function checkFeatureInventory(root, { baseInventory = null } = {}) {
   // 6. Monotonic removal ratchet against base commit
   if (baseInventory && baseInventory.schema === 1) {
     const removedDocs = collectRemovedRequirementText(root);
-    const hasApprovedRemoval = (token) => removedDocs.includes(token);
+    const hasApprovedRemoval = (token) => hasTokenMatch(removedDocs, token);
 
     for (const prevReq of Object.keys(baseInventory.requirements || {})) {
       if (!invReqIds.has(prevReq) && !hasApprovedRemoval(prevReq)) {
@@ -219,35 +262,63 @@ export function checkFeatureInventory(root, { baseInventory = null } = {}) {
   };
 }
 
-function loadBaseInventory(root, baseSha) {
+export function loadBaseInventory(root, baseSha, { requireBaseFile = false } = {}) {
+  let objType = '';
   try {
-    const raw = execFileSync('git', ['show', `${baseSha}:${INVENTORY_REL}`], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    return JSON.parse(raw);
-  } catch {
+    objType = execFileSync('git', ['cat-file', '-t', baseSha], {
+      cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim();
+  } catch (error) {
+    throw new Error(`Cannot read base commit ${baseSha} (unfetched commit or shallow clone): ${String(error.stderr || error.message || '').trim()}`);
+  }
+  if (objType !== 'commit') {
+    throw new Error(`Base reference ${baseSha} is '${objType}', expected a commit.`);
+  }
+
+  const treeEntry = execFileSync('git', ['ls-tree', '--name-only', baseSha, '--', INVENTORY_REL], {
+    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+  }).trim();
+  if (!treeEntry) {
+    if (requireBaseFile) {
+      throw new Error(`Base commit ${baseSha} does not contain ${INVENTORY_REL} (--require-base-file enabled).`);
+    }
     return null;
   }
+
+  const raw = execFileSync('git', ['show', `${baseSha}:${INVENTORY_REL}`], {
+    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Malformed ${INVENTORY_REL} at base commit ${baseSha}: ${error.message}`);
+  }
+  if (parsed?.schema !== 1) {
+    throw new Error(`Unsupported ${INVENTORY_REL} schema at base commit ${baseSha}.`);
+  }
+  return parsed;
 }
 
 function main(args) {
   const root = process.cwd();
   let baseSha = null;
+  let requireBaseFile = false;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--base') {
       baseSha = args[i + 1];
       i += 1;
+    } else if (args[i] === '--require-base-file') {
+      requireBaseFile = true;
     } else {
-      throw new Error('Usage: node scripts/check-feature-inventory.mjs [--base <40-hex-sha>]');
+      throw new Error('Usage: node scripts/check-feature-inventory.mjs [--base <40-hex-sha>] [--require-base-file]');
     }
   }
   if (baseSha && !/^[a-f\d]{40}$/i.test(baseSha)) {
     throw new Error('Invalid --base SHA; expected 40-hex commit SHA.');
   }
 
-  const baseInventory = baseSha ? loadBaseInventory(root, baseSha) : null;
+  const baseInventory = baseSha ? loadBaseInventory(root, baseSha, { requireBaseFile }) : null;
   const result = checkFeatureInventory(root, { baseInventory });
   if (!result.ok) {
     console.error('Feature inventory parity check failed:');
@@ -255,8 +326,11 @@ function main(args) {
     return 1;
   }
   const s = result.stats;
+  const baseNote = baseSha
+    ? (baseInventory ? ', ratchet verified against base' : ', no prior inventory at base commit')
+    : '';
   console.log(
-    `Feature inventory parity passed (${s.requirements} REQ-* specs, ${s.client2Views} Client2 views, ${s.coreScenarios} core scenarios, ${s.openApiRoutes} OpenAPI v1 routes, ${s.cliTopCommands} CLI commands${baseInventory ? ', ratchet verified against base' : ''}).`,
+    `Feature inventory parity passed (${s.requirements} REQ-* specs, ${s.client2Views} Client2 views, ${s.coreScenarios} core scenarios, ${s.openApiRoutes} OpenAPI v1 routes, ${s.cliTopCommands} CLI commands${baseNote}).`,
   );
   return 0;
 }

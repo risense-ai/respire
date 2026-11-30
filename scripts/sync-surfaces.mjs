@@ -1,7 +1,13 @@
-// Shared surface classification and Resource Truth rules for Mode A spec-first enforcement.
+// Shared surface classification, Resource Truth rules, spec-anchor verification,
+// worktree unlock receipt validation, and single-pass git history helpers.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 
 const EXCLUDED_SEGMENT = /(?:^|\/)(?:\.|archive(?:\/|$))/i;
-const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html)$/i;
+const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html|sql|proto)$/i;
+const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|go\.mod)$/i;
 const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)\//;
 const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)\//;
 const UNIT_TEST_FILE = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:m?js|cjs|js)$|(?:^|\/)runtime_fetch_tests\/)/;
@@ -10,6 +16,7 @@ const FIXTURE_EXT = /\.(?:json|ya?ml)$/i;
 const MOCK_API_EXT = /\.(?:m?js|cjs|ts|json|ya?ml)$/i;
 const PAGE_EXT = /\.(?:html|css|m?js|svg)$/i;
 const TOKEN_EXT = /\.(?:css|json|ya?ml)$/i;
+const PLACEHOLDER_RE = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a-z0-9-]+\/spec\.md)\b/;
@@ -98,7 +105,7 @@ export function isGovernedProductCandidate(file) {
   const rel = normalizePath(file);
   if (!/^apps\/(?:core|runtime|cli|client2)\//.test(rel)) return false;
   if (hasExcludedSegment(rel) || NON_PRODUCT_APP_DIR.test(rel) || NESTED_NON_PRODUCT_DIR.test(rel)) return false;
-  if (!PRODUCT_EXT.test(rel) || isUnitTestFile(rel)) return false;
+  if ((!PRODUCT_EXT.test(rel) && !PRODUCT_MANIFEST.test(rel)) || isUnitTestFile(rel)) return false;
   return true;
 }
 
@@ -119,14 +126,14 @@ export const SURFACE_RULES = [
   },
   {
     id: 'runtime-storage',
-    match: /^apps\/runtime\/crates\/(?:storage|crypto)\/src\//,
+    match: /^apps\/runtime\/crates\/(?:storage|crypto)\/(?:src\/|Cargo\.toml$)/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isDbOrCryptoFixture(f)),
     supportPaths: 'openspec/ specs/changes or test-cases/fixtures/{db,crypto}/',
     recommendedSpecs: ['openspec/specs/storage-and-vault/spec.md', 'openspec/specs/architecture-guardrails/spec.md'],
   },
   {
     id: 'runtime-core',
-    match: /^apps\/runtime\/(?:runtime|spawn|crates\/[^/]+)\/src\//,
+    match: /^apps\/runtime\/(?:Cargo\.toml$|(?:runtime|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.toml$))/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
     recommendedSpecs: ['openspec/specs/model-lifecycle/spec.md', 'openspec/specs/architecture-guardrails/spec.md', 'openspec/specs/runtime-api/spec.md'],
@@ -141,21 +148,21 @@ export const SURFACE_RULES = [
   },
   {
     id: 'client2-host',
-    match: /^apps\/client2\/(?:internal|cmd)\//,
+    match: /^apps\/client2\/(?:go\.mod$|(?:internal|cmd)\/)/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/openapi.yaml',
     recommendedSpecs: ['openspec/specs/desktop-ui/spec.md', 'openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'cli-surface',
-    match: /^apps\/cli\/(?:cli|spawn|crates\/[^/]+)\/src\//,
+    match: /^apps\/cli\/(?:Cargo\.toml$|(?:cli|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.toml$))/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
     recommendedSpecs: ['openspec/specs/cli-and-mcp/spec.md', 'openspec/specs/runtime-api/spec.md', 'test-cases/cli-e2e/legacy-help-inventory.json'],
   },
   {
     id: 'core-engine',
-    match: /^apps\/core\/crates\/[^/]+\/src\//,
+    match: /^apps\/core\/(?:Cargo\.toml$|crates\/[^/]+\/(?:src\/|Cargo\.toml$))/,
     satisfiedBy: (files) => files.some((f) => isCoreAbi(f) || isOpenSpecArtifact(f)),
     supportPaths: 'contracts/core-abi/ or openspec/ specs/changes',
     recommendedSpecs: ['contracts/core-abi/README.md', 'openspec/specs/architecture-guardrails/spec.md', 'openspec/specs/storage-and-vault/spec.md'],
@@ -182,4 +189,126 @@ export function triggeredRulesForFiles(files) {
     if (rule && !byId.has(rule.id)) byId.set(rule.id, rule);
   }
   return SURFACE_RULES.filter((rule) => byId.has(rule.id));
+}
+
+export function verifySpecRefExists(repoRoot, ref) {
+  if (!repoRoot || !ref || !SPEC_ANCHOR_RE.test(ref)) return false;
+  if (ref.startsWith('openspec/specs/')) {
+    return existsSync(path.join(repoRoot, ref));
+  }
+  if (/^L-\d{3}$/.test(ref)) {
+    const lessonsPath = path.join(repoRoot, 'LESSONS.md');
+    return existsSync(lessonsPath) && new RegExp(`^###\\s+${ref}\\b`, 'm').test(readFileSync(lessonsPath, 'utf8'));
+  }
+  if (/^REQ-[A-Z]+-\d{3}$/.test(ref)) {
+    const invPath = path.join(repoRoot, 'openspec', 'feature-inventory.json');
+    if (existsSync(invPath)) {
+      try {
+        const inv = JSON.parse(readFileSync(invPath, 'utf8'));
+        if (inv?.requirements && Object.prototype.hasOwnProperty.call(inv.requirements, ref)) return true;
+      } catch {
+        return false;
+      }
+    }
+    const specsDir = path.join(repoRoot, 'openspec', 'specs');
+    if (existsSync(specsDir)) {
+      for (const entry of readdirSync(specsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const specFile = path.join(specsDir, entry.name, 'spec.md');
+        if (existsSync(specFile) && new RegExp(`^#{2,4}\\s+Requirement:\\s+\\[${ref}\\]`, 'm').test(readFileSync(specFile, 'utf8'))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function loadUnlockReceipt(repoRoot, branch, mergeBase, resolvedGitDir = null) {
+  let gitDir = resolvedGitDir;
+  if (!gitDir) {
+    try {
+      const raw = execFileSync('git', ['rev-parse', '--git-dir'], {
+        cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+      }).trim();
+      gitDir = path.resolve(repoRoot, raw);
+    } catch {
+      return null;
+    }
+  }
+  const receiptPath = path.join(gitDir, 'respire-spec-gate.json');
+  if (!existsSync(receiptPath)) return null;
+  try {
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (receipt?.schema !== 1 || receipt?.mode !== 'bugfix') return null;
+    if (receipt.branch !== branch || receipt.merge_base !== mergeBase) return null;
+    const reason = String(receipt.reason || '').trim();
+    if (reason.replace(/\s+/g, '').length < 5 || PLACEHOLDER_RE.test(reason)) return null;
+    if (!verifySpecRefExists(repoRoot, String(receipt.ref || ''))) return null;
+    return receipt;
+  } catch {
+    return null;
+  }
+}
+
+export function parseNameStatusZ(raw) {
+  const entries = raw.split('\0');
+  const changedFiles = [];
+  const addedFiles = [];
+  const deletedFiles = [];
+  for (let index = 0; index < entries.length; index += 2) {
+    const [status, file] = [entries[index], entries[index + 1]];
+    if (!status || !file) continue;
+    const norm = normalizePath(file);
+    if (status === 'D') deletedFiles.push(norm);
+    else if (status === 'A') {
+      changedFiles.push(norm);
+      addedFiles.push(norm);
+    } else {
+      changedFiles.push(norm);
+    }
+  }
+  return { changedFiles, addedFiles, deletedFiles };
+}
+
+export function collectCommitsSinglePass(cwd, mergeBase, head = 'HEAD') {
+  if (!mergeBase) return [];
+  const raw = execFileSync(
+    'git',
+    ['log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H', `${mergeBase}..${head}`],
+    { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  if (!raw) return [];
+  const tokens = raw.split('\0');
+  const commits = [];
+  let current = null;
+  const headerRe = /^(?:\r?\n)?\x1e([0-9a-f]{40})$/;
+
+  for (let i = 0; i < tokens.length; ) {
+    const token = tokens[i];
+    const headerMatch = token.match(headerRe);
+    if (headerMatch) {
+      current = { sha: headerMatch[1].slice(0, 12), changedFiles: [], addedFiles: [], deletedFiles: [] };
+      commits.push(current);
+      i += 1;
+      continue;
+    }
+    const status = token.replace(/^\r?\n/, '');
+    if (!current || !status) {
+      i += 1;
+      continue;
+    }
+    const file = tokens[i + 1];
+    i += 2;
+    if (!file) continue;
+    const norm = normalizePath(file);
+    if (status === 'D') current.deletedFiles.push(norm);
+    else if (status === 'A') {
+      current.changedFiles.push(norm);
+      current.addedFiles.push(norm);
+    } else {
+      current.changedFiles.push(norm);
+    }
+  }
+  return commits;
 }

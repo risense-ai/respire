@@ -233,3 +233,100 @@ test('extractHookTargetPaths inspects write MCP tools and ignores read-only MCP 
   }, repoRoot);
   assert.deepEqual(readPaths, []);
 });
+
+test('merge commits bringing main updates do not trigger false Mode A violations', (t) => {
+  const { cwd, git, write } = initTempRepo(t);
+  git('checkout', '--quiet', '-b', 'feat/long-lived');
+  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Feature spec\n');
+  git('add', 'openspec/specs/model-lifecycle/spec.md');
+  git('commit', '--quiet', '-m', 'spec(model): update feature spec');
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _feature = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  git('commit', '--quiet', '-m', 'feat(runtime): implement feature');
+
+  // Advance main with a commit containing both Resource and apps/ changes (as after squash merge)
+  git('checkout', '--quiet', 'main');
+  write('openspec/specs/desktop-ui/spec.md', '# UI\n### Requirement: [REQ-UI-001] Upstream main update\n');
+  write('apps/client2/internal/desktop/frontend/pages/models.js', 'export const upstream = 2;\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'feat(client2): upstream squash commit on main');
+  const newMain = git('rev-parse', 'HEAD');
+
+  // Merge main into the feature branch (simulating git merge main / GitHub Update branch)
+  git('checkout', '--quiet', 'feat/long-lived');
+  git('merge', '--quiet', '--no-edit', 'main');
+
+  // Subsequent product edit on feature branch must pass both pre-commit and sync-alignment
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _feature = 2; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  const staged = spawnSync(process.execPath, [gateScript, '--staged'], { cwd, encoding: 'utf8' });
+  assert.equal(staged.status, 0, staged.stderr);
+  git('commit', '--quiet', '-m', 'feat(runtime): follow-up after merging main');
+
+  const sync = spawnSync(process.execPath, [syncScript, '--base', newMain], { cwd, encoding: 'utf8' });
+  assert.equal(sync.status, 0, sync.stderr);
+  const ciGate = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', newMain, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.equal(ciGate.status, 0, ciGate.stderr);
+});
+
+test('rejects fake spec anchors in PR body waivers and malformed local unlock receipts', (t) => {
+  const { cwd, git, write, baseSha } = initTempRepo(t);
+  const testFile = 'apps/runtime/runtime/src/main_tests.rs';
+  for (const fakeBody of [
+    'No-Drift: internal-bugfix (REQ-FAKE-999: Fake requirement)',
+    'No-Drift: internal-bugfix (openspec/specs/nonexistent-domain/spec.md: Missing file)',
+    'No-Drift: internal-bugfix (L-999: Nonexistent lesson)',
+  ]) {
+    const res = checkSyncAlignment({ changedFiles: ['apps/runtime/runtime/src/main.rs', testFile], prBody: fakeBody, repoRoot: cwd });
+    assert.equal(res.ok, false, fakeBody);
+    assert.match(res.violations[0], /must cite an existing spec anchor/, fakeBody);
+  }
+
+  // Malformed local unlock receipt (wrong branch / missing schema / fake ref) must be ignored by --allow-local-unlock
+  git('checkout', '--quiet', '-b', 'fix/bad-receipt');
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _x = 1; }\n');
+  write(testFile, '#[test] fn t() {}\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'fix(runtime): patch without valid receipt');
+
+  writeFileSync(join(cwd, '.git', 'respire-spec-gate.json'), JSON.stringify({
+    mode: 'bugfix', ref: 'REQ-FAKE-999', reason: 'Spoofed receipt missing schema and branch',
+  }));
+  const failed = spawnSync(process.execPath, [syncScript, '--base', baseSha, '--allow-local-unlock'], { cwd, encoding: 'utf8' });
+  assert.equal(failed.status, 1, failed.stdout);
+});
+
+test('governs Cargo.toml, go.mod, sql, proto, blocks unstaged Resource in pre-commit, and allows MERGE_HEAD', (t) => {
+  const { cwd, git, write } = initTempRepo(t);
+  for (const [file, expectedRule] of [
+    ['apps/runtime/Cargo.toml', 'runtime-core'],
+    ['apps/client2/go.mod', 'client2-host'],
+    ['apps/runtime/crates/storage/src/schema.sql', 'runtime-storage'],
+    ['apps/core/crates/protocol/src/msg.proto', 'core-engine'],
+  ]) {
+    const res = checkSyncAlignment({ changedFiles: [file] });
+    assert.equal(res.ok, false, file);
+    assert.deepEqual(res.triggeredRules, [expectedRule], file);
+  }
+
+  // MERGE_HEAD allows pre-commit even on main
+  writeFileSync(join(cwd, '.git', 'MERGE_HEAD'), git('rev-parse', 'HEAD') + '\n');
+  const mergeAllowed = evaluateSpecGate({
+    repoRoot: cwd, targetFiles: ['apps/runtime/runtime/src/main.rs'], mode: 'pre-commit',
+  });
+  assert.equal(mergeAllowed.allowed, true);
+  assert.equal(mergeAllowed.mode, 'merge-commit');
+  rmSync(join(cwd, '.git', 'MERGE_HEAD'));
+
+  // Unstaged Resource edit blocks pre-commit even after an earlier Resource commit
+  git('checkout', '--quiet', '-b', 'feat/unstaged-resource');
+  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Committed\n');
+  git('add', 'openspec/specs/model-lifecycle/spec.md');
+  git('commit', '--quiet', '-m', 'spec(model): commit resource first');
+  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Unstaged draft\n');
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _y = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  const blocked = spawnSync(process.execPath, [gateScript, '--staged'], { cwd, encoding: 'utf8' });
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /Unstaged Resource edits detected/);
+});

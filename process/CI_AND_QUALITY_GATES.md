@@ -40,4 +40,4 @@ A PR that completes a card must put one directive such as `Closes #5` or `Fixes 
 
 1. **No skipped/relaxed assertions**: Failing tests MUST NOT be muted or relaxed to make CI green; real environment gaps require explicit `UNTESTED` reporting by the Verifier.
 2. **Route & CLI parity guard**: Runtime unit tests verify registered HTTP routes match `openapi.yaml` 1:1; CLI tests verify capability negotiation rather than version checks.
-3. **Commit & PR hygiene**: `git show --stat HEAD` MUST contain only files belonging to the claimed card—never carry edits from another worktree or session.
+3. **Commit & PR hygiene**: `git show --stat HEAD` MUST contain only files belonging to the claimed card—never carry edits from another worktree or session. Local `.githooks/pre-commit` automatically allows in-progress `git merge` commits (`MERGE_HEAD`); for emergency maintainer-only local commits on `main`, pass `git commit --no-verify`. For local `pre-push` validation of a PR-body waiver, set `RESPIRE_PR_BODY_FILE=<path>` or run `node process/scripts/respire-process.mjs spec-unlock --bugfix`.

@@ -4,8 +4,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  collectBranchState,
   evaluateSpecGate,
-  loadUnlockReceipt,
   resolveBaseRef,
   verifySpecRefExists,
 } from "../../../scripts/check-spec-gate.mjs";
@@ -172,9 +172,7 @@ export function cmdSpecUnlock({ root }, args) {
 }
 
 export function cmdSpecStatus({ root }) {
-  const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const baseRef = resolveBaseRef(root);
-  const mergeBase = baseRef ? git(root, ["merge-base", baseRef, "HEAD"]) : null;
+  const state = collectBranchState(root);
   const hooksPath = (() => {
     try {
       return git(root, ["config", "--get", "core.hooksPath"]);
@@ -182,7 +180,6 @@ export function cmdSpecStatus({ root }) {
       return "(unset)";
     }
   })();
-  const receipt = mergeBase ? loadUnlockReceipt(root, branch, mergeBase) : null;
   const sampleChecks = [
     ["runtime-http", "apps/runtime/crates/commands/src/runtime_http/v1/models.rs"],
     ["runtime-core", "apps/runtime/runtime/src/main.rs"],
@@ -191,13 +188,13 @@ export function cmdSpecStatus({ root }) {
   ];
 
   console.log("=== Respire Mode A Spec-First Gate Status ===");
-  console.log(`Branch      : ${branch}`);
-  console.log(`Base Ref    : ${baseRef || "(none)"}`);
+  console.log(`Branch      : ${state.branch}`);
+  console.log(`Base Ref    : ${state.baseRef || "(none)"}`);
   console.log(`Git Hooks   : ${hooksPath}`);
-  console.log(`Bugfix Lock : ${receipt ? `ACTIVE (${receipt.ref}: ${receipt.reason})` : "none"}`);
+  console.log(`Bugfix Lock : ${state.receipt ? `ACTIVE (${state.receipt.ref}: ${state.receipt.reason})` : "none"}`);
   console.log("\nSurface Gate Status:");
   for (const [label, sample] of sampleChecks) {
-    const verdict = evaluateSpecGate({ repoRoot: root, targetFiles: [sample], mode: "pre-write" });
+    const verdict = evaluateSpecGate({ repoRoot: root, targetFiles: [sample], mode: "pre-write", branchState: state });
     console.log(`  - ${label.padEnd(14)}: ${verdict.allowed ? "UNLOCKED" : "LOCKED  "} | ${verdict.reason}`);
   }
 }

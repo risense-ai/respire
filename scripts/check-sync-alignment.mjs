@@ -1,19 +1,26 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extractVisibleWaiverLines, extractWaiverReason } from './sync-alignment-markdown.mjs';
 import {
   MAX_WAIVER_PRODUCT_FILES,
   REGRESSION_TEST_RE,
   SPEC_ANCHOR_RE,
   classifyProductFile,
+  collectCommitsSinglePass,
   hasExcludedSegment,
   isResourceTruthFile,
   isWaiverBlockingGovernanceFile,
+  loadUnlockReceipt,
   normalizePath,
+  parseNameStatusZ,
   triggeredRulesForFiles,
+  verifySpecRefExists,
 } from './sync-surfaces.mjs';
 
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SPEC_ANCHOR_GLOBAL_RE = new RegExp(SPEC_ANCHOR_RE.source, 'g');
 const waiverDeclaration = /^ {0,3}(?:[-*] {1,4})?No-Drift:[ \t]*internal-bugfix\b([\s\S]*)$/i;
 const placeholderReason = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 const graphemeSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
@@ -83,6 +90,7 @@ export function checkSyncAlignment({
   deletedFiles = [],
   prBody = '',
   commits = null,
+  repoRoot = DEFAULT_REPO_ROOT,
 }) {
   const activePaths = (changedFiles || []).filter(Boolean).map(normalizePath);
   const addedPaths = (addedFiles || []).filter(Boolean).map(normalizePath);
@@ -103,7 +111,7 @@ export function checkSyncAlignment({
       .filter(({ maskedMatch }) => maskedMatch);
 
     if (declarations.length > 0) {
-      let hasSpecAnchor = true;
+      let hasExistingSpecAnchor = true;
       const hasReason = declarations.every(({ line, maskedMatch }) => {
         if (maskedMatch[1].includes('\x01')) return false;
         const rawMatch = line.raw.match(waiverDeclaration);
@@ -113,7 +121,10 @@ export function checkSyncAlignment({
         const visibleCount = [...graphemeSegmenter.segment(reasonInfo.visibleText)]
           .filter(({ segment }) => segment.replace(nonVisibleChar, '')).length;
         if (visibleCount < 5 || placeholderReason.test(cleaned)) return false;
-        if (!SPEC_ANCHOR_RE.test(cleaned)) hasSpecAnchor = false;
+        const anchors = [...cleaned.matchAll(SPEC_ANCHOR_GLOBAL_RE)].map((m) => m[0]);
+        if (anchors.length === 0 || !anchors.some((anchor) => verifySpecRefExists(repoRoot, anchor))) {
+          hasExistingSpecAnchor = false;
+        }
         return true;
       });
       const hasRegressionTest = activePaths.some((file) => !hasExcludedSegment(file) && REGRESSION_TEST_RE.test(file));
@@ -123,7 +134,7 @@ export function checkSyncAlignment({
 
       if (!hasReason) {
         violations.push('No-Drift: internal-bugfix requires a parenthesized reason of at least five non-whitespace characters without placeholders.');
-      } else if (!hasSpecAnchor) {
+      } else if (!hasExistingSpecAnchor) {
         violations.push('No-Drift: internal-bugfix must cite an existing spec anchor (REQ-XXX-000, L-NNN, or openspec/specs/<domain>/spec.md).');
       }
       if (!hasRegressionTest) {
@@ -138,12 +149,13 @@ export function checkSyncAlignment({
       if (hasAddedOrDeletedProduct) {
         violations.push('No-Drift: internal-bugfix cannot add or delete governed product source files; update Resource specs first.');
       }
-      waived = hasReason && hasSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
+      waived = hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
     }
 
     if (!waived) {
-      if (Array.isArray(commits) && commits.length > 0) {
-        const order = checkCommitOrdering(commits);
+      const resolvedCommits = typeof commits === 'function' ? commits() : commits;
+      if (Array.isArray(resolvedCommits) && resolvedCommits.length > 0) {
+        const order = checkCommitOrdering(resolvedCommits);
         if (!order.ok) violations.push(...order.violations);
       }
       for (const { id, satisfiedBy, supportPaths } of triggered) {
@@ -157,47 +169,15 @@ export function checkSyncAlignment({
   return { ok: violations.length === 0, triggeredRules, violations, waived };
 }
 
-function parseNameStatus(raw) {
-  const entries = raw.split('\0');
-  const changedFiles = [];
-  const addedFiles = [];
-  const deletedFiles = [];
-  for (let index = 0; index < entries.length; index += 2) {
-    const [status, file] = [entries[index], entries[index + 1]];
-    if (!status || !file) continue;
-    if (status === 'D') deletedFiles.push(file);
-    else if (status === 'A') {
-      changedFiles.push(file);
-      addedFiles.push(file);
-    } else {
-      changedFiles.push(file);
-    }
-  }
-  return { changedFiles, addedFiles, deletedFiles };
-}
-
-function collectCommits(mergeBase, head, cwd) {
-  const shas = execFileSync('git', ['rev-list', '--reverse', `${mergeBase}..${head}`], { cwd, encoding: 'utf8' })
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return shas.map((sha) => {
-    const raw = execFileSync(
-      'git',
-      ['diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '--first-parent', '-z', '--no-renames', sha],
-      { cwd, encoding: 'utf8' },
-    );
-    return { sha: sha.slice(0, 12), ...parseNameStatus(raw) };
-  });
-}
-
-function loadLocalUnlockWaiver(cwd) {
+function loadLocalUnlockWaiver(cwd, mergeBase) {
   try {
-    const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], { cwd, encoding: 'utf8' }).trim();
-    const receiptPath = `${gitDir.replaceAll('\\', '/')}/respire-spec-gate.json`;
-    if (!existsSync(receiptPath)) return '';
-    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-    if (receipt?.mode === 'bugfix' && receipt?.ref && receipt?.reason) {
+    const revOut = execFileSync('git', ['rev-parse', '--git-dir', '--abbrev-ref', 'HEAD'], {
+      cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim().split(/\r?\n/);
+    const gitDir = path.resolve(cwd, revOut[0]);
+    const branch = (revOut[1] || '').trim();
+    const receipt = loadUnlockReceipt(cwd, branch, mergeBase, gitDir);
+    if (receipt) {
       return `No-Drift: internal-bugfix (${receipt.ref}: ${receipt.reason})`;
     }
   } catch {
@@ -232,16 +212,22 @@ function main(args) {
   }
 
   const cwd = process.cwd();
+  const mergeBase = execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
   const prBodyFile = options.get('--pr-body-file');
   let prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
   if (!prBody && allowLocalUnlock) {
-    prBody = loadLocalUnlockWaiver(cwd);
+    prBody = loadLocalUnlockWaiver(cwd, mergeBase);
   }
-  const mergeBase = execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
   const diffRaw = execFileSync('git', ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--'], { cwd, encoding: 'utf8' });
-  const { changedFiles, addedFiles, deletedFiles } = parseNameStatus(diffRaw);
-  const commits = collectCommits(mergeBase, head, cwd);
-  const result = checkSyncAlignment({ changedFiles, addedFiles, deletedFiles, prBody, commits });
+  const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(diffRaw);
+  const result = checkSyncAlignment({
+    changedFiles,
+    addedFiles,
+    deletedFiles,
+    prBody,
+    repoRoot: cwd,
+    commits: () => collectCommitsSinglePass(cwd, mergeBase, head),
+  });
 
   if (!result.ok) {
     for (const violation of result.violations) {

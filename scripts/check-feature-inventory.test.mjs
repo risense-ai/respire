@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkFeatureInventory } from './check-feature-inventory.mjs';
+import { checkFeatureInventory, countOpenApiRoutes, loadBaseInventory } from './check-feature-inventory.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+const inventoryScript = fileURLToPath(new URL('./check-feature-inventory.mjs', import.meta.url));
 
 function makeFixtureRepo(t) {
   const root = mkdtempSync(join(tmpdir(), 'respire-feature-inv-'));
@@ -84,11 +86,83 @@ test('ratchet blocks silent removal of requirements, views, scenarios, and route
   assert.ok(blocked.errors.some((e) => /001-health\.yaml/.test(e)));
   assert.ok(blocked.errors.some((e) => /min_openapi_routes/.test(e)));
 
-  // Documenting explicit REMOVED Requirements unlocks the ratchet
+  // Substring match (REQ-MODEL-0010, models-page) must NOT satisfy removal ratchet
   write(
     'openspec/changes/010-retire/specs/governance/spec.md',
-    '## REMOVED Requirements\n- REQ-MODEL-001\n- models\n- test-cases/scenarios/001-health.yaml\n- min_openapi_routes\n',
+    '### REMOVED Requirements\n- REQ-MODEL-0010\n- models-page\n',
+  );
+  const partialBlocked = checkFeatureInventory(root, { baseInventory });
+  assert.equal(partialBlocked.ok, false);
+  assert.ok(partialBlocked.errors.some((e) => /REQ-MODEL-001/.test(e)));
+  assert.ok(partialBlocked.errors.some((e) => /Client2 view 'models'/.test(e)));
+
+  // Documenting explicit ### REMOVED Requirements with exact tokens unlocks the ratchet
+  write(
+    'openspec/changes/010-retire/specs/governance/spec.md',
+    '### REMOVED Requirements\n- REQ-MODEL-001\n- models\n- test-cases/scenarios/001-health.yaml\n- min_openapi_routes\n',
   );
   const allowed = checkFeatureInventory(root, { baseInventory });
   assert.equal(allowed.ok, true, allowed.errors.join('\n'));
+});
+
+test('prose cross-references to [REQ-*] do not fail as duplicate definitions', (t) => {
+  const { root, write } = makeFixtureRepo(t);
+  write(
+    'openspec/specs/model-lifecycle/spec.md',
+    '# Model\n### Requirement: [REQ-MODEL-001] Catalog\nSee also [REQ-MODEL-001] for details.\n',
+  );
+  write(
+    'openspec/specs/desktop-ui/spec.md',
+    '# UI\nCross-references [REQ-MODEL-001] without redefining it.\n',
+  );
+  const ok = checkFeatureInventory(root);
+  assert.equal(ok.ok, true, ok.errors.join('\n'));
+
+  // Actual duplicate heading definition across two specs MUST still fail
+  write(
+    'openspec/specs/desktop-ui/spec.md',
+    '# UI\n### Requirement: [REQ-MODEL-001] Duplicate heading\n',
+  );
+  const dup = checkFeatureInventory(root);
+  assert.equal(dup.ok, false);
+  assert.match(dup.errors[0], /Duplicate requirement tag \[REQ-MODEL-001\]/);
+});
+
+test('loadBaseInventory fails closed on unreachable SHA or malformed base JSON', (t) => {
+  const bogus = spawnSync(
+    process.execPath,
+    [inventoryScript, '--base', '000000000000000000000000000000000000dead'],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  assert.equal(bogus.status, 1, bogus.stdout);
+  assert.match(bogus.stderr, /Cannot read base commit/);
+
+  const { root, write } = makeFixtureRepo(t);
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '-b', 'main', '--object-format=sha1');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  write('openspec/feature-inventory.json', '{not valid json');
+  git('add', 'openspec/feature-inventory.json');
+  git('commit', '--quiet', '-m', 'chore: malformed base inventory');
+  const badBase = git('rev-parse', 'HEAD');
+  assert.throws(() => loadBaseInventory(root, badBase), /Malformed openspec\/feature-inventory\.json/);
+});
+
+test('countOpenApiRoutes handles arbitrary indentation and non-v1 paths', () => {
+  const yaml = [
+    'openapi: 3.1.0',
+    'paths:',
+    '    /health:',
+    '        get:',
+    '            summary: ok',
+    '    "/v1/models":',
+    '        get:',
+    '            summary: list',
+    '        post:',
+    '            summary: create',
+    'components:',
+    '    schemas: {}',
+  ].join('\n');
+  assert.equal(countOpenApiRoutes(yaml), 3);
 });

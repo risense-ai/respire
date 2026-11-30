@@ -1,22 +1,26 @@
 #!/usr/bin/env node
-// Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, and CLI checks.
+// Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, CI, and CLI checks.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkCommitOrdering } from './check-sync-alignment.mjs';
+import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
 import {
   MAX_WAIVER_PRODUCT_FILES,
-  SPEC_ANCHOR_RE,
   classifyProductFile,
+  collectCommitsSinglePass,
   isResourceTruthFile,
   isWaiverBlockingGovernanceFile,
+  loadUnlockReceipt,
   normalizePath,
+  parseNameStatusZ,
   triggeredRulesForFiles,
+  verifySpecRefExists,
 } from './sync-surfaces.mjs';
 
-const PLACEHOLDER_RE = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
+export { loadUnlockReceipt, verifySpecRefExists };
+
 const WRITE_MCP_TOOLS = new Set([
   'replace_content',
   'replace_in_files',
@@ -28,6 +32,8 @@ const WRITE_MCP_TOOLS = new Set([
   'write_file',
   'edit_file',
 ]);
+const RESOURCE_DIRS = ['openspec', 'contracts', 'prototypes'];
+const baseRefCache = new Map();
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
@@ -43,116 +49,46 @@ function tryGit(cwd, args) {
 
 export function resolveBaseRef(cwd, explicitBase = null) {
   if (explicitBase) return explicitBase;
+  const key = path.resolve(cwd);
+  if (baseRefCache.has(key)) return baseRefCache.get(key);
+  const refs = tryGit(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/main', 'refs/heads/main', 'refs/remotes/origin/master', 'refs/heads/master']);
+  const available = new Set(refs.ok ? refs.out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : []);
+  let chosen = null;
   for (const candidate of ['origin/main', 'main', 'origin/master', 'master']) {
-    if (tryGit(cwd, ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`]).ok) {
-      return candidate;
+    if (available.has(candidate)) {
+      chosen = candidate;
+      break;
     }
   }
-  return null;
+  baseRefCache.set(key, chosen);
+  return chosen;
 }
 
-function parseNameStatus(raw) {
-  const entries = raw.split('\0');
-  const changedFiles = [];
-  const addedFiles = [];
-  const deletedFiles = [];
-  for (let index = 0; index < entries.length; index += 2) {
-    const [status, file] = [entries[index], entries[index + 1]];
-    if (!status || !file) continue;
-    const norm = normalizePath(file);
-    if (status === 'D') deletedFiles.push(norm);
-    else if (status === 'A') {
-      changedFiles.push(norm);
-      addedFiles.push(norm);
-    } else {
-      changedFiles.push(norm);
-    }
-  }
-  return { changedFiles, addedFiles, deletedFiles };
-}
+export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD') {
+  const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', '--abbrev-ref', 'HEAD']);
+  const revLines = revRes.ok ? revRes.out.trim().split(/\r?\n/) : [];
+  const gitDir = revLines[0] ? path.resolve(repoRoot, revLines[0].trim()) : path.join(repoRoot, '.git');
+  const branch = (revLines[1] || '').trim();
+  const mergeInProgress = existsSync(path.join(gitDir, 'MERGE_HEAD'));
 
-export function verifySpecRefExists(repoRoot, ref) {
-  if (!ref || !SPEC_ANCHOR_RE.test(ref)) return false;
-  if (ref.startsWith('openspec/specs/')) {
-    return existsSync(path.join(repoRoot, ref));
-  }
-  if (/^L-\d{3}$/.test(ref)) {
-    const lessonsPath = path.join(repoRoot, 'LESSONS.md');
-    return existsSync(lessonsPath) && new RegExp(`^###\\s+${ref}\\b`, 'm').test(readFileSync(lessonsPath, 'utf8'));
-  }
-  if (/^REQ-[A-Z]+-\d{3}$/.test(ref)) {
-    const invPath = path.join(repoRoot, 'openspec', 'feature-inventory.json');
-    if (existsSync(invPath)) {
-      try {
-        const inv = JSON.parse(readFileSync(invPath, 'utf8'));
-        if (inv?.requirements && Object.prototype.hasOwnProperty.call(inv.requirements, ref)) return true;
-      } catch {
-        return false;
-      }
-    }
-    const specsDir = path.join(repoRoot, 'openspec', 'specs');
-    if (existsSync(specsDir)) {
-      for (const entry of readdirSync(specsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const specFile = path.join(specsDir, entry.name, 'spec.md');
-        if (existsSync(specFile) && readFileSync(specFile, 'utf8').includes(`[${ref}]`)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-export function loadUnlockReceipt(repoRoot, branch, mergeBase) {
-  const gitDirRes = tryGit(repoRoot, ['rev-parse', '--git-dir']);
-  if (!gitDirRes.ok) return null;
-  const gitDir = path.resolve(repoRoot, gitDirRes.out.trim());
-  const receiptPath = path.join(gitDir, 'respire-spec-gate.json');
-  if (!existsSync(receiptPath)) return null;
-  try {
-    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-    if (receipt?.schema !== 1 || receipt?.mode !== 'bugfix') return null;
-    if (receipt.branch !== branch || receipt.merge_base !== mergeBase) return null;
-    const reason = String(receipt.reason || '').trim();
-    if (reason.replace(/\s+/g, '').length < 5 || PLACEHOLDER_RE.test(reason)) return null;
-    if (!verifySpecRefExists(repoRoot, String(receipt.ref || ''))) return null;
-    return receipt;
-  } catch {
-    return null;
-  }
-}
-
-function collectBranchState(repoRoot, explicitBase = null) {
-  const branchRes = tryGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  const branch = branchRes.ok ? branchRes.out.trim() : '';
   const baseRef = resolveBaseRef(repoRoot, explicitBase);
-  const mergeBaseRes = baseRef ? tryGit(repoRoot, ['merge-base', baseRef, 'HEAD']) : { ok: false, out: '' };
+  const mergeBaseRes = baseRef ? tryGit(repoRoot, ['merge-base', baseRef, head]) : { ok: false, out: '' };
   const mergeBase = mergeBaseRes.ok ? mergeBaseRes.out.trim() : '';
 
-  const commits = [];
+  const commits = mergeBase ? collectCommitsSinglePass(repoRoot, mergeBase, head) : [];
   const committedResourceFiles = [];
   const committedProductFiles = new Set();
-  if (mergeBase) {
-    const shas = git(repoRoot, ['rev-list', '--reverse', `${mergeBase}..HEAD`])
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    for (const sha of shas) {
-      const raw = git(repoRoot, [
-        'diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '--first-parent', '-z', '--no-renames', sha,
-      ]);
-      const parsed = parseNameStatus(raw);
-      commits.push({ sha: sha.slice(0, 12), ...parsed });
-      for (const file of parsed.changedFiles) {
-        if (isResourceTruthFile(file)) committedResourceFiles.push(file);
-        if (classifyProductFile(file)) committedProductFiles.add(file);
-      }
-      for (const file of parsed.deletedFiles) {
-        if (classifyProductFile(file)) committedProductFiles.add(file);
-      }
+  for (const entry of commits) {
+    for (const file of entry.changedFiles) {
+      if (isResourceTruthFile(file)) committedResourceFiles.push(file);
+      if (classifyProductFile(file)) committedProductFiles.add(file);
+    }
+    for (const file of entry.deletedFiles) {
+      if (classifyProductFile(file)) committedProductFiles.add(file);
     }
   }
 
-  const dirtyStatus = tryGit(repoRoot, ['status', '--porcelain', '-z']);
+  const dirtyStatus = tryGit(repoRoot, ['status', '--porcelain', '-z', '--', ...RESOURCE_DIRS]);
   const dirtyResourceFiles = [];
   if (dirtyStatus.ok && dirtyStatus.out) {
     for (const entry of dirtyStatus.out.split('\0')) {
@@ -162,8 +98,28 @@ function collectBranchState(repoRoot, explicitBase = null) {
     }
   }
 
-  const receipt = mergeBase ? loadUnlockReceipt(repoRoot, branch, mergeBase) : null;
-  return { branch, baseRef, mergeBase, commits, committedResourceFiles, committedProductFiles, dirtyResourceFiles, receipt };
+  const unstagedRes = tryGit(repoRoot, ['diff', '--name-only', '-z', '--', ...RESOURCE_DIRS]);
+  const unstagedResourceFiles = [];
+  if (unstagedRes.ok && unstagedRes.out) {
+    for (const file of unstagedRes.out.split('\0')) {
+      if (file && isResourceTruthFile(file)) unstagedResourceFiles.push(normalizePath(file));
+    }
+  }
+
+  const receipt = mergeBase ? loadUnlockReceipt(repoRoot, branch, mergeBase, gitDir) : null;
+  return {
+    gitDir,
+    branch,
+    mergeInProgress,
+    baseRef,
+    mergeBase,
+    commits,
+    committedResourceFiles,
+    committedProductFiles,
+    dirtyResourceFiles,
+    unstagedResourceFiles,
+    receipt,
+  };
 }
 
 export function evaluateSpecGate({
@@ -174,6 +130,8 @@ export function evaluateSpecGate({
   stagedAll = [],
   mode = 'pre-write',
   baseRef = null,
+  head = 'HEAD',
+  branchState = null,
 }) {
   const normTargets = [...new Set(targetFiles.filter(Boolean).map(normalizePath))];
   const governedTargets = normTargets.filter((file) => Boolean(classifyProductFile(file)));
@@ -183,13 +141,22 @@ export function evaluateSpecGate({
 
   const triggered = triggeredRulesForFiles(governedTargets);
   const triggeredIds = triggered.map((r) => r.id);
-  const state = collectBranchState(repoRoot, baseRef);
+  const state = branchState || collectBranchState(repoRoot, baseRef, head);
 
-  if (state.branch === 'main' || state.branch === 'master') {
+  if (mode === 'pre-commit' && state.mergeInProgress) {
+    return {
+      allowed: true,
+      triggeredRules: triggeredIds,
+      mode: 'merge-commit',
+      reason: 'Allowed: git merge in progress (MERGE_HEAD present).',
+    };
+  }
+
+  if (mode !== 'ci-range' && (state.branch === 'main' || state.branch === 'master')) {
     return {
       allowed: false,
       triggeredRules: triggeredIds,
-      reason: `Refusing product ${mode} on protected branch '${state.branch}'. Create an isolated worktree under ../.worktrees/<task>/respire first.`,
+      reason: `Refusing product ${mode} on protected branch '${state.branch}'. Create an isolated worktree under ../.worktrees/<task>/respire first (emergency escape: git commit --no-verify).`,
     };
   }
 
@@ -238,7 +205,14 @@ export function evaluateSpecGate({
         reason: 'Mode A violation: staged commit mixes initial Resource updates with apps/ product code. Unstage apps/ and commit Resource files FIRST.',
       };
     }
-  } else if (state.dirtyResourceFiles.length > 0) {
+    if (state.unstagedResourceFiles.length > 0) {
+      return {
+        allowed: false,
+        triggeredRules: triggeredIds,
+        reason: `Unstaged Resource edits detected (${state.unstagedResourceFiles.slice(0, 3).join(', ')}). Validate and commit Resource changes BEFORE committing apps/.`,
+      };
+    }
+  } else if (mode === 'pre-write' && state.dirtyResourceFiles.length > 0) {
     return {
       allowed: false,
       triggeredRules: triggeredIds,
@@ -311,8 +285,13 @@ export function extractHookTargetPaths(payload, repoRoot) {
 
 function main(args) {
   const repoRoot = process.cwd();
-  const baseIdx = args.indexOf('--base');
-  const baseRef = baseIdx >= 0 ? args[baseIdx + 1] : null;
+  const getOpt = (flag) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] && !args[idx + 1].startsWith('--') ? args[idx + 1] : null;
+  };
+  const baseRef = getOpt('--base');
+  const head = getOpt('--head') || 'HEAD';
+  const prBodyFile = getOpt('--pr-body-file');
 
   if (args.includes('--hook-stdin')) {
     const raw = readFileSync(0, 'utf8').trim();
@@ -328,18 +307,14 @@ function main(args) {
       return 0;
     }
     const targets = extractHookTargetPaths(payload, repoRoot);
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: targets, mode: 'pre-write', baseRef });
-    if (verdict.allowed) {
-      console.log(JSON.stringify({ decision: 'allow' }));
-    } else {
-      console.log(JSON.stringify({ decision: 'deny', reason: verdict.reason }));
-    }
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: targets, mode: 'pre-write', baseRef, head });
+    console.log(JSON.stringify(verdict.allowed ? { decision: 'allow' } : { decision: 'deny', reason: verdict.reason }));
     return 0;
   }
 
   if (args.includes('--staged')) {
     const raw = git(repoRoot, ['diff', '--cached', '--name-status', '-z', '--no-renames']);
-    const { changedFiles, addedFiles, deletedFiles } = parseNameStatus(raw);
+    const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(raw);
     const allStaged = [...new Set([...changedFiles, ...deletedFiles])];
     const verdict = evaluateSpecGate({
       repoRoot,
@@ -349,6 +324,7 @@ function main(args) {
       stagedAll: allStaged,
       mode: 'pre-commit',
       baseRef,
+      head,
     });
     if (!verdict.allowed) {
       console.error(`Spec gate (pre-commit): ${verdict.reason}`);
@@ -358,13 +334,42 @@ function main(args) {
     return 0;
   }
 
+  if (args.includes('--ci-range')) {
+    if (!baseRef) {
+      console.error('Spec gate (--ci-range) requires --base <sha>.');
+      return 1;
+    }
+    const mergeBase = git(repoRoot, ['merge-base', baseRef, head]).trim();
+    const diffRaw = git(repoRoot, ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--']);
+    const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(diffRaw);
+    const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
+    if (prBody) {
+      const syncCheck = checkSyncAlignment({
+        changedFiles, addedFiles, deletedFiles, prBody, repoRoot,
+        commits: () => collectCommitsSinglePass(repoRoot, mergeBase, head),
+      });
+      if (syncCheck.waived) {
+        console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
+        return 0;
+      }
+    }
+    const allChanged = [...new Set([...changedFiles, ...deletedFiles])];
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: allChanged, mode: 'ci-range', baseRef: mergeBase, head });
+    if (!verdict.allowed) {
+      console.error(`Spec gate (ci-range): ${verdict.reason}`);
+      return 1;
+    }
+    console.log(`Spec gate (ci-range) passed: ${verdict.reason}`);
+    return 0;
+  }
+
   const filesIdx = args.indexOf('--files');
   if (filesIdx >= 0) {
     const files = [];
     for (let i = filesIdx + 1; i < args.length && !args[i].startsWith('--'); i += 1) {
       files.push(args[i]);
     }
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: files, mode: 'pre-write', baseRef });
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: files, mode: 'pre-write', baseRef, head });
     if (!verdict.allowed) {
       console.error(`Spec gate: ${verdict.reason}`);
       return 1;
@@ -373,7 +378,7 @@ function main(args) {
     return 0;
   }
 
-  console.error('Usage: node scripts/check-spec-gate.mjs (--staged | --hook-stdin | --files <p...>) [--base <ref>]');
+  console.error('Usage: node scripts/check-spec-gate.mjs (--staged | --hook-stdin | --ci-range --base <sha> | --files <p...>) [--base <ref>] [--head <ref>] [--pr-body-file <path>]');
   return 1;
 }
 
