@@ -1,12 +1,12 @@
 # Design: Mode A Resource-First Gate & Feature Inventory Parity (Change 009)
 
-## 1. Shared Surface Classification (`scripts/sync-surfaces.mjs`)
+## 1. Shared Surface Classification (`scripts/sync-surfaces.mjs` & `scripts/spec-gate-git.mjs`)
 
-Centralize governed path rules and Resource truth predicates so pre-write hooks, `pre-commit`, `pre-push`, and CI evaluate identical logic:
+Centralize governed path rules and explicit Resource-to-surface predicates in `scripts/sync-surfaces.mjs` (with git history, commit-ref caches, and unlock receipt helpers separated into `scripts/spec-gate-git.mjs` to keep every script under 600 lines) so pre-write hooks, `pre-commit`, `pre-push`, and CI evaluate identical logic:
 
-- **Resource Truth files**: canonical specs (`openspec/specs/*/spec.md`), active Change artifacts (`openspec/changes/<id>/{proposal,design,tasks}.md` and `specs/*/spec.md`), `openspec/feature-inventory.json`, OpenAPI contract and fixtures (`contracts/runtime-api/openapi.yaml`, `contracts/runtime-api/fixtures/`), Core ABI (`contracts/core-abi/`), and Client2 prototypes (`prototypes/{pages,tokens,mock-api}/`, `prototypes/UI_PREVIEW_SPEC.md`).
+- **Resource Truth files**: canonical specs (`openspec/specs/<domain>/spec.md`), active Change specs (`openspec/changes/<id>/specs/<domain>/spec.md`), cross-surface Change declarations (`openspec/changes/<id>/{proposal,design}.md` with explicit `Surfaces: <id,...>`), `openspec/feature-inventory.json`, OpenAPI contract and fixtures (`contracts/runtime-api/openapi.yaml`, `contracts/runtime-api/fixtures/`), Core ABI (`contracts/core-abi/`), and Client2 prototypes (`prototypes/{pages,tokens,mock-api}/`, `prototypes/UI_PREVIEW_SPEC.md`).
 - **Full product coverage**: every non-test source file under `apps/{core,runtime,cli,client2}/` maps to a governed surface (`runtime-http`, `model-catalog`, `runtime-storage`, `runtime-core`, `cli-surface`, `core-engine`, `client2-ui`, `client2-host`, or catch-all `apps-product`). Unit tests, docs, build scripts, vendor code, and i18n locale bundles remain ungated so fail-first tests and translations are never obstructed.
-- **Strict artifact matching**: `test-cases/` alone never satisfies a Resource requirement. `client2-ui` requires both `prototypes/` and an `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`) update; other product surfaces require a matching `openspec/` or `contracts/` update (with `test-cases/fixtures/db/` also accepted alongside specs for storage migrations).
+- **Explicit domain-to-surface matching**: `test-cases/` alone never satisfies a Resource requirement, and unrelated OpenSpec domain specs no longer satisfy other surfaces unless `Surfaces:` is explicitly declared in the Change proposal/design. `client2-ui` requires both `prototypes/` and a governing `desktop-ui`/`prototypes-and-e2e` spec (or `prototypes/UI_PREVIEW_SPEC.md`); other product surfaces require their governing OpenSpec domain(s) or `contracts/` updates (with `test-cases/fixtures/{db,crypto}/` accepted for storage/crypto).
 
 ## 2. Mode A Commit Ordering & Bounded Bugfix Waiver (`scripts/check-sync-alignment.mjs`)
 

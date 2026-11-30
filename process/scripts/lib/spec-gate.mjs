@@ -79,11 +79,28 @@ export function cmdHooksInstall({ root }, args = []) {
   const isMultiWorktree = gitDir !== gitCommonDir || worktreeCount > 1;
 
   if (isMultiWorktree && !shared) {
-    const repoFmt = tryGit(root, ["config", "--get", "core.repositoryformatversion"]);
-    if (!repoFmt || repoFmt === "0") {
-      git(root, ["config", "core.repositoryformatversion", "1"]);
+    const worktreeConfigEnabled = tryGit(root, ["config", "--bool", "--get", "extensions.worktreeConfig"]) === "true";
+    if (!worktreeConfigEnabled) {
+      const commonConfig = path.join(gitCommonDir, "config");
+      const sharedCoreWorktree = tryGit(root, ["config", "--file", commonConfig, "--get", "core.worktree"]);
+      const sharedCoreBare = tryGit(root, ["config", "--file", commonConfig, "--bool", "--get", "core.bare"]);
+      if (sharedCoreWorktree || sharedCoreBare === "true") {
+        const found = [
+          sharedCoreWorktree ? "core.worktree" : null,
+          sharedCoreBare === "true" ? "core.bare=true" : null,
+        ].filter(Boolean).join(" and ");
+        console.error(
+          `Refusing to enable extensions.worktreeConfig automatically: shared config (${commonConfig}) sets ${found}. ` +
+          `Migrate ${found} into the main worktree's config.worktree per git-worktree docs first, or pass --shared / configure core.hooksPath manually.`,
+        );
+        process.exit(1);
+      }
+      const repoFmt = tryGit(root, ["config", "--get", "core.repositoryformatversion"]);
+      if (!repoFmt || repoFmt === "0") {
+        git(root, ["config", "core.repositoryformatversion", "1"]);
+      }
+      git(root, ["config", "extensions.worktreeConfig", "true"]);
     }
-    git(root, ["config", "extensions.worktreeConfig", "true"]);
     git(root, ["config", "--worktree", "core.hooksPath", ".githooks"]);
     console.log("Installed worktree-scoped Git hooks (core.hooksPath=.githooks; other worktrees unchanged).");
   } else {

@@ -508,7 +508,7 @@ test('governs manifests/lockfiles/sql/proto, satisfies runtime-storage via fixtu
     repoRoot: cwd, targetFiles: ['apps/cli/cli/build.rs'], mode: 'pre-write',
   });
   assert.equal(unrelatedBlocked.allowed, false);
-  assert.match(unrelatedBlocked.reason, /apps-product requires committed openspec/);
+  assert.match(unrelatedBlocked.reason, /apps-product requires committed.*openspec/);
 
   write('apps/runtime/crates/storage/src/lib.rs', 'pub fn migrate() {}\n');
   git('add', 'apps/runtime/crates/storage/src/lib.rs');

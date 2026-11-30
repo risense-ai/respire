@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Mode A Resource-First Commit Ordering
-Every non-waived branch modifying governed product code under `apps/` MUST commit its governing Resource updates (`openspec/`, `contracts/`, or `prototypes/`) in an earlier commit than the first commit that modifies `apps/` product code. A single commit that introduces both the branch's initial Resource edit and `apps/` product edits MUST fail closed.
+Every non-waived branch modifying governed product code under `apps/` MUST commit its governing Resource updates (`openspec/` domain specs matching the target surface or a change `proposal.md`/`design.md` declaring `Surfaces:`, `contracts/`, or `prototypes/`) in an earlier commit than the first commit modifying `apps/` product code for that surface. A single commit that introduces a surface's initial Resource edit together with its `apps/` product edits MUST fail closed.
 
 #### Scenario: Product code committed before or together with initial Resource edits
 - **GIVEN** a feature branch branched from `main` with no prior Resource commit
@@ -21,7 +21,7 @@ The repository MUST provide a tool-agnostic pre-write and pre-commit gate (`scri
 #### Scenario: Unverifiable write targets, symlinks, and shell tools fail closed while verified non-product file edits pass
 - **GIVEN** an active worktree branch without prior Resource commits
 - **WHEN** `--hook-stdin` receives a write-capable file/MCP tool with unverifiable or >16-deep arguments, >512 target paths, a relative-path payload whose `cwd` is outside repository root, a real `apps/` directory or repo-root target, a symlink resolving into `apps/`, or an arbitrary shell tool (`Bash`, `execute_shell_command`, etc.)
-- **THEN** the gate MUST fail closed with `{"decision":"deny",...}` (relying on `.githooks/pre-commit`, `.githooks/pre-push`, and CI for deterministic enforcement of shell-driven edits), while read-only tools (`read_file`, `find_symbol`, `web_fetch`, `Task`) and verified non-product file writes (`apps/runtime/LICENSE`, unit tests, i18n files, `openspec/`, `scripts/`, or real external files) MUST return `{"decision":"allow"}`.
+- **THEN** the gate MUST fail closed with `{"decision":"deny",...}` (relying on `.githooks/pre-commit`, `.githooks/pre-push`, and CI for deterministic enforcement of shell-driven edits), while built-in non-MCP read-only tools (`read_file`, `web_fetch`, `Glob`, `Grep`, `Read`, `LS`) and verified non-product file writes (`apps/runtime/LICENSE`, unit tests, i18n files, `openspec/`, `scripts/`, or real external files) MUST return `{"decision":"allow"}`, and `Task`/subagent runners, unenumerated MCP tools, and shell tools MUST fail closed with `{"decision":"deny",...}`.
 
 ### Requirement: Full-Surface Coverage and Bounded Internal-Bugfix Waivers
 `scripts/check-sync-alignment.mjs` SHALL cover all non-test product source files across `apps/core/`, `apps/runtime/`, `apps/cli/`, and `apps/client2/`, SHALL NOT allow test-only changes to satisfy spec or prototype requirements, and SHALL require `client2-ui` changes to update both `prototypes/` and `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`). `No-Drift: internal-bugfix (<reason>)` waivers MUST cite an existing canonical spec or `REQ-*`/`L-*` anchor, MUST NOT add or delete product files, and MUST touch at most 5 non-test product files.

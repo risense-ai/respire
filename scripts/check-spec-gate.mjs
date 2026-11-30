@@ -296,9 +296,11 @@ export function evaluateSpecGate({
     return { allowed: false, triggeredRules: triggeredIds, reason: 'gate failed closed: missing branch commit ordering state.' };
   }
 
+  const declaredCtx = { declaredSurfaces: history.committedDeclaredSurfaces || new Set() };
+
   if (mode === 'pre-commit') {
     const stagedResource = stagedNorm.filter(isModeAResourceFile);
-    const unsatisfiedByPrior = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles));
+    const unsatisfiedByPrior = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles, declaredCtx));
     if (unsatisfiedByPrior.length > 0 && stagedResource.length > 0) {
       return {
         allowed: false,
@@ -312,7 +314,7 @@ export function evaluateSpecGate({
     return { allowed: false, triggeredRules: triggeredIds, reason: history.order.violations[0] };
   }
 
-  const missing = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles));
+  const missing = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles, declaredCtx));
   if (missing.length > 0) {
     const details = missing.map((r) => `${r.id} requires committed ${r.supportPaths}`).join('; ');
     return {
@@ -429,7 +431,15 @@ async function main(args) {
     const history = inspectBranchHistory(repoRoot, mergeBase, head);
     const { checkSyncAlignment } = await import('./check-sync-alignment.mjs');
     const syncCheck = checkSyncAlignment({
-      changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, branchOrder: history.order,
+      changedFiles,
+      addedFiles,
+      deletedFiles,
+      prBody,
+      repoRoot,
+      baseRef: mergeBase,
+      headRef: head,
+      declaredSurfaces: history.committedDeclaredSurfaces,
+      branchOrder: history.order,
     });
     if (syncCheck.waived) {
       console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);

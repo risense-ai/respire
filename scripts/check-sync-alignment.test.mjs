@@ -159,15 +159,29 @@ test('documentation, dotfiles, and archived changes do not satisfy governance re
   }
 });
 
-test('accepts OpenSpec proposals and specs as supporting artifacts', () => {
+test('accepts matching OpenSpec domain specs and declared cross-surface proposals, while rejecting unrelated domains', () => {
   for (const file of [
     'openspec/specs/runtime-api/spec.md',
-    'openspec/changes/008-sync/proposal.md',
     'openspec/changes/008-sync/specs/runtime-api/spec.md',
   ]) {
     assert.deepEqual(checkSyncAlignment({ changedFiles: [route, file] }), {
       ok: true, triggeredRules: ['runtime-http'], violations: [], waived: false,
     }, file);
+  }
+  assert.deepEqual(checkSyncAlignment({
+    changedFiles: [route, 'openspec/changes/008-sync/proposal.md'],
+    declaredSurfaces: ['runtime-http', 'client2-host'],
+  }), {
+    ok: true, triggeredRules: ['runtime-http'], violations: [], waived: false,
+  });
+  for (const unrelated of [
+    'openspec/specs/cli-and-mcp/spec.md',
+    'openspec/changes/008-sync/specs/cli-and-mcp/spec.md',
+    'openspec/changes/008-sync/proposal.md',
+  ]) {
+    const failed = checkSyncAlignment({ changedFiles: [route, unrelated] });
+    assert.equal(failed.ok, false, unrelated);
+    assert.match(failed.violations[0], /^runtime-http requires a change in/);
   }
 });
 

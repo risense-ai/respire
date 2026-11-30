@@ -59,7 +59,7 @@ Automated `evidence-register` in `.github/workflows/verify.yml` SHALL require a 
 - **THEN** no Evidence marker is posted and the linked card remains open.
 
 ### Requirement: [REQ-GOV-001] Mode A Resource-First Commit Ordering
-Every non-waived branch modifying governed product code under `apps/` MUST commit its governing Resource updates (`openspec/`, `contracts/`, or `prototypes/`) in an earlier commit than the first commit modifying `apps/` product code. Mixing initial Resource updates and `apps/` edits in the first commit MUST fail closed.
+Every non-waived branch modifying governed product code under `apps/` MUST commit each target surface's governing Resource updates (matching `openspec/` domain specs or declared `Surfaces:` change docs, `contracts/`, or `prototypes/`) in a strictly earlier commit than the first commit modifying that surface's `apps/` product code. Mixing a surface's initial Resource updates and `apps/` edits in the same commit MUST fail closed.
 
 #### Scenario: Product edits before or mixed with initial Resource commit are rejected
 - **GIVEN** a feature branch from `main` without a prior Resource commit
@@ -67,7 +67,7 @@ Every non-waived branch modifying governed product code under `apps/` MUST commi
 - **THEN** the check fails closed until Resource updates are committed first.
 
 ### Requirement: [REQ-GOV-002] Pre-Write Tool Gate and Repository Git Hooks
-`scripts/check-spec-gate.mjs`, `.githooks/pre-commit`, `.githooks/pre-push`, and `process/scripts/respire-process.mjs` (`hooks-install`, `spec-check`, `spec-unlock`, `spec-status`) MUST enforce Resource-first verification before governed `apps/` product code is edited or committed, accepting either a clean prior Resource commit covering the target surface or a valid worktree-local bugfix unlock receipt citing an existing spec anchor. In `--hook-stdin` mode (scoped to structured file-edit and MCP tools), read-only tools and verified non-product file writes SHALL return `allow`, while unverifiable, >16-deep, or >512-target write calls, out-of-repo relative `cwd`s, real `apps/` directory or repo-root targets, symlinks resolving into `apps/`, and arbitrary shell-execution tools MUST fail closed with `deny` (shell-driven edits are enforced deterministically at `pre-commit`, `pre-push`, and CI).
+`scripts/check-spec-gate.mjs`, `.githooks/pre-commit`, `.githooks/pre-push`, and `process/scripts/respire-process.mjs` (`hooks-install`, `spec-check`, `spec-unlock`, `spec-status`) MUST enforce Resource-first verification before governed `apps/` product code is edited or committed, accepting either a clean prior Resource commit covering the target surface or a valid worktree-local bugfix unlock receipt citing an existing spec anchor. In `--hook-stdin` mode (scoped to structured file-edit and enumerated MCP file tools), built-in non-MCP read-only tools and verified non-product file writes SHALL return `allow`, while `Task`/subagent runners, unenumerated MCP tools, unverifiable, >16-deep, or >512-target write calls, out-of-repo relative `cwd`s, real `apps/` directory or repo-root targets, symlinks resolving into `apps/`, and arbitrary shell-execution tools MUST fail closed with `deny` (shell-driven edits are enforced deterministically at `pre-commit`, `pre-push`, and CI).
 
 #### Scenario: Pre-write hook blocks unverified product code edits
 - **GIVEN** a worktree lacking a prior Resource commit and lacking a valid bugfix unlock receipt

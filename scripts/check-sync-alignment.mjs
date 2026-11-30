@@ -7,6 +7,7 @@ import {
   REGRESSION_TEST_RE,
   SPEC_ANCHOR_RE,
   classifyProductFile,
+  collectDeclaredSurfaces,
   gitRunChecked,
   hasExcludedSegment,
   inspectBranchHistory,
@@ -16,6 +17,7 @@ import {
   normalizePath,
   parseNameStatusZ,
   resolveGitDirFast,
+  ruleSatisfiedBy,
   triggeredRulesForFiles,
   verifyAnySpecRefExists,
 } from './sync-surfaces.mjs';
@@ -38,7 +40,8 @@ export function checkCommitOrdering(commits) {
     const deleted = (entry.deletedFiles || []).filter(Boolean).map(normalizePath);
     const resources = active.filter((file) => isModeAResourceFile(file));
     const products = [...active, ...deleted].filter((file) => Boolean(classifyProductFile(file)));
-    return { sha: entry.sha || `#${index + 1}`, resources, products };
+    const declaredSurfaces = new Set((entry.declaredSurfaces || []).map((s) => String(s).trim().toLowerCase()).filter(Boolean));
+    return { sha: entry.sha || `#${index + 1}`, resources, products, declaredSurfaces };
   });
 
   const firstResIdx = normalized.findIndex((c) => c.resources.length > 0);
@@ -59,14 +62,16 @@ export function checkCommitOrdering(commits) {
   }
 
   const priorResources = [];
+  const priorDeclared = new Set();
   const checkedRules = new Set();
   for (let index = 0; index < normalized.length; index += 1) {
     const entry = normalized[index];
     for (const rule of triggeredRulesForFiles(entry.products)) {
       if (checkedRules.has(rule.id)) continue;
       checkedRules.add(rule.id);
-      if (rule.satisfiedBy(priorResources)) continue;
-      if (entry.resources.length > 0 && rule.satisfiedBy([...priorResources, ...entry.resources])) {
+      if (ruleSatisfiedBy(rule, priorResources, { declaredSurfaces: priorDeclared })) continue;
+      const combinedDeclared = new Set([...priorDeclared, ...entry.declaredSurfaces]);
+      if (entry.resources.length > 0 && ruleSatisfiedBy(rule, [...priorResources, ...entry.resources], { declaredSurfaces: combinedDeclared })) {
         return {
           ok: false,
           violations: [`Mode A violation: commit ${entry.sha} mixes initial Resource updates for ${rule.id} with product code under apps/. Commit Resource changes BEFORE modifying apps/.`],
@@ -90,6 +95,7 @@ export function checkCommitOrdering(commits) {
       };
     }
     if (entry.resources.length > 0) priorResources.push(...entry.resources);
+    for (const s of entry.declaredSurfaces) priorDeclared.add(s);
   }
   return { ok: true, violations: [], firstResourceCommit, firstProductCommit };
 }
@@ -101,8 +107,10 @@ export function checkSyncAlignment({
   prBody = '',
   commits = null,
   branchOrder = null,
+  declaredSurfaces = null,
   repoRoot = DEFAULT_REPO_ROOT,
   baseRef = null,
+  headRef = null,
 }) {
   const activePaths = (changedFiles || []).filter(Boolean).map(normalizePath);
   const addedPaths = (addedFiles || []).filter(Boolean).map(normalizePath);
@@ -175,9 +183,14 @@ export function checkSyncAlignment({
           if (!order.ok) violations.push(...order.violations);
         }
       }
-      for (const { id, satisfiedBy, supportPaths } of triggered) {
-        if (!satisfiedBy(activePaths)) {
-          violations.push(`${id} requires a change in ${supportPaths}.`);
+      const resolvedDeclared = declaredSurfaces instanceof Set
+        ? declaredSurfaces
+        : (Array.isArray(declaredSurfaces)
+          ? new Set(declaredSurfaces.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
+          : collectDeclaredSurfaces(repoRoot, activePaths, { gitRef: headRef }));
+      for (const rule of triggered) {
+        if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
+          violations.push(`${rule.id} requires a change in ${rule.supportPaths}.`);
         }
       }
     }
@@ -253,6 +266,7 @@ function main(args) {
     prBody,
     repoRoot: cwd,
     baseRef: mergeBase,
+    headRef: head,
     branchOrder: () => inspectBranchHistory(cwd, mergeBase, head).order,
   });
 

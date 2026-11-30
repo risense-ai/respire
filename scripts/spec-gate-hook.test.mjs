@@ -181,6 +181,23 @@ test('resolves repoRoot via git rev-parse from subdirectory, rejects external cw
   writeFileSync(join(wtStub, '.git'), `gitdir: ${join(cwd, '.git')}\n`, 'utf8');
   assert.equal(resolve(resolveGitDirFast(wtStub)), resolve(join(cwd, '.git')));
 
+  // Unrelated OpenSpec domain MUST NOT satisfy core-engine or runtime-storage
+  write('openspec/specs/cli-and-mcp/spec.md', '# CLI\n### Requirement: [REQ-CLI-001] Help\n');
+  git('add', 'openspec/specs/cli-and-mcp/spec.md');
+  git('commit', '--quiet', '-m', 'spec(cli): update unrelated cli domain only');
+  const unrelatedCore = spawnSync(process.execPath, [gateScript, '--files', 'apps/core/crates/engine/src/lib.rs', '--base', baseSha], { cwd, encoding: 'utf8' });
+  assert.equal(unrelatedCore.status, 1, unrelatedCore.stdout);
+  assert.match(unrelatedCore.stderr, /core-engine requires committed/);
+
+  // Declared cross-surface proposal unlocks declared surfaces while still blocking undeclared cli-surface
+  write('openspec/changes/010-cross/proposal.md', '# Change 010\nSurfaces: core-engine, runtime-core\n');
+  git('add', 'openspec/changes/010-cross/proposal.md');
+  git('commit', '--quiet', '-m', 'spec(cross): declare core-engine and runtime-core surfaces');
+  const declaredCore = spawnSync(process.execPath, [gateScript, '--files', 'apps/core/crates/engine/src/lib.rs', '--base', baseSha], { cwd, encoding: 'utf8' });
+  assert.equal(declaredCore.status, 0, declaredCore.stderr);
+  const undeclaredHost = spawnSync(process.execPath, [gateScript, '--files', 'apps/client2/internal/host/main.go', '--base', baseSha], { cwd, encoding: 'utf8' });
+  assert.equal(undeclaredHost.status, 1, undeclaredHost.stdout);
+
   // Cross-surface Mode A ordering regression: core-abi Resource -> client2-ui code -> client2-ui Resource MUST FAIL
   const unitCross = checkCommitOrdering([
     { sha: 'aaa1111', changedFiles: ['contracts/core-abi/README.md'], deletedFiles: [] },
@@ -257,6 +274,17 @@ test('hooks-install is idempotent and preserves pre-existing hooks across linked
   const blocked = runInstall(wt2);
   assert.equal(blocked.status, 1, blocked.stdout);
   assert.match(blocked.stderr, /Refusing to shadow active default Git hooks/);
+
+  // Shared core.worktree or core.bare=true MUST refuse enabling extensions.worktreeConfig even with --force
+  for (const [key, val] of [['core.worktree', cwd], ['core.bare', 'true']]) {
+    git('config', key, val);
+    const sharedBlocked = runInstall(wt2, '--force');
+    assert.equal(sharedBlocked.status, 1, `${key}: ${sharedBlocked.stdout}`);
+    assert.match(sharedBlocked.stderr, /Refusing to enable extensions\.worktreeConfig/);
+    const extCheck = spawnSync('git', ['config', '--get', 'extensions.worktreeConfig'], { cwd, encoding: 'utf8' });
+    assert.notEqual(extCheck.status, 0, `${key}: extensions.worktreeConfig must stay unset`);
+    git('config', '--unset', key);
+  }
 
   // With --force in linked worktree, installs worktree-scoped core.hooksPath without altering main worktree
   const installed = runInstall(wt2, '--force');
