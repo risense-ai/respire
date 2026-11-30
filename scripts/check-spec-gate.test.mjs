@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluateSpecGate, extractHookTargetPaths } from './check-spec-gate.mjs';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
 import { grepReqAtGitRef, inspectBranchHistory, readFileAtGitRef } from './sync-surfaces.mjs';
+import './spec-gate-hook.test.mjs';
 
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
@@ -36,6 +37,8 @@ function initTempRepo(t) {
   }));
   write('prototypes/pages/models.html', '<html></html>\n');
   write('apps/runtime/runtime/src/main.rs', 'fn main() {}\n');
+  write('apps/runtime/scripts/build.sh', '#!/bin/sh\necho ok\n');
+  write('apps/core/vendor/lib.txt', 'vendor\n');
   write('apps/client2/internal/desktop/frontend/pages/models.js', 'export const x = 1;\n');
   write('README.md', '# Test\n');
   git('add', '-A');

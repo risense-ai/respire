@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, CI, and CLI checks.
 
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +11,7 @@ import {
   MAX_WAIVER_PRODUCT_FILES,
   RESOURCE_PATHSPECS,
   classifyProductFile,
+  gitRunChecked,
   inspectBranchHistory,
   isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
@@ -27,7 +27,7 @@ export { extractHookTargetInfo, extractHookTargetPaths, loadUnlockReceipt, verif
 const baseRefCache = new Map();
 
 function git(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  return gitRunChecked(cwd, args);
 }
 
 function tryGit(cwd, args) {
@@ -301,8 +301,16 @@ export function evaluateSpecGate({
   };
 }
 
+function resolveRepoRoot(launchCwd) {
+  const res = tryGit(launchCwd, ['rev-parse', '--show-toplevel']);
+  if (!res.ok || !res.out.trim()) {
+    throw new Error(`could not resolve git repository root from '${launchCwd}': ${res.err || 'not inside a git repository'}`);
+  }
+  return path.resolve(res.out.trim());
+}
+
 function main(args) {
-  const repoRoot = process.cwd();
+  const launchCwd = process.cwd();
   const isHookStdin = args.includes('--hook-stdin');
   const getOpt = (flag) => {
     const idx = args.indexOf(flag);
@@ -325,7 +333,8 @@ function main(args) {
       console.log(JSON.stringify({ decision: 'deny', reason: 'Spec gate failed closed: malformed hook JSON payload.' }));
       return 0;
     }
-    const { targets, unverifiableReason } = extractHookTargetInfo(payload, repoRoot);
+    const repoRoot = resolveRepoRoot(launchCwd);
+    const { targets, unverifiableReason } = extractHookTargetInfo(payload, repoRoot, { launchCwd });
     if (unverifiableReason) {
       console.log(JSON.stringify({ decision: 'deny', reason: unverifiableReason }));
       return 0;
@@ -334,6 +343,8 @@ function main(args) {
     console.log(JSON.stringify(verdict.allowed ? { decision: 'allow' } : { decision: 'deny', reason: verdict.reason }));
     return 0;
   }
+
+  const repoRoot = resolveRepoRoot(launchCwd);
 
   if (args.includes('--staged')) {
     const raw = git(repoRoot, ['diff', '--cached', '--name-status', '-z', '--no-renames']);

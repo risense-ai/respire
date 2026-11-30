@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,6 +7,7 @@ import {
   REGRESSION_TEST_RE,
   SPEC_ANCHOR_RE,
   classifyProductFile,
+  gitRunChecked,
   hasExcludedSegment,
   inspectBranchHistory,
   isModeAResourceFile,
@@ -183,9 +183,7 @@ function loadLocalUnlockWaiver(cwd, mergeBase) {
     return '';
   }
   try {
-    const revOut = execFileSync('git', ['rev-parse', '--git-dir', '--abbrev-ref', 'HEAD'], {
-      cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim().split(/\r?\n/);
+    const revOut = gitRunChecked(cwd, ['rev-parse', '--git-dir', '--abbrev-ref', 'HEAD']).trim().split(/\r?\n/);
     const gitDir = path.resolve(cwd, revOut[0]);
     const branch = (revOut[1] || '').trim();
     const receipt = loadUnlockReceipt(cwd, branch, mergeBase, gitDir);
@@ -231,13 +229,13 @@ function main(args) {
   const cwd = process.cwd();
   const mergeBase = baseIsMergeBase
     ? base
-    : execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
+    : gitRunChecked(cwd, ['merge-base', base, head]).trim();
   const prBodyFile = options.get('--pr-body-file');
   let prBody = prBodyFile ? readFileSync(prBodyFile, 'utf8') : '';
   if (!prBody && allowLocalUnlock) {
     prBody = loadLocalUnlockWaiver(cwd, mergeBase);
   }
-  const diffRaw = execFileSync('git', ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--'], { cwd, encoding: 'utf8' });
+  const diffRaw = gitRunChecked(cwd, ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--']);
   const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(diffRaw);
   const result = checkSyncAlignment({
     changedFiles,

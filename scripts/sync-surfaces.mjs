@@ -21,6 +21,7 @@ const PLACEHOLDER_RE = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 const classifyCache = new Map();
 const resourceTruthCache = new Map();
 const modeAResourceCache = new Map();
+const inventoryReqCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const RESOURCE_PATHSPECS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
@@ -234,18 +235,27 @@ export function resolveGitDirFast(cwd) {
   return null;
 }
 
+export function gitRunChecked(cwd, args, opts = {}) {
+  try {
+    return execFileSync('git', args, {
+      cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], ...opts,
+    });
+  } catch (error) {
+    if (error?.code === 'ENOBUFS') {
+      throw new Error('branch history too large to inspect in memory (git output exceeded buffer limit); rebase onto latest main or split the branch');
+    }
+    throw error;
+  }
+}
+
 export function readFileAtGitRef(repoRoot, gitRef, relPath) {
   try {
-    return execFileSync('git', ['show', `${gitRef}:${relPath}`], {
-      cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    return gitRunChecked(repoRoot, ['show', `${gitRef}:${relPath}`]);
   } catch (error) {
     const errText = String(error.stderr || error.message || '').trim();
     if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
       try {
-        execFileSync('git', ['cat-file', '-e', `${gitRef}^{commit}`], {
-          cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-        });
+        gitRunChecked(repoRoot, ['cat-file', '-e', `${gitRef}^{commit}`]);
         return null;
       } catch {
         throw new Error(`git show ${gitRef}:${relPath} failed: invalid or unfetched git ref '${gitRef}'`);
@@ -258,15 +268,55 @@ export function readFileAtGitRef(repoRoot, gitRef, relPath) {
 export function grepReqAtGitRef(repoRoot, gitRef, ref) {
   const pattern = `^#{2,4}[[:space:]]+Requirement:[[:space:]]+\\[${ref}\\]`;
   try {
-    execFileSync('git', ['grep', '-q', '-E', pattern, gitRef, '--', 'openspec/specs'], {
-      cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    gitRunChecked(repoRoot, ['grep', '-q', '-E', pattern, gitRef, '--', 'openspec/specs']);
     return true;
   } catch (error) {
     if (error.status === 1) return false;
     const errText = String(error.stderr || error.message || '').trim();
     throw new Error(`git grep ${ref} at ${gitRef} failed: ${errText}`);
   }
+}
+
+function getInventoryReqSet(repoRoot, gitRef = null) {
+  const rootKey = path.resolve(repoRoot);
+  if (gitRef) {
+    const cacheKey = `${rootKey}\0ref:${gitRef}`;
+    if (inventoryReqCache.has(cacheKey)) return inventoryReqCache.get(cacheKey);
+    const invText = readFileAtGitRef(repoRoot, gitRef, 'openspec/feature-inventory.json');
+    let result = null;
+    if (invText !== null) {
+      try {
+        const inv = JSON.parse(invText);
+        result = inv?.requirements && typeof inv.requirements === 'object'
+          ? new Set(Object.keys(inv.requirements))
+          : 'invalid';
+      } catch {
+        result = 'invalid';
+      }
+    }
+    inventoryReqCache.set(cacheKey, result);
+    return result;
+  }
+
+  const invPath = path.join(repoRoot, 'openspec', 'feature-inventory.json');
+  if (!existsSync(invPath)) return null;
+  const st = statSync(invPath);
+  const cacheKey = `${rootKey}\0wt`;
+  const cached = inventoryReqCache.get(cacheKey);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached.value;
+  }
+  let value = 'invalid';
+  try {
+    const inv = JSON.parse(readFileSync(invPath, 'utf8'));
+    value = inv?.requirements && typeof inv.requirements === 'object'
+      ? new Set(Object.keys(inv.requirements))
+      : 'invalid';
+  } catch {
+    value = 'invalid';
+  }
+  inventoryReqCache.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, value });
+  return value;
 }
 
 export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
@@ -280,15 +330,9 @@ export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
       return lessonsText !== null && new RegExp(`^###\\s+${ref}\\b`, 'm').test(lessonsText);
     }
     if (/^REQ-[A-Z]+-\d{3}$/.test(ref)) {
-      const invText = readFileAtGitRef(repoRoot, gitRef, 'openspec/feature-inventory.json');
-      if (invText !== null) {
-        try {
-          const inv = JSON.parse(invText);
-          if (inv?.requirements && Object.prototype.hasOwnProperty.call(inv.requirements, ref)) return true;
-        } catch {
-          return false;
-        }
-      }
+      const reqSet = getInventoryReqSet(repoRoot, gitRef);
+      if (reqSet === 'invalid') return false;
+      if (reqSet && reqSet.has(ref)) return true;
       return grepReqAtGitRef(repoRoot, gitRef, ref);
     }
     return false;
@@ -302,15 +346,9 @@ export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
     return existsSync(lessonsPath) && new RegExp(`^###\\s+${ref}\\b`, 'm').test(readFileSync(lessonsPath, 'utf8'));
   }
   if (/^REQ-[A-Z]+-\d{3}$/.test(ref)) {
-    const invPath = path.join(repoRoot, 'openspec', 'feature-inventory.json');
-    if (existsSync(invPath)) {
-      try {
-        const inv = JSON.parse(readFileSync(invPath, 'utf8'));
-        if (inv?.requirements && Object.prototype.hasOwnProperty.call(inv.requirements, ref)) return true;
-      } catch {
-        return false;
-      }
-    }
+    const reqSet = getInventoryReqSet(repoRoot, null);
+    if (reqSet === 'invalid') return false;
+    if (reqSet && reqSet.has(ref)) return true;
     const specsDir = path.join(repoRoot, 'openspec', 'specs');
     if (existsSync(specsDir)) {
       const reqRe = new RegExp(`^#{2,4}\\s+Requirement:\\s+\\[${ref}\\]`, 'm');
@@ -328,10 +366,7 @@ export function loadUnlockReceipt(repoRoot, branch, mergeBase, resolvedGitDir = 
   let gitDir = resolvedGitDir || resolveGitDirFast(repoRoot);
   if (!gitDir) {
     try {
-      const raw = execFileSync('git', ['rev-parse', '--git-dir'], {
-        cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-      }).trim();
-      gitDir = path.resolve(repoRoot, raw);
+      gitDir = path.resolve(repoRoot, gitRunChecked(repoRoot, ['rev-parse', '--git-dir']).trim());
     } catch {
       return null;
     }
@@ -369,19 +404,6 @@ export function parseNameStatusZ(raw) {
     }
   }
   return { changedFiles, addedFiles, deletedFiles };
-}
-
-function gitRunChecked(cwd, args, opts = {}) {
-  try {
-    return execFileSync('git', args, {
-      cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], ...opts,
-    });
-  } catch (error) {
-    if (error?.code === 'ENOBUFS') {
-      throw new Error('branch history too large to inspect in memory (git output exceeded buffer limit); rebase onto latest main or split the branch');
-    }
-    throw error;
-  }
 }
 
 function parseCommitNameStatusZ(raw) {
@@ -426,13 +448,34 @@ function parseCommitNameStatusZ(raw) {
   return commits;
 }
 
+function findFirstProductCommit(cwd, shas) {
+  let chunkSize = 32;
+  for (let offset = 0; offset < shas.length; ) {
+    const chunk = shas.slice(offset, offset + chunkSize);
+    offset += chunk.length;
+    const diffRaw = gitRunChecked(
+      cwd,
+      ['diff-tree', '--stdin', '--name-status', '-z', '--no-renames', '-r', '--root', '--format=%x1e%H', '--', ...APP_PATHSPECS],
+      { input: `${chunk.join('\n')}\n` },
+    );
+    const parsed = parseCommitNameStatusZ(diffRaw);
+    for (const entry of parsed) {
+      const touchesProduct = entry.changedFiles.some((f) => Boolean(classifyProductFile(f)))
+        || entry.deletedFiles.some((f) => Boolean(classifyProductFile(f)));
+      if (touchesProduct) return entry;
+    }
+    chunkSize = Math.min(256, chunkSize * 2);
+  }
+  return null;
+}
+
 export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
   const emptyOrder = { ok: true, violations: [], firstResourceCommit: null, firstProductCommit: null };
   if (!mergeBase) {
     return { committedResourceFiles: [], order: emptyOrder };
   }
 
-  // 1. Targeted Resource-only log (small even on 700+ commit branches).
+  // 1. Targeted Resource-only log (small even on 800+ commit branches).
   const resRaw = gitRunChecked(cwd, [
     'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
     `${mergeBase}..${head}`, '--', ...RESOURCE_PATHSPECS,
@@ -453,39 +496,30 @@ export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
     }
   }
 
-  // 2. SHA-only commit ordering (no --name-status over full apps/ history).
+  // 2. SHA-only commit ordering; avoid pathspec rev-list on the common fast path.
   const allShas = gitRunChecked(cwd, ['rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`])
     .trim().split(/\r?\n/).filter(Boolean);
   if (allShas.length === 0) {
     return { committedResourceFiles, order: emptyOrder };
   }
   const posBySha = new Map(allShas.map((sha, idx) => [sha, idx]));
-  const firstResourcePos = firstResourceEntry ? (posBySha.get(firstResourceEntry.fullSha) ?? Infinity) : Infinity;
+  const firstResourcePos = firstResourceEntry ? (posBySha.get(firstResourceEntry.fullSha) ?? (allShas.length - 1)) : (allShas.length - 1);
+  const windowLimit = firstResourcePos + 1;
 
-  const appShas = gitRunChecked(cwd, [
-    'rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`, '--', ...APP_PATHSPECS,
-  ]).trim().split(/\r?\n/).filter(Boolean);
+  // Inspect the leading chunk directly (saves the 47ms pathspec rev-list on Mode A branches
+  // where Resource is commit #1 and on branches whose early commits touch product code).
+  const initialWindow = allShas.slice(0, Math.min(windowLimit, 32));
+  let firstProductEntry = findFirstProductCommit(cwd, initialWindow);
 
-  // Only commits at or before the first Resource commit can violate Mode A ordering.
-  const candidateShas = appShas.filter((sha) => (posBySha.get(sha) ?? Infinity) <= firstResourcePos);
-  let firstProductEntry = null;
-  const CHUNK_SIZE = 32;
-  for (let offset = 0; offset < candidateShas.length && !firstProductEntry; offset += CHUNK_SIZE) {
-    const chunk = candidateShas.slice(offset, offset + CHUNK_SIZE);
-    const diffRaw = gitRunChecked(
-      cwd,
-      ['diff-tree', '--stdin', '--name-status', '-z', '--no-renames', '-r', '--root', '--format=%x1e%H', '--', ...APP_PATHSPECS],
-      { input: `${chunk.join('\n')}\n` },
-    );
-    const parsed = parseCommitNameStatusZ(diffRaw);
-    for (const entry of parsed) {
-      const touchesProduct = entry.changedFiles.some((f) => Boolean(classifyProductFile(f)))
-        || entry.deletedFiles.some((f) => Boolean(classifyProductFile(f)));
-      if (touchesProduct) {
-        firstProductEntry = entry;
-        break;
-      }
-    }
+  if (!firstProductEntry && windowLimit > initialWindow.length) {
+    const appShas = gitRunChecked(cwd, [
+      'rev-list', '--reverse', '--no-merges', `${mergeBase}..${head}`, '--', ...APP_PATHSPECS,
+    ]).trim().split(/\r?\n/).filter(Boolean);
+    const remaining = appShas.filter((sha) => {
+      const pos = posBySha.get(sha);
+      return pos !== undefined && pos >= initialWindow.length && pos <= firstResourcePos;
+    });
+    firstProductEntry = findFirstProductCommit(cwd, remaining);
   }
 
   const firstResourceCommit = firstResourceEntry ? firstResourceEntry.sha : null;
