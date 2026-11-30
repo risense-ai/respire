@@ -9,6 +9,44 @@ struct Snapshot {
     error: Option<String>,
 }
 
+impl Snapshot {
+    fn update(&mut self, current: usize, generation: usize, edit: impl FnOnce(&mut Self)) {
+        // A scan can finish after Runtime advances to another generation.
+        if generation != current {
+            return;
+        }
+        if self.generation != generation {
+            self.generation = generation;
+            self.slots.clear();
+            self.error = None;
+        }
+        edit(self);
+    }
+
+    fn record_scan<T>(
+        &mut self,
+        result: &io::Result<T>,
+        slots: impl FnOnce(&T) -> &[RetainedSlot],
+    ) {
+        match result {
+            Ok(report) => {
+                self.slots = slots(report).to_vec();
+                self.error = None;
+            }
+            Err(error) => {
+                if let Some(report) =
+                    respire_spawn::owner_credential::ReclaimReport::from_claim_error(error)
+                {
+                    self.slots.clone_from(&report.retained);
+                } else {
+                    self.slots.clear();
+                }
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+}
+
 static SNAPSHOT: Mutex<Snapshot> = Mutex::new(Snapshot {
     generation: 0,
     slots: Vec::new(),
@@ -21,14 +59,7 @@ fn update(generation: usize, edit: impl FnOnce(&mut Snapshot)) -> io::Result<()>
     let mut snapshot = SNAPSHOT
         .lock()
         .map_err(|_| io::Error::other("slot snapshot poisoned"))?;
-    if generation == GENERATION.load(Ordering::Acquire) {
-        if snapshot.generation != generation {
-            snapshot.generation = generation;
-            snapshot.slots.clear();
-            snapshot.error = None;
-        }
-        edit(&mut snapshot);
-    }
+    snapshot.update(GENERATION.load(Ordering::Acquire), generation, edit);
     Ok(())
 }
 
@@ -41,20 +72,7 @@ pub(crate) fn scan<T>(
         .lock()
         .map_err(|_| io::Error::other("slot diagnostics lock poisoned"))?;
     let result = inspect();
-    update(generation, |snapshot| match &result {
-        Ok(report) => {
-            snapshot.slots = slots(report).to_vec();
-            snapshot.error = None;
-        }
-        Err(error) => {
-            if let Some(report) =
-                respire_spawn::owner_credential::ReclaimReport::from_claim_error(error)
-            {
-                snapshot.slots.clone_from(&report.retained);
-            }
-            snapshot.error = Some(error.to_string());
-        }
-    })?;
+    update(generation, |snapshot| snapshot.record_scan(&result, slots))?;
     result
 }
 
@@ -81,5 +99,46 @@ pub(super) fn append_to(status: &mut Value) {
         }
         Ok(_) => status["retained_switch_slots"] = json!([]),
         Err(_) => status["retained_switch_slots_error"] = json!("slot snapshot poisoned"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            generation: 2,
+            slots: vec![RetainedSlot {
+                slot: ".model-switch-slot-0".to_owned(),
+                reason: "index is not empty".to_owned(),
+            }],
+            error: None,
+        }
+    }
+
+    #[test]
+    fn plain_scan_error_clears_previous_slots() {
+        let mut snapshot = snapshot();
+        let result: io::Result<Vec<RetainedSlot>> = Err(io::Error::other("permission denied"));
+        snapshot.update(2, 2, |snapshot| {
+            snapshot.record_scan(&result, Vec::as_slice)
+        });
+        assert!(snapshot.slots.is_empty());
+        assert_eq!(snapshot.error.as_deref(), Some("permission denied"));
+    }
+
+    #[test]
+    fn stale_generation_cannot_replace_current_scan() {
+        let mut snapshot = snapshot();
+        let result: io::Result<Vec<RetainedSlot>> = Err(io::Error::other("obsolete error"));
+        snapshot.update(2, 1, |snapshot| {
+            snapshot.record_scan(&result, Vec::as_slice)
+        });
+        assert_eq!(snapshot.slots.len(), 1);
+        assert!(snapshot.error.is_none());
+        snapshot.update(3, 3, |_| {});
+        assert_eq!(snapshot.generation, 3);
+        assert!(snapshot.slots.is_empty());
     }
 }

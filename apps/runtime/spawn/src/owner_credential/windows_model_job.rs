@@ -1,11 +1,11 @@
 use super::*;
-use crate::owner_credential::model_job::{scan, visit_entries, ReclaimReport};
+use crate::owner_credential::model_job::{scan, EntryFailures, ReclaimReport};
 use std::os::windows::ffi::OsStringExt;
 use windows_sys::Win32::{
     Foundation::{ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION},
     Storage::FileSystem::{
-        FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx,
-        FILE_ADD_SUBDIRECTORY, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY,
+        FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
+        FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
     },
 };
 
@@ -142,12 +142,21 @@ impl ModelJobRoot {
             user.verify_handle(file.as_raw_handle(), true)?;
             mark_delete(file.as_raw_handle())?;
         }
-        clear_scratch(
+        let index = model_stage::identity(self.index.as_raw_handle())?;
+        let mut failures = EntryFailures::default();
+        ScratchSweep {
+            user: &CurrentUser::query_managed()?,
+            volume: index.0,
+            index: Some(file_id(index.1, index.2)),
+            remove_entries: true,
+        }
+        .clear(
             self.scratch.as_raw_handle(),
-            &CurrentUser::query_managed()?,
             false,
-            true,
-        )?;
+            directory_entries(self.scratch.as_raw_handle())?,
+            &mut failures,
+        );
+        failures.result()?;
         remove(self.scratch)?;
         remove(self.index)?;
         remove(self.directory)?;
@@ -162,9 +171,9 @@ impl ModelJobRoot {
         let base = pinned_base_with_sharing(base, SHARE, true)?;
         let user = CurrentUser::query_managed()?;
         user.verify_legacy_profile_owner(base.as_raw_handle())?;
-        Ok(scan(|name| {
-            reclaim_slot(base.as_raw_handle(), name, &user, remove_entries)
-        }))
+        scan(remove_entries, |name, failures| {
+            reclaim_slot(base.as_raw_handle(), name, &user, remove_entries, failures)
+        })
     }
 
     #[cfg(all(test, feature = "test-private-space-root"))]
@@ -195,6 +204,7 @@ fn reclaim_slot(
     name: &str,
     user: &CurrentUser,
     remove_entries: bool,
+    failures: &mut EntryFailures,
 ) -> io::Result<bool> {
     use crate::owner_credential::model_job::is_job_name;
     let slot = match open_private_dir(base, OsStr::new(name), user) {
@@ -205,19 +215,48 @@ fn reclaim_slot(
         }
         Err(error) => return Err(error),
     };
-    visit_entries(directory_names(slot.as_raw_handle())?, |name| {
-        if !name.to_str().is_some_and(is_job_name) {
-            return Err(denied("unexpected entry in slot"));
-        }
-        let Some(job) = open_private_dir(slot.as_raw_handle(), name, user)? else {
-            return Ok(());
-        };
-        clear_scratch(job.as_raw_handle(), user, true, remove_entries)?;
-        if remove_entries {
-            remove(job)?;
-        }
-        Ok(())
-    })?;
+    let volume = raw_file_info(base)?.dwVolumeSerialNumber;
+    if raw_file_info(slot.as_raw_handle())?.dwVolumeSerialNumber != volume {
+        return Err(denied("foreign volume"));
+    }
+    for (name, _) in directory_entries(slot.as_raw_handle())? {
+        let result = (|| {
+            if !name.to_str().is_some_and(is_job_name) {
+                return Err(denied("unexpected entry in slot"));
+            }
+            let job = open_private_dir(slot.as_raw_handle(), &name, user)?
+                .ok_or(io::ErrorKind::NotFound)?;
+            let handle = job.as_raw_handle();
+            if raw_file_info(handle)?.dwVolumeSerialNumber != volume {
+                return Err(denied("foreign volume"));
+            }
+            let entries = directory_entries(handle)?;
+            // Obtain the identity from the parent even if the index ACL prevents opening it.
+            let index = entries
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("index"))
+                .map(|(_, id)| *id);
+            if index == Some(0) {
+                return Err(denied("index identity unavailable"));
+            }
+            let before = failures.count;
+            ScratchSweep {
+                user,
+                volume,
+                remove_entries,
+                index,
+            }
+            .clear(handle, true, entries, failures);
+            if remove_entries && failures.count == before {
+                remove(job)?;
+            }
+            Ok(())
+        })();
+        failures.record(&name, result);
+    }
+    if failures.count != 0 {
+        return Ok(false);
+    }
     if remove_entries {
         remove(slot)?;
     }
@@ -252,11 +291,11 @@ fn open_private_dir(
     }
 }
 
-fn directory_names(directory: HANDLE) -> io::Result<Vec<std::ffi::OsString>> {
-    const NAME_OFFSET: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
+fn directory_entries(directory: HANDLE) -> io::Result<Vec<(std::ffi::OsString, u64)>> {
+    const NAME_OFFSET: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
     let mut buffer = [0u64; 1024];
-    let mut class = FileFullDirectoryRestartInfo;
-    let mut names = Vec::new();
+    let mut class = FileIdBothDirectoryRestartInfo;
+    let mut entries = Vec::new();
     loop {
         let size = std::mem::size_of_val(&buffer);
         let pointer = buffer.as_mut_ptr();
@@ -264,22 +303,22 @@ fn directory_names(directory: HANDLE) -> io::Result<Vec<std::ffi::OsString>> {
             GetFileInformationByHandleEx(directory, class, pointer.cast(), size as u32)
         }) {
             return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                Ok(names)
+                Ok(entries)
             } else {
                 Err(error)
             };
         }
-        class = FileFullDirectoryInfo;
+        class = FileIdBothDirectoryInfo;
         let mut offset = 0;
         loop {
-            if offset + std::mem::size_of::<FILE_FULL_DIR_INFO>() > size {
+            if offset + std::mem::size_of::<FILE_ID_BOTH_DIR_INFO>() > size {
                 return Err(denied("invalid model job directory entry"));
             }
             let entry = unsafe {
                 pointer
                     .cast::<u8>()
                     .add(offset)
-                    .cast::<FILE_FULL_DIR_INFO>()
+                    .cast::<FILE_ID_BOTH_DIR_INFO>()
                     .read_unaligned()
             };
             let start = offset + NAME_OFFSET;
@@ -295,7 +334,7 @@ fn directory_names(directory: HANDLE) -> io::Result<Vec<std::ffi::OsString>> {
             };
             let name = std::ffi::OsString::from_wide(wide);
             if name != "." && name != ".." {
-                names.push(name);
+                entries.push((name, entry.FileId as u64));
             }
             if entry.NextEntryOffset == 0 {
                 break;
@@ -305,25 +344,57 @@ fn directory_names(directory: HANDLE) -> io::Result<Vec<std::ffi::OsString>> {
     }
 }
 
-fn clear_scratch(
-    directory: HANDLE,
-    user: &CurrentUser,
-    job_root: bool,
+fn file_id(high: u32, low: u32) -> u64 {
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+struct ScratchSweep<'a> {
+    user: &'a CurrentUser,
+    volume: u32,
+    index: Option<u64>,
     remove_entries: bool,
-) -> io::Result<()> {
-    visit_entries(directory_names(directory)?, |name| {
-        if job_root && name.eq_ignore_ascii_case("index") {
-            let Some(index) = open_private_dir(directory, name, user)? else {
-                return Ok(());
+}
+
+impl ScratchSweep<'_> {
+    fn clear(
+        &self,
+        directory: HANDLE,
+        job_root: bool,
+        entries: Vec<(std::ffi::OsString, u64)>,
+        failures: &mut EntryFailures,
+    ) {
+        for (name, _) in entries {
+            let result = if job_root && name.eq_ignore_ascii_case("index") {
+                self.clear_index(directory, &name)
+            } else {
+                self.clear_entry(directory, &name, failures)
             };
-            if !directory_names(index.as_raw_handle())?.is_empty() {
-                return Err(io::Error::other("index is not empty"));
-            }
-            if remove_entries {
-                remove(index)?;
-            }
-            return Ok(());
+            failures.record(&name, result);
         }
+    }
+
+    fn clear_index(&self, directory: HANDLE, name: &OsStr) -> io::Result<()> {
+        let index = open_private_dir(directory, name, self.user)?.ok_or(io::ErrorKind::NotFound)?;
+        let identity = model_stage::identity(index.as_raw_handle())?;
+        if identity.0 != self.volume || Some(file_id(identity.1, identity.2)) != self.index {
+            return Err(denied("index identity changed"));
+        }
+        if !directory_entries(index.as_raw_handle())?.is_empty() {
+            return Err(io::Error::other("index is not empty"));
+        }
+        if self.remove_entries {
+            remove(index)?;
+        }
+        Ok(())
+    }
+
+    fn clear_entry(
+        &self,
+        directory: HANDLE,
+        name: &OsStr,
+        failures: &mut EntryFailures,
+    ) -> io::Result<()> {
+        // relative_open uses FILE_OPEN_REPARSE_POINT, including for directory links.
         let child = relative_open(
             directory,
             name,
@@ -334,34 +405,29 @@ fn clear_scratch(
             0,
         )?;
         let handle = child.as_raw_handle();
-        let info = metadata(handle)?;
-        user.verify_managed_base(handle)?;
-        let directory_entry = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-        if job_root
-            && !name
-                .to_str()
-                .is_some_and(|name| super::super::model_job::known_job_entry(name, directory_entry))
-        {
-            return Err(denied("unknown entry outside scratch"));
+        let info = raw_file_info(handle)?;
+        let attributes = info.dwFileAttributes;
+        if info.dwVolumeSerialNumber != self.volume {
+            return Err(denied("foreign volume"));
         }
-        if !directory_entry
-            && info.dwFileAttributes
-                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY
-                != 0
-        {
+        self.user.verify_managed_base(handle)?;
+        if self.index == Some(file_id(info.nFileIndexHigh, info.nFileIndexLow)) {
+            return Err(denied("index alias"));
+        }
+        let directory_entry = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        if (!directory_entry || reparse) && attributes & FILE_ATTRIBUTE_READONLY != 0 {
             return Err(denied("read-only file"));
         }
-        if directory_entry {
-            checked_directory(handle)?;
-            clear_scratch(handle, user, false, remove_entries)?;
-        } else {
-            checked_file(handle, None)?;
+        let before = failures.count;
+        if directory_entry && !reparse {
+            self.clear(handle, false, directory_entries(handle)?, failures);
         }
-        if remove_entries {
+        if self.remove_entries && failures.count == before {
             remove(child)?;
         }
         Ok(())
-    })
+    }
 }
 
 struct CreatedDirectory(Option<OwnedHandle>);
