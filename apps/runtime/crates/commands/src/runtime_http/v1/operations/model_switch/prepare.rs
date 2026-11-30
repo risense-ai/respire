@@ -21,6 +21,17 @@ fn switch_phase_percent(phase: &str, done: u64, total: Option<u64>) -> Option<u8
     Some(start + advance)
 }
 
+fn switch_phase_message(phase: &str, done: u64, total: Option<u64>) -> Option<String> {
+    match (phase, done, total) {
+        ("switch-diary", done, Some(total)) if total > 0 => {
+            Some(format!("switch-diary: {done}/{total}"))
+        }
+        ("switch-diary", 0, None) | ("switch-diary", _, Some(0)) => Some("switch-diary".to_owned()),
+        ("switch-diary", done, None) => Some(format!("switch-diary: {done} processed")),
+        _ => None,
+    }
+}
+
 impl PendingSwitch {
     pub(super) fn prepare(
         &mut self,
@@ -51,7 +62,19 @@ impl PendingSwitch {
         };
         let progress = |phase: &str, done: u64, total: Option<u64>| {
             if let Some(percent) = switch_phase_percent(phase, done, total) {
-                self.job.progress(percent).map_err(unavailable)?;
+                self.job
+                    .progress_message(percent, switch_phase_message(phase, done, total))
+                    .map_err(unavailable)?;
+                #[cfg(test)]
+                if phase == "switch-diary" && done > 0 && total.is_none() {
+                    // Let the SSE fixture read each revision before the watch channel replaces it.
+                    let gate = state::DIARY_PROGRESS_GATE
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("diary progress gate poisoned"))?;
+                    if let Some(release) = gate.as_ref() {
+                        release.recv_timeout(std::time::Duration::from_secs(5))?;
+                    }
+                }
             }
             Ok(())
         };
@@ -109,7 +132,24 @@ impl PendingSwitch {
 
 #[cfg(test)]
 mod tests {
-    use super::switch_phase_percent;
+    use super::{switch_phase_message, switch_phase_percent};
+
+    #[test]
+    fn switch_phase_message_distinguishes_partial_counts_from_known_totals() {
+        for (done, total, expected) in [
+            (0, None, "switch-diary"),
+            (1, None, "switch-diary: 1 processed"),
+            (2, None, "switch-diary: 2 processed"),
+            (2, Some(2), "switch-diary: 2/2"),
+            (0, Some(0), "switch-diary"),
+        ] {
+            assert_eq!(
+                switch_phase_message("switch-diary", done, total).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(switch_phase_message("switch-index", 1, None), None);
+    }
 
     #[test]
     fn switch_phase_percent_handles_unknown_empty_and_known_totals() {

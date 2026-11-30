@@ -26,6 +26,11 @@ export function runtimeDownloadOperation() {
   }
 }
 
+export function switchDiaryProgress(message) {
+  const diary = /^switch-diary(?::\s*(\d+)(?:\s+processed|\/(\d+)))?$/.exec(message);
+  return diary ? { phase: "switch-diary", done: Number(diary[1] ?? 0), total: diary[2] == null ? null : Number(diary[2]) } : null;
+}
+
 export function liveModelOperation(view, status) {
   const download = runtimeDownloadOperation();
   const snapshot = status?.summary?.model_operation;
@@ -56,8 +61,11 @@ export function liveModelOperation(view, status) {
   if (!activeProfile && !sameTask(currentSnapshot) && !(runtimeActive && runtimeID === id)) return {};
   const runtimeFields = runtimeID === id && runtimeActive ? runtime : null;
   const op = { ...runtimeFields, ...(sameTask(currentSnapshot) ? currentSnapshot : null), ...activeProfile };
+  const diary = switchDiaryProgress(runtimeFields?.message);
   const runtimePhase = runtimeFields?.message || runtimeFields?.state;
-  if (runtimeFields?.state && !activeProfile && !runtimeFields.phase && (!op.phase || op.phase === runtimePhase)) {
+  if (diary) {
+    if (!activeProfile && (op.phase !== diary.phase || op.total == null)) Object.assign(op, diary);
+  } else if (runtimeFields?.state && !activeProfile && !runtimeFields.phase && (!op.phase || op.phase === runtimePhase)) {
     op.phase = runtimeFields.state === "pending" ? "queued" : runtimePhase;
     op.done = runtimeFields.done;
     op.total = runtimeFields.total;
@@ -76,12 +84,13 @@ const modelPhase = (op) => SWITCH_PHASES[op.phase] || phase(op.phase);
 
 export function modelOperationProgress(op) {
   const total = op.total > 0 && op.done != null;
+  const overallPercent = op.phase === "switch-diary" && op.total == null ? undefined : op.progress_percent;
   const format = op.phase === "download" || (op.phase === "verify" && total) ? bytes : number;
   const percent = total ? `${Math.round(op.done / op.total * 100)}%` : "";
   const count = total ? `${format(op.done)} / ${format(op.total)} (${percent})`
-    : op.done != null ? format(op.done) : op.progress_percent == null ? "" : `${op.progress_percent}%`;
+    : op.done != null ? format(op.done) : overallPercent == null ? "" : `${overallPercent}%`;
   const elapsed = op.elapsed ?? op.elapsed_secs;
-  return `<div class="progress-label"><span>${h(modelPhase(op))}${op.item ? `<span> · ${h(op.item)}</span>` : ""}</span><span>${h(count)}</span><span>${elapsed == null ? "" : h(elapsed + i18nMessages.m00fe8dda1fd70f64)}</span></div><progress ${total ? `value="${h(op.done)}" max="${h(op.total)}"` : op.progress_percent == null ? "" : `value="${h(op.progress_percent)}" max="100"`}></progress>`;
+  return `<div class="progress-label"><span>${h(modelPhase(op))}${op.item ? `<span> · ${h(op.item)}</span>` : ""}</span><span>${h(count)}</span><span>${elapsed == null ? "" : h(elapsed + i18nMessages.m00fe8dda1fd70f64)}</span></div><progress ${total ? `value="${h(op.done)}" max="${h(op.total)}"` : overallPercent == null ? "" : `value="${h(overallPercent)}" max="100"`}></progress>`;
 }
 
 const PIPELINE = [i18nMessages.modelPipelineVerify, i18nMessages.modelPipelineProbe,
@@ -89,7 +98,7 @@ const PIPELINE = [i18nMessages.modelPipelineVerify, i18nMessages.modelPipelinePr
 
 export function switchStep(op) {
   if (["switch-commit", "commit", "switch"].includes(op.phase)) return 3;
-  if (["switch-index", "shadow-index", "switch-diary"].includes(op.phase)) return 2;
+  if (["switch-index", "shadow-index"].includes(op.phase) || Boolean(switchDiaryProgress(op.phase))) return 2;
   if (["switch-load", "switch-probe", "probe"].includes(op.phase)) return 1;
   if (SWITCH_PHASES[op.phase] || op.phase === "verify") return 0;
   const percent = op.progress_percent;

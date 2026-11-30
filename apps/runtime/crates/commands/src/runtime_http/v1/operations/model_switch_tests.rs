@@ -69,7 +69,7 @@ pub(super) fn seed(store: &LocalStore, urk: [u8; 32]) -> Result<()> {
     let mut diary = super::super::super::writes::new_entry(
         "sse-fixture".to_owned(),
         "Synthetic diary".to_owned(),
-        "Synthetic diary fragment".to_owned(),
+        "[09:00] Synthetic diary fragment\n[10:00] Second synthetic diary fragment".to_owned(),
     );
     diary.importance = "trivial".to_owned();
     assert!(store.put(&MemoryEngine::seal(
@@ -112,8 +112,7 @@ pub(super) async fn check_routes(app: &Router) -> Result<()> {
     );
     probe_model(MODEL, "quantized", "cpu")?;
     probe_model(CANCELLED_MODEL, "quantized", "cpu")?;
-    let operation = accept(app, MODEL).await?;
-    finish(app, &operation, "completed").await?;
+    check_diary_sse(app).await?;
     let active = request(app, "GET", "/v1/models/active-assets", Some(TOKEN)).await?;
     assert_eq!(
         json_response(active, StatusCode::OK).await?["active_model_id"],
@@ -238,6 +237,68 @@ async fn accept(app: &Router, model: &str) -> Result<String> {
     Ok(format!("/v1/operations/{id}"))
 }
 
+async fn check_diary_sse(app: &Router) -> Result<()> {
+    use super::super::state::DIARY_PROGRESS_GATE;
+
+    struct DiaryProgressGateCleanup;
+    impl Drop for DiaryProgressGateCleanup {
+        fn drop(&mut self) {
+            let mut gate = match DIARY_PROGRESS_GATE.lock() {
+                Ok(gate) => gate,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *gate = None;
+        }
+    }
+
+    // Drop the sender before cleanup tries to lock the gate held by the receiver.
+    let _cleanup;
+    let (release, gate) = std::sync::mpsc::channel();
+    *DIARY_PROGRESS_GATE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("diary progress gate poisoned"))? = Some(gate);
+    _cleanup = DiaryProgressGateCleanup;
+    let operation = accept(app, MODEL).await?;
+    let mut stream = events(app, &operation, TOKEN)
+        .await?
+        .into_body()
+        .into_data_stream();
+    let mut previous_revision = 0;
+    for done in [1, 2] {
+        let message = format!("switch-diary: {done} processed");
+        let revision = tokio::time::timeout(WAIT, async {
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk?;
+                let frame = std::str::from_utf8(&chunk)?;
+                let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: ")) else {
+                    continue;
+                };
+                let data: Value = serde_json::from_str(data)?;
+                assert_eq!(data["event"], "progress", "{frame}");
+                if data["data"]["message"] == message {
+                    let status = &data["data"];
+                    assert_eq!(status["state"], "running");
+                    assert_eq!(status["progress_percent"], 80);
+                    assert!(status.get("total").is_none());
+                    return Ok(frame
+                        .lines()
+                        .find_map(|line| line.strip_prefix("id: "))
+                        .context("diary SSE revision")?
+                        .parse::<u64>()?);
+                }
+            }
+            anyhow::bail!("SSE closed before {message}")
+        })
+        .await
+        .with_context(|| format!("waiting for {message}"))??;
+        assert!(revision > previous_revision);
+        previous_revision = revision;
+        release.send(())?;
+    }
+    drop(stream);
+    finish(app, &operation, "completed").await
+}
+
 async fn finish(app: &Router, operation: &str, state: &str) -> Result<()> {
     let response = events(app, operation, TOKEN).await?;
     let mut stream = response.into_body().into_data_stream();
@@ -265,6 +326,7 @@ async fn finish(app: &Router, operation: &str, state: &str) -> Result<()> {
     let body = json_response(reply, StatusCode::OK).await?;
     assert_eq!(body["kind"], "model_switch");
     assert_eq!(body["state"], state);
+    assert!(body.get("message").is_none());
     Ok(())
 }
 
