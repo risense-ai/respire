@@ -205,7 +205,7 @@ pub fn index_loop_inner() -> Result<()> {
                             "index",
                             "diary-fragments",
                             done as u64,
-                            Some(total as u64),
+                            total.map(|n| n as u64),
                         )
                     },
                 )?;

@@ -5,7 +5,7 @@ pub fn candidate_cache_path(generation: &str) -> Result<PathBuf> {
     Ok(cache_path().with_file_name(candidate_filename(generation)))
 }
 
-fn candidate_filename(generation: &str) -> String {
+pub(super) fn candidate_filename(generation: &str) -> String {
     format!("diary-fragments-{}.db", digest(generation))
 }
 
@@ -20,7 +20,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned()))
 }
 
-/// Progress counts checked fragments and the planned fragment total, including ready checkpoints reused on resume.
+/// Progress counts checked fragments, including ready checkpoints, and reports a total when known.
 pub fn rebuild_candidate_with_progress(
     store: &LocalStore,
     generation: &str,
@@ -28,7 +28,7 @@ pub fn rebuild_candidate_with_progress(
     mut open_entry: impl FnMut(&StoredMemory) -> Result<MemoryEntry>,
     mut prepare_entry: impl FnMut(&MemoryEntry) -> Result<core_sdk::Prepared>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-    mut progress: impl FnMut(usize, usize) -> Result<()>,
+    mut progress: impl FnMut(usize, Option<usize>) -> Result<()>,
 ) -> Result<()> {
     anyhow::ensure!(
         !generation.is_empty(),
@@ -47,20 +47,14 @@ pub fn rebuild_candidate_with_progress(
         Ok(())
     })?;
     let mut db = db.context("candidate diary cache was not opened")?;
-    let mut total = 0usize;
-    for source in &sources {
-        let current_version = version(source);
-        let entry =
-            open_entry(source).with_context(|| format!("cannot decode diary {}", source.id))?;
-        total += split(&entry, &current_version).len();
-    }
-    progress(0, total)?;
+    let initial_total = sources.is_empty().then_some(0);
+    progress(0, initial_total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
     for source in sources {
-        let current_version = version(&source);
         let entry =
             open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
+        let current_version = version(&source);
         let mut live = HashSet::new();
         for fragment in split(&entry, &current_version) {
             let cached: Option<Vec<u8>> = db.query_row(
@@ -87,7 +81,7 @@ pub fn rebuild_candidate_with_progress(
             }
             live.insert(fragment.index_id);
             completed += 1;
-            progress(completed, total)?;
+            progress(completed, None)?;
         }
         commit_checkpoint(&mut || {
             let tx = db.transaction()?;
@@ -128,7 +122,11 @@ pub fn rebuild_candidate_with_progress(
         }
         tx.commit()?;
         Ok(())
-    })
+    })?;
+    if initial_total != Some(completed) {
+        progress(completed, Some(completed))?;
+    }
+    Ok(())
 }
 
 fn checkpoint(

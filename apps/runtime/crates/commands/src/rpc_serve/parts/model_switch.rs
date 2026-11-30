@@ -189,7 +189,12 @@ pub(crate) fn run_model_switch(
                     checkpoint,
                     |action| commit(false, action),
                     |done, total| {
-                        report("switch-diary", &target.model, done as u64, Some(total as u64))
+                        report(
+                            "switch-diary",
+                            &target.model,
+                            done as u64,
+                            total.map(|n| n as u64),
+                        )
                     },
                 )?;
                 checkpoint()?;

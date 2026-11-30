@@ -4,6 +4,34 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+fn switch_phase_percent(phase: &str, done: u64, total: Option<u64>) -> Option<u8> {
+    let (start, span) = match phase {
+        "switch-verify" => return Some(5),
+        "switch-load" => return Some(15),
+        "switch-index" => (20, 59),
+        "switch-diary" => (80, 19),
+        _ => return None,
+    };
+    let advance = match total {
+        None => 0,
+        Some(0) => span,
+        Some(total) => ((u128::from(done) * u128::from(span) / u128::from(total))
+            .min(u128::from(span))) as u8,
+    };
+    Some(start + advance)
+}
+
+fn switch_phase_message(phase: &str, done: u64, total: Option<u64>) -> Option<String> {
+    match (phase, done, total) {
+        ("switch-diary", done, Some(total)) if total > 0 => {
+            Some(format!("switch-diary: {done}/{total}"))
+        }
+        ("switch-diary", 0, None) | ("switch-diary", _, Some(0)) => Some("switch-diary".to_owned()),
+        ("switch-diary", done, None) => Some(format!("switch-diary: {done} processed")),
+        _ => None,
+    }
+}
+
 impl PendingSwitch {
     pub(super) fn prepare(
         &mut self,
@@ -33,18 +61,22 @@ impl PendingSwitch {
             model_progress::check()
         };
         let progress = |phase: &str, done: u64, total: Option<u64>| {
-            let percent = match phase {
-                "switch-verify" => 5,
-                "switch-load" => 15,
-                "switch-index" => {
-                    20 + (done.saturating_mul(59) / total.unwrap_or(1).max(1)).min(59) as u8
+            if let Some(percent) = switch_phase_percent(phase, done, total) {
+                self.job
+                    .progress_message(percent, switch_phase_message(phase, done, total))
+                    .map_err(unavailable)?;
+                #[cfg(test)]
+                if phase == "switch-diary" && done > 0 && total.is_none() {
+                    // Let the SSE fixture read each revision before the watch channel replaces it.
+                    let gate = state::DIARY_PROGRESS_GATE
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("diary progress gate poisoned"))?;
+                    if let Some(release) = gate.as_ref() {
+                        release.recv_timeout(std::time::Duration::from_secs(5))?;
+                    }
                 }
-                "switch-diary" => {
-                    80 + (done.saturating_mul(19) / total.unwrap_or(1).max(1)).min(19) as u8
-                }
-                _ => return Ok(()),
-            };
-            self.job.progress(percent).map_err(unavailable)
+            }
+            Ok(())
         };
         let commit = |final_commit, action: &mut dyn FnMut() -> Result<()>| {
             check()?;
@@ -95,5 +127,48 @@ impl PendingSwitch {
                 )
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{switch_phase_message, switch_phase_percent};
+
+    #[test]
+    fn switch_phase_message_distinguishes_partial_counts_from_known_totals() {
+        for (done, total, expected) in [
+            (0, None, "switch-diary"),
+            (1, None, "switch-diary: 1 processed"),
+            (2, None, "switch-diary: 2 processed"),
+            (2, Some(2), "switch-diary: 2/2"),
+            (0, Some(0), "switch-diary"),
+        ] {
+            assert_eq!(
+                switch_phase_message("switch-diary", done, total).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(switch_phase_message("switch-index", 1, None), None);
+    }
+
+    #[test]
+    fn switch_phase_percent_handles_unknown_empty_and_known_totals() {
+        for (phase, start, midpoint, end) in [
+            ("switch-index", 20, 49, 79),
+            ("switch-diary", 80, 89, 99),
+        ] {
+            assert_eq!(switch_phase_percent(phase, 1, None), Some(start));
+            assert_eq!(switch_phase_percent(phase, 0, Some(0)), Some(end));
+            assert_eq!(switch_phase_percent(phase, 0, Some(2)), Some(start));
+            assert_eq!(switch_phase_percent(phase, 1, Some(2)), Some(midpoint));
+            assert_eq!(switch_phase_percent(phase, 3, Some(2)), Some(end));
+            assert_eq!(
+                switch_phase_percent(phase, u64::MAX, Some(u64::MAX)),
+                Some(end)
+            );
+        }
+        assert_eq!(switch_phase_percent("switch-verify", 0, None), Some(5));
+        assert_eq!(switch_phase_percent("switch-load", 0, None), Some(15));
+        assert_eq!(switch_phase_percent("unknown", 0, None), None);
     }
 }

@@ -34,6 +34,8 @@ pub(super) struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     progress_percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
     #[serde(skip)]
     pub(super) revision: u64,
@@ -46,6 +48,7 @@ impl Snapshot {
             kind: "backup_import",
             state,
             progress_percent: (state == Phase::Completed).then_some(100),
+            message: None,
             error: (state == Phase::Failed).then(|| json!({
                 "type": "about:blank", "status": 500, "code": "backup_restore_failed",
                 "title": "Backup restoration failed", "detail": "Backup restoration failed",
@@ -95,6 +98,7 @@ impl Entry {
 
     fn finish(&self, state: &mut State, phase: Phase) {
         state.snapshot.state = phase;
+        state.snapshot.message = None;
         if phase == Phase::Completed {
             state.snapshot.progress_percent = Some(100);
         } else if phase == Phase::Failed && state.snapshot.error.is_none() {
@@ -126,6 +130,23 @@ impl Entry {
         {
             state.snapshot.progress_percent = Some(percent);
             self.publish(&mut state);
+        }
+        Ok(())
+    }
+
+    pub(super) fn progress_message(&self, percent: u8, message: Option<String>) -> V1Result<()> {
+        let mut state = self.lock()?;
+        if state.snapshot.state == Phase::Running {
+            let next_percent = state
+                .snapshot
+                .progress_percent
+                .map_or(percent, |old| old.max(percent));
+            if state.snapshot.progress_percent != Some(next_percent) || state.snapshot.message != message
+            {
+                state.snapshot.progress_percent = Some(next_percent);
+                state.snapshot.message = message;
+                self.publish(&mut state);
+            }
         }
         Ok(())
     }
@@ -192,6 +213,7 @@ impl Registry {
             kind,
             state: Phase::Pending,
             progress_percent: None,
+            message: None,
             error: None,
             revision: 1,
         };
@@ -285,6 +307,11 @@ impl Job {
     pub(super) fn progress(&self, percent: u8) -> V1Result<()> {
         self.0.progress(percent)
     }
+
+    pub(super) fn progress_message(&self, percent: u8, message: Option<String>) -> V1Result<()> {
+        self.0.progress_message(percent, message)
+    }
+
     pub(super) fn finish(&self, phase: Phase) {
         if let Ok(mut state) = self.0.lock() {
             if !state.snapshot.terminal() {
@@ -322,6 +349,48 @@ impl Drop for Job {
     fn drop(&mut self) {
         self.finish(Phase::Failed);
     }
+}
+
+#[cfg(test)]
+pub(super) static DIARY_PROGRESS_GATE: Mutex<Option<std::sync::mpsc::Receiver<()>>> =
+    Mutex::new(None);
+
+#[cfg(test)]
+#[test]
+fn progress_message_publishes_same_percent_and_clears_on_finish() -> anyhow::Result<()> {
+    fn checked<T>(result: V1Result<T>) -> anyhow::Result<T> {
+        result.map_err(|failure| anyhow::anyhow!("{failure:?}"))
+    }
+
+    let registry = Registry::default();
+    let job = checked(registry.begin(RestScope::receipt_fixture(), "model_switch"))?;
+    assert!(checked(job.start())?);
+    let mut events = job.entry().subscribe();
+
+    let mut revision = events.borrow_and_update().revision;
+    for (percent, message) in [
+        (80, "switch-diary"),
+        (80, "switch-diary: 1 processed"),
+        (70, "switch-diary: 2 processed"),
+    ] {
+        checked(job.progress_message(percent, Some(message.to_owned())))?;
+        let snapshot = events.borrow_and_update();
+        revision += 1;
+        assert_eq!(snapshot.revision, revision);
+        assert_eq!(snapshot.progress_percent, Some(80));
+        assert_eq!(snapshot.message.as_deref(), Some(message));
+    }
+
+    checked(job.progress_message(80, Some("switch-diary: 2 processed".to_owned())))?;
+    assert!(!events.has_changed()?);
+    job.finish(Phase::Completed);
+    checked(job.progress_message(99, Some("switch-diary".to_owned())))?;
+    let snapshot = events.borrow_and_update();
+    assert_eq!(snapshot.revision, revision + 1);
+    assert_eq!(snapshot.event(), "completed");
+    assert_eq!(snapshot.progress_percent, Some(100));
+    assert!(serde_json::to_value(&*snapshot)?.get("message").is_none());
+    Ok(())
 }
 
 #[cfg(test)]
