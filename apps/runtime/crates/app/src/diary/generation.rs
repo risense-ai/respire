@@ -67,16 +67,6 @@ pub fn rebuild_with_progress<E: Embedder>(
     rebuild_inner(store, keys, provider, check, commit, progress, true)
 }
 
-enum PlannedDiary {
-    Unchanged(usize),
-    Rebuild {
-        id: String,
-        current_version: String,
-        entry: MemoryEntry,
-        fragments: Vec<Fragment>,
-    },
-}
-
 fn rebuild_inner<E: Embedder>(
     store: &LocalStore,
     keys: &SessionKeys,
@@ -127,9 +117,19 @@ fn rebuild_inner<E: Embedder>(
         }
         stats
     };
-    let mut live_sources = HashSet::new();
-    let mut planned = Vec::with_capacity(sources.len());
     let mut total = 0usize;
+    if verify_unchanged {
+        for source in &sources {
+            check()?;
+            let current_version = version(source);
+            let entry = MemoryEngine::open(keys, source)
+                .with_context(|| format!("cannot decode diary {}", source.id))?;
+            total += split(&entry, &current_version).len();
+        }
+    }
+    let mut completed = 0;
+    progress(completed, total)?;
+    let mut live_sources = HashSet::new();
     for source in sources {
         check()?;
         live_sources.insert(source.id.clone());
@@ -141,91 +141,65 @@ fn rebuild_inner<E: Embedder>(
             .copied()
             .unwrap_or((0, false));
         if !verify_unchanged && source_unchanged && !has_invalid {
-            total += cached_count;
-            planned.push(PlannedDiary::Unchanged(cached_count));
+            for _ in 0..cached_count {
+                check()?;
+                completed += 1;
+                progress(completed, total)?;
+            }
             continue;
         }
         let entry = MemoryEngine::open(keys, &source)
             .with_context(|| format!("cannot decode diary {}", source.id))?;
-        let fragments = split(&entry, &current_version);
-        total += fragments.len();
-        planned.push(PlannedDiary::Rebuild {
-            id: source.id,
-            current_version,
-            entry,
-            fragments,
-        });
-    }
-    let mut completed = 0;
-    progress(completed, total)?;
-    for item in planned {
-        match item {
-            PlannedDiary::Unchanged(cached_count) => {
-                for _ in 0..cached_count {
-                    check()?;
-                    completed += 1;
-                    progress(completed, total)?;
-                }
-            }
-            PlannedDiary::Rebuild {
-                id,
-                current_version,
-                entry,
-                fragments,
-            } => {
-                check()?;
-                let cached = {
-                    let mut stmt = db.prepare(
-                        "SELECT id,artifact FROM diary_artifacts WHERE source_id=?1 AND generation=?2",
-                    )?;
-                    let rows = stmt
-                        .query_map(params![id, generation], |r| {
-                            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-                        })?
-                        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-                    rows
-                };
-                let ready = cached.is_empty()
-                    || core_sdk::index_ready(&cached.values().cloned().collect::<Vec<_>>())
-                        .unwrap_or(false);
-                let mut live = HashSet::new();
-                for fragment in fragments {
-                    check()?;
-                    live.insert(fragment.index_id.clone());
-                    if !(ready && cached.contains_key(&fragment.index_id)) {
-                        let prepared = provider.prepare(&indexed_entry(&entry, &fragment))?;
-                        guarded(store, &revision, &mut commit, || {
-                            db.execute("INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",params![fragment.index_id,id,generation,prepared.artifact])?;
-                            Ok(())
-                        })?;
-                    }
-                    completed += 1;
-                    progress(completed, total)?;
-                }
-                check()?;
+        let cached = {
+            let mut stmt = db.prepare(
+                "SELECT id,artifact FROM diary_artifacts WHERE source_id=?1 AND generation=?2",
+            )?;
+            let rows = stmt
+                .query_map(params![source.id, generation], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                })?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            rows
+        };
+        let ready = cached.is_empty()
+            || core_sdk::index_ready(&cached.values().cloned().collect::<Vec<_>>())
+                .unwrap_or(false);
+        let mut live = HashSet::new();
+        for fragment in split(&entry, &current_version) {
+            check()?;
+            live.insert(fragment.index_id.clone());
+            if !(ready && cached.contains_key(&fragment.index_id)) {
+                let prepared = provider.prepare(&indexed_entry(&entry, &fragment))?;
                 guarded(store, &revision, &mut commit, || {
-                    let tx = db.transaction()?;
-                    let ids = {
-                        let mut stmt = tx.prepare("SELECT id FROM diary_artifacts WHERE source_id=?1")?;
-                        let rows = stmt
-                            .query_map([&id], |r| r.get::<_, String>(0))?
-                            .collect::<rusqlite::Result<Vec<_>>>()?;
-                        rows
-                    };
-                    for stale in ids {
-                        if !live.contains(&stale) {
-                            tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [stale])?;
-                        }
-                    }
-                    tx.execute(
-                        "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
-                        params![id, current_version],
-                    )?;
-                    tx.commit()?;
+                    db.execute("INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",params![fragment.index_id,source.id,generation,prepared.artifact])?;
                     Ok(())
                 })?;
             }
+            completed += 1;
+            progress(completed, total)?;
         }
+        check()?;
+        guarded(store, &revision, &mut commit, || {
+            let tx = db.transaction()?;
+            let ids = {
+                let mut stmt = tx.prepare("SELECT id FROM diary_artifacts WHERE source_id=?1")?;
+                let rows = stmt
+                    .query_map([&source.id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            for stale in ids {
+                if !live.contains(&stale) {
+                    tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [stale])?;
+                }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
+                params![source.id, current_version],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })?;
     }
     check()?;
     let stale_ids: Vec<String> = {
