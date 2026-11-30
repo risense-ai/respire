@@ -13,6 +13,7 @@ import { ARCHIVED_CARD_REPO, classifyCard, fetchAllCards as fetchAllCardsFromApi
 import { auditLessons } from "./lib/lessons-audit.mjs";
 import { cmdArchiveNext, cmdEvidenceRegister, cmdReleaseCheck } from "./lib/lifecycle.mjs";
 import { cmdPostVerdict, cmdReviewNext, cmdVerifyMerge } from "./lib/pr-review.mjs";
+import { cmdHooksInstall, cmdSpecCheck, cmdSpecStatus, cmdSpecUnlock } from "./lib/spec-gate.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 // Paginated Issue listings exceed the 1 MiB child-process default (ENOBUFS).
@@ -430,7 +431,14 @@ function cmdPreflight() {
     console.log(`  [INFO] optional legacy sibling ${name}: ${present ? "present" : "absent"}`);
   }
 
-  for (const script of ["process/scripts/validate-openspec.mjs", "scripts/check-guardrails.mjs"]) {
+  const hooksRes = tryExec("git", ["config", "--get", "core.hooksPath"]);
+  if (hooksRes.ok && hooksRes.out === ".githooks") {
+    console.log("  [OK]   git core.hooksPath=.githooks (Mode A hooks active)");
+  } else {
+    console.log("  [WARN] git core.hooksPath is not .githooks. Run: node process/scripts/respire-process.mjs hooks-install");
+  }
+
+  for (const script of ["process/scripts/validate-openspec.mjs", "scripts/check-guardrails.mjs", "scripts/check-feature-inventory.mjs"]) {
     const result = tryExec(process.execPath, [script]);
     if (result.ok) {
       console.log(`  [OK]   ${script}\n${result.out}`);
@@ -462,12 +470,20 @@ switch (cmd) {
   case "complete": cmdComplete(rest); break;
   case "sync": cmdSync(); break;
   case "approve-milestone": cmdApproveMilestone(rest[0]); break;
+  case "hooks-install": cmdHooksInstall({ root: ROOT }, rest); break;
+  case "spec-check": cmdSpecCheck({ root: ROOT }, rest); break;
+  case "spec-unlock": cmdSpecUnlock({ root: ROOT }, rest); break;
+  case "spec-status": cmdSpecStatus({ root: ROOT }); break;
   case "roles": cmdRoles(rest); break;
   default:
     console.log([
       "Respire Process CLI - Deterministic Multi-Agent Orchestrator",
       "Usage: node process/scripts/respire-process.mjs <command> [options]",
       "  preflight                                   Verify tools, gh auth & local guardrails",
+      "  hooks-install                               Enable repository .githooks Mode A pre-commit/pre-push gates",
+      "  spec-check [--scope <id> | --files <p...>]  Show governing Resource specs & Mode A gate status",
+      "  spec-unlock --bugfix --ref <R> --reason <T> Unlock worktree for verified internal bugfix (or --clear)",
+      "  spec-status                                 Show branch Mode A gate status across product surfaces",
       "  status                                      Summarize Milestones and DAG cards",
       "  next [--json]                               Pick the single next READY card (Fail-Closed)",
       "  claim <CARD-XXX | owner/repo#num>           Lock card (+agent:in-progress)",

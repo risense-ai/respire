@@ -37,13 +37,15 @@ Legacy sibling checkouts are optional.
    - Adds `agent:in-progress` and removes `agent:ready` on GitHub.
 3. **Read all governing documents**:
    - Read [AGENTS.md](../AGENTS.md), [LESSONS.md](../LESSONS.md), and the card's OpenSpec Change artifacts.
-4. **Create an isolated Git Worktree (NEVER modify clean `main` clones)**:
+4. **Create an isolated Git Worktree & enable Mode A Spec-First Gate (NEVER modify clean `main` clones)**:
    - Run the exact `worktree_command` printed by `next`, e.g.:
      `git worktree add ../.worktrees/<card-id>/respire -b feat/<card-id>`
+   - Install local Git hooks once (`node process/scripts/respire-process.mjs hooks-install`) and inspect governing Resource docs (`node process/scripts/respire-process.mjs spec-check --scope <domain>`).
+   - Commit Resource updates (`openspec/`, `contracts/`, `prototypes/`) BEFORE editing or committing governed product code under `apps/` (or run `spec-unlock --bugfix --ref <REQ-ID> --reason "<why>"` for verified internal bugfixes).
    - NEVER commit feature work into legacy `respire-runtime`, `respire-cli`, `respire-client2` repos.
 5. **Implement atomically & run local gates**:
    - Keep code files **≤ 600 lines**, OpenSpec `.md` files **≤ 400 lines**, Rust non-test code free of `.unwrap()`/`.expect()`, and **zero CJK characters outside UI i18n paths**.
-   - Run `node process/scripts/validate-openspec.mjs` and `node scripts/check-guardrails.mjs` from the worktree root, plus affected component tests.
+   - Run `node process/scripts/validate-openspec.mjs`, `node scripts/check-guardrails.mjs`, and `node scripts/check-feature-inventory.mjs` from the worktree root, plus affected component tests.
 6. **Open a Milestone-linked PR & hand off to an independent Verifier**:
    - Attach the **exact GitHub Milestone** from the card, include **`Fixes <owner/repo>#<issue>`** in the PR body, and paste real command outputs.
    - Run `node process/scripts/respire-process.mjs mark-verify <CARD-XXX>` to move the Issue from `agent:in-progress` to `agent:verify`.

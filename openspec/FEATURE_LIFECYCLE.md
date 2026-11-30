@@ -25,7 +25,7 @@ For Change `008` and later, obtain `spec:approved` on the `openspec/` design and
 
 ## 2. Change, Bugfix & Review Recipes
 
-Recipes A through D follow the **Monorepo No-Drift Rule**. Land changes to behavior, contracts, the catalog, the UI, or the CLI with the affected specs, contracts and generated SDKs, prototypes, and acceptance cases in the same PR.
+Recipes A through D follow the **Mode A Resource-First Gate & Monorepo No-Drift Rule**. Commit affected Resource updates (`openspec/`, `contracts/`, `prototypes/`) BEFORE modifying or committing governed product code under `apps/`, and keep `openspec/feature-inventory.json` synchronized with zero silent capability removals.
 
 ### Recipe A: Adjusting a Client2 UI Screen or Interaction
 
@@ -64,7 +64,7 @@ Recipes A through D follow the **Monorepo No-Drift Rule**. Land changes to behav
 - **Case 1 — Lightweight Bugfix (Existing Spec Already Defines Correct Behavior)**:
   1. **Bug Card (`respire-card`)**: Open or claim an Issue citing the exact violated `openspec/specs/<domain>/spec.md` § section and reproduction steps (no new 4-file OpenSpec Change needed when contracts and UX do not change). Wait for Maintainer `spec:approved`.
   2. **Fail-First Regression Test**: Inside `../.worktrees/<card-id>/respire`, write a failing unit test or `test-cases/` reproduction scenario FIRST, confirm it fails before patching, then apply the minimal English-only fix (`<= 600` lines/file, preserving all 4-layer boundaries).
-  3. **No-Drift Waiver & Hand-Off**. Use `No-Drift: internal-bugfix (<reason>)` in the PR description only when specs, contracts, and UI stay unchanged. Include the fail-first regression test in that PR and record its failure before the fix and its pass after. Run `check-guardrails.mjs` and the affected component tests, link the Milestone and `Fixes <repo>#<num>`, and run `respire-process.mjs mark-verify <CARD>`.
+  3. **Bounded No-Drift Waiver & Hand-Off**. Run `node process/scripts/respire-process.mjs spec-unlock --bugfix --ref <REQ-ID|L-NNN|openspec/specs/...> --reason "<why>"` before editing `apps/`, and include `No-Drift: internal-bugfix (<ref>: <reason>)` in the PR description only when specs, contracts, and UI stay unchanged (max 5 modified product files, zero added/deleted product files). Include the fail-first regression test in that PR and record its failure before the fix and its pass after. Run `check-guardrails.mjs`, `check-feature-inventory.mjs`, and the affected component tests, link the Milestone and `Fixes <repo>#<num>`, and run `respire-process.mjs mark-verify <CARD>`.
   4. **`LESSONS.md` 3-Strike Audit**. Record non-trivial or recurring root causes in `LESSONS.md` in the same PR. If the failure pattern reaches three occurrences, file a `guardrail` Issue to add an automated static or CI parity check.
 - **Case 2 — Spec-Changing Bugfix (Contract, Behavior, or UI Flow Changes)**:
   - Follow the eight-step loop for a standard Change. Land the fix with its delta spec, applicable contract and SDK or prototype updates, and regression coverage in the same PR. Run `oasdiff` for OpenAPI changes.

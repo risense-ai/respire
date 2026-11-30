@@ -13,11 +13,11 @@ const routeTest = 'apps/runtime/crates/commands/src/runtime_http/v1/memories_tes
 const catalog = 'apps/client2/internal/host/models_catalog.go';
 const page = 'apps/client2/internal/desktop/frontend/pages/memories.mjs';
 const cli = 'apps/cli/cli/src/main.rs';
-const waiver = 'No-Drift: internal-bugfix (Fix stale state)';
+const waiver = 'No-Drift: internal-bugfix (REQ-MODEL-001: Fix stale state)';
 const noTriggers = { ok: true, triggeredRules: [], violations: [], waived: false };
 
 test('ignores docs-only and unrelated changes', () => {
-  assert.deepEqual(checkSyncAlignment({ changedFiles: ['', 'README.md', 'apps/core/src/lib.rs'] }), noTriggers);
+  assert.deepEqual(checkSyncAlignment({ changedFiles: ['', 'README.md', 'apps/core/docs/notes.md', 'apps/runtime/scripts/build.sh'] }), noTriggers);
 });
 
 test('CLI ignores changes unique to the base branch', (context) => {
@@ -74,29 +74,43 @@ test('CLI rejects a waiver when the regression test was deleted', (context) => {
 });
 
 const surfaces = [
-  ['runtime-http', [route], 'contracts/runtime-api/openapi.yaml'],
+  ['runtime-http', [route], ['contracts/runtime-api/openapi.yaml']],
   ['model-catalog', [
     catalog,
     'apps/runtime/crates/app/src/embedding/catalog.rs',
     'apps/runtime/crates/core-sdk/src/model_probe/probe.rs',
-  ], 'prototypes/mock-api/catalog.json'],
-  ['client2-ui', ['pages', 'onboarding', 'memory', 'styles', 'ui'].map((directory) =>
-    `apps/client2/internal/desktop/frontend/${directory}/index.mjs`
-  ), 'test-cases/client2-e2e/ui.test.mjs'],
-  ['cli-surface', [cli, 'apps/cli/cli/src/mcp/server.rs', 'apps/cli/crates/commands/src/rpc/client.rs'], 'test-cases/cli-e2e/cli.test.mjs'],
+    'apps/runtime/runtime/src/model_control/slots.rs',
+  ], ['openspec/specs/model-lifecycle/spec.md']],
+  ['runtime-core', [
+    'apps/runtime/runtime/src/main.rs',
+    'apps/runtime/crates/app/src/diary.rs',
+    'apps/runtime/spawn/src/owner_credential/mod.rs',
+  ], ['openspec/specs/architecture-guardrails/spec.md']],
+  ['client2-ui', [
+    'apps/client2/internal/desktop/frontend/app.js',
+    ...['pages', 'onboarding', 'memory', 'styles', 'ui'].map((directory) =>
+      `apps/client2/internal/desktop/frontend/${directory}/index.mjs`
+    ),
+  ], ['prototypes/pages/models.html', 'openspec/specs/desktop-ui/spec.md']],
+  ['cli-surface', [
+    cli,
+    'apps/cli/cli/src/mcp/server.rs',
+    'apps/cli/cli/src/doctor/mod.rs',
+    'apps/cli/crates/commands/src/rpc/client.rs',
+  ], ['openspec/specs/cli-and-mcp/spec.md']],
 ];
 
 for (const [rule, sources, supporting] of surfaces) {
   test(`${rule} requires a corresponding governance change`, () => {
     for (const source of sources) {
-      const failed = checkSyncAlignment({ changedFiles: [source, 'openspec/ROADMAP.md', 'test-cases/README.md'] });
+      const failed = checkSyncAlignment({ changedFiles: [source, 'openspec/ROADMAP.md', 'test-cases/README.md', 'test-cases/scenarios/001-health-and-capabilities.yaml'] });
       assert.equal(failed.ok, false);
       assert.deepEqual(failed.triggeredRules, [rule]);
       assert.equal(failed.waived, false);
       assert.equal(failed.violations.length, 1);
       assert.match(failed.violations[0], new RegExp(rule));
 
-      assert.deepEqual(checkSyncAlignment({ changedFiles: [source, supporting] }), {
+      assert.deepEqual(checkSyncAlignment({ changedFiles: [source, ...supporting] }), {
         ok: true, triggeredRules: [rule], violations: [], waived: false,
       });
     }
@@ -145,15 +159,29 @@ test('documentation, dotfiles, and archived changes do not satisfy governance re
   }
 });
 
-test('accepts OpenSpec proposals and specs as supporting artifacts', () => {
+test('accepts matching OpenSpec domain specs and declared cross-surface proposals, while rejecting unrelated domains', () => {
   for (const file of [
     'openspec/specs/runtime-api/spec.md',
-    'openspec/changes/008-sync/proposal.md',
     'openspec/changes/008-sync/specs/runtime-api/spec.md',
   ]) {
     assert.deepEqual(checkSyncAlignment({ changedFiles: [route, file] }), {
       ok: true, triggeredRules: ['runtime-http'], violations: [], waived: false,
     }, file);
+  }
+  assert.deepEqual(checkSyncAlignment({
+    changedFiles: [route, 'openspec/changes/008-sync/proposal.md'],
+    declaredSurfaces: ['runtime-http', 'client2-host'],
+  }), {
+    ok: true, triggeredRules: ['runtime-http'], violations: [], waived: false,
+  });
+  for (const unrelated of [
+    'openspec/specs/cli-and-mcp/spec.md',
+    'openspec/changes/008-sync/specs/cli-and-mcp/spec.md',
+    'openspec/changes/008-sync/proposal.md',
+  ]) {
+    const failed = checkSyncAlignment({ changedFiles: [route, unrelated] });
+    assert.equal(failed.ok, false, unrelated);
+    assert.match(failed.violations[0], /^runtime-http requires a change in/);
   }
 });
 
@@ -188,20 +216,20 @@ test('accepts a standalone PR body waiver with a regression test', () => {
   const stub = 'No-Drift: internal-bugfix (TODO)';
   for (const line of [
     waiver,
-    `  - ${waiver.toLowerCase()}  `,
+    `  - ${waiver.toLowerCase().replace('req-model-001', 'REQ-MODEL-001')}  `,
     `* ${waiver}`,
     `   ${waiver}`,
-    'No-Drift: internal-bugfix (See [doc](https://example.com/Foo_(bar)))',
-    'No-Drift: internal-bugfix (Fix stale state (retry path))',
-    'No-Drift: internal-bugfix (Fix `stale()` panic)',
-    'No-Drift: internal-bugfix (Fix `)` token handling)',
-    'No-Drift: internal-bugfix (Fix stale state\\))',
-    'No-Drift: internal-bugfix (Fix stale state\\\\)',
-    'No-Drift: internal-bugfix (Fix foo_bar_baz)',
-    'No-Drift: internal-bugfix (Fix [odd)](url "title )"))',
-    'No-Drift: internal-bugfix (~~fix stale~~)',
-    'No-Drift: internal-bugfix (`~~x~~`)',
-    'No-Drift: internal-bugfix (abc&fjlig;)',
+    'No-Drift: internal-bugfix (REQ-MODEL-001 See [doc](https://example.com/Foo_(bar)))',
+    'No-Drift: internal-bugfix (REQ-MODEL-001 Fix stale state (retry path))',
+    'No-Drift: internal-bugfix (L-012 Fix `stale()` panic)',
+    'No-Drift: internal-bugfix (L-012 Fix `)` token handling)',
+    'No-Drift: internal-bugfix (REQ-UI-001 Fix stale state\\))',
+    'No-Drift: internal-bugfix (REQ-UI-001 Fix stale state\\\\)',
+    'No-Drift: internal-bugfix (openspec/specs/runtime-api/spec.md Fix foo_bar_baz)',
+    'No-Drift: internal-bugfix (REQ-CLI-001 Fix [odd)](url "title )"))',
+    'No-Drift: internal-bugfix (REQ-STORE-001 ~~fix stale~~)',
+    'No-Drift: internal-bugfix (REQ-GOV-001 `~~x~~`)',
+    'No-Drift: internal-bugfix (REQ-GOV-001 abc&fjlig;)',
   ]) {
     const prBody = `<!--\r\n${stub}\r\n-->\r\n\`\`\`\r\n${stub}\r\n\`\`\`\r\nFixed a bug.\r\n${line}\r\nDetails.`;
     assert.deepEqual(checkSyncAlignment({ changedFiles, prBody }), expected, line);
@@ -466,8 +494,8 @@ test('deleted files trigger governance checks but cannot satisfy them', () => {
 
 test('accepts angle-bracketed Markdown link destinations and autolinks in waiver reasons', () => {
   for (const prBody of [
-    'No-Drift: internal-bugfix ([stale](<https://example.com>))',
-    'No-Drift: internal-bugfix (See <https://example.com>)',
+    'No-Drift: internal-bugfix (REQ-MODEL-001 [stale](<https://example.com>))',
+    'No-Drift: internal-bugfix (L-013 See <https://example.com>)',
   ]) {
     const result = checkSyncAlignment({ changedFiles: [route, routeTest], prBody });
     assert.equal(result.ok, true, prBody);

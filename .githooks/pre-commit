@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+# Mode A Resource-First pre-commit gate.
+# Merge commits (MERGE_HEAD present) are automatically allowed.
+# Emergency escape for local maintainer maintenance only: git commit --no-verify
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+node scripts/check-spec-gate.mjs --staged

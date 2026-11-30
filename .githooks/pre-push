@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+# Mode A Resource-First and feature inventory pre-push gate.
+# Optional: set RESPIRE_PR_BODY_FILE=<path> to validate a PR-body waiver locally,
+# or unlock a verified internal bugfix via:
+#   node process/scripts/respire-process.mjs spec-unlock --bugfix --ref <REQ-ID> --reason "<why>"
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+node process/scripts/validate-openspec.mjs
+node scripts/check-guardrails.mjs
+
+base_ref=""
+for candidate in origin/main main origin/master master; do
+  if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
+    base_ref="$candidate"
+    break
+  fi
+done
+
+if [ -z "$base_ref" ]; then
+  echo "pre-push gate failed closed: could not resolve base branch (origin/main, main, origin/master, or master). Fetch origin/main first." >&2
+  exit 1
+fi
+
+base_sha="$(git merge-base "$base_ref" HEAD)"
+head_sha="$(git rev-parse HEAD)"
+node scripts/check-feature-inventory.mjs --base "$base_sha"
+
+if [ -n "${RESPIRE_PR_BODY_FILE:-}" ]; then
+  node scripts/check-sync-alignment.mjs --base "$base_sha" --base-is-merge-base --head "$head_sha" --pr-body-file "$RESPIRE_PR_BODY_FILE" --allow-local-unlock
+else
+  node scripts/check-sync-alignment.mjs --base "$base_sha" --base-is-merge-base --head "$head_sha" --allow-local-unlock
+fi
