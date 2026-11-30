@@ -2,7 +2,7 @@
 // Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, CI, and CLI checks.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
@@ -21,35 +21,28 @@ import {
 
 export { loadUnlockReceipt, verifySpecRefExists };
 
-// Fail-closed MCP tool classification: ONLY explicitly enumerated read-only MCP tools skip gating.
-// No prefix heuristic is used, so write tools named e.g. read_and_replace are never treated as read-only.
-const READ_ONLY_MCP_TOOLS = new Set([
-  'find_symbol',
-  'find_referencing_symbols',
-  'find_implementations',
-  'find_declaration',
-  'get_symbols_overview',
-  'get_diagnostics_for_file',
-  'read_memory',
-  'list_memories',
-  'get_current_config',
-  'initial_instructions',
-  'onboarding',
-  'activate_project',
-  'read_file',
-  'read_resource',
-  'list_resources',
-  'whoami',
-  'docs',
-  'search',
+// Fail-closed tool classification: ONLY explicitly enumerated read-only tools skip gating.
+// Any other tool (top-level or MCP) is treated as write-capable and fails closed on
+// unverifiable, truncated, or apps/ directory targets.
+const READ_ONLY_TOOLS = new Set([
+  'find_symbol', 'find_referencing_symbols', 'find_implementations', 'find_declaration',
+  'get_symbols_overview', 'get_diagnostics_for_file', 'read_memory', 'list_memories',
+  'get_current_config', 'initial_instructions', 'onboarding', 'activate_project',
+  'read_file', 'read_resource', 'list_resources', 'search_web', 'whoami', 'docs', 'search',
 ]);
+const DIRECT_FILE_TOOLS = new Set([
+  'write_file', 'edit_file', 'write_to_file', 'replace_file_content',
+  'multi_replace_file_content', 'Write', 'Edit', 'MultiEdit',
+]);
+const MAX_WALK_DEPTH = 16;
 const PATH_STRING_KEYS = new Set([
   'Path', 'path', 'TargetFile', 'targetFile', 'file_path', 'filePath', 'relative_path',
   'relativePath', 'FilePath', 'filename', 'file', 'old_path', 'new_path', 'oldPath',
-  'newPath', 'source', 'destination', 'src', 'dst', 'from', 'to', 'target',
+  'newPath', 'source', 'destination', 'src', 'dst', 'from', 'to', 'target', 'dir', 'directory',
 ]);
 const PATH_ARRAY_KEYS = new Set(['paths', 'files', 'file_paths', 'target_files']);
-const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/(?:core|runtime|cli|client2)|openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+)/g;
+const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/(?:core|runtime|cli|client2)(?:\/[^\s"'`<>|;,)]+)?|(?:openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+))/g;
+const EXEMPT_APP_SUBDIR_RE = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/;
 const RESOURCE_DIRS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
 const baseRefCache = new Map();
 
@@ -336,17 +329,29 @@ function collectEmbeddedPaths(str, out) {
   }
 }
 
-function walkArgumentPaths(value, out, depth = 0) {
-  if (depth > 6 || value == null) return;
+function walkArgumentPaths(value, out, state, depth = 0) {
+  if (value == null) return;
+  if (depth > MAX_WALK_DEPTH) {
+    state.truncated = true;
+    return;
+  }
   if (typeof value === 'string') {
     collectEmbeddedPaths(value, out);
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) walkArgumentPaths(item, out, depth + 1);
+    for (const item of value) walkArgumentPaths(item, out, state, depth + 1);
     return;
   }
   if (typeof value === 'object') {
+    const dirBase = typeof value.path === 'string' ? value.path.trim()
+      : (typeof value.dir === 'string' ? value.dir.trim()
+        : (typeof value.directory === 'string' ? value.directory.trim() : ''));
+    const childName = typeof value.name === 'string' ? value.name.trim()
+      : (typeof value.filename === 'string' ? value.filename.trim() : '');
+    if (dirBase && childName && !path.isAbsolute(childName)) {
+      out.push(`${dirBase.replace(/[/\\]+$/, '')}/${childName}`);
+    }
     for (const [key, val] of Object.entries(value)) {
       if (PATH_STRING_KEYS.has(key) && typeof val === 'string' && val.trim()) {
         out.push(val.trim());
@@ -355,9 +360,24 @@ function walkArgumentPaths(value, out, depth = 0) {
           if (typeof item === 'string' && item.trim()) out.push(item.trim());
         }
       }
-      walkArgumentPaths(val, out, depth + 1);
+      walkArgumentPaths(val, out, state, depth + 1);
     }
   }
+}
+
+function isAmbiguousAppDirectory(rel, abs) {
+  const norm = normalizePath(rel).replace(/\/+$/, '');
+  if (!/^apps\/(?:core|runtime|cli|client2)(?:\/|$)/.test(norm)) return false;
+  if (EXEMPT_APP_SUBDIR_RE.test(norm)) return false;
+  if (existsSync(abs)) {
+    try {
+      if (statSync(abs).isDirectory()) return true;
+    } catch {
+      return true;
+    }
+  }
+  const base = path.posix.basename(norm);
+  return !base.includes('.');
 }
 
 export function extractHookTargetInfo(payload, repoRoot) {
@@ -367,32 +387,62 @@ export function extractHookTargetInfo(payload, repoRoot) {
     || payload?.tool_input || payload?.args || payload?.arguments || payload?.input || {};
   const cwd = payload?.cwd ? path.resolve(payload.cwd) : repoRoot;
   const rawPaths = [];
-  let unverifiableTool = null;
+  const walkState = { truncated: false };
+  const isMcp = toolName === 'call_mcp_tool';
+  const effectiveTool = isMcp ? String(args.ToolName || args.tool_name || args.tool || 'call_mcp_tool') : (toolName || 'unknown_tool');
 
-  if (toolName === 'call_mcp_tool') {
-    const mcpTool = String(args.ToolName || args.tool_name || args.tool || '');
-    if (READ_ONLY_MCP_TOOLS.has(mcpTool)) return { targets: [], unverifiableTool: null };
-    const mcpArgs = args.Arguments || args.arguments || args.input || args;
-    walkArgumentPaths(mcpArgs, rawPaths);
-    if (rawPaths.length === 0) {
-      unverifiableTool = mcpTool || 'call_mcp_tool';
-    }
-  } else {
-    walkArgumentPaths(args, rawPaths);
-    if (rawPaths.length === 0 && /^(?:apply_patch|execute_shell_command|move_file|rename_file|delete_file)$/i.test(toolName)) {
-      unverifiableTool = toolName;
-    }
+  if (READ_ONLY_TOOLS.has(effectiveTool)) {
+    return { targets: [], unverifiableReason: null };
+  }
+
+  const scanRoot = isMcp ? (args.Arguments || args.arguments || args.input || args) : args;
+  walkArgumentPaths(scanRoot, rawPaths, walkState, 0);
+
+  if (walkState.truncated) {
+    return {
+      targets: [],
+      unverifiableReason: `Spec gate failed closed: argument nesting exceeded depth limit (${MAX_WALK_DEPTH}) for '${effectiveTool}'.`,
+    };
   }
 
   const repoResolved = path.resolve(repoRoot);
   const relPaths = [];
+  let hasExternalFile = false;
+  let ambiguousDir = null;
+
   for (const raw of rawPaths) {
     const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(cwd, raw);
     const rel = path.relative(repoResolved, abs);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
-    relPaths.push(normalizePath(rel));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      if (DIRECT_FILE_TOOLS.has(effectiveTool) && path.basename(raw).includes('.')) {
+        hasExternalFile = true;
+      }
+      continue;
+    }
+    const norm = normalizePath(rel);
+    if (isAmbiguousAppDirectory(norm, abs)) {
+      ambiguousDir = norm;
+    }
+    relPaths.push(norm);
   }
-  return { targets: [...new Set(relPaths)], unverifiableTool };
+
+  const targets = [...new Set(relPaths)];
+  if (ambiguousDir && !targets.some((file) => Boolean(classifyProductFile(file)))) {
+    return {
+      targets,
+      unverifiableReason: `Spec gate failed closed: directory or ambiguous write target under apps/ ('${ambiguousDir}') for '${effectiveTool}'.`,
+    };
+  }
+  if (targets.length === 0) {
+    if (DIRECT_FILE_TOOLS.has(effectiveTool) && hasExternalFile) {
+      return { targets: [], unverifiableReason: null };
+    }
+    return {
+      targets: [],
+      unverifiableReason: `Spec gate failed closed: unverifiable write target for '${effectiveTool}'. Pass explicit repo file paths or use a path-addressable file tool.`,
+    };
+  }
+  return { targets, unverifiableReason: null };
 }
 
 export function extractHookTargetPaths(payload, repoRoot) {
@@ -423,12 +473,9 @@ function main(args) {
       console.log(JSON.stringify({ decision: 'deny', reason: 'Spec gate failed closed: malformed hook JSON payload.' }));
       return 0;
     }
-    const { targets, unverifiableTool } = extractHookTargetInfo(payload, repoRoot);
-    if (unverifiableTool) {
-      console.log(JSON.stringify({
-        decision: 'deny',
-        reason: `Spec gate failed closed: unverifiable write target for '${unverifiableTool}'. Pass explicit repo paths or use a path-addressable file tool.`,
-      }));
+    const { targets, unverifiableReason } = extractHookTargetInfo(payload, repoRoot);
+    if (unverifiableReason) {
+      console.log(JSON.stringify({ decision: 'deny', reason: unverifiableReason }));
       return 0;
     }
     const verdict = evaluateSpecGate({ repoRoot, targetFiles: targets, mode: 'pre-write', baseRef, head });
@@ -474,7 +521,7 @@ function main(args) {
     }
 
     const commits = collectCommitsSinglePass(repoRoot, mergeBase, head);
-    const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
+    const prBody = prBodyFile ? readFileSync(prBodyFile, 'utf8') : '';
     const syncCheck = checkSyncAlignment({
       changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, commits,
     });

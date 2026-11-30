@@ -214,27 +214,51 @@ test('bugfix unlock receipt unlocks bounded edits and rejects fake refs or overs
   assert.match(addBlocked.reason, /cannot add or delete governed product files/);
 });
 
-test('extractHookTargetPaths gates unknown MCP write tools, patch/command/move args, and fails closed on unverifiable MCP writes', (t) => {
+test('extractHookTargetPaths gates unknown tools, directory/shell/patch/move/deep args, and pins embedded scan paths', (t) => {
   const { cwd, git, write } = initTempRepo(t);
   git('checkout', '--quiet', '-b', 'feat/hook-shapes');
   write('openspec/specs/model-lifecycle/spec.md', '# Dirty\n');
 
-  const hookCases = [
-    ['apply_patch via patch key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps/runtime/runtime/src/main.rs\n@@\n' } } } }],
-    ['execute_shell_command via command key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }],
-    ['move_file via old_path/new_path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'move_file', Arguments: { old_path: 'apps/runtime/runtime/src/main.rs', new_path: 'apps/runtime/runtime/src/main2.rs' } } } }],
-    ['read_and_replace (no prefix allow)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_and_replace', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } } } }],
-    ['toolCall.arguments transport key', { cwd, toolCall: { name: 'write_file', arguments: { file_path: 'apps/runtime/runtime/src/main.rs' } } }],
-    ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }],
+  // Cases that MUST extract the concrete governed file via scanning/keys (mutation-pinning scan paths)
+  const pathExtractedCases = [
+    ['apply_patch via patch key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps/runtime/runtime/src/main.rs\n@@\n' } } } }, /Uncommitted Resource edits/],
+    ['execute_shell_command via command key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }, /Uncommitted Resource edits/],
+    ['move_file via old_path/new_path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'move_file', Arguments: { old_path: 'apps/runtime/runtime/src/main.rs', new_path: 'apps/runtime/runtime/src/main2.rs' } } } }, /Uncommitted Resource edits/],
+    ['split path + name keys', { cwd, toolCall: { name: 'write_file', args: { path: 'apps/runtime/runtime/src', name: 'main.rs', content: 'pwn' } } }, /Uncommitted Resource edits/],
+    ['read_and_replace (no prefix allow)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_and_replace', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } } } }, /Uncommitted Resource edits/],
+    ['toolCall.arguments transport key', { cwd, toolCall: { name: 'write_file', arguments: { file_path: 'apps/runtime/runtime/src/main.rs' } } }, /Uncommitted Resource edits/],
   ];
-  for (const [label, payload] of hookCases) {
+  for (const [label, payload, expectedReason] of pathExtractedCases) {
     const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], { cwd, input: JSON.stringify(payload), encoding: 'utf8' });
     assert.equal(res.status, 0, label);
     const out = JSON.parse(res.stdout);
     assert.equal(out.decision, 'deny', `${label}: ${res.stdout}`);
+    assert.match(out.reason, expectedReason, `${label}: expected path-based deny, got ${out.reason}`);
   }
 
-  for (const toolName of ['find_symbol', 'get_symbols_overview', 'read_memory']) {
+  // Directory-only shell commands, unenumerated write tools, and over-deep nesting MUST fail closed
+  let deepObj = { file_path: 'apps/runtime/runtime/src/main.rs' };
+  for (let i = 0; i < 18; i += 1) deepObj = { nested: deepObj };
+  const failClosedCases = [
+    ['Bash cd apps/ dir && redirect', { cwd, toolCall: { name: 'Bash', args: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } }, /directory or ambiguous write target/],
+    ['MCP execute_shell_command cd apps/ dir', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /directory or ambiguous write target/],
+    ['unenumerated top-level mutate_files', { cwd, toolCall: { name: 'mutate_files', args: { blob: 'nothing' } } }, /unverifiable write target/],
+    ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }, /unverifiable write target/],
+    ['over-deep nested path exceeding walk depth', { cwd, toolCall: { name: 'write_file', args: deepObj } }, /exceeded depth limit/],
+  ];
+  for (const [label, payload, expectedReason] of failClosedCases) {
+    const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], { cwd, input: JSON.stringify(payload), encoding: 'utf8' });
+    assert.equal(res.status, 0, label);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.decision, 'deny', `${label}: ${res.stdout}`);
+    assert.match(out.reason, expectedReason, `${label}: got ${out.reason}`);
+  }
+
+  // Missing --pr-body-file fails closed instead of degrading to empty string
+  const missingBody = spawnSync(process.execPath, [syncScript, '--base', git('rev-parse', 'HEAD'), '--pr-body-file', join(cwd, 'does-not-exist.txt')], { cwd, encoding: 'utf8' });
+  assert.equal(missingBody.status, 1);
+
+  for (const toolName of ['find_symbol', 'get_symbols_overview', 'read_memory', 'read_file']) {
     const readPaths = extractHookTargetPaths({
       cwd: repoRoot,
       toolCall: {

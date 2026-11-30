@@ -20,6 +20,7 @@ const PLACEHOLDER_RE = /<[^<>]*>|\b(?:todo|tbd|placeholder)\b/i;
 
 const classifyCache = new Map();
 const resourceTruthCache = new Map();
+const modeAResourceCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a-z0-9-]+\/spec\.md)\b/;
@@ -94,7 +95,11 @@ export function isResourceTruthFile(file) {
 }
 
 export function isModeAResourceFile(file) {
-  return isResourceTruthFile(file) || isDbOrCryptoFixture(file);
+  const rel = normalizePath(file);
+  if (modeAResourceCache.has(rel)) return modeAResourceCache.get(rel);
+  const result = isResourceTruthFile(rel) || isDbOrCryptoFixture(rel);
+  modeAResourceCache.set(rel, result);
+  return result;
 }
 
 export function isWaiverBlockingGovernanceFile(file) {
@@ -212,19 +217,26 @@ function readFileAtGitRef(repoRoot, gitRef, relPath) {
     return execFileSync('git', ['show', `${gitRef}:${relPath}`], {
       cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
     });
-  } catch {
-    return null;
+  } catch (error) {
+    const errText = String(error.stderr || error.message || '').trim();
+    if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
+      return null;
+    }
+    throw new Error(`git show ${gitRef}:${relPath} failed: ${errText}`);
   }
 }
 
-function listSpecFilesAtGitRef(repoRoot, gitRef) {
+function grepReqAtGitRef(repoRoot, gitRef, ref) {
+  const pattern = `^#{2,4}[[:space:]]+Requirement:[[:space:]]+\\[${ref}\\]`;
   try {
-    const out = execFileSync('git', ['ls-tree', '-r', '--name-only', gitRef, '--', 'openspec/specs'], {
+    execFileSync('git', ['grep', '-q', '-E', pattern, gitRef, '--', 'openspec/specs'], {
       cwd: repoRoot, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
     });
-    return out.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^openspec\/specs\/[^/]+\/spec\.md$/.test(s));
-  } catch {
-    return [];
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    const errText = String(error.stderr || error.message || '').trim();
+    throw new Error(`git grep ${ref} at ${gitRef} failed: ${errText}`);
   }
 }
 
@@ -248,11 +260,7 @@ export function verifySpecRefExists(repoRoot, ref, { gitRef = null } = {}) {
           return false;
         }
       }
-      const reqRe = new RegExp(`^#{2,4}\\s+Requirement:\\s+\\[${ref}\\]`, 'm');
-      for (const specRel of listSpecFilesAtGitRef(repoRoot, gitRef)) {
-        const text = readFileAtGitRef(repoRoot, gitRef, specRel);
-        if (text && reqRe.test(text)) return true;
-      }
+      return grepReqAtGitRef(repoRoot, gitRef, ref);
     }
     return false;
   }
@@ -338,8 +346,12 @@ export function collectCommitsSinglePass(cwd, mergeBase, head = 'HEAD') {
   if (!mergeBase) return [];
   const raw = execFileSync(
     'git',
-    ['log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H', `${mergeBase}..${head}`],
-    { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] },
+    [
+      'log', '--reverse', '--no-merges', '--name-status', '-z', '--no-renames', '--format=%x1e%H',
+      `${mergeBase}..${head}`,
+      '--', 'openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto', 'apps',
+    ],
+    { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] },
   );
   if (!raw) return [];
   const tokens = raw.split('\0');

@@ -215,7 +215,7 @@ function main(args) {
   const cwd = process.cwd();
   const mergeBase = execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
   const prBodyFile = options.get('--pr-body-file');
-  let prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
+  let prBody = prBodyFile ? readFileSync(prBodyFile, 'utf8') : '';
   if (!prBody && allowLocalUnlock) {
     prBody = loadLocalUnlockWaiver(cwd, mergeBase);
   }
