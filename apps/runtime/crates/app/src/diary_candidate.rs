@@ -47,15 +47,14 @@ pub fn rebuild_candidate_with_progress(
         Ok(())
     })?;
     let mut db = db.context("candidate diary cache was not opened")?;
-    let sources = versioned_sources(sources);
-    let counts = cached_fragment_counts(&db, Some(generation))?;
-    let mut total = planned_fragment_total(store, &path, &sources, &counts);
+    let initial_total = sources.is_empty().then_some(0);
+    progress(0, initial_total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
-    progress(0, total)?;
-    for (source, current_version) in sources {
+    for source in sources {
         let entry =
             open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
+        let current_version = version(&source);
         let mut live = HashSet::new();
         for fragment in split(&entry, &current_version) {
             let cached: Option<Vec<u8>> = db.query_row(
@@ -82,10 +81,7 @@ pub fn rebuild_candidate_with_progress(
             }
             live.insert(fragment.index_id);
             completed += 1;
-            if total.is_some_and(|planned| completed > planned) {
-                total = None;
-            }
-            progress(completed, total)?;
+            progress(completed, None)?;
         }
         commit_checkpoint(&mut || {
             let tx = db.transaction()?;
@@ -127,7 +123,7 @@ pub fn rebuild_candidate_with_progress(
         tx.commit()?;
         Ok(())
     })?;
-    if total != Some(completed) {
+    if initial_total != Some(completed) {
         progress(completed, Some(completed))?;
     }
     Ok(())

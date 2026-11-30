@@ -492,19 +492,12 @@ fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
     let mut streaming: Vec<_> = (0..=expected_total).map(|done| (done, None)).collect();
     streaming.push((expected_total, Some(expected_total)));
     assert_eq!(run()?, streaming);
-    assert_eq!(
-        run()?,
-        (0..=expected_total)
-            .map(|done| (done, Some(expected_total)))
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(run()?, streaming);
 
     writable_cache(&model_cache_path(provider.model_name())?)?.execute(
         "DELETE FROM diary_artifacts WHERE id != (SELECT min(id) FROM diary_artifacts)",
         [],
     )?;
-    streaming[0].1 = Some(1);
-    streaming[1].1 = Some(1);
     assert_eq!(run()?, streaming);
     Ok(())
 }

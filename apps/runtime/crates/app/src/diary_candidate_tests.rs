@@ -130,6 +130,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     assert_eq!(progress, [(0, None), (1, None), (2, None), (2, Some(2))]);
     assert_eq!(opened.replace(0), 1);
     assert!(!candidate_needs_rebuild(&store, generation)?);
+    progress.clear();
     rebuild_candidate_with_progress(
         &store,
         generation,
@@ -137,11 +138,12 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         open,
         |_| anyhow::bail!("already cached"),
         |action| action(),
-        |_, total| {
-            assert_eq!(total, Some(2));
+        |done, total| {
+            progress.push((done, total));
             Ok(())
         },
     )?;
+    assert_eq!(progress, [(0, None), (1, None), (2, None), (2, Some(2))]);
     assert_eq!(opened.get(), 1);
 
     let added = source("added", "new diary added during catch-up")?;
@@ -237,7 +239,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
 }
 
 #[test]
-fn diary_candidate_uses_read_only_incumbent_count_hints() -> Result<()> {
+fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
     let store = LocalStore::open(&library)?;
@@ -290,47 +292,79 @@ fn diary_candidate_uses_read_only_incumbent_count_hints() -> Result<()> {
         assert_eq!(opened, expected_opens);
         Ok(progress)
     };
-    let known = [(0, Some(2)), (1, Some(2)), (2, Some(2))];
-    assert_eq!(run("fixture-candidate", 1)?, known);
+    let streaming = [(0, None), (1, None), (2, None), (2, Some(2))];
+    assert_eq!(run("fixture-candidate", 1)?, streaming);
     assert_eq!(std::fs::read(&incumbent_path)?, incumbent_bytes);
 
     std::fs::rename(&incumbent_path, &legacy_path)?;
     std::fs::write(&incumbent_path, b"invalid SQLite cache")?;
-    let db = writable_cache(&legacy_path)?;
-    db.execute("UPDATE diary_artifacts SET generation = 'fixture-legacy'", [])?;
-    drop(db);
     let legacy_bytes = std::fs::read(&legacy_path)?;
-    assert_eq!(run("fixture-legacy-hint", 1)?, known);
+    assert_eq!(run("fixture-legacy", 1)?, streaming);
     assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
-
-    let unknown = [(0, None), (1, None), (2, None), (2, Some(2))];
-    let db = writable_cache(&legacy_path)?;
-    db.execute(
-        "UPDATE diary_artifacts SET generation = 'fixture-other'
-         WHERE id = (SELECT min(id) FROM diary_artifacts)",
-        [],
-    )?;
-    drop(db);
-    assert_eq!(run("fixture-mixed-hint", 1)?, unknown);
-
-    let db = writable_cache(&legacy_path)?;
-    db.execute("UPDATE diary_artifacts SET generation = 'fixture-legacy'", [])?;
-    db.execute(
-        "UPDATE diary_artifacts SET artifact = x''
-         WHERE id = (SELECT min(id) FROM diary_artifacts)",
-        [],
-    )?;
-    drop(db);
-    assert_eq!(run("fixture-empty-artifact-hint", 1)?, unknown);
-    std::fs::write(&legacy_path, &legacy_bytes)?;
 
     put(&store, &keys, &source("unindexed", "one more record")?)?;
     assert_eq!(
-        run("fixture-legacy-hint", 2)?,
+        run("fixture-legacy", 2)?,
         [(0, None), (1, None), (2, None), (3, None), (3, Some(3))]
     );
     assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
     assert_eq!(std::fs::read(&incumbent_path)?, b"invalid SQLite cache");
+    Ok(())
+}
+
+#[test]
+fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
+    let keys = SessionKeys::from_urk([37; 32])?;
+    let provider = core_sdk::search::HashingEmbedder::new(8);
+    let generation = "fixture-candidate";
+    let task_id = "fixture-switch";
+    store.queue_selection(&selection("candidate", generation)?, task_id)?;
+    for id in ["diary-a", "diary-b", "diary-c"] {
+        put(&store, &keys, &source(id, "one fragment")?)?;
+    }
+
+    for stop_after in [0, 1] {
+        take_rebuild_work_counts();
+        let decoded = Cell::new(0);
+        let mut updates = Vec::new();
+        let result = rebuild_candidate_with_progress(
+            &store,
+            generation,
+            task_id,
+            |row| {
+                anyhow::ensure!(decoded.get() < stop_after, "cancel before next source");
+                let entry = MemoryEngine::open(&keys, row)?;
+                decoded.set(decoded.get() + 1);
+                Ok(entry)
+            },
+            |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
+            |action| action(),
+            |done, total| {
+                if updates.is_empty() {
+                    assert_eq!((done, total), (0, None));
+                    assert_eq!(take_rebuild_work_counts().0, 0);
+                    assert_eq!(decoded.get(), 0);
+                }
+                updates.push((done, total));
+                anyhow::ensure!(stop_after != 0, "cancel at startup");
+                Ok(())
+            },
+        );
+        let expected = if stop_after == 0 {
+            "cancel at startup"
+        } else {
+            "cancel before next source"
+        };
+        assert_eq!(result.unwrap_err().root_cause().to_string(), expected);
+        assert_eq!(take_rebuild_work_counts().0, stop_after);
+        assert_eq!(decoded.get(), stop_after);
+        assert_eq!(
+            updates,
+            (0..=stop_after).map(|done| (done, None)).collect::<Vec<_>>()
+        );
+    }
     Ok(())
 }
 

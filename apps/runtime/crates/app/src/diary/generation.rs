@@ -55,7 +55,7 @@ pub fn rebuild_incremental_with_progress<E: Embedder>(
     )
 }
 
-/// Report completed fragments and a planned total when cache metadata can supply one.
+/// Report completed fragments and the final total after processing all sources.
 pub fn rebuild_with_progress<E: Embedder>(
     store: &LocalStore,
     keys: &SessionKeys,
@@ -89,29 +89,28 @@ fn rebuild_inner<E: Embedder>(
     })?;
     let mut db = db.context("diary commit guard did not initialize cache")?;
     let generation = core_sdk::generation_key(provider.model_name())?;
-    let counts = cached_fragment_counts(&db, Some(&generation))?;
-    let sources = versioned_sources(sources);
-    let mut total = if verify_unchanged {
-        planned_fragment_total(store, &path, &sources, &counts)
-    } else {
-        None
-    };
+    let initial_total = (verify_unchanged && sources.is_empty()).then_some(0);
+    progress(0, initial_total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
-    progress(0, total)?;
-    for (source, current_version) in sources {
+    for source in sources {
         check()?;
         live_sources.insert(source.id.clone());
+        let current_version = version(&source);
         if !verify_unchanged {
-            if let Some(cached_count) = counts.get(&source.id, &current_version) {
+            if let Some(cached_count) =
+                cached_source_fragment_count(&db, &source.id, &current_version, &generation)?
+            {
                 for _ in 0..cached_count {
                     check()?;
                     completed += 1;
-                    progress(completed, total)?;
+                    progress(completed, None)?;
                 }
                 continue;
             }
         }
+        #[cfg(test)]
+        REBUILD_DECODES.with(|count| count.fetch_add(1, Ordering::Relaxed));
         let entry = MemoryEngine::open(keys, &source)
             .with_context(|| format!("cannot decode diary {}", source.id))?;
         let cached = {
@@ -140,10 +139,7 @@ fn rebuild_inner<E: Embedder>(
                 })?;
             }
             completed += 1;
-            if total.is_some_and(|planned| completed > planned) {
-                total = None;
-            }
-            progress(completed, total)?;
+            progress(completed, None)?;
         }
         check()?;
         guarded(store, &revision, &mut commit, || {
@@ -191,102 +187,34 @@ fn rebuild_inner<E: Embedder>(
             Ok(())
         })?;
     }
-    if verify_unchanged && total != Some(completed) {
+    if verify_unchanged && initial_total != Some(completed) {
         progress(completed, Some(completed))?;
     }
     Ok(())
 }
 
-struct CachedFragmentCounts(HashMap<String, (String, Option<usize>)>);
-
-impl CachedFragmentCounts {
-    fn get(&self, id: &str, version: &str) -> Option<usize> {
-        let (recorded_version, count) = self.0.get(id)?;
-        if recorded_version == version {
-            *count
-        } else {
-            None
-        }
-    }
-}
-
-fn cached_fragment_counts(
+fn cached_source_fragment_count(
     db: &Connection,
-    expected_generation: Option<&str>,
-) -> Result<CachedFragmentCounts> {
-    let mut stmt = db.prepare(
-        "SELECT s.id, s.source, CASE WHEN a.valid OR a.total IS NULL
-                                    THEN coalesce(a.total, 0) END
-         FROM diary_sources s LEFT JOIN (
-             SELECT source_id, count(*) AS total,
-                    (?1 IS NOT NULL OR count(DISTINCT generation) = 1)
-                    AND count(CASE WHEN (?1 IS NULL OR generation = ?1)
-                                   AND length(artifact) > 0 THEN 1 END) = count(*) AS valid
-             FROM diary_artifacts GROUP BY source_id
-         ) a ON a.source_id = s.id",
-    )?;
-    let rows = stmt.query_map([expected_generation], |row| {
-        Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
-    })?;
-    Ok(CachedFragmentCounts(rows.collect::<rusqlite::Result<_>>()?))
-}
-
-fn versioned_sources(sources: Vec<StoredMemory>) -> Vec<(StoredMemory, String)> {
-    sources
-        .into_iter()
-        .map(|source| {
-            let current_version = version(&source);
-            (source, current_version)
+    id: &str,
+    version: &str,
+    generation: &str,
+) -> Result<Option<usize>> {
+    let recorded_version: Option<String> = db
+        .query_row("SELECT source FROM diary_sources WHERE id=?1", [id], |row| {
+            row.get(0)
         })
-        .collect()
-}
-
-fn planned_fragment_total(
-    store: &LocalStore,
-    current_path: &std::path::Path,
-    sources: &[(StoredMemory, String)],
-    counts: &CachedFragmentCounts,
-) -> Option<usize> {
-    let mut total = 0;
-    let mut missing = Vec::new();
-    for (source, version) in sources {
-        match counts.get(&source.id, version) {
-            Some(count) => total += count,
-            None => missing.push((&source.id, version)),
-        }
+        .optional()?;
+    if recorded_version.as_deref() != Some(version) {
+        return Ok(None);
     }
-    if !missing.is_empty() {
-        let active_filename = match store.active_selection() {
-            Ok(Some(active)) if !active.generation.is_empty() => {
-                Some(candidate::candidate_filename(&active.generation))
-            }
-            _ => None,
-        };
-        for filename in active_filename.into_iter().chain(["diary-fragments-v1.db".into()]) {
-            let path = current_path.with_file_name(filename);
-            if path == current_path {
-                continue;
-            }
-            let Some(hint) = cache_at(&path, true)
-                .ok()
-                .flatten()
-                .and_then(|db| cached_fragment_counts(&db, None).ok())
-            else {
-                continue;
-            };
-            missing.retain(|(id, version)| match hint.get(id, version) {
-                Some(count) => {
-                    total += count;
-                    false
-                }
-                None => true,
-            });
-            if missing.is_empty() {
-                break;
-            }
-        }
-    }
-    missing.is_empty().then_some(total)
+    let count = db.query_row(
+        "SELECT CASE WHEN count(*) = count(CASE WHEN generation=?2 AND length(artifact)>0 THEN 1 END)
+                     THEN count(*) END
+         FROM diary_artifacts WHERE source_id=?1",
+        params![id, generation],
+        |row| row.get(0),
+    )?;
+    Ok(count)
 }
 
 fn guarded(
