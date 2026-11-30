@@ -329,3 +329,61 @@ test('hooks-install is idempotent and preserves pre-existing hooks across linked
   assert.equal(repeat.status, 0, repeat.stderr);
   assert.match(repeat.stdout, /already installed/);
 });
+
+test('enforces Resource-first ordering for merge-resolution product edits while allowing clean base merges', (t) => {
+  const { cwd, git, write } = initHookRepo(t);
+  // Advance main with a product change on apps/core
+  git('checkout', '--quiet', 'main');
+  write('apps/core/crates/engine/src/lib.rs', 'pub fn run() { /* main v2 */ }\n');
+  git('add', 'apps/core/crates/engine/src/lib.rs');
+  git('commit', '--quiet', '-m', 'feat(core): upstream main change');
+  const mainTip = git('rev-parse', 'HEAD');
+
+  // 1. Clean merge from main on a docs-only branch MUST allow
+  git('checkout', '--quiet', '-b', 'feat/clean-merge', mainTip + '~1');
+  write('README.md', '# Docs only\n');
+  git('add', 'README.md');
+  git('commit', '--quiet', '-m', 'docs: branch doc');
+  git('merge', '--quiet', '--no-edit', 'main');
+  const cleanMerge = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', mainTip, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.equal(cleanMerge.status, 0, cleanMerge.stderr);
+
+  // 2. Merge-resolution product edit WITHOUT an earlier governing Resource MUST fail (even if Resource is added later)
+  git('checkout', '--quiet', 'main');
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _upstream = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  git('commit', '--quiet', '-m', 'feat(runtime): upstream runtime edit');
+  const mainTip2 = git('rev-parse', 'HEAD');
+
+  git('checkout', '--quiet', '-b', 'feat/bad-merge-res', mainTip);
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _branch = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  git('commit', '--quiet', '-m', 'wip: branch runtime edit');
+  // Actually create an even cleaner test: branch only touched README, then merges mainTip2 with --no-commit and edits runtime/main.rs in the merge resolution itself!
+  git('checkout', '--quiet', '-b', 'feat/resolution-only-edit', mainTip);
+  write('README.md', '# Branch readme\n');
+  git('add', 'README.md');
+  git('commit', '--quiet', '-m', 'docs: prep branch');
+  git('merge', '--quiet', '--no-commit', '--no-ff', mainTip2);
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _resolved_in_merge = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  git('commit', '--quiet', '-m', 'chore: merge main with manual runtime edit');
+  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Late spec\n');
+  git('add', 'openspec/specs/model-lifecycle/spec.md');
+  git('commit', '--quiet', '-m', 'spec(model): late spec after merge resolution');
+  const badMergeCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', mainTip2, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.equal(badMergeCi.status, 1, badMergeCi.stdout);
+  assert.match(badMergeCi.stderr, /Mode A violation/);
+
+  // 3. Merge-resolution product edit WITH an earlier governing Resource commit MUST allow
+  git('checkout', '--quiet', '-b', 'feat/good-merge-res', mainTip);
+  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Prior spec\n');
+  git('add', 'openspec/specs/model-lifecycle/spec.md');
+  git('commit', '--quiet', '-m', 'spec(model): commit governing spec first');
+  git('merge', '--quiet', '--no-commit', '--no-ff', mainTip2);
+  write('apps/runtime/runtime/src/main.rs', 'fn main() { let _resolved_after_spec = 1; }\n');
+  git('add', 'apps/runtime/runtime/src/main.rs');
+  git('commit', '--quiet', '-m', 'chore: merge main with governed resolution edit');
+  const goodMergeCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', mainTip2, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.equal(goodMergeCi.status, 0, goodMergeCi.stderr);
+});

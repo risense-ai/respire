@@ -324,13 +324,14 @@ export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
   const resourceCommits = parseCommitNameStatusZ(resRaw);
   const revLines = gitRunChecked(cwd, ['rev-list', '--reverse', '--parents', `${mergeBase}..${head}`])
     .trim().split(/\r?\n/).filter(Boolean);
-  let hasMerges = false;
+  const mergeShas = [];
   const allShas = [];
   for (const line of revLines) {
     const parts = line.split(' ');
-    if (parts.length > 2) hasMerges = true;
-    else allShas.push(parts[0]);
+    allShas.push(parts[0]);
+    if (parts.length > 2) mergeShas.push(parts[0]);
   }
+  const hasMerges = mergeShas.length > 0;
   if (allShas.length === 0) {
     return { committedResourceFiles: [], committedDeclaredSurfaces: new Set(), order: emptyOrder };
   }
@@ -366,7 +367,21 @@ export function inspectBranchHistory(cwd, mergeBase, head = 'HEAD') {
     const productFiles = [...entry.changedFiles, ...entry.deletedFiles].filter((f) => Boolean(classifyProductFile(f)));
     if (productFiles.length > 0) productEvents.push({ pos, sha: entry.sha, productFiles });
   }
-  if (hasMerges) productEvents.sort((a, b) => a.pos - b.pos);
+  if (hasMerges) {
+    // Combined diff (--cc) reports only files edited during merge conflict resolution
+    // (different from all parents), leaving clean merges from base branch unaffected.
+    const mergeDiffRaw = gitRunChecked(
+      cwd,
+      ['diff-tree', '--stdin', '--cc', '--name-status', '-z', '--no-renames', '-r', '--format=%x1e%H', '--', ...APP_PATHSPECS],
+      { input: `${mergeShas.join('\n')}\n` },
+    );
+    for (const entry of parseCommitNameStatusZ(mergeDiffRaw)) {
+      const pos = posBySha.get(entry.fullSha) ?? -1;
+      const productFiles = [...entry.changedFiles, ...entry.deletedFiles].filter((f) => Boolean(classifyProductFile(f)));
+      if (productFiles.length > 0) productEvents.push({ pos, sha: entry.sha, productFiles });
+    }
+    productEvents.sort((a, b) => a.pos - b.pos);
+  }
 
   return {
     committedResourceFiles,
