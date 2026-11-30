@@ -214,16 +214,24 @@ test('bugfix unlock receipt unlocks bounded edits and rejects fake refs or overs
   assert.match(addBlocked.reason, /cannot add or delete governed product files/);
 });
 
-test('extractHookTargetPaths gates unknown MCP write tools and skips read-only MCP tools', () => {
-  for (const toolName of ['replace_symbol_body', 'create_text_file', 'apply_patch', 'delete_lines']) {
-    const writePaths = extractHookTargetPaths({
-      cwd: repoRoot,
-      toolCall: {
-        name: 'call_mcp_tool',
-        args: { ToolName: toolName, Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } },
-      },
-    }, repoRoot);
-    assert.deepEqual(writePaths, ['apps/runtime/runtime/src/main.rs'], toolName);
+test('extractHookTargetPaths gates unknown MCP write tools, patch/command/move args, and fails closed on unverifiable MCP writes', (t) => {
+  const { cwd, git, write } = initTempRepo(t);
+  git('checkout', '--quiet', '-b', 'feat/hook-shapes');
+  write('openspec/specs/model-lifecycle/spec.md', '# Dirty\n');
+
+  const hookCases = [
+    ['apply_patch via patch key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps/runtime/runtime/src/main.rs\n@@\n' } } } }],
+    ['execute_shell_command via command key', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'echo x > apps/runtime/runtime/src/main.rs' } } } }],
+    ['move_file via old_path/new_path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'move_file', Arguments: { old_path: 'apps/runtime/runtime/src/main.rs', new_path: 'apps/runtime/runtime/src/main2.rs' } } } }],
+    ['read_and_replace (no prefix allow)', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_and_replace', Arguments: { relative_path: 'apps/runtime/runtime/src/main.rs' } } } }],
+    ['toolCall.arguments transport key', { cwd, toolCall: { name: 'write_file', arguments: { file_path: 'apps/runtime/runtime/src/main.rs' } } }],
+    ['opaque unverifiable MCP tool', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_mutator', Arguments: { opaque: 'no-path-here' } } } }],
+  ];
+  for (const [label, payload] of hookCases) {
+    const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], { cwd, input: JSON.stringify(payload), encoding: 'utf8' });
+    assert.equal(res.status, 0, label);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.decision, 'deny', `${label}: ${res.stdout}`);
   }
 
   for (const toolName of ['find_symbol', 'get_symbols_overview', 'read_memory']) {
@@ -287,9 +295,24 @@ test('rejects fake and self-minted spec anchors in PR body waivers and malformed
     assert.match(res.violations[0], /must cite an existing base spec anchor/, fakeBody);
   }
 
-  // Self-minted ### L-999 added to LESSONS.md on the same branch MUST NOT satisfy the base-anchor check
+  // Self-minted anchors of all three kinds (L-*, REQ-*, openspec/specs/*) MUST fail against baseRef
   git('checkout', '--quiet', '-b', 'fix/self-minted-lesson');
   write('LESSONS.md', '# Lessons\n### L-999: Self-minted waiver bypass\n');
+  write('openspec/specs/minted/spec.md', '# Minted\n### Requirement: [REQ-MINT-999] Self-minted\n');
+  assert.equal(checkSyncAlignment({
+    changedFiles: ['apps/runtime/runtime/src/main.rs', testFile],
+    prBody: 'No-Drift: internal-bugfix (REQ-MINT-999: Self-minted REQ)',
+    repoRoot: cwd,
+    baseRef: baseSha,
+  }).ok, false);
+  assert.equal(checkSyncAlignment({
+    changedFiles: ['apps/runtime/runtime/src/main.rs', testFile],
+    prBody: 'No-Drift: internal-bugfix (openspec/specs/minted/spec.md: Self-minted spec)',
+    repoRoot: cwd,
+    baseRef: baseSha,
+  }).ok, false);
+  rmSync(join(cwd, 'openspec/specs/minted'), { recursive: true, force: true });
+
   write('apps/runtime/runtime/src/main.rs', 'fn main() { let _x = 1; }\n');
   write(testFile, '#[test] fn t() {}\n');
   git('add', '-A');
@@ -303,6 +326,23 @@ test('rejects fake and self-minted spec anchors in PR body waivers and malformed
 
   const selfMintedCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', baseSha, '--head', 'HEAD', '--pr-body-file', prBodyFile], { cwd, encoding: 'utf8' });
   assert.equal(selfMintedCi.status, 1, selfMintedCi.stdout);
+
+  // Forged .git/respire-branch-state.json MUST NOT bypass Mode A (no writable cache file trusted)
+  const headSha = git('rev-parse', 'HEAD');
+  writeFileSync(join(cwd, '.git', 'respire-branch-state.json'), JSON.stringify({
+    schema: 1,
+    head: headSha,
+    merge_base: baseSha,
+    commits: [{ sha: 'forged000001', changedFiles: ['openspec/specs/model-lifecycle/spec.md'], addedFiles: [], deletedFiles: [] }],
+  }));
+  const forgedFiles = spawnSync(process.execPath, [gateScript, '--files', 'apps/runtime/runtime/src/main.rs'], { cwd, encoding: 'utf8' });
+  assert.equal(forgedFiles.status, 1, forgedFiles.stdout);
+  const forgedHook = spawnSync(process.execPath, [gateScript, '--hook-stdin'], {
+    cwd,
+    input: JSON.stringify({ cwd, toolCall: { name: 'edit_file', args: { Path: join(cwd, 'apps/runtime/runtime/src/main.rs') } } }),
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(forgedHook.stdout).decision, 'deny');
 
   // Malformed local unlock receipt (wrong branch / missing schema / fake ref) must be ignored by --allow-local-unlock
   writeFileSync(join(cwd, '.git', 'respire-spec-gate.json'), JSON.stringify({
@@ -352,11 +392,18 @@ test('governs manifests/lockfiles/sql/proto, satisfies runtime-storage via fixtu
   assert.equal(mergeAllowed.mode, 'merge-commit');
   rmSync(join(cwd, '.git', 'MERGE_HEAD'));
 
-  // runtime-storage can be satisfied by committing test-cases/fixtures/db/ first (Mode A)
+  // runtime-storage can be satisfied by committing test-cases/fixtures/db/ first (Mode A),
+  // but db fixtures MUST NOT satisfy unrelated catch-all apps-product files
   git('checkout', '--quiet', '-b', 'feat/storage-fixture');
   write('test-cases/fixtures/db/v1.sqlite', 'sqlite-fixture');
   git('add', 'test-cases/fixtures/db/v1.sqlite');
   git('commit', '--quiet', '-m', 'spec(storage): add db migration fixture');
+  const unrelatedBlocked = evaluateSpecGate({
+    repoRoot: cwd, targetFiles: ['apps/cli/cli/build.rs'], mode: 'pre-write',
+  });
+  assert.equal(unrelatedBlocked.allowed, false);
+  assert.match(unrelatedBlocked.reason, /apps-product requires committed openspec/);
+
   write('apps/runtime/crates/storage/src/lib.rs', 'pub fn migrate() {}\n');
   git('add', 'apps/runtime/crates/storage/src/lib.rs');
   const storageStaged = spawnSync(process.execPath, [gateScript, '--staged'], { cwd, encoding: 'utf8' });
@@ -364,6 +411,22 @@ test('governs manifests/lockfiles/sql/proto, satisfies runtime-storage via fixtu
   git('commit', '--quiet', '-m', 'feat(storage): implement migration');
   const storageSync = spawnSync(process.execPath, [syncScript, '--base', baseSha], { cwd, encoding: 'utf8' });
   assert.equal(storageSync.status, 0, storageSync.stderr);
+
+  // Dirty db fixture MUST block pre-write (pins fixture dirs in RESOURCE_DIRS)
+  write('test-cases/fixtures/db/v1.sqlite', 'sqlite-fixture-v2');
+  assert.equal(evaluateSpecGate({
+    repoRoot: cwd, targetFiles: ['apps/runtime/crates/storage/src/lib.rs'], mode: 'pre-write',
+  }).allowed, false);
+  git('checkout', '--quiet', '--', 'test-cases/fixtures/db/v1.sqlite');
+
+  // --assume-unchanged on a Resource file MUST fail closed
+  git('update-index', '--assume-unchanged', 'openspec/specs/model-lifecycle/spec.md');
+  const assumeBlocked = evaluateSpecGate({
+    repoRoot: cwd, targetFiles: ['apps/runtime/crates/storage/src/lib.rs'], mode: 'pre-write',
+  });
+  assert.equal(assumeBlocked.allowed, false);
+  assert.match(assumeBlocked.reason, /assume-unchanged\/skip-worktree/);
+  git('update-index', '--no-assume-unchanged', 'openspec/specs/model-lifecycle/spec.md');
 
   // Unstaged Resource edit blocks pre-commit even after an earlier Resource commit
   write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Unstaged draft\n');

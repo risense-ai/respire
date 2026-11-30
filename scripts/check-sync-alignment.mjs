@@ -10,7 +10,7 @@ import {
   classifyProductFile,
   collectCommitsSinglePass,
   hasExcludedSegment,
-  isResourceTruthFile,
+  isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
   loadUnlockReceipt,
   normalizePath,
@@ -41,7 +41,7 @@ export function checkCommitOrdering(commits) {
     const active = (entry.changedFiles || []).filter(Boolean).map(normalizePath);
     const deleted = (entry.deletedFiles || []).filter(Boolean).map(normalizePath);
     const all = [...active, ...deleted];
-    const hasResource = active.some((file) => isResourceTruthFile(file));
+    const hasResource = active.some((file) => isModeAResourceFile(file));
     const hasProduct = all.some((file) => Boolean(classifyProductFile(file)));
 
     if (hasResource && firstResourceIndex === -1) {

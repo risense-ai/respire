@@ -275,31 +275,33 @@ export function checkFeatureInventory(root, { baseInventory = null, changedSpecF
 }
 
 export function loadBaseInventory(root, baseSha, { requireBaseFile = false } = {}) {
-  let objType = '';
+  let raw;
   try {
-    objType = execFileSync('git', ['cat-file', '-t', baseSha], {
+    raw = execFileSync('git', ['show', `${baseSha}:${INVENTORY_REL}`], {
       cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim();
+    });
   } catch (error) {
-    throw new Error(`Cannot read base commit ${baseSha} (unfetched commit or shallow clone): ${String(error.stderr || error.message || '').trim()}`);
-  }
-  if (objType !== 'commit') {
-    throw new Error(`Base reference ${baseSha} is '${objType}', expected a commit.`);
-  }
-
-  const treeEntry = execFileSync('git', ['ls-tree', '--name-only', baseSha, '--', INVENTORY_REL], {
-    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-  }).trim();
-  if (!treeEntry) {
-    if (requireBaseFile) {
-      throw new Error(`Base commit ${baseSha} does not contain ${INVENTORY_REL} (--require-base-file enabled).`);
+    const errText = String(error.stderr || error.message || '').trim();
+    if (/(?:exists on disk, but not in|does not exist in)\b/.test(errText)) {
+      let objType = '';
+      try {
+        objType = execFileSync('git', ['cat-file', '-t', baseSha], {
+          cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+        }).trim();
+      } catch (catErr) {
+        throw new Error(`Cannot read base commit ${baseSha}: ${String(catErr.stderr || catErr.message || '').trim()}`);
+      }
+      if (objType !== 'commit') {
+        throw new Error(`Base reference ${baseSha} is '${objType}', expected a commit.`);
+      }
+      if (requireBaseFile) {
+        throw new Error(`Base commit ${baseSha} does not contain ${INVENTORY_REL} (--require-base-file enabled).`);
+      }
+      return null;
     }
-    return null;
+    throw new Error(`Cannot read base commit ${baseSha} (unfetched commit or shallow clone): ${errText}`);
   }
 
-  const raw = execFileSync('git', ['show', `${baseSha}:${INVENTORY_REL}`], {
-    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-  });
   let parsed;
   try {
     parsed = JSON.parse(raw);

@@ -2,7 +2,7 @@
 // Unified tool-agnostic Mode A Resource-First gate for pre-write hooks, git pre-commit, CI, and CLI checks.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
@@ -10,7 +10,7 @@ import {
   MAX_WAIVER_PRODUCT_FILES,
   classifyProductFile,
   collectCommitsSinglePass,
-  isResourceTruthFile,
+  isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
   loadUnlockReceipt,
   normalizePath,
@@ -21,8 +21,8 @@ import {
 
 export { loadUnlockReceipt, verifySpecRefExists };
 
-// Fail-closed MCP tool classification: only explicitly read-only tools skip path gating;
-// any unrecognised or write-capable MCP tool has its path arguments inspected and gated.
+// Fail-closed MCP tool classification: ONLY explicitly enumerated read-only MCP tools skip gating.
+// No prefix heuristic is used, so write tools named e.g. read_and_replace are never treated as read-only.
 const READ_ONLY_MCP_TOOLS = new Set([
   'find_symbol',
   'find_referencing_symbols',
@@ -43,7 +43,13 @@ const READ_ONLY_MCP_TOOLS = new Set([
   'docs',
   'search',
 ]);
-const READ_ONLY_MCP_PREFIX = /^(?:get_|list_|search_|read_|find_|inspect_|lookup_|disassemble|resolve_|scan_|ntdoc_|intel_instr_|Stream|Prometheus|GetLatest|Search)/;
+const PATH_STRING_KEYS = new Set([
+  'Path', 'path', 'TargetFile', 'targetFile', 'file_path', 'filePath', 'relative_path',
+  'relativePath', 'FilePath', 'filename', 'file', 'old_path', 'new_path', 'oldPath',
+  'newPath', 'source', 'destination', 'src', 'dst', 'from', 'to', 'target',
+]);
+const PATH_ARRAY_KEYS = new Set(['paths', 'files', 'file_paths', 'target_files']);
+const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/(?:core|runtime|cli|client2)|openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+)/g;
 const RESOURCE_DIRS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
 const baseRefCache = new Map();
 
@@ -85,32 +91,12 @@ function hasValidMergeHead(repoRoot, gitDir, headSha) {
   return check.ok && check.out.trim() === 'commit';
 }
 
-function loadOrComputeBranchCommits(repoRoot, gitDir, headSha, mergeBase, precomputedCommits = null) {
-  if (Array.isArray(precomputedCommits)) return precomputedCommits;
-  if (!mergeBase) return [];
-  const cachePath = path.join(gitDir, 'respire-branch-state.json');
-  if (headSha && existsSync(cachePath)) {
-    try {
-      const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
-      if (cached?.schema === 1 && cached.head === headSha && cached.merge_base === mergeBase && Array.isArray(cached.commits)) {
-        return cached.commits;
-      }
-    } catch {
-      // Ignore corrupt cache and recompute cleanly.
-    }
-  }
-  const commits = collectCommitsSinglePass(repoRoot, mergeBase, headSha || 'HEAD');
-  if (headSha && existsSync(gitDir)) {
-    try {
-      writeFileSync(cachePath, JSON.stringify({ schema: 1, head: headSha, merge_base: mergeBase, commits }), 'utf8');
-    } catch {
-      // Read-only gitDir is non-fatal.
-    }
-  }
-  return commits;
-}
-
-export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD', { skipWorktreeStatus = false, precomputedCommits = null } = {}) {
+export function collectBranchState(
+  repoRoot,
+  explicitBase = null,
+  head = 'HEAD',
+  { skipWorktreeStatus = false, precomputedCommits = null, knownMergeBase = null } = {},
+) {
   const revRes = tryGit(repoRoot, ['rev-parse', '--git-dir', head, '--abbrev-ref', 'HEAD']);
   if (!revRes.ok) {
     return { error: `gate failed closed: git rev-parse failed: ${revRes.err || 'unreadable repository or unborn HEAD'}` };
@@ -124,16 +110,24 @@ export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD',
   }
 
   const mergeInProgress = !skipWorktreeStatus && hasValidMergeHead(repoRoot, gitDir, headSha);
-  const baseRef = resolveBaseRef(repoRoot, explicitBase);
-  const mergeBaseRes = baseRef ? tryGit(repoRoot, ['merge-base', baseRef, headSha]) : { ok: false, out: '', err: 'no base ref resolved' };
-  if (baseRef && !mergeBaseRes.ok) {
-    return { error: `gate failed closed: git merge-base failed for '${baseRef}': ${mergeBaseRes.err}` };
+  const baseRef = knownMergeBase || resolveBaseRef(repoRoot, explicitBase);
+  let mergeBase = '';
+  if (knownMergeBase && /^[a-f\d]{40}$/i.test(knownMergeBase)) {
+    mergeBase = knownMergeBase;
+  } else if (baseRef) {
+    const mergeBaseRes = tryGit(repoRoot, ['merge-base', baseRef, headSha]);
+    if (!mergeBaseRes.ok) {
+      return { error: `gate failed closed: git merge-base failed for '${baseRef}': ${mergeBaseRes.err}` };
+    }
+    mergeBase = mergeBaseRes.out.trim();
   }
-  const mergeBase = mergeBaseRes.ok ? mergeBaseRes.out.trim() : '';
 
+  // Always derive commits directly from Git's immutable object database (no writable cache file).
   let commits;
   try {
-    commits = loadOrComputeBranchCommits(repoRoot, gitDir, headSha, mergeBase, precomputedCommits);
+    commits = Array.isArray(precomputedCommits)
+      ? precomputedCommits
+      : (mergeBase ? collectCommitsSinglePass(repoRoot, mergeBase, headSha) : []);
   } catch (error) {
     return { error: `gate failed closed: could not inspect branch commits: ${error.message}` };
   }
@@ -142,7 +136,7 @@ export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD',
   const committedProductFiles = new Set();
   for (const entry of commits) {
     for (const file of entry.changedFiles) {
-      if (isResourceTruthFile(file)) committedResourceFiles.push(file);
+      if (isModeAResourceFile(file)) committedResourceFiles.push(file);
       if (classifyProductFile(file)) committedProductFiles.add(file);
     }
     for (const file of entry.deletedFiles) {
@@ -166,9 +160,27 @@ export function collectBranchState(repoRoot, explicitBase = null, head = 'HEAD',
         const y = entry[1];
         const rel = normalizePath(entry.slice(3));
         if (x === 'R' || x === 'C') i += 1;
-        if (!isResourceTruthFile(rel)) continue;
+        if (!isModeAResourceFile(rel)) continue;
         dirtyResourceFiles.push(rel);
         if (y !== ' ') unstagedResourceFiles.push(rel);
+      }
+    }
+
+    // Fail closed if --assume-unchanged (lowercase tag) or --skip-worktree ('S') hides Resource edits.
+    const lsFlags = tryGit(repoRoot, ['ls-files', '-v', '-z', '--', ...RESOURCE_DIRS]);
+    if (!lsFlags.ok) {
+      return { error: `gate failed closed: git ls-files failed: ${lsFlags.err}` };
+    }
+    if (lsFlags.out) {
+      for (const entry of lsFlags.out.split('\0')) {
+        if (!entry || entry.length < 3) continue;
+        const tag = entry[0];
+        const rel = normalizePath(entry.slice(2));
+        if ((tag === 'S' || (tag >= 'a' && tag <= 'z')) && isModeAResourceFile(rel)) {
+          return {
+            error: `gate failed closed: Resource file '${rel}' has index flag '${tag}' (assume-unchanged/skip-worktree); clear it before editing apps/.`,
+          };
+        }
       }
     }
   }
@@ -270,7 +282,7 @@ export function evaluateSpecGate({
   }
 
   if (mode === 'pre-commit') {
-    const stagedResource = stagedNorm.filter(isResourceTruthFile);
+    const stagedResource = stagedNorm.filter(isModeAResourceFile);
     if (state.committedResourceFiles.length === 0 && stagedResource.length > 0) {
       return {
         allowed: false,
@@ -316,37 +328,60 @@ export function evaluateSpecGate({
   };
 }
 
-function isReadOnlyMcpTool(mcpTool) {
-  return Boolean(mcpTool) && (READ_ONLY_MCP_TOOLS.has(mcpTool) || READ_ONLY_MCP_PREFIX.test(mcpTool));
+function collectEmbeddedPaths(str, out) {
+  const normalized = str.replaceAll('\\', '/');
+  for (const match of normalized.matchAll(EMBEDDED_REPO_PATH_RE)) {
+    const candidate = match[1].replace(/[.,;:!?'"`]+$/, '');
+    if (candidate) out.push(candidate);
+  }
 }
 
-export function extractHookTargetPaths(payload, repoRoot) {
-  const toolCall = payload?.toolCall || payload?.tool_call || {};
-  const toolName = String(toolCall.name || payload?.tool_name || payload?.toolName || '');
-  const args = toolCall.args || payload?.tool_input || payload?.args || {};
-  const cwd = payload?.cwd ? path.resolve(payload.cwd) : repoRoot;
-  const rawPaths = [];
-
-  const collectFromObject = (obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    for (const key of ['Path', 'path', 'TargetFile', 'targetFile', 'file_path', 'filePath', 'relative_path', 'relativePath', 'FilePath', 'filename']) {
-      if (typeof obj[key] === 'string' && obj[key].trim()) rawPaths.push(obj[key].trim());
-    }
-    for (const key of ['paths', 'files', 'file_paths', 'target_files']) {
-      if (Array.isArray(obj[key])) {
-        for (const item of obj[key]) {
-          if (typeof item === 'string' && item.trim()) rawPaths.push(item.trim());
+function walkArgumentPaths(value, out, depth = 0) {
+  if (depth > 6 || value == null) return;
+  if (typeof value === 'string') {
+    collectEmbeddedPaths(value, out);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) walkArgumentPaths(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [key, val] of Object.entries(value)) {
+      if (PATH_STRING_KEYS.has(key) && typeof val === 'string' && val.trim()) {
+        out.push(val.trim());
+      } else if (PATH_ARRAY_KEYS.has(key) && Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === 'string' && item.trim()) out.push(item.trim());
         }
       }
+      walkArgumentPaths(val, out, depth + 1);
     }
-  };
+  }
+}
+
+export function extractHookTargetInfo(payload, repoRoot) {
+  const toolCall = payload?.toolCall || payload?.tool_call || {};
+  const toolName = String(toolCall.name || payload?.tool_name || payload?.toolName || '');
+  const args = toolCall.args || toolCall.arguments || toolCall.input
+    || payload?.tool_input || payload?.args || payload?.arguments || payload?.input || {};
+  const cwd = payload?.cwd ? path.resolve(payload.cwd) : repoRoot;
+  const rawPaths = [];
+  let unverifiableTool = null;
 
   if (toolName === 'call_mcp_tool') {
-    const mcpTool = String(args.ToolName || args.tool_name || '');
-    if (isReadOnlyMcpTool(mcpTool)) return [];
-    collectFromObject(args.Arguments || args.arguments);
+    const mcpTool = String(args.ToolName || args.tool_name || args.tool || '');
+    if (READ_ONLY_MCP_TOOLS.has(mcpTool)) return { targets: [], unverifiableTool: null };
+    const mcpArgs = args.Arguments || args.arguments || args.input || args;
+    walkArgumentPaths(mcpArgs, rawPaths);
+    if (rawPaths.length === 0) {
+      unverifiableTool = mcpTool || 'call_mcp_tool';
+    }
   } else {
-    collectFromObject(args);
+    walkArgumentPaths(args, rawPaths);
+    if (rawPaths.length === 0 && /^(?:apply_patch|execute_shell_command|move_file|rename_file|delete_file)$/i.test(toolName)) {
+      unverifiableTool = toolName;
+    }
   }
 
   const repoResolved = path.resolve(repoRoot);
@@ -357,7 +392,11 @@ export function extractHookTargetPaths(payload, repoRoot) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
     relPaths.push(normalizePath(rel));
   }
-  return [...new Set(relPaths)];
+  return { targets: [...new Set(relPaths)], unverifiableTool };
+}
+
+export function extractHookTargetPaths(payload, repoRoot) {
+  return extractHookTargetInfo(payload, repoRoot).targets;
 }
 
 function main(args) {
@@ -384,7 +423,14 @@ function main(args) {
       console.log(JSON.stringify({ decision: 'deny', reason: 'Spec gate failed closed: malformed hook JSON payload.' }));
       return 0;
     }
-    const targets = extractHookTargetPaths(payload, repoRoot);
+    const { targets, unverifiableTool } = extractHookTargetInfo(payload, repoRoot);
+    if (unverifiableTool) {
+      console.log(JSON.stringify({
+        decision: 'deny',
+        reason: `Spec gate failed closed: unverifiable write target for '${unverifiableTool}'. Pass explicit repo paths or use a path-addressable file tool.`,
+      }));
+      return 0;
+    }
     const verdict = evaluateSpecGate({ repoRoot, targetFiles: targets, mode: 'pre-write', baseRef, head });
     console.log(JSON.stringify(verdict.allowed ? { decision: 'allow' } : { decision: 'deny', reason: verdict.reason }));
     return 0;
@@ -429,20 +475,20 @@ function main(args) {
 
     const commits = collectCommitsSinglePass(repoRoot, mergeBase, head);
     const prBody = prBodyFile && existsSync(prBodyFile) ? readFileSync(prBodyFile, 'utf8') : '';
-    if (prBody) {
-      const syncCheck = checkSyncAlignment({
-        changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, commits,
-      });
-      if (syncCheck.waived) {
-        console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
-        return 0;
-      }
-      if (!syncCheck.ok && /No-Drift:/i.test(prBody)) {
-        for (const v of syncCheck.violations) console.error(`Spec gate (ci-range): ${v}`);
-        return 1;
-      }
+    const syncCheck = checkSyncAlignment({
+      changedFiles, addedFiles, deletedFiles, prBody, repoRoot, baseRef: mergeBase, commits,
+    });
+    if (syncCheck.waived) {
+      console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
+      return 0;
     }
-    const branchState = collectBranchState(repoRoot, mergeBase, head, { skipWorktreeStatus: true, precomputedCommits: commits });
+    if (!syncCheck.ok) {
+      for (const v of syncCheck.violations) console.error(`Spec gate (ci-range): ${v}`);
+      return 1;
+    }
+    const branchState = collectBranchState(repoRoot, mergeBase, head, {
+      skipWorktreeStatus: true, precomputedCommits: commits, knownMergeBase: mergeBase,
+    });
     const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, mode: 'ci-range', baseRef: mergeBase, head, branchState });
     if (!verdict.allowed) {
       console.error(`Spec gate (ci-range): ${verdict.reason}`);

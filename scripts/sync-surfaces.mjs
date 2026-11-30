@@ -88,10 +88,13 @@ export function isResourceTruthFile(file) {
     || isOpenApiFixture(rel)
     || isCoreAbi(rel)
     || isPrototypeArtifact(rel)
-    || isUiPreviewSpec(rel)
-    || isDbOrCryptoFixture(rel);
+    || isUiPreviewSpec(rel);
   resourceTruthCache.set(rel, result);
   return result;
+}
+
+export function isModeAResourceFile(file) {
+  return isResourceTruthFile(file) || isDbOrCryptoFixture(file);
 }
 
 export function isWaiverBlockingGovernanceFile(file) {
@@ -167,7 +170,7 @@ export const SURFACE_RULES = [
     match: /^apps\/cli\/(?:Cargo\.(?:toml|lock)$|(?:cli|spawn|crates\/[^/]+)\/(?:src\/|Cargo\.(?:toml|lock)$))/,
     satisfiedBy: (files) => files.some((f) => isOpenSpecArtifact(f) || isOpenApi(f) || isOpenApiFixture(f)),
     supportPaths: 'openspec/ specs/changes or contracts/runtime-api/',
-    recommendedSpecs: ['openspec/specs/cli-and-mcp/spec.md', 'openspec/specs/runtime-api/spec.md', 'test-cases/cli-e2e/legacy-help-inventory.json'],
+    recommendedSpecs: ['openspec/specs/cli-and-mcp/spec.md', 'openspec/specs/runtime-api/spec.md', 'contracts/runtime-api/openapi.yaml'],
   },
   {
     id: 'core-engine',
