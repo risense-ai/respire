@@ -118,7 +118,10 @@
       "spec": "openspec/specs/cli-and-mcp/spec.md",
       "surface": "cli-surface",
       "proofs": [
-        "openspec/specs/cli-and-mcp/spec.md"
+        "scripts/e2e/headless-credentials.mjs",
+        "apps/cli/scripts/test-runtime-private-credentials.py",
+        "apps/cli/crates/client-host/src/host_credentials/super_source.rs",
+        "apps/cli/crates/host-control/src/auth_material.rs"
       ]
     },
     "REQ-GOV-001": {
@@ -230,7 +233,10 @@
       "spec": "openspec/specs/storage-and-vault/spec.md",
       "surface": "runtime-core",
       "proofs": [
-        "openspec/specs/storage-and-vault/spec.md"
+        "scripts/e2e/headless-credentials.mjs",
+        "apps/cli/crates/client-host/src/host_credentials/super_source.rs",
+        "apps/cli/crates/client-host/src/host_credentials/super_source/env_custody.rs",
+        "apps/cli/crates/host-control/src/auth_material.rs"
       ]
     },
     "REQ-UI-001": {
