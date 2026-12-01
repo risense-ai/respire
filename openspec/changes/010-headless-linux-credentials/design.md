@@ -23,8 +23,9 @@
 ## Unattended `RSRS_SUPER_FILE` Resolution
 
 - Direct non-empty `RSRS_SUPER` (including compatibility aliases) takes precedence.
-- For an OS backend, use a healthy stored credential before inspecting `RSRS_SUPER_FILE`. Only absent or unavailable OS custody permits environment-file resolution; structural keyring errors remain fatal.
-- Env sessions require an externally supplied factor and never read transaction custody files.
+- For an OS backend, use a healthy stored credential before inspecting `RSRS_SUPER_FILE`. Only an absent entry (`NoEntry`, including a rebooted volatile kernel keyring) or genuinely absent backend (`BackendUnavailable`) permits the file; preserve `BackendUnavailable` if no file supplies a factor.
+- For `ReadConfigured` and session reads with one OS backend, denied or failed native/OS reads (`AccessDenied`, `PlatformFailure`) and structural errors (`Ambiguous`, `BadEncoding`, `InvalidConfiguration`) fail closed, never becoming absence or permitting file fallback. `ReadConfigured` distinguishes entry-construction unavailability from password-read failures even when both map to `CredentialError::Unavailable`. Session reads with a recorded OS backend or on Windows/macOS MUST preserve these errors. Historical Linux sessions without backend metadata MUST retain the existing `read_provider_credential` Secret Service-to-kernel scan and inline Vault v4 `secret_key` compatibility when D-Bus is absent.
+- Deliberately selected Linux env sessions require an external `RSRS_SUPER` or `RSRS_SUPER_FILE` factor and never read OS keyrings or transaction custody files. Historical Vault v2/v3 inline super factors retain direct-environment precedence without an irrelevant OS read.
 - `RSRS_SUPER_FILE` is Linux-only. Non-Linux hosts reject a non-empty setting with `RSRS_SUPER_FILE is supported only on Linux; use RSRS_SUPER or native OS credentials`.
 - Open once with `O_NOFOLLOW | O_NONBLOCK`; report ELOOP as `RSRS_SUPER_FILE must not be a symlink`. Validate the opened descriptor: regular file, UID matching `/proc/self`, `mode & 0o077 == 0`, size at most 4096 bytes, then bounded-read valid non-empty UTF-8. Never echo secret contents.
 - Explicit keyring opt-out is checked on every selection. Linux OS probing is cached per process, and the selected fallback warning is emitted at most once per process.

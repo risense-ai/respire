@@ -25,7 +25,9 @@ Runtime MUST preserve bit-exact KDF, key-wrapping, OS keyring (`rsrs` service an
 #### Scenario: Linux secret files fail closed without overriding healthy keyring custody
 - **GIVEN** direct RSRS_SUPER, a recorded OS backend, or RSRS_SUPER_FILE
 - **WHEN** the host resolves session credentials or ReadConfigured
-- **THEN** direct RSRS_SUPER wins; healthy OS custody wins over the file; only absent or unavailable OS custody permits the file.
+- **THEN** reject off-Linux env mode first; direct RSRS_SUPER wins; healthy OS custody wins over the file. Only deliberately selected Linux env sessions (without OS reads), absent entries (`NoEntry`, including rebooted volatile kernel keyrings), or genuinely absent backends (`BackendUnavailable`) permit RSRS_SUPER_FILE.
+- **AND** preserve BackendUnavailable when no file supplies a factor; for ReadConfigured and session reads with one OS backend, denied or failed native/OS reads (`AccessDenied` / `PlatformFailure`) and structural errors (`Ambiguous`, `BadEncoding`, `InvalidConfiguration`) fail closed, never becoming absence or permitting file fallback. ReadConfigured distinguishes entry-construction unavailability from password-read failures even when both map to CredentialError::Unavailable. Session reads with a recorded OS backend or on Windows/macOS MUST preserve these errors. Historical Linux sessions without backend metadata MUST retain the existing `read_provider_credential` Secret Service-to-kernel scan and inline Vault v4 `secret_key` compatibility when D-Bus is absent.
+- **AND** historical Vault v2/v3 inline super factors retain direct RSRS_SUPER precedence without an irrelevant OS keyring read.
 - **AND** Linux opens the file once with O_NOFOLLOW and O_NONBLOCK, rejects ELOOP as a symlink, and validates opened metadata: regular file, UID matching /proc/self, no group/world permissions, at most 4096 bytes, and bounded non-empty UTF-8 contents without secret leakage.
 - **AND** non-Linux rejects a non-empty file setting as supported only on Linux; Runtime strips file environment aliases at startup.
 
