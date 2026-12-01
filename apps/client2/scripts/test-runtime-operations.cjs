@@ -145,11 +145,11 @@ function runtimeModelKit() {
 function modelControls(f) {
   const { $, h, bytes, number } = loadFunctions("ui/core.js", {}, "$, h, bytes, number");
   const kit = runtimeModelKit();
-  const { statusProgress } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress");
+  const { statusProgress, progressParts } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress, progressParts");
   const { activeDownloadSession } = loadFunctions("pages/model-download-modal.js", {}, "activeDownloadSession");
-  return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, ...kit, statusProgress,
+  return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, ...kit, statusProgress, progressParts,
     activeDownloadSession, currentRuntimeSwitch: f.currentRuntimeSwitch, phase: value => value },
-  "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchDiaryProgress, switchStep, modelTaskState");
+  "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchStep, modelTaskState");
 }
 
 test("latency uses Runtime queue and execution timings with a flat empty baseline", () => {
@@ -208,7 +208,7 @@ test("switch phases take precedence over SSE percentages", () => {
 
 test("SSE diary counts stay indeterminate until the final count and reset the stall timer", async () => {
   const f = fixture();
-  const { liveModelOperation, modelOperationProgress, nextSwitchStallState, switchDiaryProgress, switchStep } = modelControls(f);
+  const { liveModelOperation, modelOperationProgress, nextSwitchStallState, switchStep } = modelControls(f);
   const done = f.observeRuntimeSwitch({ operation_id: "op", stream: true }, { model: "m3" });
   const [source] = f.streams;
   const ctx = { status: { summary: {} } };
@@ -219,40 +219,26 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
   const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, view);
   let stall = { key: "", ticks: 0 };
   for (const [count, total, progress_percent, message] of [
-    [0, null, 80, "switch-diary"],
-    [1, null, 80, "switch-diary: 1 processed"],
-    [2, null, 80, "switch-diary: 2 processed"],
-    [2, 2, 99, "switch-diary: 2/2"],
+    [0, undefined, 80, "Preparing diary fragments"],
+    [1, undefined, 80, "Another wording, independent of counts"],
+    [2, undefined, 80, "Still working on the diary"],
+    [2, 2, 99, "Diary is ready"],
   ]) {
-    const diary = { phase: "switch-diary", done: count, total };
-    assert.deepEqual(switchDiaryProgress(message), diary);
-    assert.equal(switchStep({ phase: message, progress_percent }), 2);
-    source.frame("progress", "running", "op", { kind: "model_switch", progress_percent, message });
+    const diary = { phase: "switch-diary", done: count, ...(total !== undefined ? { total } : {}) };
+    assert.equal(switchStep({ ...diary, progress_percent }), 2);
+    source.frame("progress", "running", "op", { kind: "model_switch", ...diary, progress_percent, message });
     if (count === 0) ctx.status.summary.model_operation = { id: "previous", active: true, ...diary, total: 2 };
     const previousUpdates = updates;
     render(f.events.at(-1));
     assert.equal(updates, previousUpdates + 1);
     const snapshot = ctx.status.summary.model_operation;
-    assert.deepEqual(snapshot, { id: "op", active: true, ...diary });
+    assert.deepEqual(snapshot, { id: "op", kind: "model_switch", active: true, progress_percent, ...diary });
     const op = liveModelOperation({}, {});
     assert.equal(switchStep(op), 2);
     assert.equal(op.phase, diary.phase);
     assert.equal(op.done, count);
     assert.equal(op.total, total);
     assert.equal(op.progress_percent, progress_percent);
-    if (count === 1) {
-      const profileState = { progress: { summary: { operation: { ...snapshot, phase: "switch-index", done: 0 } } } };
-      const streamed = liveModelOperation({ profileState }, {});
-      assert.deepEqual([streamed.phase, streamed.done], ["switch-diary", 1]);
-      ctx.status.summary.model_operation = { ...snapshot, done: 2, total: 2 };
-      render(f.events.at(-1));
-      assert.equal(updates, previousUpdates + 1);
-      assert.deepEqual(ctx.status.summary.model_operation, { ...snapshot, done: 2, total: 2 });
-      const measured = liveModelOperation({ profileState }, ctx.status);
-      assert.equal(measured.done, 2);
-      assert.equal(measured.total, 2);
-      ctx.status.summary.model_operation = snapshot;
-    }
     for (const displayed of [op, snapshot]) {
       const html = modelOperationProgress(displayed);
       if (total == null) {
@@ -268,8 +254,88 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
     assert.equal(stall.ticks, 0);
     assert.equal(stall.expired, false);
   }
-  render({ detail: { kind: "model_switch", operation_id: "op", state: "running", message: "switch-diary: 3/3" } });
-  assert.equal(ctx.status.summary.model_operation.total, 3);
+  const measured = ctx.status.summary.model_operation;
+  assert.deepEqual([measured.done, measured.total], [2, 2]);
+  const newPass = { kind: "model_switch", phase: "switch-diary", done: 0, progress_percent: 80 };
+  source.frame("progress", "running", measured.id, newPass);
+  const previousUpdates = updates;
+  render(f.events.at(-1));
+  assert.equal(updates, previousUpdates + 1);
+  assert.deepEqual(ctx.status.summary.model_operation,
+    { id: measured.id, active: true, ...newPass });
+  const profileState = { progress: { summary: { operation: { ...measured, phase: "switch-index" } } } };
+  for (const status of [ctx.status, { summary: { model_operation: measured } }]) {
+    const op = liveModelOperation({ profileState }, status);
+    assert.deepEqual([op.id, op.phase, op.done, op.total], [measured.id, "switch-diary", 0, undefined]);
+  }
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+    render({ detail: { kind: "model_switch", operation_id: "op", state: terminal } });
+    const status = ctx.status.summary.model_operation;
+    assert.equal(status.active, false);
+    for (const field of ["phase", "done", "total"]) assert.equal(Object.hasOwn(status, field), false);
+  }
+  source.frame("completed");
+  await done;
+});
+
+test("empty diary counts render a percentage bar with a nonzero maximum", () => {
+  const { h, number } = loadFunctions("ui/core.js", {}, "h, number");
+  const { statusProgress } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress");
+  const { modelOperationProgress, modelTaskState } = modelControls(fixture());
+  for (const percent of [undefined, 0, 42, 99]) {
+    const op = { active: true, phase: "switch-diary", done: 0, total: 0, progress_percent: percent };
+    const task = modelTaskState({ op, view: {}, index: {} });
+    assert.equal(task.kind, "switch");
+    for (const html of [statusProgress("Diary", 0, 0, { percent }), task.markup, modelOperationProgress(op)]) {
+      assert.match(html, /0 \/ 0 \(0%\)/);
+      assert.match(html, /value="0" max="100"/);
+      assert.doesNotMatch(html, /NaN|max="0"/);
+    }
+  }
+});
+
+test("SSE model switch snapshots omit absent fields and keep zero progress", () => {
+  const ctx = { status: { summary: {} } };
+  const listener = readFrontend("client.js").match(/document\.addEventListener\("respire-runtime-progress", ([\s\S]*?)\r?\n\}\);/)[1] + "\n}";
+  const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, {});
+  const base = { kind: "model_switch", operation_id: "op" };
+  const snapshot = { kind: base.kind, id: base.operation_id };
+  const progress = { phase: "switch-diary", done: 0, total: 0, progress_percent: 0 };
+  for (const [state, fields, expected] of [
+    ["running", {}, { active: true }],
+    ["running", progress, { active: true, ...progress }],
+    ["completed", progress, { active: false, progress_percent: 0 }],
+  ]) {
+    render({ detail: { ...base, state, ...fields } });
+    assert.deepEqual(ctx.status.summary.model_operation, { ...snapshot, ...expected });
+  }
+});
+
+test("old Runtime message-only progress stays a percentage-only switch in new Client2", async () => {
+  const f = fixture();
+  const { liveModelOperation, modelTaskState } = modelControls(f);
+  const ctx = { status: { summary: {} } };
+  const client = readFrontend("client.js");
+  const listener = client.match(/document\.addEventListener\("respire-runtime-progress", ([\s\S]*?)\r?\n\}\);/)[1] + "\n}";
+  const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, {});
+  const payload = { kind: "model_switch", operation_id: "op", state: "running", progress_percent: 42,
+    message: "switch-diary: 999/999" };
+  render({ detail: payload });
+  const snapshot = ctx.status.summary.model_operation;
+  assert.equal(snapshot.kind, "model_switch");
+  assert.equal(Object.hasOwn(snapshot, "phase"), false);
+  const done = f.observeRuntimeSwitch({ operation_id: "op", stream: true });
+  const [source] = f.streams;
+  source.frame("progress", payload.state, payload.operation_id, payload);
+  const op = liveModelOperation({}, ctx.status);
+  assert.equal(op.kind, "model_switch");
+  assert.equal(op.phase, undefined);
+  assert.equal(op.done, undefined);
+  assert.equal(op.total, undefined);
+  const task = modelTaskState({ op, view: {}, index: {} });
+  assert.equal(task.kind, "switch");
+  assert.match(task.markup, /42%/);
+  assert.doesNotMatch(task.markup, /999/);
   source.frame("completed");
   await done;
 });

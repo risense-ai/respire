@@ -16,7 +16,11 @@ import (
 )
 
 func operationFrame(event, state, id string) string {
-	return fmt.Sprintf("id: 2\r\nevent: %s\r\ndata: {\"event\":%q,\r\ndata: \"data\":{\"operation_id\":%q,\"kind\":\"model_switch\",\"state\":%q,\"progress_percent\":40}}\r\n\r\n", event, event, id, state)
+	progress := ""
+	if event == "progress" {
+		progress = `,"phase":"switch-diary","done":2,"message":"Preparing your diary index"`
+	}
+	return fmt.Sprintf("id: 2\r\nevent: %s\r\ndata: {\"event\":%q,\r\ndata: \"data\":{\"operation_id\":%q,\"kind\":\"model_switch\",\"state\":%q,\"progress_percent\":40%s}}\r\n\r\n", event, event, id, state, progress)
 }
 
 func v1TestManager(t *testing.T, capabilities []string, handler http.HandlerFunc) *Manager {
@@ -62,6 +66,13 @@ func TestRuntimeSSEParsesProgressAndAllTerminalStates(t *testing.T) {
 				events = append(events, string(event.Event))
 				if event.Data.ProgressPercent == nil || *event.Data.ProgressPercent != 40 {
 					t.Error("progress percentage was lost")
+				}
+				if event.Event == runtimesdk.OperationEventEventProgress {
+					if event.Data.Phase == nil || *event.Data.Phase != "switch-diary" || event.Data.Done == nil || *event.Data.Done != 2 || event.Data.Total != nil {
+						t.Error("structured unknown-total progress was lost")
+					}
+				} else if event.Data.Phase != nil || event.Data.Done != nil || event.Data.Total != nil || event.Data.Message != nil {
+					t.Error("terminal event retained progress fields")
 				}
 				return nil
 			})

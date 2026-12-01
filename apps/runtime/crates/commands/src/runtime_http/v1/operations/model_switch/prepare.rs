@@ -1,8 +1,37 @@
 use super::*;
 use std::{
+    cell::RefCell,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
+
+#[derive(Default)]
+struct ProgressThrottle {
+    phase: String,
+    last_diary: Option<Instant>,
+}
+
+impl ProgressThrottle {
+    fn publish(&mut self, phase: &str, done: u64, total: Option<u64>, now: Instant) -> bool {
+        if self.phase != phase {
+            self.phase = phase.to_owned();
+            self.last_diary = None;
+        } else if phase == "switch-diary"
+            && done > 1
+            && total.is_none()
+            && self.last_diary.is_some_and(|last| {
+                now.saturating_duration_since(last) < Duration::from_millis(100)
+            })
+        {
+            return false;
+        }
+        if phase == "switch-diary" && total.is_none() {
+            self.last_diary = Some(now);
+        }
+        true
+    }
+}
 
 fn switch_phase_percent(phase: &str, done: u64, total: Option<u64>) -> Option<u8> {
     let (start, span) = match phase {
@@ -15,8 +44,9 @@ fn switch_phase_percent(phase: &str, done: u64, total: Option<u64>) -> Option<u8
     let advance = match total {
         None => 0,
         Some(0) => span,
-        Some(total) => ((u128::from(done) * u128::from(span) / u128::from(total))
-            .min(u128::from(span))) as u8,
+        Some(total) => {
+            ((u128::from(done) * u128::from(span) / u128::from(total)).min(u128::from(span))) as u8
+        }
     };
     Some(start + advance)
 }
@@ -60,21 +90,33 @@ impl PendingSwitch {
             );
             model_progress::check()
         };
+        let throttle = RefCell::new(ProgressThrottle::default());
         let progress = |phase: &str, done: u64, total: Option<u64>| {
+            check()?;
             if let Some(percent) = switch_phase_percent(phase, done, total) {
-                self.job
-                    .progress_message(percent, switch_phase_message(phase, done, total))
+                if !throttle
+                    .borrow_mut()
+                    .publish(phase, done, total, Instant::now())
+                {
+                    return Ok(());
+                }
+                let counted = matches!(phase, "switch-index" | "switch-diary");
+                let published = entry
+                    .progress_status(
+                        percent,
+                        phase,
+                        counted.then_some(done),
+                        total.filter(|_| counted),
+                        switch_phase_message(phase, done, total),
+                    )
                     .map_err(unavailable)?;
                 #[cfg(test)]
-                if phase == "switch-diary" && done > 0 && total.is_none() {
+                if published && phase == "switch-diary" && done > 0 {
                     // Let the SSE fixture read each revision before the watch channel replaces it.
-                    let gate = state::DIARY_PROGRESS_GATE
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("diary progress gate poisoned"))?;
-                    if let Some(release) = gate.as_ref() {
-                        release.recv_timeout(std::time::Duration::from_secs(5))?;
-                    }
+                    state::wait_diary_progress(&self.task_id)?;
                 }
+                #[cfg(not(test))]
+                let _ = published;
             }
             Ok(())
         };
@@ -132,7 +174,62 @@ impl PendingSwitch {
 
 #[cfg(test)]
 mod tests {
-    use super::{switch_phase_message, switch_phase_percent};
+    use super::*;
+
+    #[test]
+    fn diary_burst_preserves_boundaries_and_throttles_unknown_totals() {
+        let mut throttle = ProgressThrottle::default();
+        let start = Instant::now();
+        assert!(throttle.publish("switch-diary", 0, None, start));
+        assert!(throttle.publish("switch-diary", 1, None, start));
+        for done in 2..10_000 {
+            assert!(!throttle.publish(
+                "switch-diary",
+                done,
+                None,
+                start + Duration::from_millis(99)
+            ));
+        }
+        assert!(throttle.publish(
+            "switch-diary",
+            10_000,
+            None,
+            start + Duration::from_millis(100)
+        ));
+        assert!(!throttle.publish(
+            "switch-diary",
+            10_001,
+            None,
+            start + Duration::from_millis(199)
+        ));
+        assert!(throttle.publish(
+            "switch-diary",
+            10_002,
+            None,
+            start + Duration::from_millis(200)
+        ));
+        assert!(throttle.publish(
+            "switch-diary",
+            10_002,
+            Some(10_002),
+            start + Duration::from_millis(200)
+        ));
+        assert!(throttle.publish(
+            "switch-diary",
+            0,
+            Some(0),
+            start + Duration::from_millis(200)
+        ));
+        assert!(throttle.publish(
+            "switch-index",
+            1,
+            Some(2),
+            start + Duration::from_millis(200)
+        ));
+        assert!(throttle.publish("switch-diary", 2, None, start + Duration::from_millis(200)));
+        assert!(!throttle.publish("switch-diary", 3, None, start + Duration::from_millis(200)));
+        assert!(ProgressThrottle::default().publish("switch-diary", 3, None, start));
+    }
 
     #[test]
     fn switch_phase_message_distinguishes_partial_counts_from_known_totals() {
@@ -153,10 +250,9 @@ mod tests {
 
     #[test]
     fn switch_phase_percent_handles_unknown_empty_and_known_totals() {
-        for (phase, start, midpoint, end) in [
-            ("switch-index", 20, 49, 79),
-            ("switch-diary", 80, 89, 99),
-        ] {
+        for (phase, start, midpoint, end) in
+            [("switch-index", 20, 49, 79), ("switch-diary", 80, 89, 99)]
+        {
             assert_eq!(switch_phase_percent(phase, 1, None), Some(start));
             assert_eq!(switch_phase_percent(phase, 0, Some(0)), Some(end));
             assert_eq!(switch_phase_percent(phase, 0, Some(2)), Some(start));
