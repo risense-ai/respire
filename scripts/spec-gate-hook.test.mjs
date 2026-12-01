@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { collectBranchState, evaluateSpecGate } from './check-spec-gate.mjs';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
 import { extractHookTargetInfo, resolveRealPath } from './spec-gate-hook.mjs';
-import { classifyProductFile, readFileAtGitRef, resolveGitDirFast, verifyAnySpecRefExists } from './sync-surfaces.mjs';
+import { classifyProductFile, formatUnregisteredAppReason, readFileAtGitRef, resolveGitDirFast, verifyAnySpecRefExists } from './sync-surfaces.mjs';
 
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
@@ -200,7 +200,6 @@ test('Wave 1: unique target cap and raw work budget are independent', () => {
   assert.match(inspect(Array.from({ length: 600 }, (_, i) => 'scripts/f' + i + '.mjs')).unverifiableReason,
     /unique target count exceeded limit \(512\)/);
 });
-
 test('Wave 1: patch section boundaries cannot hide unverified or governed headers', (t) => {
   const { cwd } = initHookRepo(t);
   const core = 'apps/core/crates/engine/src/lib.rs';
@@ -209,6 +208,8 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
   const openDocs = '--- a/README.md\n+++ b/README.md\n@@\n+docs\n';
   const v4aDocs = '*** Begin Patch\n*** Update File: README.md\n@@\n+docs\n*** End Patch\n';
   const denyCases = [
+    ['header-like hunk body before next hunk', docHeaders + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -4 +4 @@\n-old\n+new\n', /Mode A Resource-First|unparseable patch/],
+    ['decoy hunk before governed file headers', docs + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /Mode A Resource-First|unparseable patch/],
     ['c/w headers after completed hunk', docs + '--- c/' + core + '\n+++ w/' + core + '\n', /unparseable patch/],
     ['c/w headers after v4a section', v4aDocs + '--- c/' + core + '\n+++ w/' + core + '\n', /unparseable patch/],
     ['new counted file after uncounted hunk', openDocs + '--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /Mode A Resource-First/],
@@ -258,7 +259,6 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     ['quoted git paths', 'diff --git "a/docs/a b.md" "b/docs/a b.md"\n'],
     ['v4a body stays body', '*** Update File: README.md\n@@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n'],
     ['counted unified body stays body', '--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n--- a/' + core + '\n+++ b/' + core + '\n context\n'],
-    ['header-like hunk body before next hunk', docHeaders + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -4 +4 @@\n-old\n+new\n'],
     ['omitted counts finish hunk', docs + '--- a/scripts/x.mjs\n+++ b/scripts/x.mjs\n'],
     ['blank context consumes both sides', '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n\n--- a/scripts/x.mjs\n+++ b/scripts/x.mjs\n'],
     ['no-newline marker consumes neither side', '--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\\ No newline at end of file\n--- a/' + core + '\n+++ b/' + core + '\n'],
@@ -503,8 +503,8 @@ test('enforces Resource-first ordering for merge-resolution product edits while 
   const goodMergeCi = spawnSync(process.execPath, [gateScript, '--ci-range', '--base', mainTip2, '--head', 'HEAD'], { cwd, encoding: 'utf8' });
   assert.equal(goodMergeCi.status, 0, goodMergeCi.stderr);
 });
-
 test('P3: unregistered app products fail closed across all gates and exemptions still allow', (t) => {
+  assert.equal(formatUnregisteredAppReason([]), 'Unregistered apps/ product targets: (none).');
   const { cwd, git, write } = initHookRepo(t);
   const products = ['apps/neo/crates/engine/src/lib.rs', 'apps/NEW/x.rs', 'apps/evil.rs', 'apps/NEW/Cargo.toml'];
   const exempt = ['apps/neo/docs/README.md', 'apps/neo/scripts/build.sh', 'apps/neo/x_tests.rs', 'apps/README.md', 'apps/runtime/LICENSE'];

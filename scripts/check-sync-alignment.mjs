@@ -145,10 +145,10 @@ export function checkSyncAlignment({
         : (Array.isArray(declaredSurfaces)
           ? new Set(declaredSurfaces.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
           : collectDeclaredSurfaces(repoRoot, activePaths, { gitRef: headRef }));
+      if (hasUnregistered) violations.push(`unregistered-app-surface: ${formatUnregisteredAppReason(unregistered)}`);
       for (const rule of triggered) {
-        if (rule.unregistered) {
-          violations.push(`${rule.id}: ${formatUnregisteredAppReason(unregistered)}`);
-        } else if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
+        if (rule.unregistered) continue;
+        if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
           violations.push(`${rule.id} requires a change in ${rule.supportPaths}.`);
         }
       }

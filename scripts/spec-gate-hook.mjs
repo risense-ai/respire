@@ -266,9 +266,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
     if (line.startsWith('--- ') || line.startsWith('---\t')) {
       const nextLine = i + 1 < lines.length ? lines[i + 1] : '';
       const afterNext = i + 2 < lines.length ? lines[i + 2] : '';
-      // A deletion/addition pair can look like a file header just before the next hunk.
-      const completesHunk = inHunk && hunkCounted && oldRemaining === 1 && newRemaining === 1;
-      if (/^\+\+\+[ \t]/.test(nextLine) && (!inHunk || (!completesHunk && /^@@ -\d/.test(afterNext)))) {
+      if (/^\+\+\+[ \t]/.test(nextLine) && (!inHunk || /^@@ -\d/.test(afterNext))) {
         finishCountedHunk();
         const oldParsed = parseUnifiedDiffPath(line.slice(4), 'a');
         const newParsed = parseUnifiedDiffPath(nextLine.slice(4), 'b');

@@ -275,8 +275,9 @@ export function unregisteredProductTargets(files) {
 }
 
 export function formatUnregisteredAppReason(files) {
-  const { supportPaths } = classifyProductFile(files[0]);
-  return `Unregistered apps/ product targets: ${files.join(', ')}. Please ${supportPaths}.`;
+  const rule = files.length ? classifyProductFile(files[0]) : null;
+  if (!rule) return 'Unregistered apps/ product targets: (none).';
+  return `Unregistered apps/ product targets: ${files.join(', ')}. Please ${rule.supportPaths}.`;
 }
 
 export function triggeredRulesForFiles(files) {
