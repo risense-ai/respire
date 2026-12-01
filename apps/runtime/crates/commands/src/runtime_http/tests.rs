@@ -138,5 +138,16 @@ fn compatibility_alias_uses_same_deferred_and_admission_path() -> anyhow::Result
         })
 }
 
+#[test]
+fn bind_runtime_accepts_ipv4_loopback_and_rejects_non_ipv4_or_lan() -> anyhow::Result<()> {
+    let bound = super::bind_runtime(Some(0), "127.0.0.1")?;
+    let addr = bound.server.local_addr()?;
+    assert!(addr.ip().is_loopback() && addr.is_ipv4());
+    for invalid in ["::1", "0.0.0.0", "192.0.2.1"] {
+        assert!(super::bind_runtime(Some(0), invalid).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
 mod large_alias;
 pub(super) use large_alias::LegacyBodyObserver;

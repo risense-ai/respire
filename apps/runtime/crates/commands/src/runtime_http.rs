@@ -1,4 +1,8 @@
-//! Local HTTP RPC/MCP transport: loopback peers do not require a token.
+//! Local HTTP RPC/MCP transport. The listener binds IPv4 loopback only and
+//! accepts exactly one caller identity: the local user. Requests are still
+//! checked for `Host` and `Origin` to defeat DNS rebinding and cross-origin
+//! reads. LAN access is not supported; it requires a token design that this
+//! transport does not implement.
 //!
 //! Split-era home: this module serves both the CLI-hosted runtime and the
 //! standalone `rsrs-runtime` binary through `respire_commands`; host-specific
@@ -11,15 +15,11 @@ pub(crate) use v1::operations::PendingSync;
 mod tests;
 
 enum Denied {
-    Token,
     Host,
     Origin,
 }
 
 fn authorize(request: &HttpRequest, bound: SocketAddr) -> Result<(), Denied> {
-    if !token_ok(request) {
-        return Err(Denied::Token);
-    }
     let host = header_value(request, "Host");
     let authority = bound.to_string();
     let default_port_host = bound.port() == 80
@@ -39,7 +39,7 @@ fn authorize(request: &HttpRequest, bound: SocketAddr) -> Result<(), Denied> {
     Ok(())
 }
 
-fn request_metadata(parts: &axum::http::request::Parts, peer: SocketAddr) -> Option<HttpRequest> {
+fn request_metadata(parts: &axum::http::request::Parts) -> Option<HttpRequest> {
     let method = parts.method.as_str().parse::<tiny_http::Method>().ok()?;
     Some(HttpRequest {
         method,
@@ -51,7 +51,6 @@ fn request_metadata(parts: &axum::http::request::Parts, peer: SocketAddr) -> Opt
                 tiny_http::Header::from_bytes(key.as_str(), value.as_bytes()).ok()
             })
             .collect(),
-        peer,
         body: std::io::Cursor::new(Vec::new()),
     })
 }
@@ -65,7 +64,6 @@ struct HttpRequest {
     method: tiny_http::Method,
     url: String,
     headers: Vec<tiny_http::Header>,
-    peer: SocketAddr,
     body: std::io::Cursor<Vec<u8>>,
 }
 
@@ -79,59 +77,12 @@ impl HttpRequest {
     fn headers(&self) -> &[tiny_http::Header] {
         &self.headers
     }
-    fn remote_addr(&self) -> Option<&SocketAddr> {
-        Some(&self.peer)
-    }
     fn as_reader(&mut self) -> &mut dyn Read {
         &mut self.body
     }
 }
 
-static ACCESS_TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 const MAX_BODY: u64 = 32 * 1024 * 1024;
-
-fn set_access_token(t: Option<String>) {
-    let _ = ACCESS_TOKEN.set(t);
-}
-
-/// Loopback peers need no token. Other peers must authenticate with a header.
-fn token_ok(req: &HttpRequest) -> bool {
-    if req
-        .remote_addr()
-        .is_some_and(|addr| addr.ip().is_loopback())
-    {
-        return true;
-    }
-    let Some(Some(expected)) = ACCESS_TOKEN.get() else {
-        return false;
-    };
-    // Header first
-    for h in req.headers() {
-        if h.field
-            .as_str()
-            .as_str()
-            .eq_ignore_ascii_case("X-respire-Token")
-        {
-            if h.value.as_str() == expected.as_str() {
-                return true;
-            }
-        }
-        if h.field
-            .as_str()
-            .as_str()
-            .eq_ignore_ascii_case("Authorization")
-        {
-            let value = h.value.as_str();
-            let token = value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "));
-            if token == Some(expected.as_str()) {
-                return true;
-            }
-        }
-    }
-    false
-}
 
 fn header_value(req: &HttpRequest, name: &str) -> String {
     for header in req.headers() {
@@ -209,7 +160,6 @@ fn handle_request(req: &mut HttpRequest, bound: SocketAddr) -> (u16, &'static st
     // Preserve legacy status/response bodies while sharing the exact admission gate.
     if let Err(denied) = authorize(req, bound) {
         let (status, message) = match denied {
-            Denied::Token => (401, "unauthorized: send Authorization: Bearer or X-respire-Token"),
             Denied::Host => (403, "forbidden host"),
             Denied::Origin => (403, "forbidden origin"),
         };
@@ -223,7 +173,7 @@ fn handle_request(req: &mut HttpRequest, bound: SocketAddr) -> (u16, &'static st
     if path == "/api/runtime/unlock" && method == tiny_http::Method::Post {
         let expected = crate::net_rpc::read_token().ok().flatten();
         let supplied = header_value(req, "Authorization");
-        if !req.peer.ip().is_loopback() || expected.as_ref().is_none_or(|token|
+        if expected.as_ref().is_none_or(|token|
             supplied.strip_prefix("Bearer ") != Some(token.as_str())) {
             return (401, "application/json", br#"{"error":"unlock requires host authentication"}"#.to_vec());
         }
@@ -362,7 +312,6 @@ pub fn bind_runtime(port: Option<u16>, host: &str) -> anyhow::Result<BoundRuntim
         );
         SocketAddr::new(ip.into(), actual)
     };
-    set_access_token(None);
     let server = std::net::TcpListener::bind(address)
         .map_err(|error| anyhow::anyhow!("failed to bind local runtime at {address}: {error}"))?;
     server.set_nonblocking(true)?;
@@ -451,13 +400,13 @@ fn response(status: u16, content_type: &'static str, body: Vec<u8>) -> axum::res
 
 async fn serve_request(
     axum::extract::State(bound): axum::extract::State<SocketAddr>,
-    axum::extract::ConnectInfo(crate::network::Peer(peer)): axum::extract::ConnectInfo<
+    axum::extract::ConnectInfo(crate::network::Peer(_peer)): axum::extract::ConnectInfo<
         crate::network::Peer,
     >,
     request: axum::extract::Request,
 ) -> axum::response::Response {
     let (parts, body) = request.into_parts();
-    let Some(mut local) = request_metadata(&parts, peer) else {
+    let Some(mut local) = request_metadata(&parts) else {
         return response(400, "application/json", br#"{"error":"invalid method"}"#.to_vec());
     };
     if !request_authorized(&local, bound) {

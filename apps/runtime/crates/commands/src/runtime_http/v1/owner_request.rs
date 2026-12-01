@@ -33,7 +33,7 @@ pub(super) fn validate(parts: &Parts, peer: SocketAddr) -> V1Result<()> {
 /// Bound to each owner action by registration, not by a separately decoded URI.
 pub(super) fn admit_selected(parts: &Parts, peer: SocketAddr, bound: SocketAddr) -> V1Result<()> {
     validate_fields(parts, peer)?;
-    let request = super::super::request_metadata(parts, peer).ok_or_else(|| {
+    let request = super::super::request_metadata(parts).ok_or_else(|| {
         Problem::new(
             StatusCode::BAD_REQUEST,
             "invalid_method",
@@ -41,11 +41,6 @@ pub(super) fn admit_selected(parts: &Parts, peer: SocketAddr, bound: SocketAddr)
         )
     })?;
     super::super::authorize(&request, bound).map_err(|denial| match denial {
-        super::super::Denied::Token => Problem::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "Authentication required",
-        ),
         super::super::Denied::Host => {
             Problem::new(StatusCode::FORBIDDEN, "forbidden_host", "Forbidden host")
         }
