@@ -256,14 +256,9 @@ func TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/health" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"test","account_id":"acc","generation":1,"capabilities":["openapi.v1"]}`))
-			return
-		}
 		if r.URL.Path == "/api/health" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"test","generation":1}`))
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"test","generation":1,"inference":{"phase":"idle","worker_pid":4242},"rpc":{"recent_timing_micros":[[100,2500]]}}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -290,10 +285,41 @@ func TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize(t *testing.T) {
 	if got := call(http.MethodPost, "/api/panel-size", `{"height":200}`); !strings.Contains(got, `320`) {
 		t.Fatalf("panel-size min clamp = %s", got)
 	}
-	if got := call(http.MethodPost, "/api/panel-size", `{"height":1500}`); !strings.Contains(got, `1100`) {
+	if got := call(http.MethodPost, "/api/panel-size", `{"height":2000}`); !strings.Contains(got, `1600`) {
 		t.Fatalf("panel-size max clamp = %s", got)
 	}
-	if got := call(http.MethodGet, "/api/live-telemetry", ""); !strings.Contains(got, `"ok":true`) {
-		t.Fatalf("live-telemetry = %s", got)
+	raw := call(http.MethodGet, "/api/live-telemetry", "")
+	var telemetry struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Inference struct {
+				WorkerPID int `json:"worker_pid"`
+			} `json:"inference"`
+			RPC struct {
+				RecentTimingMicros [][]int `json:"recent_timing_micros"`
+			} `json:"rpc"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(raw), &telemetry); err != nil {
+		t.Fatalf("live-telemetry unmarshal: %v", err)
+	}
+	if !telemetry.OK || telemetry.Result.Inference.WorkerPID != 4242 || len(telemetry.Result.RPC.RecentTimingMicros) != 1 {
+		t.Fatalf("live-telemetry payload = %s", raw)
+	}
+}
+
+func TestWindowClosingSkipsDuringShutdown(t *testing.T) {
+	d := &desktop{closing: make(chan struct{})}
+	if !d.shouldInterceptClose() {
+		t.Fatal("open closing channel with quitting=false must intercept user close")
+	}
+	close(d.closing)
+	if d.shouldInterceptClose() {
+		t.Fatal("closed closing channel must bypass WindowClosing hook during Wails/updater shutdown")
+	}
+	d2 := &desktop{closing: make(chan struct{})}
+	d2.quitting.Store(true)
+	if d2.shouldInterceptClose() {
+		t.Fatal("quitting=true must bypass WindowClosing hook")
 	}
 }

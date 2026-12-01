@@ -148,7 +148,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
         windowActions.push("quit");
         return reply("quitting");
       case "/api/panel-size": {
-        const clamped = Math.max(320, Math.min(1100, Math.round(Number(body?.height) || 0)));
+        const clamped = Math.max(320, Math.min(1600, Math.round(Number(body?.height) || 0)));
         panelSizes.push(clamped);
         return reply(clamped);
       }

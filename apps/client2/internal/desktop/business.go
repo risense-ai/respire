@@ -44,7 +44,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == "GET" && r.URL.Path == "/api/live-telemetry":
 		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
 		defer cancel()
-		_, body, healthErr := d.m.DashboardHealth(ctx)
+		_, body, healthErr := d.m.Health(ctx)
 		if healthErr != nil {
 			err = healthErr
 			break
@@ -238,8 +238,8 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			if height < 320 {
 				height = 320
 			}
-			if height > 1100 {
-				height = 1100
+			if height > 1600 {
+				height = 1600
 			}
 			if d.panel != nil {
 				d.panel.SetSize(360, height)

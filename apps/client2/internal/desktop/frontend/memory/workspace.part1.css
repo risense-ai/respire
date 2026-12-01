@@ -241,13 +241,11 @@ html[data-theme="dark"] .graph-node[data-kind="knowledge"] {
 }
 .view-tabs button.active {
   color: var(--text);
-  background: var(--panel);
-  border-color: var(--line);
+  background: var(--raised);
+  border-color: var(--raised-line);
   box-shadow: 0 1px 2px color-mix(in srgb, #1c1915 8%, transparent);
 }
 html[data-theme="dark"] .view-tabs button.active {
-  background: #3a3326;
-  border-color: #5b4f3b;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 /* List view: console-style table with kind, title, project, time, tags. */

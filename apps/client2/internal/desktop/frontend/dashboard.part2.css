@@ -63,16 +63,13 @@
   color: var(--text);
 }
 .segmented button[aria-checked="true"] {
-  background: var(--panel);
+  background: var(--raised);
   color: var(--text);
-  border-color: var(--line);
+  border-color: var(--raised-line);
   font-weight: 500;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 html[data-theme="dark"] .segmented button[aria-checked="true"] {
-  background: #3a3326;
-  border-color: #5b4f3b;
-  color: var(--text);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 .amber-btn {
@@ -81,7 +78,7 @@ html[data-theme="dark"] .segmented button[aria-checked="true"] {
   border-color: var(--amber-line);
   font-weight: 500;
 }
-.stats-table-scroll {
+.stats-modal .scroll-table {
   max-height: 60vh;
   overflow: auto;
 }

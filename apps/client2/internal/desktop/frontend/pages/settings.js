@@ -152,16 +152,25 @@ export function settings(root, ctx) {
     if (prefGroup && button.dataset.prefOpt !== undefined) {
       const pref = prefGroup.dataset.prefGroup;
       const val = button.dataset.prefOpt;
+      const previous = all("[data-pref-opt]", prefGroup).map((b) => [
+        b,
+        b.getAttribute("aria-checked"),
+      ]);
       all("[data-pref-opt]", prefGroup).forEach((b) =>
         b.setAttribute("aria-checked", String(b === button)),
       );
       action(button, async () => {
-        if (pref === "language") {
-          await ctx.changeLanguage(val);
-          return;
+        try {
+          if (pref === "language") {
+            await ctx.changeLanguage(val);
+            return;
+          }
+          await ctx.savePreferences({ [pref]: val });
+          notify(i18nMessages.mbd03c0aad701a8ca);
+        } catch (error) {
+          previous.forEach(([b, state]) => b.setAttribute("aria-checked", state));
+          throw error;
         }
-        await ctx.savePreferences({ [pref]: val });
-        notify(i18nMessages.mbd03c0aad701a8ca);
       });
       return;
     }

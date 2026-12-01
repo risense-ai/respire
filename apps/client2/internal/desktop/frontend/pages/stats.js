@@ -32,7 +32,7 @@ function openFullStatsModal(rows) {
   dialog.className = "dialog wide stats-modal";
   dialog.innerHTML =
     `<header class="dialog-heading"><h2>${h(t("Full Recall Statistics"))}</h2><button type="button" data-close aria-label="${h(t("Close"))}">×</button></header>` +
-    `<div class="dialog-body"><div class="stats-table-scroll">${i18nMessages.m21d8457c18e9d4ce}${statsRowsMarkup(rows)}</tbody></table></div></div></div>` +
+    `<div class="dialog-body">${i18nMessages.m21d8457c18e9d4ce}${statsRowsMarkup(rows)}</tbody></table></div></div>` +
     `<footer><button type="button" class="primary" data-close>${h(t("Close"))}</button></footer>`;
   const close = () => {
     dialog.close?.();

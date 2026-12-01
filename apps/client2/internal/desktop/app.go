@@ -151,7 +151,7 @@ func Run(m *host.Manager, buildVersion string) {
 		}
 	})
 	d.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if d.quitting.Load() {
+		if !d.shouldInterceptClose() {
 			return
 		}
 		switch d.m.Preferences().CloseBehavior {
@@ -200,6 +200,17 @@ func Run(m *host.Manager, buildVersion string) {
 	if err = d.app.Run(); err != nil {
 		log.Print(err)
 	}
+}
+
+func (d *desktop) shouldInterceptClose() bool {
+	if d.closing != nil {
+		select {
+		case <-d.closing:
+			return false
+		default:
+		}
+	}
+	return !d.quitting.Load()
 }
 
 func (d *desktop) quitApp() {

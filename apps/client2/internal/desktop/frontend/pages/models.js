@@ -45,7 +45,7 @@ export function models(root, ctx) {
   const activeSelection = () => view.activeKnown() ? activeVariantSelection(view.runtimeActive, view.legacyEngineState || fallbackLegacy()) : null;
   const busy = (op = liveModelOperation(view, ctx.status)) => view.mutating || view.switchInFlight || view.indexInFlight ||
     isForegroundOperation(op) || activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
-  let snapshot, downloadCancel, liveTelemetry = null;
+  let snapshot, downloadCancel, liveTelemetry = null, lastInferenceMarkup = "";
 
   root.innerHTML = heading(i18nMessages.mc243416c93c07db7, "") +
     `<div data-live class="grid section-gap"><div data-inference-status></div><section class="panel model-status-card" data-models-tasks-card>
@@ -122,12 +122,16 @@ export function models(root, ctx) {
     const variant = downloadModel && ctx.modelInventory.get(downloadModel)?.variants.find(
       ({ name }) => name === (session?.variant || op.downloadVariant));
     const state = modelTaskState({ op, session, task, index, view, status, active, model, servingIndex, variant,
-      workerReady: health?.inference?.worker_active ?? (health?.inference?.worker_pid ? true : undefined),
+      workerReady: liveHealth?.inference?.worker_active ?? (liveHealth?.inference?.worker_pid ? true : undefined),
       weightsReady: model.installed, mirror: ctx.desktop?.preferences?.modelMirror || "auto" });
     const shadow = state.kind === "switch" ? op : null;
-    $("[data-inference-status]", live).innerHTML = renderLiveInference({ active, model, health: liveHealth, status, index, shadow, servingIndex,
+    const nextMarkup = renderLiveInference({ active, model, health: liveHealth, status, index, shadow, servingIndex,
       buildingShadow: state.step === 2 });
-    return { status, health, index, op, active, model, servingIndex, session, task, state };
+    if (nextMarkup !== lastInferenceMarkup) {
+      lastInferenceMarkup = nextMarkup;
+      $("[data-inference-status]", live).innerHTML = nextMarkup;
+    }
+    return { status, health: liveHealth, index, op, active, model, servingIndex, session, task, state };
   }
 
   function update() {
@@ -458,7 +462,7 @@ export function models(root, ctx) {
       if (disposed) return;
       const owner = scope();
       const modelKey = activeSelectionKey();
-      if (!telemetryBusy && owner && (typeof document === "undefined" || !document.hidden)) {
+      if (!telemetryBusy && owner && root.isConnected !== false && (typeof document === "undefined" || !document.hidden)) {
         telemetryBusy = true;
         try {
           const nextHealth = await api("live-telemetry");

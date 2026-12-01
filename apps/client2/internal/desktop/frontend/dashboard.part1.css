@@ -12,6 +12,8 @@
   --amber: #977342;
   --amber-soft: #f4ebdc;
   --amber-line: #d4c2a6;
+  --raised: var(--panel);
+  --raised-line: var(--line);
   --font-sans:
     "Work Sans Variable", "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
   --font-serif:
@@ -45,6 +47,8 @@ html[data-theme="dark"] {
   --amber: #d8b47d;
   --amber-soft: rgba(216, 180, 125, 0.14);
   --amber-line: rgba(216, 180, 125, 0.35);
+  --raised: #3a3326;
+  --raised-line: #5b4f3b;
   color-scheme: dark;
 }
 * {
