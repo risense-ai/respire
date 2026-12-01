@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
-import {chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
+import {chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {assertBinary, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../test-cases/targets.mjs';
@@ -8,6 +8,7 @@ import {assertBinary, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from
 const windows = process.platform === 'win32';
 const linux = process.platform === 'linux';
 const suffix = windows ? '.exe' : '';
+const MAX_MANAGED_BINARY_BYTES = 256 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function command(binary, args, env) {
@@ -51,9 +52,14 @@ async function stageRuntime(runtimeBinary, env) {
   const binaryFile = `rsrs-runtime-${triple}${suffix}`;
   const directory = join(env.RSRS_BIN_DIR, 'runtime', version);
   await mkdir(directory, {recursive: true});
-  await copyFile(runtimeBinary, join(directory, binary));
-  if (!windows) await chmod(join(directory, binary), 0o700);
-  const bytes = await readFile(runtimeBinary);
+  const staged = join(directory, binary);
+  await copyFile(runtimeBinary, staged);
+  if (!windows) await chmod(staged, 0o700);
+  if (linux && (await stat(staged)).size > MAX_MANAGED_BINARY_BYTES) {
+    checkExit(await command("strip", ["--strip-debug", staged], env), "strip debug Runtime");
+  }
+  const bytes = await readFile(staged);
+  assert(bytes.length > 0 && bytes.length <= MAX_MANAGED_BINARY_BYTES);
   const digest = sha256(bytes);
   const core = JSON.stringify({schema_version: 1, target: triple, files: [{path: binary, sha256: digest}]});
   await writeFile(join(directory, 'core-runtime.json'), core);
@@ -94,7 +100,7 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
     let started = false;
     await withCleanup(async () => {
       const generated = await cli('keygen', ...(noKeyring ? ['--no-keyring'] : []));
-      checkExit(generated, 'keygen');
+      checkExit(generated, `keygen (${noKeyring ? "--no-keyring" : "auto"})`);
       const secret = summary(generated)?.super;
       assert(typeof secret === 'string' && /^A3-(?:[0-9a-f]{6}-){5}[0-9a-f]{6}$/i.test(secret), 'Missing generated Super Key');
       const text = await readFile(join(env.RSRS_DATA_DIR, 'session.json'), 'utf8');

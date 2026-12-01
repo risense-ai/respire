@@ -67,10 +67,29 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
             return Err(CredentialError::Invalid);
         }
         if request.account.starts_with("super:") {
-            return configured_super(&request.backend, || {
-                read_provider_credential(&request.service, &request.account, &[&request.backend])
-            }).map_err(|_| CredentialError::Invalid)?
-                .map(Some).ok_or(CredentialError::NoEntry);
+            match resolve_direct_env_super() {
+                Ok(Some(value)) => return Ok(Some(value)),
+                Ok(None) => {}
+                Err(_) => return Err(CredentialError::Invalid),
+            }
+            if request.backend == "env" {
+                return match resolve_env_super() {
+                    Ok(Some(value)) => Ok(Some(value)),
+                    Ok(None) => Err(CredentialError::NoEntry),
+                    Err(_) => Err(CredentialError::Invalid),
+                };
+            }
+            let stored = entry(&request.service, &request.account, &request.backend)
+                .and_then(|slot| slot.get_password().map_err(credential_error));
+            return match stored {
+                Ok(value) => Ok(Some(value)),
+                Err(CredentialError::NoEntry | CredentialError::Unavailable) => match resolve_env_super() {
+                    Ok(Some(value)) => Ok(Some(value)),
+                    Ok(None) => stored.map(Some),
+                    Err(_) => Err(CredentialError::Invalid),
+                },
+                Err(error) => Err(error),
+            };
         }
         if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
             return Ok(Some(value));

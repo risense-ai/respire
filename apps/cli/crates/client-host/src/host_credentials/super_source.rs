@@ -218,6 +218,23 @@ mod tests {
     }
 
     #[test]
+    fn configured_super_read_preserves_absent_and_ambiguous_errors() -> Result<()> {
+        use respire_protocol::credentials::{CredentialRequest, CredentialOperation, CredentialError, CREDENTIAL_SCHEMA_V};
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let _direct = EnvRestore::set("RSRS_SUPER", None);
+        let _source = EnvRestore::set("RSRS_SUPER_FILE", None);
+        let mut request = CredentialRequest { credential_request: CREDENTIAL_SCHEMA_V,
+            id: uuid::Uuid::new_v4().to_string(), service: "rsrs".into(), account: "super:login-fixture".into(),
+            backend: "env".into(), operation: CredentialOperation::ReadConfigured };
+        assert!(matches!(host::execute(&request), Err(CredentialError::NoEntry)));
+        let _source = EnvRestore::set("RSRS_SUPER_FILE", Some("missing.secret"));
+        request.backend = if cfg!(target_os = "linux") { "secret_service" } else { "native" }.into();
+        host::tests::prime(&request.account, Err(keyring::Error::Ambiguous(Vec::new())))?;
+        assert!(matches!(host::execute(&request), Err(CredentialError::Ambiguous)));
+        Ok(())
+    }
+
+    #[test]
     fn no_keyring_flag_and_env_select_env_backend() -> Result<()> {
         let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
         assert_eq!(select_auth_backend(true), "env");
