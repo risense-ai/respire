@@ -81,6 +81,27 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     if active_generation(store)? == generation {
         return cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned()));
     }
+    if sources.is_empty() {
+        let has_rows = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM diary_sources) OR EXISTS(SELECT 1 FROM diary_artifacts)",
+            [],
+            |row| row.get(0),
+        )?;
+        return Ok(has_rows);
+    }
+    let Some(manifest) = read_manifest(store, &manifest_key(generation))? else {
+        return Ok(true);
+    };
+    if manifest.sources.len() != sources.len()
+        || sources.iter().any(|source| {
+            manifest
+                .sources
+                .get(&source.id)
+                .is_none_or(|expected| expected.source != version(source))
+        })
+    {
+        return Ok(true);
+    }
     let tx = db.unchecked_transaction()?;
     let recorded = {
         let mut statement = tx.prepare("SELECT id,source FROM diary_sources")?;
@@ -89,6 +110,13 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
         })?;
         rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
     };
+    if recorded.len() != sources.len()
+        || sources
+            .iter()
+            .any(|source| recorded.get(&source.id) != Some(&version(source)))
+    {
+        return Ok(true);
+    }
     let mut artifacts_by_source = {
         let mut statement =
             tx.prepare("SELECT source_id,id,generation,artifact FROM diary_artifacts")?;
@@ -111,30 +139,17 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
         artifacts
     };
     tx.commit()?;
-    if sources.is_empty() {
-        return Ok(!recorded.is_empty() || !artifacts_by_source.is_empty());
-    }
-    let Some(manifest) = read_manifest(store, &manifest_key(generation))? else {
-        return Ok(true);
-    };
-    if recorded.len() != sources.len()
-        || manifest.sources.len() != sources.len()
-        || !artifacts_by_source
-            .keys()
-            .all(|id| recorded.contains_key(id))
+    if !artifacts_by_source
+        .keys()
+        .all(|id| recorded.contains_key(id))
     {
         return Ok(true);
     }
     let mut all_artifacts = Vec::new();
     for source in &sources {
-        let current_version = version(source);
-        let Some(expected) = manifest.sources.get(&source.id) else {
-            return Ok(true);
-        };
+        let expected = &manifest.sources[&source.id];
         let artifacts = artifacts_by_source.remove(&source.id).unwrap_or_default();
-        if recorded.get(&source.id) != Some(&current_version)
-            || expected.source != current_version
-            || expected.count != artifacts.len()
+        if expected.count != artifacts.len()
             || expected.ids_digest != ids_digest(artifacts.iter().map(|(id, _, _)| id))
             || artifacts
                 .iter()

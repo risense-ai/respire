@@ -389,8 +389,10 @@ document.addEventListener("respire-runtime-progress", ({ detail: operation }) =>
     const active = ["pending", "running"].includes(operation.state);
     ctx.status.summary.model_operation = {
       id: operation.operation_id, kind: operation.kind, active,
-      progress_percent: operation.progress_percent,
-      ...(active ? { ...(operation.phase ? { phase: operation.phase } : {}), done: operation.done, total: operation.total } : {}),
+      ...(operation.progress_percent !== undefined ? { progress_percent: operation.progress_percent } : {}),
+      ...(active && operation.phase ? { phase: operation.phase } : {}),
+      ...(active && operation.done !== undefined ? { done: operation.done } : {}),
+      ...(active && operation.total !== undefined ? { total: operation.total } : {}),
     };
   } else if (operation.kind !== "model_download") return;
   view?.update?.();

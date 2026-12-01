@@ -224,7 +224,7 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
     [2, undefined, 80, "Still working on the diary"],
     [2, 2, 99, "Diary is ready"],
   ]) {
-    const diary = { phase: "switch-diary", done: count, total };
+    const diary = { phase: "switch-diary", done: count, ...(total !== undefined ? { total } : {}) };
     assert.equal(switchStep({ ...diary, progress_percent }), 2);
     source.frame("progress", "running", "op", { kind: "model_switch", ...diary, progress_percent, message });
     if (count === 0) ctx.status.summary.model_operation = { id: "previous", active: true, ...diary, total: 2 };
@@ -262,7 +262,7 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
   render(f.events.at(-1));
   assert.equal(updates, previousUpdates + 1);
   assert.deepEqual(ctx.status.summary.model_operation,
-    { id: measured.id, active: true, ...newPass, total: undefined });
+    { id: measured.id, active: true, ...newPass });
   const profileState = { progress: { summary: { operation: { ...measured, phase: "switch-index" } } } };
   for (const status of [ctx.status, { summary: { model_operation: measured } }]) {
     const op = liveModelOperation({ profileState }, status);
@@ -291,6 +291,23 @@ test("empty diary counts render a percentage bar with a nonzero maximum", () => 
       assert.match(html, /value="0" max="100"/);
       assert.doesNotMatch(html, /NaN|max="0"/);
     }
+  }
+});
+
+test("SSE model switch snapshots omit absent fields and keep zero progress", () => {
+  const ctx = { status: { summary: {} } };
+  const listener = readFrontend("client.js").match(/document\.addEventListener\("respire-runtime-progress", ([\s\S]*?)\r?\n\}\);/)[1] + "\n}";
+  const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, {});
+  const base = { kind: "model_switch", operation_id: "op" };
+  const snapshot = { kind: base.kind, id: base.operation_id };
+  const progress = { phase: "switch-diary", done: 0, total: 0, progress_percent: 0 };
+  for (const [state, fields, expected] of [
+    ["running", {}, { active: true }],
+    ["running", progress, { active: true, ...progress }],
+    ["completed", progress, { active: false, progress_percent: 0 }],
+  ]) {
+    render({ detail: { ...base, state, ...fields } });
+    assert.deepEqual(ctx.status.summary.model_operation, { ...snapshot, ...expected });
   }
 });
 
