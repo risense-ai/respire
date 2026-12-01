@@ -70,12 +70,20 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
             return Err(CredentialError::Invalid);
         }
         if request.account.starts_with("super:") {
+            enum ReadError { Entry(CredentialError), Password(CredentialError) }
             return super_source::resolve_configured_super(&request.backend, || {
-                entry(&request.service, &request.account, &request.backend)
-                    .and_then(|slot| slot.get_password().map(Some).map_err(credential_error))
-            }, |error| matches!(error, CredentialError::NoEntry | CredentialError::Unavailable),
-                |_| CredentialError::Invalid)?
-                .map(Some).ok_or(CredentialError::NoEntry);
+                let slot = entry(&request.service, &request.account, &request.backend)
+                    .map_err(ReadError::Entry)?;
+                match slot.get_password() {
+                    Ok(value) => Ok(Some(value)),
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(error) => Err(ReadError::Password(credential_error(error))),
+                }
+            }, |error| matches!(error, ReadError::Entry(CredentialError::Unavailable)),
+                |_| ReadError::Password(CredentialError::Invalid))
+                .map_err(|error| match error {
+                    ReadError::Entry(error) | ReadError::Password(error) => error,
+                })?.map(Some).ok_or(CredentialError::NoEntry);
         }
         if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
             return Ok(Some(value));
@@ -332,6 +340,11 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
         Some(_) => anyhow::bail!("invalid session credential backend metadata"),
     };
     let version = session["vault_version"].as_u64().unwrap_or(1);
+    let read_super = || {
+        if backend == Some("env") { return Ok(None); }
+        let backends = backend.map(|value| vec![value]).unwrap_or_else(|| credential_backends().to_vec());
+        read_provider_credential("rsrs", &format!("super:{account}"), &backends)
+    };
     let read = |slot: &str| {
         if backend == Some("env") {
             return Ok(None);
@@ -360,16 +373,15 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
     } else {
         let stored = || -> Result<Option<String>> {
             if version < 4 && session_super.is_some() { return Ok(session_super.clone()); }
-            Ok(read("super")?
+            Ok(read_super().map_err(|code| anyhow::anyhow!("host session credential read failed ({code:?})"))?
                 .or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
         };
-        if use_environment {
+        if use_environment && version < 4 && session_super.is_some() {
+            resolve_direct_env_super()?.or(session_super)
+        } else if use_environment {
             configured_super(backend.unwrap_or(""), || {
-                // Preserve keyring error categories for the environment-file fallback policy.
-                if backend == Some("env") { return Ok(None); }
-                let value = read_provider_credential("rsrs", &format!("super:{account}"),
-                    &backend.map(|value| vec![value]).unwrap_or_else(|| credential_backends().to_vec()))?;
-                Ok(value.or(session_super).or_else(|| (version >= 4)
+                let value = read_super()?;
+                Ok(value.or_else(|| (version >= 4)
                     .then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
             })?
         } else { stored()? }

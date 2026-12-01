@@ -100,19 +100,20 @@ pub fn resolve_env_super() -> Result<Option<String>> {
 pub(super) fn configured_super(backend: &str,
     read: impl FnOnce() -> Result<Option<String>, ProviderUnavailableCode>,
 ) -> Result<Option<String>> {
-    let value = resolve_configured_super(backend, || match read() {
-        Ok(value) => Ok(value),
-        Err(ProviderUnavailableCode::BackendUnavailable | ProviderUnavailableCode::AccessDenied
-            | ProviderUnavailableCode::PlatformFailure) => Ok(None),
-        Err(code) => anyhow::bail!("host session credential read failed ({code:?})"),
-    }, |_| false, |error| error)?;
+    enum ReadError { Provider(ProviderUnavailableCode), Other(anyhow::Error) }
+    let value = resolve_configured_super(backend, || read().map_err(ReadError::Provider),
+        |error| matches!(error, ReadError::Provider(ProviderUnavailableCode::BackendUnavailable)),
+        ReadError::Other).map_err(|error| match error {
+            ReadError::Provider(code) => anyhow::anyhow!("host session credential read failed ({code:?})"),
+            ReadError::Other(error) => error,
+        })?;
     if backend == "env" {
         return Ok(Some(value.context("env session requires RSRS_SUPER or RSRS_SUPER_FILE")?));
     }
     Ok(value)
 }
 
-// Only absent or unavailable OS custody permits a file; structural failures remain fatal.
+// Only absent entries or genuinely absent backends permit a file; failed OS reads remain fatal.
 pub(super) fn resolve_configured_super<E>(
     backend: &str,
     read_os: impl FnOnce() -> std::result::Result<Option<String>, E>,
@@ -173,6 +174,148 @@ mod tests {
     use super::*;
     use crate::env::test_support::{EnvRestore, ENV_LOCK};
     use crate::host_credentials::{self as host, read_session_credentials};
+
+    fn configured_request() -> respire_protocol::credentials::CredentialRequest {
+        use respire_protocol::credentials::{CredentialRequest, CredentialOperation, CREDENTIAL_SCHEMA_V};
+        CredentialRequest { credential_request: CREDENTIAL_SCHEMA_V,
+            id: uuid::Uuid::new_v4().to_string(), service: "rsrs".into(),
+            account: "super:login-fixture".into(),
+            backend: if cfg!(target_os = "linux") { "secret_service" } else { "native" }.into(),
+            operation: CredentialOperation::ReadConfigured }
+    }
+
+    fn assert_failed_os_reads() -> Result<()> {
+        use respire_protocol::credentials::CredentialError;
+        use ProviderUnavailableCode::*;
+        let request = configured_request();
+        for (session_read, recorded_backend) in [
+            (true, true),
+            #[cfg(not(target_os = "linux"))]
+            (true, false),
+            (false, true),
+        ] {
+            for (error, code, mapped) in [
+                (keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("private-error"))),
+                    AccessDenied, CredentialError::Unavailable),
+                (keyring::Error::PlatformFailure(Box::new(std::io::Error::other("private-error"))),
+                    PlatformFailure, CredentialError::Unavailable),
+                (keyring::Error::Ambiguous(Vec::new()), Ambiguous, CredentialError::Ambiguous),
+                (keyring::Error::BadEncoding(vec![0xff]), BadEncoding, CredentialError::BadEncoding),
+                (keyring::Error::Invalid("private-field".into(), "private-error".into()),
+                    InvalidConfiguration, CredentialError::Invalid),
+            ] {
+                let expected = format!("host session credential read failed ({code:?})");
+                assert_eq!(configured_super(&request.backend, || Err(code)).unwrap_err().to_string(), expected);
+                host::tests::prime(&request.account, Err(error))?;
+                if session_read {
+                    let mut session = serde_json::json!({"vault_version":4, "keyring_account":"login-fixture"});
+                    if recorded_backend { session["keyring_backend"] = serde_json::json!(request.backend); }
+                    assert_eq!(read_session_credentials(&session).unwrap_err().to_string(), expected);
+                } else {
+                    assert_eq!(format!("{:?}", host::execute(&request).unwrap_err()), format!("{mapped:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_os_reads_fail_closed_without_super_file() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let _direct = EnvRestore::set("RSRS_SUPER", None);
+        let _file = EnvRestore::set("RSRS_SUPER_FILE", None);
+        assert_failed_os_reads()?;
+        assert_eq!(configured_super("native", || Err(ProviderUnavailableCode::BackendUnavailable))
+            .unwrap_err().to_string(), "host session credential read failed (BackendUnavailable)");
+        let mut request = configured_request();
+        request.backend = "absent-backend".into();
+        assert!(matches!(host::execute(&request), Err(respire_protocol::credentials::CredentialError::Unavailable)));
+        assert_eq!(configured_super("native", || Ok(None))?, None);
+        request = configured_request();
+        host::tests::prime(&request.account, Err(keyring::Error::NoEntry))?;
+        assert!(matches!(host::execute(&request), Err(respire_protocol::credentials::CredentialError::NoEntry)));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn super_file_only_recovers_absent_os_entries_or_backends() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("super.secret");
+        std::fs::write(&file, b"file-factor\n")?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+        let _direct = EnvRestore::set("RSRS_SUPER", None);
+        let _source = EnvRestore::set("RSRS_SUPER_FILE", Some(file.to_str().context("UTF-8 path")?));
+        assert_failed_os_reads()?;
+        assert_eq!(configured_super("kernel", || Err(ProviderUnavailableCode::BackendUnavailable))?
+            .as_deref(), Some("file-factor"));
+        assert_eq!(configured_super("kernel", || Ok(None))?.as_deref(), Some("file-factor"));
+        let mut request = configured_request();
+        request.backend = "absent-backend".into();
+        assert_eq!(host::execute(&request)?.as_deref(), Some("file-factor"));
+        for backend in ["secret_service", "kernel"] {
+            request.backend = backend.into();
+            let session = serde_json::json!({"vault_version":4,
+                "keyring_account":"login-fixture", "keyring_backend":backend});
+            host::tests::prime(&request.account, Err(keyring::Error::NoEntry))?;
+            assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("file-factor"));
+            host::tests::prime(&request.account, Err(keyring::Error::NoEntry))?;
+            assert_eq!(host::execute(&request)?.as_deref(), Some("file-factor"));
+            host::tests::prime(&request.account, Ok("healthy-keyring"))?;
+            assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("healthy-keyring"));
+            host::tests::prime(&request.account, Ok("healthy-keyring"))?;
+            assert_eq!(host::execute(&request)?.as_deref(), Some("healthy-keyring"));
+        }
+        let mut request = configured_request();
+        request.backend = "env".into();
+        let session = serde_json::json!({"vault_version":4,
+            "keyring_account":"login-fixture", "keyring_backend":"env"});
+        host::tests::prime(&request.account, Err(keyring::Error::NoStorageAccess(
+            Box::new(std::io::Error::other("must not read OS keyring")))))?;
+        assert_eq!(configured_super("env", || -> Result<_, ProviderUnavailableCode> {
+            panic!("env session must not read OS keyring");
+        })?.as_deref(), Some("file-factor"));
+        assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("file-factor"));
+        assert_eq!(host::execute(&request)?.as_deref(), Some("file-factor"));
+        assert!(host::tests::ENTRY.take().is_some(), "env reads consumed the OS entry");
+        let _source = EnvRestore::set("RSRS_SUPER_FILE", None);
+        assert_eq!(configured_super("env", || Ok(None)).unwrap_err().to_string(),
+            "env session requires RSRS_SUPER or RSRS_SUPER_FILE");
+        assert!(read_session_credentials(&session).is_err());
+        assert!(matches!(host::execute(&request), Err(respire_protocol::credentials::CredentialError::NoEntry)));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_inline_super_and_direct_env_skip_irrelevant_os_reads() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let _direct = EnvRestore::set("RSRS_SUPER", None);
+        let _file = EnvRestore::set("RSRS_SUPER_FILE", Some("must-not-read.secret"));
+        let request = configured_request();
+        for version in [2, 3] {
+            let session = serde_json::json!({"vault_version":version, "super":"inline-factor",
+                "keyring_account":"login-fixture", "keyring_backend":request.backend});
+            host::tests::prime(&request.account, Err(keyring::Error::NoStorageAccess(
+                Box::new(std::io::Error::other("must not read OS keyring")))))?;
+            assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("inline-factor"));
+            let _direct = EnvRestore::set("RSRS_SUPER", Some("direct-factor"));
+            assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("direct-factor"));
+            assert!(host::tests::ENTRY.take().is_some(), "inline factor consumed the OS entry");
+        }
+        host::tests::prime(&request.account, Err(keyring::Error::PlatformFailure(
+            Box::new(std::io::Error::other("must not read OS keyring")))))?;
+        let _direct = EnvRestore::set("RSRS_SUPER", Some("direct-factor"));
+        let session = serde_json::json!({"vault_version":4,
+            "keyring_account":"login-fixture", "keyring_backend":request.backend});
+        assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("direct-factor"));
+        assert_eq!(host::execute(&request)?.as_deref(), Some("direct-factor"));
+        assert!(host::tests::ENTRY.take().is_some(), "direct factor consumed the OS entry");
+        #[cfg(not(target_os = "linux"))]
+        assert!(configured_super("env", || Ok(None)).is_err());
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
