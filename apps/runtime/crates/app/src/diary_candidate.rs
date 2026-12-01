@@ -25,6 +25,7 @@ pub fn rebuild_candidate_with_progress(
     store: &LocalStore,
     generation: &str,
     task_id: &str,
+    mut check: impl FnMut() -> Result<()>,
     mut open_entry: impl FnMut(&StoredMemory) -> Result<MemoryEntry>,
     mut prepare_entry: impl FnMut(&MemoryEntry) -> Result<core_sdk::Prepared>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
@@ -52,20 +53,64 @@ pub fn rebuild_candidate_with_progress(
     let mut completed = 0;
     let mut live_sources = HashSet::new();
     for source in sources {
+        check()?;
+        live_sources.insert(source.id.clone());
+        let recorded: Option<String> = db
+            .query_row(
+                "SELECT source FROM diary_sources WHERE id=?1",
+                [&source.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let cached = {
+            let mut statement = db
+                .prepare("SELECT id,generation,artifact FROM diary_artifacts WHERE source_id=?1")?;
+            let rows = statement.query_map([&source.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, String>(1)?, row.get::<_, Vec<u8>>(2)?),
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
+        };
+        let current_version: Option<String> = recorded.as_ref().map(|_| version(&source));
+        if let Some(ver) = &current_version {
+            if recorded.as_deref() == Some(ver.as_str()) {
+                let ready = cached
+                    .values()
+                    .all(|(key, artifact)| key == generation && !artifact.is_empty())
+                    && (cached.is_empty()
+                        || core_sdk::index_ready(
+                            &cached
+                                .values()
+                                .map(|(_, artifact)| artifact.clone())
+                                .collect::<Vec<_>>(),
+                        )
+                        .unwrap_or(false));
+                if ready {
+                    for _ in 0..cached.len() {
+                        check()?;
+                        completed += 1;
+                        progress(completed, None)?;
+                    }
+                    continue;
+                }
+            }
+        }
+        check()?;
         let entry =
             open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
-        let current_version = version(&source);
+        let current_version = current_version.unwrap_or_else(|| version(&source));
         let mut live = HashSet::new();
         for fragment in split(&entry, &current_version) {
-            let cached: Option<Vec<u8>> = db.query_row(
-                "SELECT artifact FROM diary_artifacts WHERE id=?1 AND source_id=?2 AND generation=?3",
-                params![fragment.index_id, source.id, generation], |row| row.get(0),
-            ).optional()?;
-            let ready = match cached {
-                Some(artifact) => core_sdk::index_ready(&[artifact])?,
-                None => false,
+            check()?;
+            let fragment_ready = match cached.get(&fragment.index_id) {
+                Some((key, artifact)) if key == generation && !artifact.is_empty() => {
+                    core_sdk::index_ready(std::slice::from_ref(artifact)).unwrap_or(false)
+                }
+                _ => false,
             };
-            if !ready {
+            if !fragment_ready {
                 let prepared = prepare_entry(&indexed_entry(&entry, &fragment))?;
                 anyhow::ensure!(
                     !prepared.artifact.is_empty(),
@@ -85,14 +130,8 @@ pub fn rebuild_candidate_with_progress(
         }
         commit_checkpoint(&mut || {
             let tx = db.transaction()?;
-            let ids = {
-                let mut statement =
-                    tx.prepare("SELECT id FROM diary_artifacts WHERE source_id=?1")?;
-                let rows = statement.query_map([&source.id], |row| row.get::<_, String>(0))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            for id in ids {
-                if !live.contains(&id) {
+            for id in cached.keys() {
+                if !live.contains(id) {
                     tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [id])?;
                 }
             }
@@ -103,26 +142,28 @@ pub fn rebuild_candidate_with_progress(
             tx.commit()?;
             Ok(())
         })?;
-        live_sources.insert(source.id);
     }
-    commit_checkpoint(&mut || {
-        let tx = db.transaction()?;
-        let ids = {
-            let mut statement = tx.prepare(
-                "SELECT id FROM diary_sources UNION SELECT source_id FROM diary_artifacts",
-            )?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for id in ids {
-            if !live_sources.contains(&id) {
-                tx.execute("DELETE FROM diary_artifacts WHERE source_id=?1", [&id])?;
-                tx.execute("DELETE FROM diary_sources WHERE id=?1", [&id])?;
+    check()?;
+    let stale = {
+        let mut statement =
+            db.prepare("SELECT id FROM diary_sources UNION SELECT source_id FROM diary_artifacts")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|id| !live_sources.contains(id))
+            .collect::<Vec<_>>()
+    };
+    if !stale.is_empty() {
+        commit_checkpoint(&mut || {
+            let tx = db.transaction()?;
+            for id in &stale {
+                tx.execute("DELETE FROM diary_artifacts WHERE source_id=?1", [id])?;
+                tx.execute("DELETE FROM diary_sources WHERE id=?1", [id])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
-    })?;
+            tx.commit()?;
+            Ok(())
+        })?;
+    }
     if initial_total != Some(completed) {
         progress(completed, Some(completed))?;
     }

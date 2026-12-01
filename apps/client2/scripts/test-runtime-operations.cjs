@@ -149,7 +149,7 @@ function modelControls(f) {
   const { activeDownloadSession } = loadFunctions("pages/model-download-modal.js", {}, "activeDownloadSession");
   return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, ...kit, statusProgress,
     activeDownloadSession, currentRuntimeSwitch: f.currentRuntimeSwitch, phase: value => value },
-  "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchDiaryProgress, switchStep, modelTaskState");
+  "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchStep, modelTaskState");
 }
 
 test("latency uses Runtime queue and execution timings with a flat empty baseline", () => {
@@ -208,7 +208,7 @@ test("switch phases take precedence over SSE percentages", () => {
 
 test("SSE diary counts stay indeterminate until the final count and reset the stall timer", async () => {
   const f = fixture();
-  const { liveModelOperation, modelOperationProgress, nextSwitchStallState, switchDiaryProgress, switchStep } = modelControls(f);
+  const { liveModelOperation, modelOperationProgress, nextSwitchStallState, switchStep } = modelControls(f);
   const done = f.observeRuntimeSwitch({ operation_id: "op", stream: true }, { model: "m3" });
   const [source] = f.streams;
   const ctx = { status: { summary: {} } };
@@ -219,21 +219,20 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
   const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, view);
   let stall = { key: "", ticks: 0 };
   for (const [count, total, progress_percent, message] of [
-    [0, null, 80, "switch-diary"],
-    [1, null, 80, "switch-diary: 1 processed"],
-    [2, null, 80, "switch-diary: 2 processed"],
-    [2, 2, 99, "switch-diary: 2/2"],
+    [0, undefined, 80, "Preparing diary fragments"],
+    [1, undefined, 80, "Another wording, independent of counts"],
+    [2, undefined, 80, "Still working on the diary"],
+    [2, 2, 99, "Diary is ready"],
   ]) {
     const diary = { phase: "switch-diary", done: count, total };
-    assert.deepEqual(switchDiaryProgress(message), diary);
-    assert.equal(switchStep({ phase: message, progress_percent }), 2);
-    source.frame("progress", "running", "op", { kind: "model_switch", progress_percent, message });
+    assert.equal(switchStep({ ...diary, progress_percent }), 2);
+    source.frame("progress", "running", "op", { kind: "model_switch", ...diary, progress_percent, message });
     if (count === 0) ctx.status.summary.model_operation = { id: "previous", active: true, ...diary, total: 2 };
     const previousUpdates = updates;
     render(f.events.at(-1));
     assert.equal(updates, previousUpdates + 1);
     const snapshot = ctx.status.summary.model_operation;
-    assert.deepEqual(snapshot, { id: "op", active: true, ...diary });
+    assert.deepEqual(snapshot, { id: "op", active: true, progress_percent, ...diary });
     const op = liveModelOperation({}, {});
     assert.equal(switchStep(op), 2);
     assert.equal(op.phase, diary.phase);
@@ -268,8 +267,23 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
     assert.equal(stall.ticks, 0);
     assert.equal(stall.expired, false);
   }
-  render({ detail: { kind: "model_switch", operation_id: "op", state: "running", message: "switch-diary: 3/3" } });
+  render({ detail: { kind: "model_switch", operation_id: "op", state: "running", phase: "switch-diary", done: 3, total: 3, message: "Ready for cutover" } });
   assert.equal(ctx.status.summary.model_operation.total, 3);
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+    render({ detail: { kind: "model_switch", operation_id: "op", state: terminal } });
+    const status = ctx.status.summary.model_operation;
+    assert.equal(status.active, false);
+    for (const field of ["phase", "done", "total"]) assert.equal(Object.hasOwn(status, field), false);
+  }
+  render({ detail: { kind: "model_switch", operation_id: "op", state: "running", progress_percent: 42,
+    message: "switch-diary: 999/999" } });
+  const generic = ctx.status.summary.model_operation;
+  assert.equal(generic.phase, "running");
+  assert.equal(generic.done, undefined);
+  assert.match(modelOperationProgress(generic), /42%/);
+  const zero = { phase: "switch-diary", done: 0, total: 0, progress_percent: 99 };
+  assert.match(modelOperationProgress(zero), /0 \/ 0 \(100%\)/);
+  assert.doesNotMatch(modelOperationProgress(zero), /NaN|max="0"/);
   source.frame("completed");
   await done;
 });

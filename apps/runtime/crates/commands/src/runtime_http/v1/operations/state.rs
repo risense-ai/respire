@@ -34,6 +34,12 @@ pub(super) struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     progress_percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    done: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
@@ -48,12 +54,17 @@ impl Snapshot {
             kind: "backup_import",
             state,
             progress_percent: (state == Phase::Completed).then_some(100),
+            phase: None,
+            done: None,
+            total: None,
             message: None,
-            error: (state == Phase::Failed).then(|| json!({
-                "type": "about:blank", "status": 500, "code": "backup_restore_failed",
-                "title": "Backup restoration failed", "detail": "Backup restoration failed",
-                "retryable": false,
-            })),
+            error: (state == Phase::Failed).then(|| {
+                json!({
+                    "type": "about:blank", "status": 500, "code": "backup_restore_failed",
+                    "title": "Backup restoration failed", "detail": "Backup restoration failed",
+                    "retryable": false,
+                })
+            }),
             // Kept separate from (and never inserted into) the live SSE registry.
             revision,
         }
@@ -99,6 +110,9 @@ impl Entry {
     fn finish(&self, state: &mut State, phase: Phase) {
         state.snapshot.state = phase;
         state.snapshot.message = None;
+        state.snapshot.phase = None;
+        state.snapshot.done = None;
+        state.snapshot.total = None;
         if phase == Phase::Completed {
             state.snapshot.progress_percent = Some(100);
         } else if phase == Phase::Failed && state.snapshot.error.is_none() {
@@ -134,21 +148,36 @@ impl Entry {
         Ok(())
     }
 
-    pub(super) fn progress_message(&self, percent: u8, message: Option<String>) -> V1Result<()> {
+    pub(super) fn progress_status(
+        &self,
+        percent: u8,
+        phase: &str,
+        done: Option<u64>,
+        total: Option<u64>,
+        message: Option<String>,
+    ) -> V1Result<bool> {
         let mut state = self.lock()?;
         if state.snapshot.state == Phase::Running {
             let next_percent = state
                 .snapshot
                 .progress_percent
                 .map_or(percent, |old| old.max(percent));
-            if state.snapshot.progress_percent != Some(next_percent) || state.snapshot.message != message
+            if state.snapshot.progress_percent != Some(next_percent)
+                || state.snapshot.message != message
+                || state.snapshot.phase.as_deref() != Some(phase)
+                || state.snapshot.done != done
+                || state.snapshot.total != total
             {
                 state.snapshot.progress_percent = Some(next_percent);
                 state.snapshot.message = message;
+                state.snapshot.phase = Some(phase.to_owned());
+                state.snapshot.done = done;
+                state.snapshot.total = total;
                 self.publish(&mut state);
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<Snapshot> {
@@ -213,6 +242,9 @@ impl Registry {
             kind,
             state: Phase::Pending,
             progress_percent: None,
+            phase: None,
+            done: None,
+            total: None,
             message: None,
             error: None,
             revision: 1,
@@ -272,7 +304,10 @@ impl Job {
         final_commit: bool,
         action: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        let mut state = self.0.lock().map_err(|_| anyhow::anyhow!("operation state unavailable"))?;
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("operation state unavailable"))?;
         anyhow::ensure!(
             state.snapshot.state == Phase::Running && !state.cancel_requested && !state.committed,
             crate::model_progress::OperationStopped::Cancelled
@@ -306,10 +341,6 @@ impl Job {
 
     pub(super) fn progress(&self, percent: u8) -> V1Result<()> {
         self.0.progress(percent)
-    }
-
-    pub(super) fn progress_message(&self, percent: u8, message: Option<String>) -> V1Result<()> {
-        self.0.progress_message(percent, message)
     }
 
     pub(super) fn finish(&self, phase: Phase) {
@@ -352,12 +383,57 @@ impl Drop for Job {
 }
 
 #[cfg(test)]
-pub(super) static DIARY_PROGRESS_GATE: Mutex<Option<std::sync::mpsc::Receiver<()>>> =
-    Mutex::new(None);
+type DiaryGates = HashMap<String, Arc<Mutex<std::sync::mpsc::Receiver<()>>>>;
+
+#[cfg(test)]
+fn diary_gates() -> &'static Mutex<DiaryGates> {
+    static GATES: OnceLock<Mutex<DiaryGates>> = OnceLock::new();
+    GATES.get_or_init(Mutex::default)
+}
+
+#[cfg(test)]
+pub(super) struct DiaryProgressGuard(String);
+
+#[cfg(test)]
+impl DiaryProgressGuard {
+    pub(super) fn new(id: String, receiver: std::sync::mpsc::Receiver<()>) -> anyhow::Result<Self> {
+        let mut gates = diary_gates()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("diary gates poisoned"))?;
+        anyhow::ensure!(!gates.contains_key(&id), "diary gate already registered");
+        gates.insert(id.clone(), Arc::new(Mutex::new(receiver)));
+        Ok(Self(id))
+    }
+}
+
+#[cfg(test)]
+impl Drop for DiaryProgressGuard {
+    fn drop(&mut self) {
+        diary_gates()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn wait_diary_progress(id: &str) -> anyhow::Result<()> {
+    let gate = diary_gates()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("diary gates poisoned"))?
+        .get(id)
+        .cloned();
+    if let Some(gate) = gate {
+        gate.lock()
+            .map_err(|_| anyhow::anyhow!("diary gate poisoned"))?
+            .recv_timeout(Duration::from_secs(5))?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 #[test]
-fn progress_message_publishes_same_percent_and_clears_on_finish() -> anyhow::Result<()> {
+fn progress_status_publishes_same_percent_and_clears_on_finish() -> anyhow::Result<()> {
     fn checked<T>(result: V1Result<T>) -> anyhow::Result<T> {
         result.map_err(|failure| anyhow::anyhow!("{failure:?}"))
     }
@@ -373,7 +449,13 @@ fn progress_message_publishes_same_percent_and_clears_on_finish() -> anyhow::Res
         (80, "switch-diary: 1 processed"),
         (70, "switch-diary: 2 processed"),
     ] {
-        checked(job.progress_message(percent, Some(message.to_owned())))?;
+        assert!(checked(job.entry().progress_status(
+            percent,
+            "switch-diary",
+            Some(revision),
+            None,
+            Some(message.to_owned())
+        ))?);
         let snapshot = events.borrow_and_update();
         revision += 1;
         assert_eq!(snapshot.revision, revision);
@@ -381,15 +463,29 @@ fn progress_message_publishes_same_percent_and_clears_on_finish() -> anyhow::Res
         assert_eq!(snapshot.message.as_deref(), Some(message));
     }
 
-    checked(job.progress_message(80, Some("switch-diary: 2 processed".to_owned())))?;
+    checked(job.entry().progress_status(
+        80,
+        "switch-diary",
+        Some(revision - 1),
+        None,
+        Some("switch-diary: 2 processed".to_owned()),
+    ))?;
     assert!(!events.has_changed()?);
     job.finish(Phase::Completed);
-    checked(job.progress_message(99, Some("switch-diary".to_owned())))?;
+    assert!(!checked(job.entry().progress_status(
+        99,
+        "switch-diary",
+        Some(9),
+        Some(9),
+        Some("Diary ready".to_owned())
+    ))?);
     let snapshot = events.borrow_and_update();
     assert_eq!(snapshot.revision, revision + 1);
     assert_eq!(snapshot.event(), "completed");
     assert_eq!(snapshot.progress_percent, Some(100));
-    assert!(serde_json::to_value(&*snapshot)?.get("message").is_none());
+    for field in ["phase", "done", "total", "message"] {
+        assert!(serde_json::to_value(&*snapshot)?.get(field).is_none());
+    }
     Ok(())
 }
 
@@ -472,7 +568,9 @@ pub(in crate::runtime_http::v1) fn check_receipts() -> anyhow::Result<()> {
     let cancelled = checked(registry.begin(scope.clone(), "model_switch"))?;
     assert!(checked(cancelled.start())?);
     checked(cancelled.entry().cancel())?;
-    assert!(cancelled.model_commit(true, || panic!("cancelled switch published")).is_err());
+    assert!(cancelled
+        .model_commit(true, || panic!("cancelled switch published"))
+        .is_err());
 
     let committed = checked(registry.begin(scope.clone(), "model_switch"))?;
     assert!(checked(committed.start())?);

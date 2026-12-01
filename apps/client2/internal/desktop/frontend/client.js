@@ -386,20 +386,16 @@ window.addEventListener("hashchange", () => {
 document.addEventListener("respire-operation", () => poll());
 document.addEventListener("respire-runtime-progress", ({ detail: operation }) => {
   if (operation.kind === "model_switch" && ctx.status?.summary) {
-    const diary = /^switch-diary(?::\s*(\d+)(?:\s+processed|\/(\d+)))?$/.exec(operation.message);
     const previous = ctx.status.summary.model_operation;
     const active = ["pending", "running"].includes(operation.state);
-    if (active && diary && diary[2] == null && previous?.active && previous.id && previous.id === operation.operation_id &&
+    if (active && operation.phase === "switch-diary" && operation.total == null && previous?.active && previous.id && previous.id === operation.operation_id &&
         previous.phase === "switch-diary" && previous.total != null) {
       return;
     }
     ctx.status.summary.model_operation = {
       id: operation.operation_id, active,
-      ...(diary ? {
-        phase: "switch-diary", done: Number(diary[1] ?? 0), total: diary[2] == null ? null : Number(diary[2]),
-      } : {
-        phase: operation.message || operation.state, done: operation.progress_percent, total: 100,
-      }),
+      progress_percent: operation.progress_percent,
+      ...(active ? { phase: operation.phase || operation.state, done: operation.done, total: operation.total } : {}),
     };
   } else if (operation.kind !== "model_download") return;
   view?.update?.();
