@@ -7,6 +7,7 @@ import {cliTarget} from '../../test-cases/cli-e2e/command.mjs';
 import {prepareRecall, prepareSwitch, settledSwitchTarget} from './switch-fixture.mjs';
 import {runDownload} from './download-fixture.mjs';
 import {verifyPluginTransport} from './plugin-transport.mjs';
+import {verifyHeadlessCredentials} from './headless-credentials.mjs';
 
 // The scenario runner reports "HTTP status mismatch" without the received status.
 channel('undici:request:headers').subscribe(({request, response}) => {
@@ -68,6 +69,13 @@ for (const scenario of scenarios) {
     }
   }
 }
-const failures=scenarios.length-passed;
+let failures=scenarios.length-passed;
+try {
+  await verifyHeadlessCredentials(binary, cli);
+  console.log('PASS COMPILED HEADLESS CREDENTIALS');
+} catch (error) {
+  failures++;
+  console.error('FAIL COMPILED HEADLESS CREDENTIALS — '+error.message);
+}
 console.log(`SUMMARY passed=${passed} skipped=${skipped} failures=${failures} preflight=false`);
 process.exitCode=failures ? 1 : 0;

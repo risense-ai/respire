@@ -337,7 +337,7 @@ impl PreparedLogin {
         self.recovery_written = true;
         let backend = self.session["keyring_backend"].as_str()
             .context("host must persist login credentials before session commit")?;
-        require_persistent_auth_backend(backend)?;
+        require_supported_auth_backend(backend)?;
         ensure!(self.session["keyring_account"] == self.alias,
             "host login credential owner changed before commit");
         ensure!(["pass", "super", "secret", "secret_key"].iter().all(|field| self.session.get(*field).is_none()),

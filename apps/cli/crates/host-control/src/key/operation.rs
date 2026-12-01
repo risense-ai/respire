@@ -356,6 +356,7 @@ fn control_key_inner(host: Arc<dyn HostLifecycle>, action: Action<'_>,
         maintenance.finish_key(&selected, &receipt.identity, serving, restore_store)?;
         finished = true;
         host.finish_key_handoff(&selected, &receipt.identity, serving)?;
+        if receipt.outcome == HostKeyOutcome::Committed { material::retire_env(&original)?; }
         if !archived {
             // Retain only the original nonsecret binding so an explicit O query can recover lost output.
             let archive = archive_path(&root, &original.operation_id);
@@ -388,7 +389,7 @@ fn control_key_inner(host: Arc<dyn HostLifecycle>, action: Action<'_>,
             return Ok(ResultEnvelope::new(
                 if fivekeys { "fivekeys" } else { "super-reset" },
                 Status::Ok,
-                committed_summary(&receipt)?,
+                committed_summary(&receipt, &original)?,
                 vec![Item::new(if fivekeys { "session" } else { "password" }, Status::Ok,
                     if fivekeys { "ready" } else { "issued" })],
             ));

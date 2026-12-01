@@ -1794,6 +1794,7 @@ dependencies = [
  "dirs",
  "hex",
  "keyring",
+ "libc",
  "rand",
  "respire_protocol",
  "rusqlite",

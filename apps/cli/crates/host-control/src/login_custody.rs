@@ -68,8 +68,9 @@ impl LoginCustody {
         let record = match bytes.as_deref() {
             Some(bytes) => serde_json::from_slice::<Record>(bytes)?,
             None => Record { operation_id: id.to_owned(), root: root.to_owned(), source: source.to_owned(),
-                account: format!("login-{}", parsed.simple()), backend: if cfg!(target_os = "linux") {
-                    "secret_service".to_owned() } else { "native".to_owned() }, candidate: None,
+                account: format!("login-{}", parsed.simple()),
+                backend: respire_client_host::host_credentials::select_auth_backend(false)?.to_owned(),
+                candidate: None,
                 challenge_sha256: None, rolled_back: false, slots_removed: false, retired: false },
         };
         ensure!(record.operation_id == id && record.root == root && record.source == source
@@ -255,7 +256,7 @@ impl LoginCustody {
         self.record.rolled_back = rolled_back;
         self.save()?;
         if let Some(secrets) = &self.secrets {
-            if rolled_back {
+            if rolled_back || self.record.backend == "env" {
                 // Check every slot before deleting any; a conflicting owner remains untouched.
                 for (slot, expected) in &secrets.slots {
                     ensure!(native::read(&self.record.account, &self.record.backend, slot)?.as_deref()

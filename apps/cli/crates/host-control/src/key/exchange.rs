@@ -50,6 +50,7 @@ fn exchange_inner(
     deadline: Instant,
 ) -> Result<HostKeyResult> {
     let input = Some(if original.rolled_back { HostKeyInput::default() }
+        else if method == HOST_KEY_RESULT_METHOD { material::query_input(original)? }
         else { material::load(original, input, method != HOST_KEY_ROLLBACK_METHOD)? });
     host.require_account_write()?;
     let image = host.verified_runtime()?;
@@ -197,10 +198,9 @@ fn validate_receipt(receipt: &HostKeyResult, original: &Original) -> Result<()> 
                 && receipt.account_id.as_ref() == Some(account)
                 && receipt.session_sha256.as_ref() == Some(digest)
                 && receipt.required_inputs.is_empty()
-                && receipt
-                    .super_password
-                    .as_ref()
-                    .is_some_and(|code| !code.is_empty()),
+                && (receipt.super_password.as_ref().is_some_and(|code| !code.is_empty())
+                    || (receipt.super_password.is_none() && cfg!(target_os = "linux")
+                        && original.candidate.as_ref().is_some_and(|candidate| candidate["keyring_backend"] == "env"))),
             "invalid committed key receipt"
         );
     } else {

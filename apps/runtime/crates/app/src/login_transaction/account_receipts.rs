@@ -43,12 +43,12 @@ fn account_candidate_session(record: &AuthRecord, require_published: bool) -> Re
     ensure!(session["user"].as_str() == Some(account.user.as_str())
         && session["addr"].as_str() == Some(account.addr.as_str())
         && session["keyring_account"].as_str() == Some(record.alias.as_str()), "account candidate identity mismatch");
-    require_persistent_auth_backend(record.backend.as_deref().context("account credential checkpoint is missing")?)?;
+    require_supported_auth_backend(record.backend.as_deref().context("account credential checkpoint is missing")?)?;
     Ok(session)
 }
 
 fn session_material_keys(session: &Value, alias: &str, backend: &str) -> Result<crate::memory::SessionKeys> {
-    require_persistent_auth_backend(backend)?;
+    require_supported_auth_backend(backend)?;
     let secret = if session["vault_version"] == 1 {
         crate::keystore::read_imported_v1_password(alias, backend)?
     } else { crate::keystore::read_imported(alias, "super", backend)? };
@@ -73,7 +73,7 @@ fn session_legacy_secret(session: &Value, alias: &str) -> Result<Option<String>>
     match session.get("legacy_secret_backend") {
         Some(value) => {
             let backend = value.as_str().context("invalid legacy secret backend")?;
-            require_persistent_auth_backend(backend)?;
+            require_supported_auth_backend(backend)?;
             Ok(Some(crate::keystore::read_imported(alias, "legacy-secret", backend)?))
         }
         None => {
@@ -90,7 +90,7 @@ fn checkpoint_legacy_secret(journal: &mut Journal, session: &mut Value, alias: &
     }
     let secret = secret.context("original legacy secret is required")?;
     let backend = crate::keystore::import_credential_checkpoint(alias, "legacy-secret", secret, |backend| {
-        require_persistent_auth_backend(backend)?;
+        require_supported_auth_backend(backend)?;
         let active = journal.active.as_mut().context("legacy secret recovery is missing")?;
         ensure!(active.alias == alias, "legacy secret checkpoint owner mismatch");
         if !active.legacy_secret_backends.iter().any(|existing| existing == backend) {
@@ -98,7 +98,7 @@ fn checkpoint_legacy_secret(journal: &mut Journal, session: &mut Value, alias: &
         }
         save_journal(journal)
     })?;
-    require_persistent_auth_backend(backend)?;
+    require_supported_auth_backend(backend)?;
     session["legacy_secret_backend"] = json!(backend);
     Ok(())
 }
@@ -291,7 +291,7 @@ fn original_import_material(record: &AuthRecord, active: &Recovery) -> Result<Op
     let backend = session["keyring_backend"].as_str().context("original target credential backend missing")?;
     ensure!(alias != record.alias && session["user"].as_str() == Some(account.user.as_str())
         && session["addr"].as_str() == Some(account.addr.as_str()), "original target credential identity mismatch");
-    require_persistent_auth_backend(backend)?;
+    require_supported_auth_backend(backend)?;
     ensure!(["pass", "super", "secret", "secret_key"].iter().all(|field| session.get(*field).is_none()),
         "host must normalize original import credentials");
     let original = account.login.as_ref().and_then(|login| login.original_target_key.as_ref())

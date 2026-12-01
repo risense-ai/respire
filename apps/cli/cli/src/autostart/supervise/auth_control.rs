@@ -97,16 +97,16 @@ pub(crate) fn control_account_rollback(
 }
 
 /// New keygen operation. The legacy pass argument is deliberately not a credential.
-pub(crate) fn control_keygen(pass: Option<&str>, force: bool) -> Result<ResultEnvelope> {
+pub(crate) fn control_keygen(pass: Option<&str>, force: bool, no_keyring: bool) -> Result<ResultEnvelope> {
     if pass.is_some() {
         eprintln!("INFO from v4, --pass is not used for encryption: the super password is system-generated; copy the output below");
     }
-    super::offline_keygen::keygen(None, force)
+    super::offline_keygen::keygen(None, force, no_keyring)
 }
 
 /// Query the original write, never issue another keygen or choose a new operation ID.
 pub(crate) fn control_auth_result(operation_id: &str, force: bool) -> Result<ResultEnvelope> {
-    super::offline_keygen::keygen(Some(operation_id), force)
+    super::offline_keygen::keygen(Some(operation_id), force, false)
 }
 
 // Legacy output contract tests only; production uses the durable offline handoff.

@@ -156,8 +156,12 @@ impl LegacyMigration {
         anyhow::ensure!(details["session_sha256"].as_str() == Some(candidate.session_sha256.as_str()),
             "host custody requirement changed the source session");
         let alias = format!("legacy-{}", &self.source_id[..16]);
-        let backend = credential_backends().iter().copied().find(|backend| *backend != "kernel")
-            .context("legacy migration requires a persistent credential backend")?;
+        let backend = credential_backends()
+            .iter()
+            .copied()
+            .filter(|candidate| matches!(*candidate, "native" | "secret_service"))
+            .find(|candidate| probe_backend_available(candidate))
+            .context("legacy migration requires a persistent credential backend; original library preserved")?;
         let (primary_slot, primary, legacy) = match &candidate.factors {
             HostAuthVaultFactors::V1 { password, account_secret } => ("pass", password.as_str(), Some(account_secret.as_str())),
             HostAuthVaultFactors::V2 { super_password } | HostAuthVaultFactors::V4 { super_password } => ("super", super_password.as_str(), None),

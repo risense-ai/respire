@@ -27,6 +27,9 @@ define_command_with_host_variants! {
         /// Force overwrite with offline keys even if this machine already has cloud key material (drops the cloud session)
         #[arg(long)]
         force: bool,
+        /// Skip OS keyring storage (headless mode; supply the printed recovery code via RSRS_SUPER or RSRS_SUPER_FILE)
+        #[arg(long)]
+        no_keyring: bool,
     },
     /// Store a memory (local authority store; encrypts + embeds automatically).
     /// Judge-then-store (dedup first, then choose): without --force, an internal recall runs first -
