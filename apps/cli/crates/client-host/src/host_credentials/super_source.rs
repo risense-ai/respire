@@ -7,6 +7,7 @@ use anyhow::Result;
 use anyhow::Context;
 
 mod env_custody;
+pub use env_custody::sweep_expired_env_custody;
 pub(crate) use env_custody::{ephemeral_read, ephemeral_write, ephemeral_remove};
 pub(super) use env_custody::validate_key;
 
@@ -22,7 +23,7 @@ pub fn is_supported_auth_backend(backend: &str) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        matches!(backend, "native" | "env")
+        backend == "native"
     }
 }
 
@@ -36,7 +37,7 @@ pub fn no_keyring_env_enabled() -> bool {
 /// Non-destructively probe whether a credential backend is reachable on this host.
 pub fn probe_backend_available(backend: &str) -> bool {
     if backend == "env" {
-        return true;
+        return cfg!(target_os = "linux");
     }
     let Ok(entry) = super::entry("rsrs", BACKEND_PROBE_ACCOUNT, backend) else {
         return false;
@@ -45,16 +46,16 @@ pub fn probe_backend_available(backend: &str) -> bool {
 }
 
 /// Select the best available auth credential backend on this host.
-pub fn select_auth_backend(no_keyring: bool) -> &'static str {
-    if no_keyring || no_keyring_env_enabled() {
-        return "env";
-    }
+pub fn select_auth_backend(no_keyring: bool) -> Result<&'static str> {
     #[cfg(not(target_os = "linux"))]
     {
-        "native"
+        anyhow::ensure!(!no_keyring && !no_keyring_env_enabled(),
+            "headless env mode (--no-keyring / RSRS_NO_KEYRING) is supported only on Linux; use native OS credentials");
+        Ok("native")
     }
     #[cfg(target_os = "linux")]
     {
+        if no_keyring || no_keyring_env_enabled() { return Ok("env"); }
         static BACKEND: OnceLock<&'static str> = OnceLock::new();
         static WARNED: AtomicBool = AtomicBool::new(false);
         let backend = *BACKEND.get_or_init(|| {
@@ -69,7 +70,7 @@ pub fn select_auth_backend(no_keyring: bool) -> &'static str {
                 eprintln!("warning: no Linux keyring backend is available; using headless env mode -- save your recovery code and set RSRS_SUPER or RSRS_SUPER_FILE");
             }
         }
-        backend
+        Ok(backend)
     }
 }
 
@@ -226,7 +227,10 @@ mod tests {
         let mut request = CredentialRequest { credential_request: CREDENTIAL_SCHEMA_V,
             id: uuid::Uuid::new_v4().to_string(), service: "rsrs".into(), account: "super:login-fixture".into(),
             backend: "env".into(), operation: CredentialOperation::ReadConfigured };
+        #[cfg(target_os = "linux")]
         assert!(matches!(host::execute(&request), Err(CredentialError::NoEntry)));
+        #[cfg(not(target_os = "linux"))]
+        assert!(matches!(host::execute(&request), Err(CredentialError::Invalid)));
         let _source = EnvRestore::set("RSRS_SUPER_FILE", Some("missing.secret"));
         request.backend = if cfg!(target_os = "linux") { "secret_service" } else { "native" }.into();
         host::tests::prime(&request.account, Err(keyring::Error::Ambiguous(Vec::new())))?;
@@ -234,16 +238,33 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn no_keyring_flag_and_env_select_env_backend() -> Result<()> {
+    fn headless_env_mode_is_rejected_off_linux() -> Result<()> {
         let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
-        assert_eq!(select_auth_backend(true), "env");
-        let _r = EnvRestore::set("RSRS_NO_KEYRING", Some("1"));
-        assert!(no_keyring_env_enabled());
-        assert_eq!(select_auth_backend(false), "env");
+        let _unset = EnvRestore::set("RSRS_NO_KEYRING", None);
+        assert!(select_auth_backend(true).is_err());
+        {
+            let _enabled = EnvRestore::set("RSRS_NO_KEYRING", Some("1"));
+            assert!(select_auth_backend(false).is_err());
+        }
+        assert_eq!(select_auth_backend(false)?, "native");
+        assert!(!is_supported_auth_backend("env") && !is_supported_auth_backend("kernel"));
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_keyring_flag_and_env_select_env_backend() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        assert_eq!(select_auth_backend(true)?, "env");
+        let _r = EnvRestore::set("RSRS_NO_KEYRING", Some("1"));
+        assert!(no_keyring_env_enabled());
+        assert_eq!(select_auth_backend(false)?, "env");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn env_custody_is_private_validated_and_never_unlocks_a_session() -> Result<()> {
         use host::{key_control, login, read_auth_super, remove_auth_material, write_auth_super};

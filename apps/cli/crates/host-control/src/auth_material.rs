@@ -57,7 +57,7 @@ pub fn generate_with_options(no_keyring: bool) -> Result<HostAuthKeygenMaterial>
     let kdf_salt = crypto::random_hex(16);
     let kek = crypto::derive_rsrs_kek(&super_password, &kdf_salt)?;
     let (urk_nonce, wrapped) = crypto::wrap_key(&urk, &kek)?;
-    let backend = respire_client_host::host_credentials::select_auth_backend(no_keyring);
+    let backend = respire_client_host::host_credentials::select_auth_backend(no_keyring)?;
     Ok(HostAuthKeygenMaterial { kdf_salt, wrapped_urk: format!("{}{wrapped}", crypto::RSRS_PREFIX),
         urk_nonce, super_password, keyring_account: format!("login-{}", uuid::Uuid::new_v4().simple()),
         keyring_backend: backend.to_owned() })
@@ -121,8 +121,66 @@ fn validate(material: &HostAuthKeygenMaterial) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use sha2::{Digest, Sha256};
 
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn headless_generation_is_rejected_off_linux() {
+        assert!(generate_with_options(true).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn abandoned_env_auth_slot_is_swept_in_unrelated_process() -> Result<()> {
+        const CHILD: &str = "RSRS_TEST_ABANDONED_AUTH_CHILD";
+        let Some(stage) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir()?;
+            let root = root.path().canonicalize()?;
+            let module = module_path!().split_once("::").context("missing test module")?.1;
+            let name = format!("{module}::abandoned_env_auth_slot_is_swept_in_unrelated_process");
+            let directory = root.join("runtime/autostart/.env-custody");
+            for stage in ["persist", "sweep"] {
+                if stage == "sweep" {
+                    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 60 + 1);
+                    for entry in std::fs::read_dir(&directory)? {
+                        std::fs::File::options().write(true).open(entry?.path())?
+                            .set_times(std::fs::FileTimes::new().set_modified(old))?;
+                    }
+                }
+                let output = std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", &name, "--test-threads=1", "--nocapture"])
+                    .env(CHILD, stage).env("RSRS_DATA_DIR", &root).output()?;
+                assert!(output.status.success(), "child {stage} failed: {}",
+                    String::from_utf8_lossy(&output.stderr));
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "child {stage} did not execute the selected test");
+            }
+            assert_eq!(std::fs::read_dir(directory)?.count(), 0);
+            return Ok(());
+        };
+        if stage == "persist" {
+            let material = generate_with_options(true)?;
+            assert_eq!(material.keyring_backend, "env");
+            let root = respire_client_host::config::control_roots()?.0;
+            let candidate = serde_json::json!({"stage":"Sent", "material":{
+                "vault_version":4, "kdf_salt":material.kdf_salt, "wrapped_urk":material.wrapped_urk,
+                "urk_nonce":material.urk_nonce, "keyring_account":material.keyring_account,
+                "keyring_backend":material.keyring_backend}});
+            persist(&material, || {
+                std::fs::write(root.join("abandoned-sent-candidate.json"), serde_json::to_vec(&candidate)?)?;
+                Ok(())
+            })?;
+        } else {
+            assert_eq!(stage, "sweep");
+            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody()?, 1);
+            let root = respire_client_host::config::control_roots()?.0;
+            assert_eq!(std::fs::read_dir(root.join("runtime/autostart/.env-custody"))?.count(), 0);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn env_auth_recovers_sent_material_in_a_second_process() -> Result<()> {
         const CHILD: &str = "RSRS_TEST_AUTH_MATERIAL_CHILD";

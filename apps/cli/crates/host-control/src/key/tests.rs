@@ -207,7 +207,7 @@ fn terminal_or_applied_key_results_require_host_completion() -> Result<()> {
 fn issued_code_is_only_valid_for_exact_committed_super_reset() -> Result<()> {
     let original = original();
     let mut result = receipt(&original, HostKeyOutcome::Pending)?;
-    assert!(committed_summary(&result).is_err());
+    assert!(committed_summary(&result, &original).is_err());
     result.super_password = Some("synthetic-issued-code".into());
     assert!(validate_receipt(&result, &original).is_err());
     result.outcome = HostKeyOutcome::Committed;
@@ -217,7 +217,7 @@ fn issued_code_is_only_valid_for_exact_committed_super_reset() -> Result<()> {
     result.session_sha256 = Some("synthetic-session".into());
     validate_receipt(&result, &original)?;
     result.challenge = Some("synthetic-private-challenge".into());
-    let summary = committed_summary(&result)?;
+    let summary = committed_summary(&result, &original)?;
     assert_eq!(summary["operation_id"], result.operation_id);
     assert_eq!(summary["source_profile"], serde_json::to_value(&result.source_profile)?);
     assert_eq!(summary["outcome"], "committed");
@@ -230,6 +230,19 @@ fn issued_code_is_only_valid_for_exact_committed_super_reset() -> Result<()> {
     result.required_inputs.clear();
     result.super_password = Some(String::new());
     assert!(validate_receipt(&result, &original).is_err());
+    result.super_password = None;
+    assert!(validate_receipt(&result, &original).is_err());
+    #[cfg(target_os = "linux")]
+    {
+        let mut retired = original;
+        retired.candidate = Some(json!({"keyring_backend":"env"}));
+        validate_receipt(&result, &retired)?;
+        let summary = committed_summary(&result, &retired)?;
+        assert_eq!(summary["credential_state"], "retired");
+        assert!(summary.get("super").is_none());
+        result.session_sha256 = None;
+        assert!(validate_receipt(&result, &retired).is_err());
+    }
     Ok(())
 }
 
@@ -280,7 +293,7 @@ fn offline_fivekeys_identity_requires_its_original_operation_and_digest() -> Res
     };
     assert!(!target_identity_matches(&result));
     result.identity = HostAuthIdentity::Unbound {
-        operation_id: original.operation_id,
+        operation_id: original.operation_id.clone(),
         session_sha256: "a".repeat(64),
     };
     if let HostKeyOperation::Fivekeys { addr, .. } = &mut result.operation {
@@ -290,7 +303,7 @@ fn offline_fivekeys_identity_requires_its_original_operation_and_digest() -> Res
     result.outcome = HostKeyOutcome::Committed;
     result.verification_required = false;
     result.challenge = Some("synthetic-private-challenge".into());
-    let summary = committed_summary(&result)?;
+    let summary = committed_summary(&result, &original)?;
     assert_eq!(summary["operation_id"], result.operation_id);
     assert_eq!(summary["source_profile"], serde_json::to_value(&result.source_profile)?);
     assert_eq!(summary["outcome"], "committed");

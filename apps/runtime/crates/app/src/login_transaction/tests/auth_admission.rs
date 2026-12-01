@@ -4,8 +4,12 @@
         assert!(require_supported_auth_backend("unsupported").is_err());
         require_supported_auth_backend("native")?;
         require_supported_auth_backend("secret_service")?;
-        require_supported_auth_backend("kernel")?;
-        require_supported_auth_backend("env")?;
+        for backend in ["kernel", "env"] {
+            #[cfg(target_os = "linux")]
+            require_supported_auth_backend(backend)?;
+            #[cfg(not(target_os = "linux"))]
+            assert!(require_supported_auth_backend(backend).is_err());
+        }
         let isolated = crate::test_lock::Isolate::new()?;
         let keyring = crate::migration::memory_keyring_for_test();
         let root = isolated.path().canonicalize()?;

@@ -128,6 +128,7 @@ pub(crate) fn execute(command: &RuntimeCommand) -> Result<()> {
         RuntimeCommand::Stop => {
             let stopped = crate::rpc::probe_runtime()?;
             crate::rpc::stop_if_running()?;
+            respire_client_host::host_credentials::sweep_expired_env_custody()?;
             let result = match stopped {
                 Some(health) => crate::net_rpc::final_stop_receipt(&health, None)?,
                 None => json!({"state":"stopped", "already_stopped":true}),
@@ -143,6 +144,7 @@ pub(crate) fn execute(command: &RuntimeCommand) -> Result<()> {
             if !super::supervise::offline_keygen::start_explicit(&ownership)? {
                 start_explicit_locked(&ownership)?;
             }
+            respire_client_host::host_credentials::sweep_expired_env_custody()?;
             emit("runtime.start", status()?)
         }
         RuntimeCommand::Unlock => {

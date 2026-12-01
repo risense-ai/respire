@@ -5,7 +5,7 @@ use respire_client_host::host_credentials::key_control as slots;
 use respire_crypto::crypto;
 use serde_json::Value;
 
-fn backend() -> &'static str {
+fn backend() -> Result<&'static str> {
     respire_client_host::host_credentials::select_auth_backend(false)
 }
 
@@ -104,23 +104,20 @@ pub(super) fn prepare(original: &Original, input: &HostKeyInput) -> Result<(Opti
             reset.wrapped_urk = if current { format!("{}{wrapped}", crypto::RSRS_PREFIX) } else { wrapped };
             reset.urk_nonce = nonce;
             (json!({"vault_version":4,"kdf_salt":reset.kdf_salt,"wrapped_urk":reset.wrapped_urk,
-                "urk_nonce":reset.urk_nonce,"keyring_account":account,"keyring_backend":backend()}), Some(reset))
+                "urk_nonce":reset.urk_nonce,"keyring_account":account,"keyring_backend":backend()?}), Some(reset))
         }
         HostKeyOperation::Fivekeys { kdf_salt, wrapped_urk, urk_nonce, use_super, .. } => {
             if input.password.is_none() || (*use_super && input.super_password.is_none())
                 || (!*use_super && input.account_secret.is_none()) { return Ok((None, input)); }
             let mut session = json!({"vault_version":if *use_super { 4 } else { 1 },
                 "kdf_salt":kdf_salt,"wrapped_urk":wrapped_urk,"urk_nonce":urk_nonce,
-                "keyring_account":account,"keyring_backend":backend()});
+                "keyring_account":account,"keyring_backend":backend()?});
             if *use_super && unlock(&session, &input).is_err() { session["vault_version"] = json!(2); }
             unlock(&session, &input)?;
             (session, None)
         }
     };
-    let selected_backend = reset
-        .as_ref()
-        .map(|item| item.keyring_backend.clone())
-        .unwrap_or_else(|| backend().to_owned());
+    let selected_backend = session["keyring_backend"].as_str().context("candidate backend missing")?.to_owned();
     input.material = Some(HostKeyMaterial { keyring_account: account, keyring_backend: selected_backend,
         reset, challenge: None });
     Ok((Some(session), input))
@@ -175,13 +172,21 @@ pub(super) fn persist(original: &Original, input: &HostKeyInput) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn query_input(original: &Original) -> Result<HostKeyInput> {
+    if original.candidate.is_some() && recorded_backend(original)? == "env"
+        && slots::read(&alias(original), "env", "key-control")?.is_none() {
+        return load(original, None, false);
+    }
+    load(original, None, true)
+}
+
 pub(super) fn load(original: &Original, supplied: Option<&HostKeyInput>, verify_slots: bool) -> Result<HostKeyInput> {
     let Some(_) = original.candidate else { return supplied.map(copy).unwrap_or_else(|| Ok(HostKeyInput::default())); };
     let account = alias(original);
     let backend = recorded_backend(original)?;
     let Some(payload) = slots::read(&account, backend, "key-control")? else {
         ensure!(!verify_slots, "host key custody missing; retain the original operation without regenerating material");
-        // Explicit rollback may precede the first private write; no candidate slot may exist.
+        // Rollback or a terminal env query may have no custody; partial custody is still an error.
         for name in ["super", "pass", "legacy-secret"] {
             ensure!(slots::read(&account, backend, name)?.is_none(), "host key custody missing for existing slot");
         }
@@ -228,7 +233,12 @@ pub(super) fn checkpoint_challenge(original: &Original, receipt: &mut HostKeyRes
 pub(super) fn complete(original: &Original) -> Result<()> {
     let account = alias(original);
     let backend = recorded_backend(original)?;
-    let payload = slots::read(&account, backend, "key-control")?.context("host key custody missing")?;
+    let payload = slots::read(&account, backend, "key-control")?;
+    if backend == "env" && payload.is_none() {
+        load(original, None, false)?;
+        return Ok(());
+    }
+    let payload = payload.context("host key custody missing")?;
     let mut input: HostKeyInput = serde_json::from_str(&payload).map_err(|_| anyhow::anyhow!("invalid host key custody"))?;
     validate(original, &input)?;
     let material = input.material.as_mut().context("host key material missing")?;
@@ -271,10 +281,19 @@ pub(super) fn rollback(original: &Original) -> Result<()> {
     slots::remove(&account, backend, "key-control", &payload)
 }
 
+pub(super) fn retire_env(original: &Original) -> Result<()> {
+    if original.candidate.is_some() && recorded_backend(original)? == "env" {
+        rollback(original)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn env_custody_stays_pinned_after_no_keyring_is_unset() -> Result<()> {
         const CHILD: &str = "RSRS_TEST_KEY_MATERIAL_CHILD";
@@ -335,9 +354,20 @@ mod tests {
         let loaded = load(&original, None, true)?.material.context("missing checkpointed material")?;
         assert_eq!(loaded.challenge.as_deref(), Some("fixture-challenge"));
         complete(&original)?;
-        let loaded = load(&original, None, true)?.material.context("missing completed material")?;
-        assert!(loaded.challenge.is_none());
-        rollback(&original)?;
+        let loaded = load(&original, None, true)?;
+        assert!(loaded.material.as_ref().context("missing completed material")?.challenge.is_none());
+        let secret = loaded.super_password.as_deref().context("missing original super")?;
+        slots::remove(&account, "env", "super", secret)?;
+        assert!(query_input(&original).is_err());
+        slots::persist(&account, "env", "super", "conflicting-factor")?;
+        assert!(query_input(&original).is_err());
+        slots::remove(&account, "env", "super", "conflicting-factor")?;
+        slots::persist(&account, "env", "super", secret)?;
+        retire_env(&original)?;
+        assert!(load(&original, None, true).is_err());
+        assert!(query_input(&original)?.material.is_none());
+        complete(&original)?;
+        retire_env(&original)?;
         for slot in ["key-control", "super", "pass", "legacy-secret"] {
             assert!(slots::read(&account, "env", slot)?.is_none(), "retained {slot}");
         }

@@ -2,6 +2,9 @@ pub(crate) fn keygen(operation: Option<&str>, force: bool, no_keyring: bool) -> 
     if let Some(id) = operation {
         anyhow::ensure!(canonical_id(id), "auth operation ID must be a canonical random UUID");
     }
+    if operation.is_none() {
+        respire_client_host::host_credentials::select_auth_backend(no_keyring)?;
+    }
     crate::runtime_policy::require_host("offline keygen handoff")?;
     anyhow::ensure!(lifecycle::current_boot_token().is_none(), "offline keygen requires its own controller");
     let (binary,image_sha256)=crate::runtime_fetch::require_offline_keygen_handoff()?;

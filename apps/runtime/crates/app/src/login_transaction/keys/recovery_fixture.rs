@@ -45,6 +45,20 @@ pub(super) fn assert_existing_recovery(root: &Path) -> Result<()> {
     assert!(control_key_rollback(ownership, &id, &id, &params)?.outcome == HostKeyOutcome::RolledBack);
     assert_eq!(std::fs::read(root.join("session.json"))?, original);
     assert!(!auth_recovery_pending()?);
+    #[cfg(target_os = "linux")]
+    {
+        candidate["keyring_backend"] = json!("env");
+        journal.operations[index].backend = Some("env".to_owned());
+        checkpoint_account_candidate(&mut journal, index, &candidate)?;
+        journal.operations[index].phase = AuthPhase::Committed;
+        private_write(&root.join("session.json"), journal.operations[index].candidate.as_deref().context("candidate bytes missing")?)?;
+        let public = result(&journal, index, &HostKeyInput::default())?;
+        assert_eq!(public.outcome, HostKeyOutcome::Committed);
+        assert!(public.super_password.is_none() && !public.verification_required);
+        journal.operations[index].backend = Some("secret_service".to_owned());
+        assert!(result(&journal, index, &HostKeyInput::default()).is_err());
+        private_write(&root.join("session.json"), &original)?;
+    }
     fivekeys::assert_existing_recovery(root)?;
     Ok(())
 }

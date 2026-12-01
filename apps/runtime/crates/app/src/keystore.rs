@@ -12,7 +12,7 @@ pub fn is_persistent_auth_backend(backend: &str) -> bool {
 }
 
 pub fn is_supported_auth_backend(backend: &str) -> bool {
-    is_persistent_auth_backend(backend) || matches!(backend, "kernel" | "env")
+    is_persistent_auth_backend(backend) || (cfg!(target_os = "linux") && matches!(backend, "kernel" | "env"))
 }
 
 #[derive(Clone, Copy)]

@@ -11,7 +11,7 @@ fn is_persistent_backend(value: &str) -> bool {
 }
 
 fn is_supported_backend(value: &str) -> bool {
-    is_persistent_backend(value) || matches!(value, "kernel" | "env")
+    is_persistent_backend(value) || (cfg!(target_os = "linux") && matches!(value, "kernel" | "env"))
 }
 
 /// Only a missing file is absent; an existing file must be a valid session object.
@@ -234,7 +234,10 @@ mod tests {
         for backend in ["kernel", "env"] {
             let mut headless = changed.clone();
             headless["keyring_backend"] = serde_json::json!(backend);
+            #[cfg(target_os = "linux")]
             assert!(matches!(read(&headless)?, AuthSessionIdentity::Unbound { .. }));
+            #[cfg(not(target_os = "linux"))]
+            assert!(read(&headless).is_err());
         }
         for (field, value) in [("keyring_backend", "unsupported"), ("auth_operation_id", "foreign-operation"),
             ("kdf_salt", ""), ("token", "unexpected-token")] {

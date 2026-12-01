@@ -8,11 +8,13 @@ pub(crate) fn run(remote: bool, check_update: bool, fix: bool) -> Result<()> {
     if check_update || fix {
         runtime_policy::require_host("doctor repair and CLI update checks")?;
     }
-    let cleared_pause = if fix {
+    let (cleared_pause, swept_env) = if fix {
         respire_client_host::settings::ensure_writable()?;
-        crate::autostart::cleanup_paused()?
+        let cleared_pause = crate::autostart::cleanup_paused()?;
+        let swept_env = respire_client_host::host_credentials::sweep_expired_env_custody()?;
+        (cleared_pause, swept_env)
     } else {
-        false
+        (false, 0)
     };
     if client_only {
         return crate::emit_result(runtime_doctor(remote)?);
@@ -23,6 +25,10 @@ pub(crate) fn run(remote: bool, check_update: bool, fix: bool) -> Result<()> {
     let mut host = host_rows(check_update);
     if cleared_pause {
         host.push(Item::new("Runtime maintenance", Status::Ok, "Cleared an orphaned Paused marker"));
+    }
+    if swept_env > 0 {
+        host.push(Item::new("Env custody", Status::Ok,
+            format!("Swept {swept_env} expired temporary env custody file(s)")));
     }
     let mut result = runtime_doctor(remote)?;
     if fix {

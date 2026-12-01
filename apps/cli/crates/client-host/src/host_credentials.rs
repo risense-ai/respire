@@ -6,7 +6,7 @@ pub mod login;
 pub mod super_source;
 
 pub use super_source::{
-    is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend,
+    is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend, sweep_expired_env_custody,
 };
 
 use anyhow::{Context, Result};
@@ -58,7 +58,7 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
         return Err(CredentialError::Invalid);
     }
     if request.backend == "env" {
-        if request.service != "rsrs" || super_source::validate_key(&request.account).is_err() {
+        if !cfg!(target_os = "linux") || request.service != "rsrs" || super_source::validate_key(&request.account).is_err() {
             return Err(CredentialError::Invalid);
         }
     }
@@ -136,6 +136,9 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
 fn configured_super(backend: &str,
     read: impl FnOnce() -> Result<Option<String>, ProviderUnavailableCode>,
 ) -> Result<Option<String>> {
+    if backend == "env" {
+        anyhow::ensure!(cfg!(target_os = "linux"), "headless env mode is supported only on Linux; use native OS credentials");
+    }
     if let Some(value) = resolve_direct_env_super()? { return Ok(Some(value)); }
     if backend == "env" {
         return Ok(Some(resolve_env_super()?.context("env session requires RSRS_SUPER or RSRS_SUPER_FILE")?));
@@ -180,6 +183,7 @@ pub fn read_auth_password(account: &str, backend: &str) -> Result<Option<String>
 }
 
 fn read_auth_slot(account: &str, backend: &str, slot: &str) -> Result<Option<String>> {
+    anyhow::ensure!(is_supported_auth_backend(backend), "unsupported host auth credential backend");
     validate_auth_slot_binding(account, slot)?;
     if backend == "env" {
         return super_source::ephemeral_read(&format!("{slot}:{account}"));
@@ -202,6 +206,7 @@ pub fn write_auth_password(account: &str, backend: &str, value: &str) -> Result<
 }
 
 fn write_auth_slot(account: &str, backend: &str, name: &str, value: &str) -> Result<()> {
+    anyhow::ensure!(is_supported_auth_backend(backend), "unsupported host auth credential backend");
     anyhow::ensure!(!value.is_empty(), "host auth credential is empty");
     validate_auth_slot_binding(account, name)?;
     if backend == "env" {
@@ -228,6 +233,7 @@ fn write_auth_slot(account: &str, backend: &str, name: &str, value: &str) -> Res
 
 /// Only the host receipt owner may retire newly created slots; conflicts remain untouched.
 pub fn remove_auth_material(account: &str, backend: &str, super_password: &str, password: Option<&str>) -> Result<()> {
+    anyhow::ensure!(is_supported_auth_backend(backend), "unsupported host auth credential backend");
     validate_auth_slot_binding(account, "super")?;
     let original_super = read_auth_slot(account, backend, "super")?;
     let original_pass = read_auth_slot(account, backend, "pass")?;

@@ -119,10 +119,8 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
       }
       const file = join(root, 'super.secret');
       await writeFile(file, `${secret}\n`, {mode: 0o600, flag: 'wx'});
-      if (linux && (noKeyring || session.keyring_backend === 'env')) {
+      if (noKeyring || session.keyring_backend === 'env') {
         env.RSRS_SUPER_FILE = file;
-      } else if (!linux) {
-        env.RSRS_SUPER = secret;
       }
       started = true;
       checkExit(await cli('runtime', 'start'), 'runtime start');
@@ -133,7 +131,7 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
       checkExit(await cli('runtime', 'stop'), 'runtime stop');
       started = false;
       await checkCustodyClean(env);
-      if (linux && (noKeyring || session.keyring_backend === 'env')) {
+      if (noKeyring || session.keyring_backend === 'env') {
         await chmod(file, 0o644);
         env.RSRS_SUPER_FILE = file;
         const rejected = await cli('runtime', 'start');
@@ -141,14 +139,6 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
         assert(!rejected.timedOut && Number.isInteger(rejected.code) && rejected.code !== 0 &&
           /RSRS_SUPER_FILE permissions are too open/.test(rejected.stdout + rejected.stderr),
         'Runtime must reject a group/world-readable Super Key file');
-      } else if (!linux) {
-        env.RSRS_SUPER_FILE = file;
-        delete env.RSRS_SUPER;
-        const rejected = await cli('runtime', 'start');
-        assert(!`${rejected.stdout}\n${rejected.stderr}`.includes(secret), 'Runtime echoed the Super Key on rejection');
-        assert(!rejected.timedOut && Number.isInteger(rejected.code) && rejected.code !== 0 &&
-          /RSRS_SUPER_FILE is supported only on Linux/.test(rejected.stdout + rejected.stderr),
-        'Runtime must reject RSRS_SUPER_FILE outside Linux');
       }
     }, async () => {
       delete env.RSRS_SUPER_FILE;
@@ -162,8 +152,34 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
   }, () => rm(root, {recursive: true, force: true}));
 }
 
+async function verifyNonLinuxRejected(runtimeBinary, cliBinary) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'respire-headless-rejected-'));
+  const env = isolatedEnv(root, await loopbackPort(), `e2e-${randomUUID()}`);
+  env.RSRS_BIN_DIR = join(env.RSRS_DATA_DIR, 'bin');
+  await withCleanup(async () => {
+    await stageRuntime(runtimeBinary, env);
+    for (const noKeyring of [true, false]) {
+      const requestEnv = {...env, ...(noKeyring ? {} : {RSRS_NO_KEYRING: '1'})};
+      const result = await command(cliBinary, ['--json', 'keygen', ...(noKeyring ? ['--no-keyring'] : [])], requestEnv);
+      assert(!result.timedOut && Number.isInteger(result.code) && result.code !== 0 &&
+        /supported only on Linux/i.test(result.stdout + result.stderr),
+      'Non-Linux headless keygen must reject the flag and environment opt-out');
+      for (const path of [join(env.RSRS_DATA_DIR, 'session.json'),
+        join(env.RSRS_DATA_DIR, 'runtime', 'autostart', '.env-custody'),
+        join(env.RSRS_DATA_DIR, 'runtime', 'autostart', 'maintenance.json'),
+        join(env.RSRS_DATA_DIR, 'runtime', 'autostart', 'offline-keygen.json')]) {
+        await assert.rejects(stat(path), {code: 'ENOENT'}, 'Rejected keygen created session, env custody, or maintenance state');
+      }
+    }
+  }, () => rm(root, {recursive: true, force: true}));
+}
+
 export async function verifyHeadlessCredentials(runtimeBinary, cliBinary) {
   await Promise.all([assertBinary(runtimeBinary, 'Runtime'), assertBinary(cliBinary, 'CLI')]);
-  await verifyCase(runtimeBinary, cliBinary, true);
-  if (linux) await verifyCase(runtimeBinary, cliBinary, false);
+  if (linux) {
+    await verifyCase(runtimeBinary, cliBinary, true);
+    await verifyCase(runtimeBinary, cliBinary, false);
+  } else {
+    await verifyNonLinuxRejected(runtimeBinary, cliBinary);
+  }
 }
