@@ -50,12 +50,16 @@ Unreadable, unparseable, or tampered config, state, and owner-credential files M
 - **AND** Linux opens the file once with O_NOFOLLOW and O_NONBLOCK, rejects ELOOP as a symlink, and validates opened metadata: regular file, UID matching /proc/self, no group/world permissions, at most 4096 bytes, and bounded non-empty UTF-8 contents without secret leakage.
 - **AND** non-Linux rejects a non-empty file setting as supported only on Linux; Runtime strips file environment aliases at startup.
 
-#### Scenario: Linux custody expires even when an interruption is never resumed
+#### Scenario: Linux orphan cleanup preserves durable recovery
 - **GIVEN** receipt-owned Linux custody under `<control_root>/runtime/autostart/.env-custody/`
 - **WHEN** any subsequent custody access, `doctor --fix`, or `runtime start` / `runtime stop` runs
-- **THEN** validate the opened directory and regular file handles with `O_NOFOLLOW | O_NONBLOCK`, current-user ownership, directory mode 0700, file mode 0600, and bounded reads; retire slots aged at least 15 minutes, orphaned `.tmp-*` files aged at least 60 seconds, and `.retiring` files immediately, without resuming the abandoned operation.
+- **THEN** validate opened directory and regular file handles with `libc::O_NOFOLLOW | libc::O_NONBLOCK`, current-user ownership, directory mode 0700, file mode 0600, and bounded reads; use `libc::ELOOP` for symlink errors rather than hand-transcribed architecture constants.
+- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-active.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, invalid, or oversized recovery records fail closed by preserving all slots.
+- **AND** unowned orphaned `.slot` files and orphaned `.tmp-*` files expire after 60 seconds (`ORPHAN_TTL`); `.retiring` files are removed immediately without resuming the operation.
+- **AND** writes reject NUL bytes, use unique random per-write temporary filenames, and sync the parent directory after atomic rename; reads reject NUL bytes and never remove an active writer's temporary file.
 - **AND** every committed or rolled-back account, login, key, or space flow retires temporary super, password, invite-code, and control slots immediately, including reused env registration custody.
-- **AND** overwriting before unlink is best-effort local cleanup only; it does NOT guarantee erasure from copy-on-write filesystems, SSD wear-leveling, or host snapshots/backups.
+- **AND** unlink before zero-overwriting and syncing the held file handle; this best-effort local cleanup does NOT guarantee erasure from copy-on-write filesystems, SSD wear-leveling, or host snapshots/backups.
+
 
 #### Scenario: Platform scope rejects layered compensation
 - **GIVEN** Windows, macOS, or another non-Linux host
