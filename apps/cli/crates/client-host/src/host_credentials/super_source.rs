@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use respire_protocol::credentials::ProviderUnavailableCode;
 
 mod env_custody;
+#[cfg(feature = "locks")]
 pub use env_custody::sweep_expired_env_custody;
 pub(crate) use env_custody::{ephemeral_read, ephemeral_write, ephemeral_remove};
 pub(super) use env_custody::validate_key;

@@ -5,8 +5,10 @@ pub mod key_control;
 pub mod login;
 pub mod super_source;
 
+#[cfg(feature = "locks")]
+pub use super_source::sweep_expired_env_custody;
 pub use super_source::{
-    is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend, sweep_expired_env_custody,
+    is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend,
 };
 
 use super_source::configured_super;

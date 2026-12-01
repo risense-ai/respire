@@ -11,7 +11,10 @@ pub(crate) fn run(remote: bool, check_update: bool, fix: bool) -> Result<()> {
     let (cleared_pause, swept_env) = if fix {
         respire_client_host::settings::ensure_writable()?;
         let cleared_pause = crate::autostart::cleanup_paused()?;
-        let swept_env = respire_client_host::host_credentials::sweep_expired_env_custody()?;
+        let swept_env = {
+            let takeover = crate::runtime_policy::takeover_lock()?;
+            respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?
+        };
         (cleared_pause, swept_env)
     } else {
         (false, 0)

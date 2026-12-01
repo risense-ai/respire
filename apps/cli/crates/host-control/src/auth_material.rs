@@ -124,6 +124,97 @@ mod tests {
     #[cfg(target_os = "linux")]
     use sha2::{Digest, Sha256};
 
+    #[test]
+    fn custody_sweep_rejects_an_unrelated_lock() -> Result<()> {
+        const CHILD: &str = "RSRS_TEST_SWEEP_LOCK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir()?;
+            let module = module_path!().split_once("::").context("missing test module")?.1;
+            let name = format!("{module}::custody_sweep_rejects_an_unrelated_lock");
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", &name, "--test-threads=1"]).env(CHILD, "1")
+                .env("RSRS_DATA_DIR", root.path().canonicalize()?).output()?;
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return Ok(());
+        }
+        let root = respire_client_host::config::control_roots()?.0;
+        let takeover = respire_client_host::lock::LibraryLock::acquire(
+            &root.join("runtime/takeover"), std::time::Duration::from_secs(5))?;
+        let unrelated = respire_client_host::lock::LibraryLock::acquire(
+            &root.join("other"), std::time::Duration::from_secs(5))?;
+        assert!(respire_client_host::host_credentials::sweep_expired_env_custody(&unrelated).is_err());
+        assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 0);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn takeover_serializes_sweep_with_journal_and_slot_publication() -> Result<()> {
+        use std::{io::{BufRead, BufReader, Read}, process::{Command, Stdio}, time::{Duration, SystemTime}};
+        const CHILD: &str = "RSRS_TEST_SERIALIZED_SWEEP_CHILD";
+        let module = module_path!().split_once("::").context("missing test module")?.1;
+        let name = format!("{module}::takeover_serializes_sweep_with_journal_and_slot_publication");
+        let stage = std::env::var(CHILD).ok();
+        if stage.is_none() {
+            let root = tempfile::tempdir()?;
+            let mut child = Command::new(std::env::current_exe()?);
+            child.args(["--exact", &name, "--test-threads=1"]).env(CHILD, "publish")
+                .env("RSRS_DATA_DIR", root.path().canonicalize()?);
+            for name in ["RSRS_SUPER", "RSRS_SUPER_FILE", "RSRS_NO_KEYRING",
+                "ONEMEMORY_SUPER", "ONEMEMORY_SUPER_FILE", "ONEMEMORY_NO_KEYRING",
+                "RESPIRE_SUPER", "RESPIRE_SUPER_FILE", "RESPIRE_NO_KEYRING"] {
+                child.env_remove(name);
+            }
+            let output = child.output()?;
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return Ok(());
+        }
+        let root = respire_client_host::config::control_roots()?.0;
+        let takeover = crate::maintenance::takeover_lock()?;
+        if stage.as_deref() == Some("sweep") {
+            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 0);
+            return Ok(());
+        }
+        let mut child = Command::new(std::env::current_exe()?);
+        child.args(["--exact", &name, "--test-threads=1", "--nocapture"]).env(CHILD, "sweep")
+            .stdout(Stdio::piped()).stderr(Stdio::piped());
+        for name in ["RSRS_SUPER", "RSRS_SUPER_FILE", "RSRS_NO_KEYRING",
+            "ONEMEMORY_SUPER", "ONEMEMORY_SUPER_FILE", "ONEMEMORY_NO_KEYRING",
+            "RESPIRE_SUPER", "RESPIRE_SUPER_FILE", "RESPIRE_NO_KEYRING"] {
+            child.env_remove(name);
+        }
+        let mut child = child.spawn()?;
+        let mut stderr = BufReader::new(child.stderr.take().context("child stderr")?);
+        let mut line = String::new();
+        stderr.read_line(&mut line)?;
+        assert!(line.contains("memory library is locked"), "{line}");
+        assert!(child.try_wait()?.is_none());
+        let material = generate_with_options(true)?;
+        let record = root.join("runtime/autostart/offline-keygen.json");
+        std::fs::create_dir_all(record.parent().context("journal parent")?)?;
+        persist(&material, || {
+            std::fs::write(&record, serde_json::to_vec(&serde_json::json!({
+                "schema":1,"operation_id":uuid::Uuid::new_v4(),"stage":"sent",
+                "material":{"keyring_account":material.keyring_account}}))?)?;
+            Ok(())
+        })?;
+        let slot = root.join("runtime/autostart/.env-custody").join(format!("{:x}.slot",
+            Sha256::digest(format!("super:{}", material.keyring_account).as_bytes())));
+        std::fs::File::options().write(true).open(&slot)?.set_times(std::fs::FileTimes::new()
+            .set_modified(SystemTime::now() - Duration::from_secs(61)))?;
+        drop(takeover);
+        stderr.read_to_string(&mut line)?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{line}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        assert!(slot.try_exists()?);
+        assert_eq!(read_auth_super(&material.keyring_account, "env")?.as_deref(), Some(material.super_password.as_str()));
+        remove(&material, None)?;
+        Ok(())
+    }
+
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn headless_generation_is_rejected_off_linux() {
@@ -168,11 +259,13 @@ mod tests {
             return Ok(());
         };
         let root = respire_client_host::config::control_roots()?.0;
+        let takeover = respire_client_host::lock::LibraryLock::acquire(
+            &root.join("runtime/takeover"), std::time::Duration::from_secs(5))?;
         let record = root.join("runtime/autostart/offline-keygen.json");
         if stage == "persist-orphan" || stage == "persist-owned" {
             let material = generate_with_options(true)?;
             assert_eq!(material.keyring_backend, "env");
-            let candidate = serde_json::json!({"stage":"Sent", "material":{
+            let candidate = serde_json::json!({"schema":1,"operation_id":uuid::Uuid::new_v4(),"stage":"sent", "material":{
                 "vault_version":4, "kdf_salt":material.kdf_salt, "wrapped_urk":material.wrapped_urk,
                 "urk_nonce":material.urk_nonce, "keyring_account":material.keyring_account,
                 "keyring_backend":material.keyring_backend},
@@ -184,12 +277,12 @@ mod tests {
             assert_eq!(record.try_exists()?, stage == "persist-owned");
         } else if stage == "sweep-orphan" {
             assert!(!record.try_exists()?);
-            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody()?, 1);
+            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 1);
         } else {
             assert_eq!(stage, "recover-owned");
-            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody()?, 0);
+            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 0);
             let candidate: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
-            assert_eq!(candidate["stage"], "Sent");
+            assert_eq!(candidate["stage"], "sent");
             let material = load(&candidate["material"])?;
             assert_eq!(format!("{:x}", Sha256::digest(material.super_password.as_bytes())), candidate["super_sha256"]);
             remove(&material, None)?;
@@ -229,7 +322,7 @@ mod tests {
         if stage == "persist" {
             let material = generate_with_options(true)?;
             assert_eq!(material.keyring_backend, "env");
-            let candidate = serde_json::json!({"stage":"Sent", "material":{
+            let candidate = serde_json::json!({"schema":1,"operation_id":uuid::Uuid::new_v4(),"stage":"sent", "material":{
                 "vault_version":4, "kdf_salt":material.kdf_salt, "wrapped_urk":material.wrapped_urk,
                 "urk_nonce":material.urk_nonce, "keyring_account":material.keyring_account,
                 "keyring_backend":material.keyring_backend},
@@ -241,7 +334,7 @@ mod tests {
         } else {
             assert_eq!(stage, "recover");
             let candidate: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
-            assert_eq!(candidate["stage"], "Sent");
+            assert_eq!(candidate["stage"], "sent");
             let material = load(&candidate["material"])?;
             assert_eq!(format!("{:x}", Sha256::digest(material.super_password.as_bytes())), candidate["super_sha256"]);
             let slot = root.join("runtime/autostart/.env-custody").join(format!("{:x}.slot",
