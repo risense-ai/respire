@@ -73,6 +73,7 @@ export function checkSyncAlignment({
   const deletedProductPaths = deletedPaths.filter((file) => Boolean(classifyProductFile(file)));
   const triggered = triggeredRulesForFiles(allPaths);
   const triggeredRules = triggered.map(({ id }) => id);
+  const hasUnregistered = triggered.some((r) => r.unregistered);
   const violations = [];
   let waived = false;
 
@@ -83,6 +84,7 @@ export function checkSyncAlignment({
       .filter(({ maskedMatch }) => maskedMatch);
 
     if (declarations.length > 0) {
+      if (hasUnregistered) violations.push('No-Drift: internal-bugfix cannot waive unregistered apps/ product surfaces; register them in SURFACE_RULES first.');
       let hasExistingSpecAnchor = true;
       const hasReason = declarations.every(({ line, maskedMatch }) => {
         if (maskedMatch[1].includes('\x01')) return false;
@@ -121,7 +123,7 @@ export function checkSyncAlignment({
       if (hasAddedOrDeletedProduct) {
         violations.push('No-Drift: internal-bugfix cannot add or delete governed product source files; update Resource specs first.');
       }
-      waived = hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
+      waived = !hasUnregistered && hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
     }
 
     if (!waived) {

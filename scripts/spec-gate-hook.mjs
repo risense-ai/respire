@@ -2,14 +2,15 @@
 // Built-in read-only tools allow immediately; all shell and unenumerated tools fail closed unconditionally.
 // Git pre-commit, pre-push, and CI enforce Mode A deterministically on all disk changes.
 
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { isExemptAppPath, normalizePath } from './sync-surfaces.mjs';
 
 export const MAX_WALK_DEPTH = 16;
 export const MAX_HOOK_TARGETS = 512;
-export const MAX_RAW_HOOK_ITEMS = 4096;
+export const MAX_RAW_HOOK_ITEMS = 65536;
 export const MAX_PATH_COMPONENTS = 256;
+const MAX_SYMLINK_HOPS = 40;
 const GLOB_META_RE = /[*?[\]{}]/;
 const BARE_CONTAINER_OR_ANCESTOR_RE = /^(?:\.\.?|\/|[a-zA-Z]:\/?|apps(?:\/.*)?)$/i;
 
@@ -41,7 +42,7 @@ const DIRECT_FILE_BODY_KEYS = new Set([
 ]);
 
 // Put client2 before cli and require a strict trailing boundary so apps/client2/... never truncates to apps/cli.
-export const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/(?:core|runtime|client2|cli)(?=$|\/|[\s"'`<>|;,)])(?:\/[^\s"'`<>|;,)]+)?|(?:openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+))/gi;
+export const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/[a-z0-9._-]+\/[^\s"'`<>|;,)]+|apps\/(?:core|runtime|client2|cli)(?=$|\/|[\s"'`<>|;,)])(?:\/[^\s"'`<>|;,)]+)?|(?:openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+))/gi;
 
 export function isReadOnlyToolPayload(payload, { readOnlyMcpTools = null } = {}) {
   const toolCall = payload?.toolCall || payload?.tool_call || {};
@@ -59,42 +60,48 @@ export function isReadOnlyToolPayload(payload, { readOnlyMcpTools = null } = {})
   return READ_ONLY_BUILTIN_TOOLS.has(toolName);
 }
 
-export function resolveRealPath(absPath, cache = null) {
-  const resolved = path.resolve(absPath);
-  if (cache && cache.has(resolved)) return cache.get(resolved);
-  const chain = [];
-  let cur = resolved;
-  while (true) {
-    if (cache && cache.has(cur)) break;
-    chain.push(cur);
-    if (chain.length > MAX_PATH_COMPONENTS) {
-      throw new Error(`path depth exceeded limit (${MAX_PATH_COMPONENTS})`);
+export function resolveRealPath(inputPath, baseDir = null, cache = null) {
+  let components = 0;
+  let symlinkHops = 0;
+  const walk = (raw, relativeBase) => {
+    const text = String(raw);
+    const root = text.match(/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/]?|[\\/])/);
+    let base = relativeBase;
+    if (root) {
+      base = root[0];
+      try { base = realpathSync(base); } catch { /* filesystem root */ }
+    } else if (!base) {
+      base = realpathSync(process.cwd());
     }
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  let base = cache && cache.has(cur) ? cache.get(cur) : null;
-  for (let i = chain.length - 1; i >= 0; i -= 1) {
-    const entry = chain[i];
-    if (base === null) {
-      let rootReal = entry;
-      try { rootReal = realpathSync(entry); } catch { /* filesystem root */ }
-      base = rootReal;
-    } else {
-      const candidate = path.join(base, path.basename(entry));
-      let out = candidate;
-      try {
-        if (lstatSync(candidate).isSymbolicLink()) out = realpathSync(candidate);
-      } catch (err) {
-        if (err?.code !== 'ENOENT') throw err;
-        // leaf does not exist yet; parent is already canonical
+    for (const segment of text.slice(root?.[0].length || 0).split(/[\\/]+/)) {
+      if (++components > MAX_PATH_COMPONENTS) {
+        throw new Error(`path depth exceeded limit (${MAX_PATH_COMPONENTS})`);
       }
-      base = out;
+      if (!segment || segment === '.') continue;
+      if (segment === '..') { base = path.dirname(base); continue; }
+      const cacheKey = `${base}\0${segment}`;
+      if (cache?.has(cacheKey)) { base = cache.get(cacheKey); continue; }
+      const candidate = path.join(base, segment);
+      let entry;
+      try { entry = lstatSync(candidate); } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      let resolved = candidate;
+      if (entry?.isSymbolicLink()) {
+        if (++symlinkHops > MAX_SYMLINK_HOPS) {
+          throw new Error(`symlink hop count exceeded limit (${MAX_SYMLINK_HOPS})`);
+        }
+        try { resolved = realpathSync(candidate); } catch (error) {
+          if (error?.code !== 'ENOENT') throw error;
+          resolved = walk(readlinkSync(candidate), path.dirname(candidate));
+        }
+      }
+      if (cache) cache.set(cacheKey, resolved);
+      base = resolved;
     }
-    if (cache) cache.set(entry, base);
-  }
-  return base;
+    return base;
+  };
+  return walk(inputPath, baseDir === null ? null : resolveRealPath(baseDir, null, cache));
 }
 
 export function normalizePathText(str) {
@@ -104,15 +111,31 @@ export function normalizePathText(str) {
 }
 
 function unquotePatchToken(raw) {
-  const trimmed = String(raw || '').trim();
+  let trimmed = String(raw || '').trim();
+  let quote = null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const char = trimmed[i];
+    if (char === '\\') { i += 1; continue; }
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '\t') {
+      trimmed = trimmed.slice(0, i).trim();
+      break;
+    }
+  }
   if (!trimmed) return '';
   if (trimmed.length >= 2 && trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"') {
-    return trimmed.slice(1, -1).replace(/\\([\\"/])/g, '$1');
+    const token = trimmed.slice(1, -1);
+    // Reject unsupported Git C-style escapes rather than classify a different path.
+    if (!/^(?:[^\\]|\\[\\"/])*$/.test(token)) return '';
+    return token.replace(/\\([\\"/])/g, '$1');
   }
   if (trimmed.length >= 2 && trimmed[0] === "'" && trimmed[trimmed.length - 1] === "'") {
     return trimmed.slice(1, -1).replace(/\\([\\'/])/g, '$1');
   }
-  return trimmed.split('\t')[0].trim();
+  return trimmed;
 }
 
 function parseUnifiedDiffPath(raw, expectedPrefix) {
@@ -129,31 +152,84 @@ function parseUnifiedDiffPath(raw, expectedPrefix) {
 
 function collectPatchHeaderPaths(str, addPath, state) {
   const lines = String(str || '').split(/\r?\n/);
+  let sectionMode = 'none';
   let inHunk = false;
-  for (let i = 0; i < lines.length && !state.tooMany; i += 1) {
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  let hunkCounted = false;
+  for (let i = 0; i < lines.length && !state.tooManyRaw && !state.tooManyUnique; i += 1) {
     const line = lines[i];
     if (/^\*\*\* (?:Begin Patch|End Patch|End of File)\b/.test(line)) {
       inHunk = false;
+      if (line.startsWith('*** Begin Patch')) sectionMode = 'v4a';
+      if (line.startsWith('*** End Patch')) sectionMode = 'none';
       continue;
     }
-    const patchFileMatch = line.match(/^\*\*\* (?:Update File|Add File|Delete File|Move to):[ \t]*(.+)$/);
+    const patchFileMatch = line.match(/^\*\*\* (?:Update File|Add File|Delete File|Move to):[ \t]*(.*)$/);
     if (patchFileMatch) {
       inHunk = false;
+      sectionMode = 'v4a';
       const cleaned = unquotePatchToken(patchFileMatch[1]);
-      if (cleaned && cleaned !== '/dev/null') addPath(cleaned);
+      if (!cleaned || cleaned === '/dev/null') state.unparseablePatch = true;
+      else addPath(cleaned);
       continue;
     }
-    const gitDiffMatch = line.match(/^diff --git[ \t]+(?:"a\/((?:[^"\\]|\\.)+)"|a\/(.+?))[ \t]+(?:"b\/((?:[^"\\]|\\.)+)"|b\/(.+))$/);
-    if (gitDiffMatch) {
+    if (sectionMode === 'v4a') {
+      if (/^@@(?:$|[ \t])/.test(line)) { inHunk = true; hunkCounted = false; }
+      continue;
+    }
+    if (/^diff --git /.test(line)) {
       inHunk = false;
-      const left = (gitDiffMatch[1] || gitDiffMatch[2] || '').replace(/\\([\\"/])/g, '$1');
-      const right = (gitDiffMatch[3] || gitDiffMatch[4] || '').replace(/\\([\\"/])/g, '$1');
-      if (left) addPath(left);
-      if (right) addPath(right);
+      sectionMode = 'unified';
+      const gitDiffMatch = line.match(/^diff --git[ \t]+(?:"a\/((?:[^"\\]|\\.)+)"|a\/(.+?))[ \t]+(?:"b\/((?:[^"\\]|\\.)+)"|b\/(.+))$/);
+      if (!gitDiffMatch) state.unparseablePatch = true;
+      else {
+        const left = unquotePatchToken(gitDiffMatch[1] ? '"' + gitDiffMatch[1] + '"' : gitDiffMatch[2]);
+        const right = unquotePatchToken(gitDiffMatch[3] ? '"' + gitDiffMatch[3] + '"' : gitDiffMatch[4]);
+        if (!left || !right) state.unparseablePatch = true;
+        else { addPath(left); addPath(right); }
+      }
+      continue;
+    }
+    const renameMatch = line.match(/^(?:rename|copy) (?:from|to)[ \t]*(.*)$/);
+    if (renameMatch) {
+      inHunk = false;
+      sectionMode = 'unified';
+      const cleaned = unquotePatchToken(renameMatch[1]);
+      if (!cleaned || cleaned === '/dev/null') state.unparseablePatch = true;
+      else addPath(cleaned);
+      continue;
+    }
+    const binaryMatch = line.match(/^Binary files[ \t]+(.+?)[ \t]+and[ \t]+(.+?)[ \t]+differ$/);
+    if (binaryMatch) {
+      inHunk = false;
+      sectionMode = 'unified';
+      const left = parseUnifiedDiffPath(binaryMatch[1], 'a');
+      const right = parseUnifiedDiffPath(binaryMatch[2], 'b');
+      if (!left.valid || !right.valid || (!left.path && !right.path)) state.unparseablePatch = true;
+      else {
+        if (left.path) addPath(left.path);
+        if (right.path) addPath(right.path);
+      }
+      continue;
+    }
+    if (/^GIT binary patch$/.test(line)) {
+      inHunk = false;
+      sectionMode = 'unified';
+      continue;
+    }
+    const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (hunk) {
+      sectionMode = 'unified';
+      oldRemaining = Number(hunk[2] ?? 1);
+      newRemaining = Number(hunk[4] ?? 1);
+      inHunk = oldRemaining > 0 || newRemaining > 0;
+      hunkCounted = true;
       continue;
     }
     if (/^@@(?:$|[ \t])/.test(line)) {
       inHunk = true;
+      hunkCounted = false;
       continue;
     }
     if (line.startsWith('--- ') || line.startsWith('---\t')) {
@@ -162,28 +238,22 @@ function collectPatchHeaderPaths(str, addPath, state) {
       if ((nextLine.startsWith('+++ ') || nextLine.startsWith('+++\t')) && (!inHunk || /^@@ -\d/.test(afterNext))) {
         const oldParsed = parseUnifiedDiffPath(line.slice(4), 'a');
         const newParsed = parseUnifiedDiffPath(nextLine.slice(4), 'b');
-        if (oldParsed.valid && newParsed.valid) {
+        if (!oldParsed.valid || !newParsed.valid || (!oldParsed.path && !newParsed.path)) {
+          state.unparseablePatch = true;
+        } else {
           inHunk = false;
+          sectionMode = 'unified';
           if (oldParsed.path) addPath(oldParsed.path);
           if (newParsed.path) addPath(newParsed.path);
-          i += 1;
-          continue;
         }
+        i += 1;
+        continue;
       }
     }
-    if (inHunk) continue;
-    const renameMatch = line.match(/^(?:rename|copy) (?:from|to)[ \t]+(.+)$/);
-    if (renameMatch) {
-      const cleaned = unquotePatchToken(renameMatch[1]);
-      if (cleaned && cleaned !== '/dev/null') addPath(cleaned);
-      continue;
-    }
-    const binaryMatch = line.match(/^Binary files[ \t]+(.+?)[ \t]+and[ \t]+(.+?)[ \t]+differ$/);
-    if (binaryMatch) {
-      const left = parseUnifiedDiffPath(binaryMatch[1], 'a');
-      const right = parseUnifiedDiffPath(binaryMatch[2], 'b');
-      if (left.path) addPath(left.path);
-      if (right.path) addPath(right.path);
+    if (inHunk && hunkCounted) {
+      if (line === '' || line[0] === '-' || line[0] === ' ') oldRemaining -= 1;
+      if (line === '' || line[0] === '+' || line[0] === ' ') newRemaining -= 1;
+      if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
     }
   }
 }
@@ -205,14 +275,14 @@ function collectEmbeddedPaths(str, addPath, state) {
   }
   const normalized = normalizePathText(str);
   for (const match of normalized.matchAll(EMBEDDED_REPO_PATH_RE)) {
-    if (state.tooMany) return;
+    if (state.tooManyRaw || state.tooManyUnique) return;
     const candidate = match[1].replace(/[.,;:!?'"`]+$/, '');
     if (candidate) addPath(candidate);
   }
 }
 
 function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = false, isPatchTool = false } = {}) {
-  if (value == null || state.truncated || state.tooMany) return;
+  if (value == null || state.truncated || state.tooManyRaw || state.tooManyUnique) return;
   if (depth > MAX_WALK_DEPTH) { state.truncated = true; return; }
   if (typeof value === 'string') {
     if (isPatchTool) collectPatchHeaderPaths(value, addPath, state);
@@ -221,7 +291,7 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      if (state.truncated || state.tooMany) return;
+      if (state.truncated || state.tooManyRaw || state.tooManyUnique) return;
       walkArgumentPaths(item, addPath, state, depth + 1, { skipBodyKeys, isPatchTool });
     }
     return;
@@ -237,7 +307,7 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
       addPath(`${value[dirKey].trim().replace(/[/\\]+$/, '')}/${value[childKey].trim()}`);
     }
     for (const [key, val] of Object.entries(value)) {
-      if (state.truncated || state.tooMany) return;
+      if (state.truncated || state.tooManyRaw || state.tooManyUnique) return;
       if (joined && (key === dirKey || key === childKey)) continue;
       if (PATH_STRING_KEYS.has(key) && typeof val === 'string' && val.trim()) {
         state.hasStructuredPath = true;
@@ -246,7 +316,7 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
       }
       if (PATH_ARRAY_KEYS.has(key) && Array.isArray(val)) {
         for (const item of val) {
-          if (state.truncated || state.tooMany) return;
+          if (state.truncated || state.tooManyRaw || state.tooManyUnique) return;
           if (typeof item === 'string') {
             if (item.trim()) {
               state.hasStructuredPath = true;
@@ -267,7 +337,7 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
 function isRealAppDirectory(raw, rel, realAbs) {
   const norm = normalizePath(rel).replace(/\/+$/, '');
   if (!/^apps(?:\/|$)/i.test(norm)) return false;
-  if (norm.toLowerCase() === 'apps' || /^apps\/[^/]+$/i.test(norm)) return true;
+  if (norm.toLowerCase() === 'apps' || (/^apps\/[^/]+$/i.test(norm) && !path.extname(norm))) return true;
   if (/[\\/]$/.test(String(raw || ''))) return true;
   if (existsSync(realAbs)) {
     try { return statSync(realAbs).isDirectory(); } catch { return true; }
@@ -299,9 +369,10 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
   let cwd;
   let cwdReal;
   try {
-    repoReal = resolveRealPath(repoRoot, realCache);
-    cwd = payload?.cwd ? path.resolve(payload.cwd) : path.resolve(launchCwd);
-    cwdReal = resolveRealPath(cwd, realCache);
+    repoReal = resolveRealPath(repoRoot, null, realCache);
+    const launchCwdReal = resolveRealPath(launchCwd, null, realCache);
+    cwd = payload?.cwd ? String(payload.cwd) : String(launchCwd);
+    cwdReal = payload?.cwd ? resolveRealPath(cwd, launchCwdReal, realCache) : launchCwdReal;
   } catch (error) {
     return { targets: [], unverifiableReason: `Spec gate failed closed: could not resolve repository path for '${effectiveTool}': ${error.message}.` };
   }
@@ -309,10 +380,10 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
   const cwdOutsideRepo = relCwd.startsWith('..') || path.isAbsolute(relCwd);
 
   const uniqueRawPaths = new Set();
-  const walkState = { truncated: false, tooMany: false, rawCount: 0, hasStructuredPath: false };
+  const walkState = { truncated: false, tooManyRaw: false, tooManyUnique: false, rawCount: 0, hasStructuredPath: false };
   const addPath = (raw) => {
     walkState.rawCount += 1;
-    if (walkState.rawCount > MAX_RAW_HOOK_ITEMS) { walkState.tooMany = true; return; }
+    if (walkState.rawCount > MAX_RAW_HOOK_ITEMS) { walkState.tooManyRaw = true; return; }
     const rawStr = String(raw || '');
     if (rawStr.includes('\0')) { walkState.nulByte = true; return; }
     const trimmed = rawStr.trim();
@@ -321,7 +392,7 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
     const cleaned = normalizePathText(trimmed);
     if (!cleaned) return;
     uniqueRawPaths.add(cleaned);
-    if (uniqueRawPaths.size > MAX_HOOK_TARGETS) walkState.tooMany = true;
+    if (uniqueRawPaths.size > MAX_HOOK_TARGETS) walkState.tooManyUnique = true;
   };
   const scanRoot = isMcp ? (args.Arguments || args.arguments || args.input || args) : args;
   const isPatchTool = effectiveTool === 'apply_patch';
@@ -334,12 +405,18 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
   if (walkState.globTarget) {
     return { targets: [], unverifiableReason: `Spec gate failed closed: glob pattern target ('${walkState.globTarget}') cannot be statically verified for '${effectiveTool}'.` };
   }
+  if (walkState.unparseablePatch) {
+    return { targets: [], unverifiableReason: `Spec gate failed closed: unparseable patch header for '${effectiveTool}'.` };
+  }
 
   if (walkState.truncated) {
     return { targets: [], unverifiableReason: `Spec gate failed closed: argument nesting exceeded depth limit (${MAX_WALK_DEPTH}) for '${effectiveTool}'.` };
   }
-  if (walkState.tooMany) {
-    return { targets: [], unverifiableReason: `Spec gate failed closed: target count exceeded limit (${MAX_HOOK_TARGETS} unique / ${MAX_RAW_HOOK_ITEMS} raw) for '${effectiveTool}'.` };
+  if (walkState.tooManyUnique) {
+    return { targets: [], unverifiableReason: `Spec gate failed closed: unique target count exceeded limit (${MAX_HOOK_TARGETS}) for '${effectiveTool}'.` };
+  }
+  if (walkState.tooManyRaw) {
+    return { targets: [], unverifiableReason: `Spec gate failed closed: raw path item count exceeded work budget (${MAX_RAW_HOOK_ITEMS}; ${uniqueRawPaths.size} unique) for '${effectiveTool}'.` };
   }
   const dedupedRaw = [...uniqueRawPaths];
   if (cwdOutsideRepo) {
@@ -355,7 +432,7 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
   for (const cleaned of dedupedRaw) {
     let realAbs;
     try {
-      realAbs = resolveRealPath(path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(cwd, cleaned), realCache);
+      realAbs = resolveRealPath(cleaned, cwdReal, realCache);
     } catch (error) {
       return { targets: [], unverifiableReason: `Spec gate failed closed: could not resolve target path for '${effectiveTool}': ${error.message}.` };
     }

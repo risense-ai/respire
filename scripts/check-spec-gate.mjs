@@ -204,6 +204,14 @@ export function evaluateSpecGate({
 
   const triggered = triggeredRulesForFiles(governedTargets);
   const triggeredIds = triggered.map((r) => r.id);
+  if (triggered.some((r) => r.unregistered)) {
+    const unregistered = governedTargets.filter((file) => classifyProductFile(file).unregistered);
+    return {
+      allowed: false,
+      triggeredRules: triggeredIds,
+      reason: `Unregistered apps/ product targets: ${unregistered.join(', ')}. Register the new product surface in SURFACE_RULES (scripts/sync-surfaces.mjs) and governing specs (openspec/specs/governance/spec.md) first.`,
+    };
+  }
   const state = branchState || collectBranchState(repoRoot, baseRef, head, {
     skipWorktreeStatus: mode === 'ci-range',
     precomputedRepoRev,
