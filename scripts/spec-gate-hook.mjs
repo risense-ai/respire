@@ -175,6 +175,8 @@ function collectPatchHeaderPaths(str, addPath, state) {
   const lines = rawStr.split(/\r?\n/);
   if (/\r?\n$/.test(rawStr)) lines.pop();
   let sectionMode = 'none';
+  let sawV4a = false;
+  let sawUnified = false;
   let inHunk = false;
   let oldRemaining = 0;
   let newRemaining = 0;
@@ -186,13 +188,18 @@ function collectPatchHeaderPaths(str, addPath, state) {
     inHunk = false;
     hunkCounted = false;
   }
+  function markUnified() {
+    sawUnified = true;
+    if (sawV4a) state.unparseablePatch = true;
+  }
   for (let i = 0; i < lines.length && !state.tooManyRaw && !state.tooManyUnique; i += 1) {
     const line = lines[i];
     const patchMarker = /^\*\*\* (?:Begin Patch|End Patch|End of File)\b/.test(line);
     const patchFileMatch = line.match(/^\*\*\* (?:Update File|Add File|Delete File|Move to):(?:[ \t]*(.*)$)?/);
     if (patchMarker || patchFileMatch) {
       finishCountedHunk();
-      if (sectionMode !== 'none' && sectionMode !== 'v4a') {
+      sawV4a = true;
+      if (sawUnified) {
         state.unparseablePatch = true;
       } else if (patchFileMatch) {
         sectionMode = 'v4a';
@@ -207,9 +214,30 @@ function collectPatchHeaderPaths(str, addPath, state) {
       continue;
     }
     if (sectionMode === 'v4a') {
+      if (line === '') continue;
+      if (line.startsWith('@@')) {
+        if (/^@@ -\d/.test(line) || !/^@@(?:$|[ \t])/.test(line)) state.unparseablePatch = true;
+        continue;
+      }
+      if (line.startsWith('\\') || line.startsWith(' ')) continue;
+      if (line.startsWith('-') || line.startsWith('+')) {
+        if (/^(?:---|\+\+\+)[ \t]/.test(line)) {
+          const token = unquotePatchToken(line.slice(4));
+          const normToken = normalizePathText(token);
+          const nextLine = lines[i + 1] ?? '';
+          const afterNext = lines[i + 2] ?? '';
+          if (token === '/dev/null' || /^[ab]\//i.test(normToken)
+            || (line.startsWith('---') && /^\+\+\+[ \t]/.test(nextLine) && /^@@ -\d/.test(afterNext))) {
+            state.unparseablePatch = true;
+          }
+        }
+        continue;
+      }
+      state.unparseablePatch = true;
       continue;
     }
     if (/^diff --git /.test(line)) {
+      markUnified();
       finishCountedHunk();
       sectionMode = 'unified';
       const gitDiffMatch = line.match(/^diff --git[ \t]+(?:"a\/((?:[^"\\]|\\.)+)"|a\/(.+?))[ \t]+(?:"b\/((?:[^"\\]|\\.)+)"|b\/(.+))$/);
@@ -224,6 +252,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
     }
     const renameMatch = line.match(/^(?:rename|copy) (?:from|to)[ \t]*(.*)$/);
     if (renameMatch) {
+      markUnified();
       finishCountedHunk();
       sectionMode = 'unified';
       const cleaned = unquotePatchToken(renameMatch[1]);
@@ -233,6 +262,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
     }
     const binaryMatch = line.match(/^Binary files[ \t]+(.+?)[ \t]+and[ \t]+(.+?)[ \t]+differ$/);
     if (binaryMatch) {
+      markUnified();
       finishCountedHunk();
       sectionMode = 'unified';
       const left = parseUnifiedDiffPath(binaryMatch[1], 'a');
@@ -245,12 +275,14 @@ function collectPatchHeaderPaths(str, addPath, state) {
       continue;
     }
     if (/^GIT binary patch$/.test(line)) {
+      markUnified();
       finishCountedHunk();
       sectionMode = 'unified';
       continue;
     }
     const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
+      markUnified();
       finishCountedHunk();
       sectionMode = 'counted-hunk';
       oldRemaining = Number(hunk[2] ?? 1);
@@ -260,6 +292,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
       continue;
     }
     if (/^@@(?:$|[ \t])/.test(line)) {
+      markUnified();
       finishCountedHunk();
       if (line.startsWith('@@ -')) state.unparseablePatch = true;
       sectionMode = 'unified';
@@ -270,6 +303,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
       const nextLine = i + 1 < lines.length ? lines[i + 1] : '';
       const afterNext = i + 2 < lines.length ? lines[i + 2] : '';
       if (/^\+\+\+[ \t]/.test(nextLine) && (!inHunk || /^@@ -\d/.test(afterNext))) {
+        markUnified();
         finishCountedHunk();
         const oldParsed = parseUnifiedDiffPath(line.slice(4), 'a');
         const newParsed = parseUnifiedDiffPath(nextLine.slice(4), 'b');

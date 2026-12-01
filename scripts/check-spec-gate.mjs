@@ -12,12 +12,14 @@ import {
   classifyProductFile,
   formatUnregisteredAppReason,
   gitRunChecked,
+  governedProductTargets,
   inspectBranchHistory,
   isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
   loadUnlockReceipt,
   normalizePath,
   parseNameStatusZ,
+  ruleSatisfiedBy,
   triggeredRulesForFiles,
   unregisteredProductTargets,
   verifySpecRefExists,
@@ -199,7 +201,10 @@ export function evaluateSpecGate({
   precomputedRepoRev = null,
 }) {
   const normTargets = [...new Set(targetFiles.filter(Boolean).map(normalizePath))];
-  const governedTargets = normTargets.filter((file) => Boolean(classifyProductFile(file)));
+  const deletedSet = new Set(stagedDeleted.filter(Boolean).map(normalizePath));
+  const activeTargets = normTargets.filter((f) => !deletedSet.has(f));
+  const deletedTargets = normTargets.filter((f) => deletedSet.has(f));
+  const governedTargets = governedProductTargets(activeTargets, deletedTargets);
   if (governedTargets.length === 0) {
     return { allowed: true, reason: 'No governed apps/ product files targeted.', triggeredRules: [] };
   }
@@ -310,7 +315,7 @@ export function evaluateSpecGate({
 
   if (mode === 'pre-commit') {
     const stagedResource = stagedNorm.filter(isModeAResourceFile);
-    const unsatisfiedByPrior = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles, declaredCtx));
+    const unsatisfiedByPrior = triggered.filter((rule) => !ruleSatisfiedBy(rule, history.committedResourceFiles, declaredCtx));
     if (unsatisfiedByPrior.length > 0 && stagedResource.length > 0) {
       return {
         allowed: false,
@@ -324,7 +329,7 @@ export function evaluateSpecGate({
     return { allowed: false, triggeredRules: triggeredIds, reason: history.order.violations[0] };
   }
 
-  const missing = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles, declaredCtx));
+  const missing = triggered.filter((rule) => !ruleSatisfiedBy(rule, history.committedResourceFiles, declaredCtx));
   if (missing.length > 0) {
     const details = missing.map((r) => `${r.id} requires committed ${r.supportPaths}`).join('; ');
     return {
@@ -430,8 +435,7 @@ async function main(args) {
     const mergeBase = git(repoRoot, ['merge-base', baseRef, head]).trim();
     const diffRaw = git(repoRoot, ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--']);
     const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(diffRaw);
-    const allChanged = [...new Set([...changedFiles, ...deletedFiles])];
-    const governedChanged = allChanged.filter((file) => Boolean(classifyProductFile(file)));
+    const governedChanged = governedProductTargets(changedFiles, deletedFiles);
     if (governedChanged.length === 0) {
       console.log('Spec gate (ci-range) passed: No governed apps/ product files targeted.');
       return 0;
@@ -462,7 +466,7 @@ async function main(args) {
     const branchState = collectBranchState(repoRoot, mergeBase, head, {
       skipWorktreeStatus: true, precomputedHistory: history, knownMergeBase: mergeBase,
     });
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, mode: 'ci-range', baseRef: mergeBase, head, branchState });
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, stagedDeleted: deletedFiles, mode: 'ci-range', baseRef: mergeBase, head, branchState });
     if (!verdict.allowed) {
       console.error(`Spec gate (ci-range): ${verdict.reason}`);
       return 1;

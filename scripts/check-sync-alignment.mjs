@@ -11,6 +11,7 @@ import {
   evaluatePerSurfaceOrder,
   formatUnregisteredAppReason,
   gitRunChecked,
+  governedProductTargets,
   hasExcludedSegment,
   inspectBranchHistory,
   isModeAResourceFile,
@@ -70,11 +71,13 @@ export function checkSyncAlignment({
   const activePaths = [...new Set([...(changedFiles || []).filter(Boolean).map(normalizePath), ...addedPaths])];
   const deletedPaths = (deletedFiles || []).filter(Boolean).map(normalizePath);
   const allPaths = [...new Set([...activePaths, ...deletedPaths])];
-  const productPaths = allPaths.filter((file) => Boolean(classifyProductFile(file)));
+  const productPaths = governedProductTargets(activePaths, deletedPaths);
   const addedProductPaths = addedPaths.filter((file) => Boolean(classifyProductFile(file)));
-  const deletedProductPaths = deletedPaths.filter((file) => Boolean(classifyProductFile(file)));
-  const registeredDeletions = deletedProductPaths.filter((file) => !classifyProductFile(file).unregistered);
-  const triggered = triggeredRulesForFiles([...activePaths, ...registeredDeletions]);
+  const deletedProductPaths = deletedPaths.filter((file) => {
+    const rule = classifyProductFile(file);
+    return Boolean(rule && !rule.unregistered);
+  });
+  const triggered = triggeredRulesForFiles(productPaths);
   const triggeredRules = triggered.map(({ id }) => id);
   const unregistered = unregisteredProductTargets(activePaths);
   const hasUnregistered = unregistered.length > 0;
@@ -129,7 +132,7 @@ export function checkSyncAlignment({
       waived = !hasUnregistered && hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
     }
 
-    if (!waived && !hasUnregistered) {
+    if (!waived) {
       const resolvedOrder = typeof branchOrder === 'function' ? branchOrder() : branchOrder;
       if (resolvedOrder && typeof resolvedOrder.ok === 'boolean') {
         if (!resolvedOrder.ok) violations.push(...resolvedOrder.violations);
@@ -157,7 +160,6 @@ export function checkSyncAlignment({
     }
   }
 
-  waived = waived && violations.length === 0;
   return { ok: violations.length === 0, triggeredRules, violations, waived };
 }
 
