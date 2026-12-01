@@ -300,7 +300,7 @@ fn verify_endpoint(expected: &Endpoint, held: &Held) -> Result<()> {
         url: health.url.clone(),
     };
     anyhow::ensure!(
-        net_rpc::pid_listening_on(net_rpc::rpc_port()) == Some(health.pid),
+        net_rpc::pid_listening_on(net_rpc::rpc_port())? == Some(health.pid),
         "startup listener process mismatch or unavailable"
     );
     let process = net_rpc::runtime_process_identity(health.pid)?;

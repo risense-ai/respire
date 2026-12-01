@@ -205,13 +205,13 @@ pub(super) fn legacy_owner(root: &Path, profile: &Path, port: u16) -> anyhow::Re
         && Path::new(health["data_dir"].as_str().context("stable owner profile missing")?).canonicalize()? == profile.canonicalize()?
         && Path::new(health["exe"].as_str().context("stable owner image missing")?).canonicalize()? == binary
         && process == binary && std::fs::read(&binary)? == std::fs::read(expected)?
-        && respire_commands::net_rpc::pid_listening_on(port) == Some(pid),
+        && respire_commands::net_rpc::pid_listening_on(port)? == Some(pid),
         "stable embedded owner identity differs from the official binary/profile/socket");
     let stat_after=std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let birth_after=stat_after.rsplit_once(')').context("stable final process stat missing")?.1
         .split_whitespace().nth(19).context("stable final process birth missing")?.parse::<u64>()?;
     anyhow::ensure!(birth==birth_after && std::fs::read_link(format!("/proc/{pid}/exe"))?.canonicalize()?==binary
-        && respire_commands::net_rpc::pid_listening_on(port)==Some(pid),"stable owner changed during OS verification");
+        && respire_commands::net_rpc::pid_listening_on(port)?==Some(pid),"stable owner changed during OS verification");
     health["test_observed_os_birth"]=serde_json::json!(birth);
     Ok(health)
 }

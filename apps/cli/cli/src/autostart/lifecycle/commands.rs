@@ -298,10 +298,17 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         !remove || stop || marker(&config.installation)?.is_none(),
         "interrupted maintenance requires remove --stop or explicit host runtime restart"
     );
+    #[cfg(windows)]
     let owned_running = actual.running
-        || crate::rpc::probe_runtime()?.is_some_and(|health| {
-            health.managed_id.as_deref() == Some(config.id.as_str())
-        });
+        || (remove
+            && !stop
+            && crate::rpc::probe_runtime()
+                .context("cannot verify whether the owned runtime is stopped; stop it explicitly or run autostart remove --stop")?
+                .is_some_and(|health| {
+                    health.managed_id.as_deref() == Some(config.id.as_str())
+                }));
+    #[cfg(not(windows))]
+    let owned_running = actual.running;
     anyhow::ensure!(
         !remove || stop || !owned_running,
         "stop the owned runtime before removing its startup registration"

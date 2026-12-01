@@ -196,9 +196,11 @@ fn supervise_windows_oneshot(
     }
     if let Some(health) = crate::rpc::probe_runtime()? {
         if health.managed_id.as_deref() == Some(config.id.as_str()) {
-            let _ = configure_background_owner(&health)?;
-            if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
-                eprintln!("host could not unlock Runtime; waiting for explicit host credentials");
+            lifecycle::verify_owned_runtime(config, &health)?;
+            if configure_background_owner(&health)? {
+                if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
+                    eprintln!("host could not unlock Runtime; waiting for explicit host credentials");
+                }
             }
             return Ok(());
         }
@@ -217,6 +219,7 @@ fn supervise_windows_oneshot(
         registered_root.to_path_buf().into_os_string(),
         std::ffi::OsString::from("--supervised"),
     ];
+    let off_mode = respire_client_host::settings::off_mode()?;
     let (mut child, runtime_pid, instance_id) =
         spawn_managed_detached_runtime(&binary, &arguments, &config.id)?;
     let result = (|| -> Result<()> {
@@ -225,11 +228,24 @@ fn supervise_windows_oneshot(
             if let Some(status) = child.try_wait()? {
                 anyhow::bail!("managed detached Runtime exited early with {status}");
             }
-            if let Ok(Some(health)) = crate::rpc::probe_runtime() {
-                if health.pid == runtime_pid && health.instance_id == instance_id {
-                    let _ = configure_background_owner(&health)?;
-                    if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
-                        eprintln!("host could not unlock Runtime; waiting for explicit host credentials");
+            if let Some(health) = crate::rpc::probe_runtime()? {
+                crate::rpc::verify_spawned_runtime_health(
+                    &health,
+                    runtime_pid,
+                    &binary,
+                    &instance_id,
+                )?;
+                anyhow::ensure!(
+                    health.managed_id.as_deref() == Some(config.id.as_str()),
+                    "managed detached Runtime identity does not match registration"
+                );
+                if health.store_ready || off_mode || health.credential_state == "required" {
+                    if configure_background_owner(&health)? {
+                        if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
+                            eprintln!(
+                                "host could not unlock Runtime; waiting for explicit host credentials"
+                            );
+                        }
                     }
                     return Ok(());
                 }

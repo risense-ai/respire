@@ -196,7 +196,8 @@ func runtimeServingCommand(executable, installation, host, port, launchID string
 	for _, variable := range os.Environ() {
 		key, _, _ := strings.Cut(variable, "=")
 		switch strings.ToUpper(key) {
-		case "RSRS_RUNTIME_BOOT_TOKEN", "RSRS_SUPER", "RSRS_PASS", "RSRS_SECRET", "RSRS_SECRET_KEY",
+		case "RSRS_RUNTIME_BOOT_TOKEN", "RSRS_RUNTIME_DETACHED_CHILD",
+			"RSRS_SUPER", "RSRS_PASS", "RSRS_SECRET", "RSRS_SECRET_KEY",
 			"ONEMEMORY_SUPER", "ONEMEMORY_PASS", "ONEMEMORY_SECRET", "ONEMEMORY_SECRET_KEY",
 			"RESPIRE_SUPER", "RESPIRE_PASS", "RESPIRE_SECRET", "RESPIRE_SECRET_KEY":
 			continue

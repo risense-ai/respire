@@ -422,7 +422,7 @@ use respire_commands::rpc_client::{is_status, GLOBAL_VALUE_FLAGS};
 mod owner;
 pub(crate) use owner::{drain_occupant, drain_occupant_for_restart, endpoint_path, ensure_daemon,
     ensure_daemon_locked, ensure_daemon_locked_with_expectation, probe_runtime,
-    runtime_acceptable, stop_occupant};
+    runtime_acceptable, stop_occupant, verify_spawned_runtime_health};
 #[cfg(test)]
 use owner::{endpoint_pid, reusable_business_runtime, wait_daemon_ready};
 

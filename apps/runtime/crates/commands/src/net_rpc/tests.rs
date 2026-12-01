@@ -401,20 +401,14 @@ fn port_is_open_sees_local_listener() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let owner = windows_listener_pid_on(port).map_err(|err| err.to_string())?;
+        let owner = pid_listening_on(port).map_err(|err| err.to_string())?;
         if owner != Some(std::process::id()) {
             return Err(format!("listener on {port} has unexpected owner: {owner:?}"));
         }
-        if pid_listening_on(port) != Some(std::process::id()) {
-            return Err(format!("pid_listening_on({port}) did not match current process"));
-        }
         drop(listener);
-        let owner = windows_listener_pid_on(port).map_err(|err| err.to_string())?;
+        let owner = pid_listening_on(port).map_err(|err| err.to_string())?;
         if owner.is_some() {
             return Err(format!("closed listener on {port} still has an owner: {owner:?}"));
-        }
-        if pid_listening_on(port).is_some() {
-            return Err(format!("pid_listening_on({port}) still reported closed listener"));
         }
     }
     Ok(())

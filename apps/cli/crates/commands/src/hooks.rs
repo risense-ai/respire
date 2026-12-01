@@ -199,7 +199,7 @@ fn run_hook(spec: &HookSpec, envelope: &serde_json::Value) -> HookOutcome {
         let mut command = Command::new("cmd.exe");
         command.args(["/D", "/S", "/C"]);
         command.raw_arg(&spec.cmd);
-        command.creation_flags(0x0800_0000);
+        command.creation_flags(respire_spawn::CREATE_NO_WINDOW);
         command
     };
     #[cfg(not(windows))]
@@ -354,7 +354,7 @@ fn stop_hook(child: &mut std::process::Child) -> Vec<String> {
         use std::os::windows::process::CommandExt;
         let mut command = Command::new("taskkill");
         command.args(["/PID", &child.id().to_string(), "/T", "/F"]);
-        command.creation_flags(0x0800_0000);
+        command.creation_flags(respire_spawn::CREATE_NO_WINDOW);
         command
     };
     #[cfg(not(windows))]

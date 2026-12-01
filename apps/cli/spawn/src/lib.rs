@@ -42,13 +42,16 @@ mod winml;
 #[cfg(windows)]
 pub use winml::{install_accelerators, replace_provider_manifest};
 
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Short-lived host service-manager clients must not retain the calling CLI's
 /// unrelated inheritable output handles on Windows or open a console window.
 pub fn spawn_host_control(command: &mut Command) -> io::Result<std::process::Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW, same user/token.
+        command.creation_flags(CREATE_NO_WINDOW); // Same user/token, no console window.
         return without_inherited_stdio(|| command.spawn());
     }
     #[cfg(not(windows))]
@@ -143,10 +146,7 @@ fn spawn_detached(exe: &Path, args: &[std::ffi::OsString], token: Option<&str>, 
 pub fn spawn_detached_command(command: &mut Command) -> io::Result<std::process::Child> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        configure_detached_command(command);
         return without_inherited_stdio(|| command.spawn());
     }
     #[cfg(not(windows))]
@@ -211,6 +211,14 @@ fn prepare(pipe: impl std::os::windows::io::AsRawHandle) -> io::Result<Option<Sa
 }
 
 #[cfg(windows)]
+fn configure_detached_command(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.env("RSRS_RUNTIME_DETACHED_CHILD", "1");
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(windows)]
 fn restore(slot: Option<Saved>) {
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
     if let Some(slot) = slot {
@@ -219,5 +227,21 @@ fn restore(slot: Option<Saved>) {
                 SetHandleInformation(slot.handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
             };
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::configure_detached_command;
+    use std::ffi::OsStr;
+    use std::process::Command;
+
+    #[test]
+    fn detached_command_sets_runtime_detached_marker() {
+        let mut command = Command::new("rsrs-runtime.exe");
+        configure_detached_command(&mut command);
+        assert!(command
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("RSRS_RUNTIME_DETACHED_CHILD") && v == Some(OsStr::new("1"))));
     }
 }

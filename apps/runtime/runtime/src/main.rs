@@ -206,8 +206,6 @@ fn run(boot_token: Option<String>) -> Result<i32> {
         }
         return Ok(0);
     }
-    let already_detached = std::env::var_os("RSRS_RUNTIME_DETACHED_CHILD").is_some();
-    std::env::remove_var("RSRS_RUNTIME_DETACHED_CHILD");
     apply_data_dir(&flags)?;
     if let Some(port) = flags.port {
         std::env::set_var("RSRS_RPC_PORT", port.to_string());
@@ -220,22 +218,24 @@ fn run(boot_token: Option<String>) -> Result<i32> {
         return Err(error).context("Runtime client configuration is invalid");
     }
     #[cfg(windows)]
-    if should_detach_console(
-        flags.foreground,
-        already_detached,
-        std::env::var_os("RSRS_HOST_PLUGIN_CHANNEL").is_some(),
-        respire_spawn::has_console_window(),
-    ) {
-        let forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        respire_spawn::spawn_detached_self(
-            &std::env::current_exe()?,
-            &forward_args,
-            boot_token.as_deref(),
-        )?;
-        return Ok(0);
+    {
+        let already_detached = std::env::var_os("RSRS_RUNTIME_DETACHED_CHILD").is_some();
+        std::env::remove_var("RSRS_RUNTIME_DETACHED_CHILD");
+        if should_detach_console(
+            flags.foreground,
+            already_detached,
+            std::env::var_os("RSRS_HOST_PLUGIN_CHANNEL").is_some(),
+            respire_spawn::has_console_window(),
+        ) {
+            let forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            respire_spawn::spawn_detached_self(
+                &std::env::current_exe()?,
+                &forward_args,
+                boot_token.as_deref(),
+            )?;
+            return Ok(0);
+        }
     }
-    #[cfg(not(windows))]
-    let _ = already_detached;
     // Bare invocation serves in the foreground.
     serve_command(&flags, boot_token.as_deref())
 }
@@ -524,7 +524,7 @@ fn native_soft_logout() -> Result<i32> {
         && Path::new(&health.installation_root).canonicalize()? == respire_app::service::main_data_dir().canonicalize()?
         && Path::new(&health.data_dir).canonicalize()? == profile && endpoint["pid"] == health.pid
         && endpoint["instance_id"] == health.instance_id && endpoint["process_start_id"] == health.process_start_id
-        && net_rpc::pid_listening_on(port) == Some(health.pid) && net_rpc::instance_is_running(&health)?,
+        && net_rpc::pid_listening_on(port)? == Some(health.pid) && net_rpc::instance_is_running(&health)?,
         "local serving owner changed");
     let session = startup_identity::read_private_file(&profile.join("session.json"))?.context("missing session")?;
     let revision = Sha256::digest(&session);

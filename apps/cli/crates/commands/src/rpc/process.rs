@@ -328,7 +328,7 @@ pub fn kill_pid(pid: u32) {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000)
+            .creation_flags(respire_spawn::CREATE_NO_WINDOW)
             .status();
     }
     #[cfg(unix)]
