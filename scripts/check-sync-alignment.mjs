@@ -9,7 +9,9 @@ import {
   classifyProductFile,
   collectDeclaredSurfaces,
   evaluatePerSurfaceOrder,
+  formatUnregisteredAppReason,
   gitRunChecked,
+  governedProductTargets,
   hasExcludedSegment,
   inspectBranchHistory,
   isModeAResourceFile,
@@ -20,6 +22,7 @@ import {
   resolveGitDirFast,
   ruleSatisfiedBy,
   triggeredRulesForFiles,
+  unregisteredProductTargets,
   verifyAnySpecRefExists,
 } from './sync-surfaces.mjs';
 
@@ -64,15 +67,20 @@ export function checkSyncAlignment({
   baseRef = null,
   headRef = null,
 }) {
-  const activePaths = (changedFiles || []).filter(Boolean).map(normalizePath);
   const addedPaths = (addedFiles || []).filter(Boolean).map(normalizePath);
+  const activePaths = [...new Set([...(changedFiles || []).filter(Boolean).map(normalizePath), ...addedPaths])];
   const deletedPaths = (deletedFiles || []).filter(Boolean).map(normalizePath);
-  const allPaths = [...new Set([...activePaths, ...addedPaths, ...deletedPaths])];
-  const productPaths = allPaths.filter((file) => Boolean(classifyProductFile(file)));
+  const allPaths = [...new Set([...activePaths, ...deletedPaths])];
+  const productPaths = governedProductTargets(activePaths, deletedPaths);
   const addedProductPaths = addedPaths.filter((file) => Boolean(classifyProductFile(file)));
-  const deletedProductPaths = deletedPaths.filter((file) => Boolean(classifyProductFile(file)));
-  const triggered = triggeredRulesForFiles(allPaths);
+  const deletedProductPaths = deletedPaths.filter((file) => {
+    const rule = classifyProductFile(file);
+    return Boolean(rule && !rule.unregistered);
+  });
+  const triggered = triggeredRulesForFiles(productPaths);
   const triggeredRules = triggered.map(({ id }) => id);
+  const unregistered = unregisteredProductTargets(activePaths);
+  const hasUnregistered = unregistered.length > 0;
   const violations = [];
   let waived = false;
 
@@ -121,7 +129,7 @@ export function checkSyncAlignment({
       if (hasAddedOrDeletedProduct) {
         violations.push('No-Drift: internal-bugfix cannot add or delete governed product source files; update Resource specs first.');
       }
-      waived = hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
+      waived = !hasUnregistered && hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
     }
 
     if (!waived) {
@@ -135,12 +143,16 @@ export function checkSyncAlignment({
           if (!order.ok) violations.push(...order.violations);
         }
       }
+    }
+    if (!waived) {
+      if (hasUnregistered) violations.push(`unregistered-app-surface: ${formatUnregisteredAppReason(unregistered)}`);
       const resolvedDeclared = declaredSurfaces instanceof Set
         ? declaredSurfaces
         : (Array.isArray(declaredSurfaces)
           ? new Set(declaredSurfaces.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
           : collectDeclaredSurfaces(repoRoot, activePaths, { gitRef: headRef }));
       for (const rule of triggered) {
+        if (rule.unregistered) continue;
         if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
           violations.push(`${rule.id} requires a change in ${rule.supportPaths}.`);
         }

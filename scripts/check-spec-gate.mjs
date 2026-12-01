@@ -10,14 +10,18 @@ import {
   MAX_WAIVER_PRODUCT_FILES,
   RESOURCE_PATHSPECS,
   classifyProductFile,
+  formatUnregisteredAppReason,
   gitRunChecked,
+  governedProductTargets,
   inspectBranchHistory,
   isModeAResourceFile,
   isWaiverBlockingGovernanceFile,
   loadUnlockReceipt,
   normalizePath,
   parseNameStatusZ,
+  ruleSatisfiedBy,
   triggeredRulesForFiles,
+  unregisteredProductTargets,
   verifySpecRefExists,
 } from './sync-surfaces.mjs';
 
@@ -163,8 +167,8 @@ export function collectBranchState(
       return { error: `gate failed closed: git diff failed: ${prodDiff.err}` };
     }
     const parsed = parseNameStatusZ(prodDiff.out);
-    for (const file of [...parsed.changedFiles, ...parsed.deletedFiles]) {
-      if (classifyProductFile(file)) committedProductFiles.add(file);
+    for (const file of governedProductTargets(parsed.changedFiles, parsed.deletedFiles)) {
+      committedProductFiles.add(file);
     }
   }
 
@@ -197,13 +201,24 @@ export function evaluateSpecGate({
   precomputedRepoRev = null,
 }) {
   const normTargets = [...new Set(targetFiles.filter(Boolean).map(normalizePath))];
-  const governedTargets = normTargets.filter((file) => Boolean(classifyProductFile(file)));
+  const deletedSet = new Set(stagedDeleted.filter(Boolean).map(normalizePath));
+  const activeTargets = normTargets.filter((f) => !deletedSet.has(f));
+  const deletedTargets = normTargets.filter((f) => deletedSet.has(f));
+  const governedTargets = governedProductTargets(activeTargets, deletedTargets);
   if (governedTargets.length === 0) {
     return { allowed: true, reason: 'No governed apps/ product files targeted.', triggeredRules: [] };
   }
 
   const triggered = triggeredRulesForFiles(governedTargets);
   const triggeredIds = triggered.map((r) => r.id);
+  const unregistered = unregisteredProductTargets(governedTargets);
+  if (unregistered.length > 0) {
+    return {
+      allowed: false,
+      triggeredRules: triggeredIds,
+      reason: formatUnregisteredAppReason(unregistered),
+    };
+  }
   const state = branchState || collectBranchState(repoRoot, baseRef, head, {
     skipWorktreeStatus: mode === 'ci-range',
     precomputedRepoRev,
@@ -232,7 +247,7 @@ export function evaluateSpecGate({
 
   const stagedNorm = stagedAll.map(normalizePath);
   const stagedAddedGov = stagedAdded.map(normalizePath).filter((f) => Boolean(classifyProductFile(f)));
-  const stagedDeletedGov = stagedDeleted.map(normalizePath).filter((f) => Boolean(classifyProductFile(f)));
+  const stagedDeletedGov = governedProductTargets([], stagedDeleted);
   const stagedGovBlockers = stagedNorm.filter(isWaiverBlockingGovernanceFile);
 
   if (state.receipt) {
@@ -300,7 +315,7 @@ export function evaluateSpecGate({
 
   if (mode === 'pre-commit') {
     const stagedResource = stagedNorm.filter(isModeAResourceFile);
-    const unsatisfiedByPrior = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles, declaredCtx));
+    const unsatisfiedByPrior = triggered.filter((rule) => !ruleSatisfiedBy(rule, history.committedResourceFiles, declaredCtx));
     if (unsatisfiedByPrior.length > 0 && stagedResource.length > 0) {
       return {
         allowed: false,
@@ -314,7 +329,7 @@ export function evaluateSpecGate({
     return { allowed: false, triggeredRules: triggeredIds, reason: history.order.violations[0] };
   }
 
-  const missing = triggered.filter((rule) => !rule.satisfiedBy(history.committedResourceFiles, declaredCtx));
+  const missing = triggered.filter((rule) => !ruleSatisfiedBy(rule, history.committedResourceFiles, declaredCtx));
   if (missing.length > 0) {
     const details = missing.map((r) => `${r.id} requires committed ${r.supportPaths}`).join('; ');
     return {
@@ -420,8 +435,7 @@ async function main(args) {
     const mergeBase = git(repoRoot, ['merge-base', baseRef, head]).trim();
     const diffRaw = git(repoRoot, ['diff', '--name-status', '-z', '--no-renames', mergeBase, head, '--']);
     const { changedFiles, addedFiles, deletedFiles } = parseNameStatusZ(diffRaw);
-    const allChanged = [...new Set([...changedFiles, ...deletedFiles])];
-    const governedChanged = allChanged.filter((file) => Boolean(classifyProductFile(file)));
+    const governedChanged = governedProductTargets(changedFiles, deletedFiles);
     if (governedChanged.length === 0) {
       console.log('Spec gate (ci-range) passed: No governed apps/ product files targeted.');
       return 0;
@@ -441,18 +455,18 @@ async function main(args) {
       declaredSurfaces: history.committedDeclaredSurfaces,
       branchOrder: history.order,
     });
-    if (syncCheck.waived) {
-      console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
-      return 0;
-    }
     if (!syncCheck.ok) {
       for (const v of syncCheck.violations) console.error(`Spec gate (ci-range): ${v}`);
       return 1;
     }
+    if (syncCheck.waived) {
+      console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
+      return 0;
+    }
     const branchState = collectBranchState(repoRoot, mergeBase, head, {
       skipWorktreeStatus: true, precomputedHistory: history, knownMergeBase: mergeBase,
     });
-    const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, mode: 'ci-range', baseRef: mergeBase, head, branchState });
+    const verdict = evaluateSpecGate({ repoRoot, targetFiles: governedChanged, stagedDeleted: deletedFiles, mode: 'ci-range', baseRef: mergeBase, head, branchState });
     if (!verdict.allowed) {
       console.error(`Spec gate (ci-range): ${verdict.reason}`);
       return 1;
