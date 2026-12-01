@@ -89,13 +89,26 @@ pub fn remove(material: &HostAuthKeygenMaterial, password: Option<&str>) -> Resu
 
 /// Reconnect using the exact public candidate and credential slot; never generate a replacement.
 pub fn load(candidate: &Value) -> Result<HostAuthKeygenMaterial> {
+    load_with(candidate, read_auth_super)
+}
+
+/// Reuse an existing session before publishing transaction custody.
+pub fn load_reused_session(session: &Value) -> Result<HostAuthKeygenMaterial> {
+    load_with(session, |account, backend| {
+        if backend == "env" { respire_client_host::host_credentials::resolve_env_super() }
+        else { read_auth_super(account, backend) }
+    })
+}
+
+fn load_with(candidate: &Value,
+    read_super: impl FnOnce(&str, &str) -> Result<Option<String>>) -> Result<HostAuthKeygenMaterial> {
     let field = |name: &str| -> Result<String> {
         Ok(candidate[name].as_str().filter(|value| !value.is_empty())
             .with_context(|| format!("host auth candidate is missing {name}"))?.to_owned())
     };
     let keyring_account = field("keyring_account")?;
     let keyring_backend = field("keyring_backend")?;
-    let super_password = read_auth_super(&keyring_account, &keyring_backend)?
+    let super_password = read_super(&keyring_account, &keyring_backend)?
         .context("host auth candidate credential is missing; retain the original operation")?;
     let material = HostAuthKeygenMaterial { kdf_salt: field("kdf_salt")?, wrapped_urk: field("wrapped_urk")?,
         urk_nonce: field("urk_nonce")?, super_password, keyring_account, keyring_backend };
@@ -212,6 +225,98 @@ mod tests {
         assert!(slot.try_exists()?);
         assert_eq!(read_auth_super(&material.keyring_account, "env")?.as_deref(), Some(material.super_password.as_str()));
         remove(&material, None)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn isolated_env_test(name: &str) -> Result<bool> {
+        const CHILD: &str = "RSRS_TEST_ISOLATED_AUTH";
+        if std::env::var(CHILD).ok().as_deref() == Some(name) { return Ok(false); }
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let module = module_path!().split_once("::").context("missing test module")?.1;
+        let mut child = std::process::Command::new(std::env::current_exe()?);
+        child.args(["--exact", &format!("{module}::{name}"), "--test-threads=1"])
+            .env(CHILD, name).env("RSRS_DATA_DIR", root);
+        for name in ["RSRS_SUPER", "RSRS_SUPER_FILE", "RSRS_NO_KEYRING",
+            "ONEMEMORY_SUPER", "ONEMEMORY_SUPER_FILE", "ONEMEMORY_NO_KEYRING",
+            "RESPIRE_SUPER", "RESPIRE_SUPER_FILE", "RESPIRE_NO_KEYRING"] {
+            child.env_remove(name);
+        }
+        let output = child.output()?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn public_candidate(material: &HostAuthKeygenMaterial) -> Value {
+        serde_json::json!({"vault_version":4,"kdf_salt":material.kdf_salt,
+            "wrapped_urk":material.wrapped_urk,"urk_nonce":material.urk_nonce,
+            "keyring_account":material.keyring_account,"keyring_backend":material.keyring_backend})
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn persist_password_rejects_missing_slot_even_when_env_super_matches() -> Result<()> {
+        if isolated_env_test("persist_password_rejects_missing_slot_even_when_env_super_matches")? { return Ok(()); }
+        let material = generate_with_options(true)?;
+        let candidate = public_candidate(&material);
+        std::env::set_var("RSRS_SUPER", &material.super_password);
+        assert!(read_auth_super(&material.keyring_account, "env")?.is_none());
+        assert!(persist_password(&material, "registration-password").is_err());
+        assert!(respire_client_host::host_credentials::read_auth_password(&material.keyring_account, "env")?.is_none());
+        assert!(load(&candidate).is_err());
+        let reused = load_reused_session(&candidate)?;
+        assert_eq!(reused.super_password, material.super_password);
+        assert_eq!(public_candidate(&reused), candidate);
+        persist(&material, || Ok(()))?;
+        std::env::remove_var("RSRS_SUPER");
+        assert!(load_reused_session(&candidate).is_err());
+        std::env::set_var("RSRS_SUPER", crypto::generate_secret_key());
+        assert!(load_reused_session(&candidate).is_err());
+        assert_eq!(load(&candidate)?.super_password, material.super_password);
+        remove(&material, None)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn interrupted_registration_record_survives_explicit_custody_sweep() -> Result<()> {
+        use respire_client_host::host_credentials::{read_auth_password, sweep_expired_env_custody};
+        use std::{fs, time::{Duration, SystemTime}};
+        if isolated_env_test("interrupted_registration_record_survives_explicit_custody_sweep")? { return Ok(()); }
+        let root = respire_client_host::config::control_roots()?.0;
+        let takeover = crate::maintenance::takeover_lock()?;
+        let material = generate_with_options(true)?;
+        let candidate = public_candidate(&material);
+        let operation_id = uuid::Uuid::new_v4();
+        let results = root.join("runtime/autostart/account-results");
+        fs::create_dir_all(&results)?;
+        persist(&material, || {
+            fs::write(results.join(format!("{operation_id}.registration.json")),
+                serde_json::to_vec(&serde_json::json!({"operation_id":operation_id,"candidate":candidate}))?)?;
+            Ok(())
+        })?;
+        let password = "registration-password";
+        persist_password(&material, password)?;
+        let orphan = generate_with_options(true)?;
+        persist(&orphan, || Ok(()))?;
+        let directory = root.join("runtime/autostart/.env-custody");
+        for entry in fs::read_dir(&directory)? {
+            fs::File::options().write(true).open(entry?.path())?.set_times(fs::FileTimes::new()
+                .set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60)))?;
+        }
+        assert_eq!(fs::read_dir(&directory)?.count(), 3);
+        assert_eq!(sweep_expired_env_custody(&takeover)?, 1);
+        assert_eq!(fs::read_dir(&directory)?.count(), 2);
+        assert!(read_auth_super(&orphan.keyring_account, "env")?.is_none());
+        assert_eq!(read_auth_super(&material.keyring_account, "env")?.as_deref(), Some(material.super_password.as_str()));
+        assert_eq!(read_auth_password(&material.keyring_account, "env")?.as_deref(), Some(password));
+        let recovered = load(&candidate)?;
+        assert_eq!(recovered.super_password, material.super_password);
+        assert_eq!(public_candidate(&recovered), candidate);
+        remove(&material, Some(password))?;
         Ok(())
     }
 

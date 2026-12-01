@@ -133,15 +133,9 @@ fn auth_entry(account: &str, backend: &str, slot: &str) -> Result<keyring::Entry
         .map_err(|error| anyhow::anyhow!("host auth credential store unavailable ({error:?})"))
 }
 
-/// Exact host transaction lookup, falling back to `RSRS_SUPER` / `RSRS_SUPER_FILE` for `"env"` mode.
+/// Read only the exact host transaction slot; external env factors are session inputs.
 pub fn read_auth_super(account: &str, backend: &str) -> Result<Option<String>> {
-    if let Some(value) = read_auth_slot(account, backend, "super")? {
-        return Ok(Some(value));
-    }
-    if backend == "env" {
-        return resolve_env_super();
-    }
-    Ok(None)
+    read_auth_slot(account, backend, "super")
 }
 
 /// Exact registration recovery lookup; the receipt owner verifies its password commitment.

@@ -58,7 +58,7 @@ impl Maintenance {
             let material = if reused {
                 let bytes = private_io::bounded_bytes(&source.join("session.json"), MAINTENANCE_MARKER_MAX_BYTES)?
                     .context("unbound registration source is missing")?;
-                crate::auth_material::load(&serde_json::from_slice(&bytes)?)?
+                crate::auth_material::load_reused_session(&serde_json::from_slice(&bytes)?)?
             } else { crate::auth_material::generate()? };
             if let Some(expected) = supplied_super {
                 anyhow::ensure!(expected == material.super_password,
