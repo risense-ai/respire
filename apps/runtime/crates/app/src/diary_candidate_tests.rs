@@ -147,7 +147,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         },
     )?;
     assert_eq!(progress, [(0, None), (1, None), (2, None), (2, Some(2))]);
-    assert_eq!(opened.get(), 0);
+    assert_eq!(opened.replace(0), 1);
 
     let added = source("added", "new diary added during catch-up")?;
     rebuild_candidate_with_progress(
@@ -313,7 +313,7 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
 
     put(&store, &keys, &source("unindexed", "one more record")?)?;
     assert_eq!(
-        run("fixture-legacy", 1)?,
+        run("fixture-legacy", 2)?,
         [(0, None), (1, None), (2, None), (3, None), (3, Some(3))]
     );
     assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
@@ -456,36 +456,28 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
     let generation = "fixture-candidate";
     let task_id = "fixture-switch";
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
-    for id in ["diary-a", "diary-b", "diary-c"] {
-        put(&store, &keys, &source(id, "one fragment")?)?;
-    }
-    rebuild_candidate_with_progress(
-        &store,
-        generation,
-        task_id,
-        || Ok(()),
-        |row| MemoryEngine::open(&keys, row),
-        |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
-        |action| action(),
-        |_, _| Ok(()),
-    )?;
-    for stop_after in [0, 1, 3] {
-        take_rebuild_work_counts();
+    put(&store, &keys, &source("diary-a", "one fragment")?)?;
+    put(&store, &keys, &source("diary-b", "first\n[10:00] second")?)?;
+    let rebuild = |stop_after| {
         let completed = Cell::new(0);
-        let mut commits = 0;
+        let (mut opened, mut commits) = (0, 0);
+        let mut prepared = Vec::new();
         let result = rebuild_candidate_with_progress(
             &store,
             generation,
             task_id,
             || {
-                anyhow::ensure!(
-                    stop_after == 3 || completed.get() < stop_after,
-                    "cancel committed scan"
-                );
+                anyhow::ensure!(stop_after != Some(completed.get()), "cancel committed scan");
                 Ok(())
             },
-            |_| anyhow::bail!("committed source was decoded"),
-            |_| anyhow::bail!("committed artifact was prepared"),
+            |row| {
+                opened += 1;
+                MemoryEngine::open(&keys, row)
+            },
+            |entry| {
+                prepared.push(entry.id.clone());
+                provider.prepare(entry)
+            },
             |action| {
                 commits += 1;
                 action()
@@ -495,42 +487,76 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
                 Ok(())
             },
         );
-        if stop_after == 3 {
-            result?;
-        } else {
+        (result, opened, commits, prepared)
+    };
+    rebuild(None).0?;
+    for (stop_after, expected_sources) in [(Some(0), 0), (Some(1), 1), (None, 2)] {
+        take_rebuild_work_counts();
+        let (result, opened, commits, prepared) = rebuild(stop_after);
+        if stop_after.is_some() {
             assert_eq!(result.unwrap_err().to_string(), "cancel committed scan");
+        } else {
+            result?;
         }
-        assert_eq!(completed.get(), stop_after);
-        assert_eq!(take_rebuild_work_counts().0, stop_after);
+        assert_eq!(take_rebuild_work_counts().0, expected_sources);
+        assert_eq!(opened, expected_sources);
+        assert!(prepared.is_empty());
         assert_eq!(commits, 1, "only cache initialization needs a checkpoint");
     }
+
     let db = writable_cache(&candidate_cache_path(generation)?)?;
-    for corrupt in [vec![], vec![1]] {
-        db.execute(
-            "UPDATE diary_artifacts SET artifact=?1 WHERE source_id='diary-b'",
-            [&corrupt],
-        )?;
-        let mut opened = 0;
-        let mut prepared = 0;
-        rebuild_candidate_with_progress(
-            &store,
-            generation,
-            task_id,
-            || Ok(()),
-            |row| {
-                opened += 1;
-                MemoryEngine::open(&keys, row)
-            },
-            |entry| {
-                prepared += 1;
-                raw_artifact(isolate.path(), provider.prepare(entry)?)
-            },
-            |action| action(),
-            |_, _| Ok(()),
-        )?;
-        assert_eq!((opened, prepared), (1, 1));
-        assert!(!candidate_needs_rebuild(&store, generation)?);
-    }
+    let ids = db
+        .prepare("SELECT id FROM diary_artifacts WHERE source_id='diary-b' ORDER BY id")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let [first, second] = ids.as_slice() else {
+        anyhow::bail!("fixture must contain exactly two fragments");
+    };
+    let repair = |expected: &[&String]| -> Result<()> {
+        let (result, _, _, mut prepared) = rebuild(None);
+        result?;
+        prepared.sort();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|id| format!("diary-fragment:{id}"))
+            .collect();
+        assert_eq!(prepared, expected);
+        Ok(())
+    };
+    db.execute("DELETE FROM diary_artifacts WHERE id=?1", [first])?;
+    repair(&[first])?;
+    db.execute("DELETE FROM diary_artifacts WHERE source_id='diary-b'", [])?;
+    repair(&[first, second])?;
+    db.execute(
+        "UPDATE diary_artifacts SET artifact=x'' WHERE id=?1",
+        [first],
+    )?;
+    repair(&[first])?;
+
+    let locator: Vec<u8> = db.query_row(
+        "SELECT artifact FROM diary_artifacts WHERE id=?1",
+        [first],
+        |row| row.get(0),
+    )?;
+    let identity = locator
+        .strip_prefix(b"rsi1:")
+        .context("fixture locator missing")?;
+    let path = isolate
+        .path()
+        .join("core-index")
+        .join(std::str::from_utf8(identity)?);
+    std::fs::write(path, [1])?;
+    assert!(!core_sdk::index_ready(std::slice::from_ref(&locator))?);
+    repair(&[first])?;
+    assert!(!candidate_needs_rebuild(&store, generation)?);
+
+    db.execute(
+        "UPDATE diary_artifacts SET artifact=x'01' WHERE id=?1",
+        [first],
+    )?;
+    let (result, _, _, prepared) = rebuild(None);
+    assert!(result.unwrap_err().to_string().contains("Core error 6"));
+    assert!(prepared.is_empty());
     Ok(())
 }
 

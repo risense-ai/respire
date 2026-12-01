@@ -61,11 +61,9 @@ export function liveModelOperation(view, status) {
   if (!activeProfile && !snapshotFields && !runtimeFields) return {};
   const op = { ...runtimeFields, ...snapshotFields, ...activeProfile, id, active: true };
   if (runtimeFields?.phase && (!activeProfile || (isSwitchPhase(op.phase) && switchStep(op) < 3))) {
-    const measured = snapshotFields?.phase === runtimeFields.phase && snapshotFields.total != null && runtimeFields.total == null;
-    const { done, total } = measured ? snapshotFields : runtimeFields;
-    Object.assign(op, { phase: runtimeFields.phase, done, total });
+    Object.assign(op, { phase: runtimeFields.phase, done: runtimeFields.done, total: runtimeFields.total });
   } else if (runtimeFields?.state && !activeProfile && !runtimeFields.phase && !op.phase) {
-    op.phase = runtimeFields.state === "pending" ? "queued" : runtimeFields.state;
+    if (runtimeFields.state === "pending") op.phase = "queued";
     op.done = runtimeFields.done;
     op.total = runtimeFields.total;
   }

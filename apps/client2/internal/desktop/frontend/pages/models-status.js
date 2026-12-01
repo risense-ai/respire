@@ -34,13 +34,13 @@ export function statusCells(entries) {
 }
 
 export function statusProgress(label, done, total, { percent, format = number } = {}) {
-  const measured = Number.isFinite(done) && total > 0;
-  const ratio = measured ? done / total * 100 : percent;
+  const measured = Number.isFinite(done) && (total > 0 || (total === 0 && done === 0));
+  const ratio = measured ? (total === 0 ? (percent ?? 100) : done / total * 100) : percent;
   const bounded = Number.isFinite(ratio) ? Math.round(Math.max(0, Math.min(100, ratio))) : null;
   const count = measured ? `${format(done)} / ${format(total)}` : Number.isFinite(done) ? format(done)
     : total > 0 ? `${format(done)} / ${format(total)}` : "";
   const display = count && bounded !== null ? `${count} (${bounded}%)` : count || (bounded === null ? "" : `${bounded}%`);
-  const bar = measured ? `value="${h(done)}" max="${h(total)}"` : bounded === null ? "" : `value="${bounded}" max="100"`;
+  const bar = measured && total > 0 ? `value="${h(done)}" max="${h(total)}"` : bounded === null ? "" : `value="${bounded}" max="100"`;
   return `<div class="progress-label"><span>${h(label)}</span><span>${h(display)}</span></div>
     <progress aria-label="${h(label)}" ${bar}></progress>`;
 }

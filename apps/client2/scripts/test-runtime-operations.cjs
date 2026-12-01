@@ -232,26 +232,13 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
     render(f.events.at(-1));
     assert.equal(updates, previousUpdates + 1);
     const snapshot = ctx.status.summary.model_operation;
-    assert.deepEqual(snapshot, { id: "op", active: true, progress_percent, ...diary });
+    assert.deepEqual(snapshot, { id: "op", kind: "model_switch", active: true, progress_percent, ...diary });
     const op = liveModelOperation({}, {});
     assert.equal(switchStep(op), 2);
     assert.equal(op.phase, diary.phase);
     assert.equal(op.done, count);
     assert.equal(op.total, total);
     assert.equal(op.progress_percent, progress_percent);
-    if (count === 1) {
-      const profileState = { progress: { summary: { operation: { ...snapshot, phase: "switch-index", done: 0 } } } };
-      const streamed = liveModelOperation({ profileState }, {});
-      assert.deepEqual([streamed.phase, streamed.done], ["switch-diary", 1]);
-      ctx.status.summary.model_operation = { ...snapshot, done: 2, total: 2 };
-      render(f.events.at(-1));
-      assert.equal(updates, previousUpdates + 1);
-      assert.deepEqual(ctx.status.summary.model_operation, { ...snapshot, done: 2, total: 2 });
-      const measured = liveModelOperation({ profileState }, ctx.status);
-      assert.equal(measured.done, 2);
-      assert.equal(measured.total, 2);
-      ctx.status.summary.model_operation = snapshot;
-    }
     for (const displayed of [op, snapshot]) {
       const html = modelOperationProgress(displayed);
       if (total == null) {
@@ -267,25 +254,86 @@ test("SSE diary counts stay indeterminate until the final count and reset the st
     assert.equal(stall.ticks, 0);
     assert.equal(stall.expired, false);
   }
-  render({ detail: { kind: "model_switch", operation_id: "op", state: "running", phase: "switch-diary", done: 3, total: 3, message: "Ready for cutover" } });
-  assert.equal(ctx.status.summary.model_operation.total, 3);
+  const measured = ctx.status.summary.model_operation;
+  assert.deepEqual([measured.done, measured.total], [2, 2]);
+  const newPass = { kind: "model_switch", phase: "switch-diary", done: 0, progress_percent: 80 };
+  source.frame("progress", "running", measured.id, newPass);
+  const previousUpdates = updates;
+  render(f.events.at(-1));
+  assert.equal(updates, previousUpdates + 1);
+  assert.deepEqual(ctx.status.summary.model_operation,
+    { id: measured.id, active: true, ...newPass, total: undefined });
+  const profileState = { progress: { summary: { operation: { ...measured, phase: "switch-index" } } } };
+  for (const status of [ctx.status, { summary: { model_operation: measured } }]) {
+    const op = liveModelOperation({ profileState }, status);
+    assert.deepEqual([op.id, op.phase, op.done, op.total], [measured.id, "switch-diary", 0, undefined]);
+  }
   for (const terminal of ["completed", "failed", "cancelled"]) {
     render({ detail: { kind: "model_switch", operation_id: "op", state: terminal } });
     const status = ctx.status.summary.model_operation;
     assert.equal(status.active, false);
     for (const field of ["phase", "done", "total"]) assert.equal(Object.hasOwn(status, field), false);
   }
-  render({ detail: { kind: "model_switch", operation_id: "op", state: "running", progress_percent: 42,
-    message: "switch-diary: 999/999" } });
-  const generic = ctx.status.summary.model_operation;
-  assert.equal(generic.phase, "running");
-  assert.equal(generic.done, undefined);
-  assert.match(modelOperationProgress(generic), /42%/);
-  const zero = { phase: "switch-diary", done: 0, total: 0, progress_percent: 99 };
-  assert.match(modelOperationProgress(zero), /0 \/ 0 \(100%\)/);
-  assert.doesNotMatch(modelOperationProgress(zero), /NaN|max="0"/);
   source.frame("completed");
   await done;
+});
+
+test("empty diary counts render a percentage bar with a nonzero maximum", () => {
+  const { h, number } = loadFunctions("ui/core.js", {}, "h, number");
+  const { statusProgress } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress");
+  const { modelOperationProgress, modelTaskState } = modelControls(fixture());
+  const op = { active: true, phase: "switch-diary", done: 0, total: 0, progress_percent: 99 };
+  const task = modelTaskState({ op, view: {}, index: {} });
+  assert.equal(task.kind, "switch");
+  for (const html of [statusProgress("Diary", 0, 0), task.markup, modelOperationProgress(op)]) {
+    assert.match(html, /0 \/ 0 \(100%\)/);
+    assert.match(html, /value="100" max="100"/);
+    assert.doesNotMatch(html, /NaN|max="0"/);
+  }
+  const zero = statusProgress("Diary", 0, 0, { percent: 0 });
+  assert.match(zero, /0 \/ 0 \(0%\)/);
+  assert.match(zero, /value="0" max="100"/);
+  assert.doesNotMatch(zero, /NaN|max="0"/);
+});
+
+test("old Runtime message-only progress stays a percentage-only switch in new Client2", async () => {
+  const f = fixture();
+  const { liveModelOperation, modelTaskState } = modelControls(f);
+  const ctx = { status: { summary: {} } };
+  const client = readFrontend("client.js");
+  const listener = client.match(/document\.addEventListener\("respire-runtime-progress", ([\s\S]*?)\r?\n\}\);/)[1] + "\n}";
+  const render = new Function("ctx", "view", "return (" + listener + ");")(ctx, {});
+  const payload = { kind: "model_switch", operation_id: "op", state: "running", progress_percent: 42,
+    message: "switch-diary: 999/999" };
+  render({ detail: payload });
+  const snapshot = ctx.status.summary.model_operation;
+  assert.equal(snapshot.kind, "model_switch");
+  assert.equal(Object.hasOwn(snapshot, "phase"), false);
+  const done = f.observeRuntimeSwitch({ operation_id: "op", stream: true });
+  const [source] = f.streams;
+  source.frame("progress", payload.state, payload.operation_id, payload);
+  const op = liveModelOperation({}, ctx.status);
+  assert.equal(op.kind, "model_switch");
+  assert.equal(op.phase, undefined);
+  assert.equal(op.done, undefined);
+  assert.equal(op.total, undefined);
+  const task = modelTaskState({ op, view: {}, index: {} });
+  assert.equal(task.kind, "switch");
+  assert.match(task.markup, /42%/);
+  assert.doesNotMatch(task.markup, /999/);
+  source.frame("completed");
+  await done;
+});
+
+test("new Runtime diary messages match the old Client2 parser", () => {
+  const legacy = /^switch-diary(?::\s*(\d+)(?:\s+processed|\/(\d+)))?$/;
+  for (const [message, done, total] of [
+    ["switch-diary", undefined, undefined],
+    ["switch-diary: 1 processed", "1", undefined],
+    ["switch-diary: 2/2", "2", "2"],
+  ]) {
+    assert.deepEqual(legacy.exec(message)?.slice(1), [done, total]);
+  }
 });
 
 test("advancing switch progress keeps the poll alive beyond 600 ticks", () => {

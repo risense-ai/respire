@@ -53,9 +53,11 @@ fn switch_phase_percent(phase: &str, done: u64, total: Option<u64>) -> Option<u8
 
 fn switch_phase_message(phase: &str, done: u64, total: Option<u64>) -> Option<String> {
     match (phase, done, total) {
-        ("switch-diary", done, Some(total)) => Some(format!("Diary fragments: {done} / {total}")),
-        ("switch-diary", 0, None) => Some("Preparing diary fragments".to_owned()),
-        ("switch-diary", done, None) => Some(format!("Diary fragments: {done} processed")),
+        ("switch-diary", done, Some(total)) if total > 0 => {
+            Some(format!("switch-diary: {done}/{total}"))
+        }
+        ("switch-diary", 0, None) | ("switch-diary", _, Some(0)) => Some("switch-diary".to_owned()),
+        ("switch-diary", done, None) => Some(format!("switch-diary: {done} processed")),
         _ => None,
     }
 }
@@ -232,11 +234,11 @@ mod tests {
     #[test]
     fn switch_phase_message_distinguishes_partial_counts_from_known_totals() {
         for (done, total, expected) in [
-            (0, None, "Preparing diary fragments"),
-            (1, None, "Diary fragments: 1 processed"),
-            (2, None, "Diary fragments: 2 processed"),
-            (2, Some(2), "Diary fragments: 2 / 2"),
-            (0, Some(0), "Diary fragments: 0 / 0"),
+            (0, None, "switch-diary"),
+            (1, None, "switch-diary: 1 processed"),
+            (2, None, "switch-diary: 2 processed"),
+            (2, Some(2), "switch-diary: 2/2"),
+            (0, Some(0), "switch-diary"),
         ] {
             assert_eq!(
                 switch_phase_message("switch-diary", done, total).as_deref(),

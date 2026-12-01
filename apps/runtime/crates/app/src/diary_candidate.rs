@@ -73,42 +73,40 @@ pub fn rebuild_candidate_with_progress(
             })?;
             rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
         };
-        let current_version: Option<String> = recorded.as_ref().map(|_| version(&source));
-        if let Some(ver) = &current_version {
-            if recorded.as_deref() == Some(ver.as_str()) {
-                let ready = cached
-                    .values()
-                    .all(|(key, artifact)| key == generation && !artifact.is_empty())
-                    && (cached.is_empty()
-                        || core_sdk::index_ready(
-                            &cached
-                                .values()
-                                .map(|(_, artifact)| artifact.clone())
-                                .collect::<Vec<_>>(),
-                        )
-                        .unwrap_or(false));
-                if ready {
-                    for _ in 0..cached.len() {
-                        check()?;
-                        completed += 1;
-                        progress(completed, None)?;
-                    }
-                    continue;
-                }
-            }
-        }
-        check()?;
         let entry =
             open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
-        let current_version = current_version.unwrap_or_else(|| version(&source));
+        let current_version = version(&source);
+        let fragments = split(&entry, &current_version);
+        let all_present = fragments.iter().all(|fragment| {
+            cached
+                .get(&fragment.index_id)
+                .is_some_and(|(key, artifact)| key == generation && !artifact.is_empty())
+        });
+        let source_ready = all_present
+            && (fragments.is_empty()
+                || core_sdk::index_ready(
+                    &fragments
+                        .iter()
+                        .filter_map(|fragment| {
+                            cached
+                                .get(&fragment.index_id)
+                                .map(|(_, artifact)| artifact.clone())
+                        })
+                        .collect::<Vec<_>>(),
+                )?);
         let mut live = HashSet::new();
-        for fragment in split(&entry, &current_version) {
+        let mut changed = recorded.as_deref() != Some(current_version.as_str());
+        for fragment in fragments {
             check()?;
-            let fragment_ready = match cached.get(&fragment.index_id) {
-                Some((key, artifact)) if key == generation && !artifact.is_empty() => {
-                    core_sdk::index_ready(std::slice::from_ref(artifact)).unwrap_or(false)
+            let fragment_ready = if source_ready {
+                true
+            } else {
+                match cached.get(&fragment.index_id) {
+                    Some((key, artifact)) if key == generation && !artifact.is_empty() => {
+                        core_sdk::index_ready(std::slice::from_ref(artifact))?
+                    }
+                    _ => false,
                 }
-                _ => false,
             };
             if !fragment_ready {
                 let prepared = prepare_entry(&indexed_entry(&entry, &fragment))?;
@@ -123,25 +121,30 @@ pub fn rebuild_candidate_with_progress(
                     )?;
                     Ok(())
                 })?;
+                changed = true;
             }
             live.insert(fragment.index_id);
             completed += 1;
             progress(completed, None)?;
         }
-        commit_checkpoint(&mut || {
-            let tx = db.transaction()?;
-            for id in cached.keys() {
-                if !live.contains(id) {
+        let stale_artifacts = cached
+            .keys()
+            .filter(|id| !live.contains(*id))
+            .collect::<Vec<_>>();
+        if changed || !stale_artifacts.is_empty() {
+            commit_checkpoint(&mut || {
+                let tx = db.transaction()?;
+                for &id in &stale_artifacts {
                     tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [id])?;
                 }
-            }
-            tx.execute(
-                "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
-                params![source.id, current_version],
-            )?;
-            tx.commit()?;
-            Ok(())
-        })?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
+                    params![source.id, current_version],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })?;
+        }
     }
     check()?;
     let stale = {
