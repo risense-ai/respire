@@ -21,7 +21,13 @@ async function storageModels({el,notice,run,api,result}) {
 const modelSummary = catalog => [catalog.active_model_id,catalog.active_variant,catalog.active_engine].filter(Boolean).join(" \u00b7 ");
 const indexCoverage = status => status ? `${status.indexed_count} / ${status.memory_count} indexed` : "No active space";
 const shadowProgress = operation => operation.state === "running" && operation.kind === "model_switch" &&
-  operation.progress_percent >= 50 && operation.progress_percent < 75;
+  (["switch-index","switch-diary"].includes(operation.phase) ||
+    operation.progress_percent >= 50 && operation.progress_percent < 75);
+const progressSummary = status => {
+  if (status?.done === undefined) return status?.phase ?? "";
+  const count = status.total === undefined ? `${status.done} processed` : `${status.done} / ${status.total}`;
+  return [status.phase,count].filter(Boolean).join(" / ");
+};
 const targetSummary = target => [target?.model_id,target?.variant,target?.engine].filter(Boolean).join(" / ");
 const mirrorAliases = {"hf-mirror":"https://hf-mirror.com",huggingface:"https://huggingface.co"};
 const mirrorPresets = ["auto",...Object.values(mirrorAliases),"https://hf-mirror.net"];
@@ -68,7 +74,7 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     const shadow = operations.find(shadowProgress);
     el("inference-activity").textContent = inference.foreground_active > 0 ? `Foreground Active (${inference.foreground_active})` : "Online Idle";
     el("shadow-activity").hidden = el("live-shadow").hidden = !shadow;
-    el("live-shadow-target").textContent = targetSummary(shadow?.target);
+    el("live-shadow-target").textContent = [targetSummary(shadow?.target),progressSummary(shadow)].filter(Boolean).join(" / ");
     el("live-shadow-progress").value = shadow?.progress_percent ?? 0;
     el("inference-queues").textContent = `Preview lanes: Foreground ${inference.foreground_queued} queued / Background ${Number(Boolean(shadow))} index builds`;
   }
@@ -114,7 +120,7 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
         if (index === -1) snapshot.operations.push({...status,target});
         else snapshot.operations[index] = {...status,target};
         showPipeline();
-        const entry = `${status.kind.replaceAll("_"," ")} / ${status.state} / ${status.progress_percent}%`;
+        const entry = [status.kind.replaceAll("_"," "),status.state,`${status.progress_percent}%`,progressSummary(status)].filter(Boolean).join(" / ");
         el("op-progress").value = status.progress_percent;
         const stage = Math.floor(status.progress_percent / 25);
         const switching = status.kind === "model_switch";
