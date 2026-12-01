@@ -19,7 +19,7 @@ Authoritative tables (`memories`, `memory_chunks`, `meta`, `sync_*`, `review_his
 - **THEN** an atomic backup is created, all memories and `sync_outbox` rows remain intact, and restarts are idempotent.
 
 ### Requirement: [REQ-STORE-003] Vault v1–v4 Crypto, Keyring & Profile Continuity
-Runtime MUST preserve bit-exact KDF, key-wrapping, OS keyring (`rsrs` service and `keyring_account` aliases), `A3-...` super password, `onememory:*` and `rsrs:*` HKDF domain strings, unmarked legacy ciphertexts, `rsrs:v1:` envelopes, `keys-export`, and `~/.rsrs/` profile layouts without writing plaintext credentials to `session.json`.
+Runtime MUST preserve bit-exact KDF, key-wrapping, OS keyring (`rsrs` service and `keyring_account` aliases), `A3-...` super password, `onememory:*` and `rsrs:*` HKDF domain strings, unmarked legacy ciphertexts, `rsrs:v1:` envelopes, `keys-export`, and `~/.rsrs/` profile layouts without writing plaintext credentials to `session.json`, while accepting `"native"` on Windows and macOS and `"secret_service"`, `"kernel"`, and `"env"` on Linux, and failing closed on unsupported backends.
 
 #### Scenario: Legacy Vault v1–v4 repositories unlock without re-encryption
 - **GIVEN** golden crypto vectors in `test-cases/fixtures/crypto/`
