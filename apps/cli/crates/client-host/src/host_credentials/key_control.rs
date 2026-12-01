@@ -2,11 +2,8 @@
 use super::*;
 
 fn validate_binding(account: &str, backend: &str, name: &str) -> Result<()> {
-    anyhow::ensure!(account.starts_with("login-") && account.len() <= 128
-        && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && is_supported_auth_backend(backend)
-        && matches!(name, "super" | "pass" | "legacy-secret" | "totp" | "key-control"),
-        "invalid host key credential binding");
+    validate_custody_slot(account, name, &["super", "pass", "legacy-secret", "totp", "key-control"], "host key credential binding")?;
+    anyhow::ensure!(is_supported_auth_backend(backend), "invalid host key credential binding");
     Ok(())
 }
 

@@ -1,4 +1,5 @@
 use anyhow::{ensure, Context, Result};
+use respire_client_host::host_credentials::{sweep_expired_env_custody, SweepReport};
 
 use crate::output::{self, Item, ResultEnvelope, Status};
 use crate::{progress, rpc, runtime_policy};
@@ -8,16 +9,15 @@ pub(crate) fn run(remote: bool, check_update: bool, fix: bool) -> Result<()> {
     if check_update || fix {
         runtime_policy::require_host("doctor repair and CLI update checks")?;
     }
-    let (cleared_pause, swept_env) = if fix {
+    let (cleared_pause, swept_env): (bool, Option<std::result::Result<SweepReport, String>>) = if fix {
         respire_client_host::settings::ensure_writable()?;
         let cleared_pause = crate::autostart::cleanup_paused()?;
-        let swept_env = {
-            let takeover = crate::runtime_policy::takeover_lock()?;
-            respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?
-        };
-        (cleared_pause, swept_env)
+        let swept_env = crate::runtime_policy::takeover_lock()
+            .and_then(|takeover| sweep_expired_env_custody(&takeover))
+            .map_err(|error| format!("{error:#}"));
+        (cleared_pause, Some(swept_env))
     } else {
-        (false, 0)
+        (false, None)
     };
     if client_only {
         return crate::emit_result(runtime_doctor(remote)?);
@@ -27,11 +27,28 @@ pub(crate) fn run(remote: bool, check_update: bool, fix: bool) -> Result<()> {
     crate::autostart::check_managed_request()?;
     let mut host = host_rows(check_update);
     if cleared_pause {
-        host.push(Item::new("Runtime maintenance", Status::Ok, "Cleared an orphaned Paused marker"));
+        host.push(Item::new(
+            "Runtime maintenance", Status::Ok, "Cleared an orphaned Paused marker",
+        ));
     }
-    if swept_env > 0 {
-        host.push(Item::new("Env custody", Status::Ok,
-            format!("Swept {swept_env} expired temporary env custody file(s)")));
+    match swept_env {
+        Some(Ok(report)) => {
+            if report.removed > 0 {
+                host.push(Item::new("Env custody", Status::Ok,
+                    format!("Swept {} expired temporary env custody file(s)", report.removed)));
+            }
+            if report.skipped_entries > 0 {
+                host.push(Item::new("Env custody", Status::Warn,
+                    format!("Skipped {} invalid or inaccessible env custody entry/entries", report.skipped_entries)));
+            }
+            if let Some(reason) = report.skipped_reason {
+                host.push(Item::new("Env custody", Status::Warn,
+                    format!("Env custody sweep deferred: {reason}")));
+            }
+        }
+        Some(Err(error)) => host.push(Item::new("Env custody", Status::Warn,
+            format!("Env custody sweep skipped: {error}"))),
+        None => {}
     }
     let mut result = runtime_doctor(remote)?;
     if fix {

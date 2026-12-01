@@ -157,7 +157,10 @@ mod tests {
         let unrelated = respire_client_host::lock::LibraryLock::acquire(
             &root.join("other"), std::time::Duration::from_secs(5))?;
         assert!(respire_client_host::host_credentials::sweep_expired_env_custody(&unrelated).is_err());
-        assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 0);
+        let report = respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?;
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.skipped_entries, 0);
+        assert!(report.skipped_reason.is_none());
         Ok(())
     }
 
@@ -187,7 +190,10 @@ mod tests {
         let root = respire_client_host::config::control_roots()?.0;
         let takeover = crate::maintenance::takeover_lock()?;
         if stage.as_deref() == Some("sweep") {
-            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 0);
+            let report = respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?;
+            assert_eq!(report.removed, 0);
+            assert_eq!(report.skipped_entries, 0);
+            assert!(report.skipped_reason.is_none());
             return Ok(());
         }
         let mut child = Command::new(std::env::current_exe()?);
@@ -308,7 +314,10 @@ mod tests {
                 .set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60)))?;
         }
         assert_eq!(fs::read_dir(&directory)?.count(), 3);
-        assert_eq!(sweep_expired_env_custody(&takeover)?, 1);
+        let report = sweep_expired_env_custody(&takeover)?;
+        assert_eq!(report.removed, 1);
+        assert_eq!(report.skipped_entries, 0);
+        assert!(report.skipped_reason.is_none());
         assert_eq!(fs::read_dir(&directory)?.count(), 2);
         assert!(read_auth_super(&orphan.keyring_account, "env")?.is_none());
         assert_eq!(read_auth_super(&material.keyring_account, "env")?.as_deref(), Some(material.super_password.as_str()));
@@ -382,10 +391,16 @@ mod tests {
             assert_eq!(record.try_exists()?, stage == "persist-owned");
         } else if stage == "sweep-orphan" {
             assert!(!record.try_exists()?);
-            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 1);
+            let report = respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?;
+            assert_eq!(report.removed, 1);
+            assert_eq!(report.skipped_entries, 0);
+            assert!(report.skipped_reason.is_none());
         } else {
             assert_eq!(stage, "recover-owned");
-            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?, 0);
+            let report = respire_client_host::host_credentials::sweep_expired_env_custody(&takeover)?;
+            assert_eq!(report.removed, 0);
+            assert_eq!(report.skipped_entries, 0);
+            assert!(report.skipped_reason.is_none());
             let candidate: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
             assert_eq!(candidate["stage"], "sent");
             let material = load(&candidate["material"])?;

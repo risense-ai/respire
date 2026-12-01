@@ -7,6 +7,7 @@ pub mod super_source;
 
 #[cfg(feature = "locks")]
 pub use super_source::sweep_expired_env_custody;
+pub use super_source::SweepReport;
 pub use super_source::{
     is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend,
 };
@@ -21,6 +22,17 @@ use respire_protocol::credentials::{
 use std::io::{Read, Write};
 
 fn entry(service: &str, account: &str, backend: &str) -> Result<keyring::Entry, CredentialError> {
+    entry_provider(service, account, backend).map_err(provider_to_credential_error)
+}
+
+fn entry_provider(service: &str, account: &str, backend: &str)
+    -> std::result::Result<keyring::Entry, ProviderUnavailableCode> {
+    #[cfg(test)]
+    if let Some((expected, error)) = tests::BUILD_ERROR.take() {
+        assert_eq!(service, "rsrs");
+        assert_eq!(account, expected);
+        return Err(classify_keyring_error(error, None));
+    }
     #[cfg(test)]
     if let Some((expected, credential)) = tests::ENTRY.take() {
         assert_eq!(service, "rsrs");
@@ -35,18 +47,15 @@ fn entry(service: &str, account: &str, backend: &str) -> Result<keyring::Entry, 
         #[cfg(target_os = "linux")]
         "kernel" => keyring::keyutils::default_credential_builder()
             .build(None, service, account).map(keyring::Entry::new_with_credential),
-        _ => return Err(CredentialError::Unavailable),
+        _ => return Err(ProviderUnavailableCode::BackendUnavailable),
     };
-    result.map_err(credential_error)
+    result.map_err(|error| classify_keyring_error(error, None))
 }
 
 fn credential_error(error: keyring::Error) -> CredentialError {
     match error {
         keyring::Error::NoEntry => CredentialError::NoEntry,
-        keyring::Error::Ambiguous(_) => CredentialError::Ambiguous,
-        keyring::Error::BadEncoding(_) => CredentialError::BadEncoding,
-        keyring::Error::Invalid(_, _) => CredentialError::Invalid,
-        _ => CredentialError::Unavailable,
+        other => provider_to_credential_error(classify_keyring_error(other, None)),
     }
 }
 
@@ -70,20 +79,12 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
             return Err(CredentialError::Invalid);
         }
         if request.account.starts_with("super:") {
-            enum ReadError { Entry(CredentialError), Password(CredentialError) }
             return super_source::resolve_configured_super(&request.backend, || {
-                let slot = entry(&request.service, &request.account, &request.backend)
-                    .map_err(ReadError::Entry)?;
-                match slot.get_password() {
-                    Ok(value) => Ok(Some(value)),
-                    Err(keyring::Error::NoEntry) => Ok(None),
-                    Err(error) => Err(ReadError::Password(credential_error(error))),
-                }
-            }, |error| matches!(error, ReadError::Entry(CredentialError::Unavailable)),
-                |_| ReadError::Password(CredentialError::Invalid))
-                .map_err(|error| match error {
-                    ReadError::Entry(error) | ReadError::Password(error) => error,
-                })?.map(Some).ok_or(CredentialError::NoEntry);
+                read_provider_credential(&request.service, &request.account, &[request.backend.as_str()])
+            }).map_err(|error| match error {
+                super_source::ConfiguredSuperError::Provider(code) => provider_to_credential_error(code),
+                super_source::ConfiguredSuperError::Env(_) => CredentialError::Invalid,
+            })?.map(Some).ok_or(CredentialError::NoEntry);
         }
         if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
             return Ok(Some(value));
@@ -126,12 +127,21 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
     }
 }
 
-fn validate_auth_slot_binding(account: &str, slot: &str) -> Result<()> {
-    anyhow::ensure!(matches!(slot, "super" | "pass"), "invalid host auth credential slot");
-    anyhow::ensure!(account.starts_with("login-") && account.len() <= 128
-        && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-        "invalid host auth credential account");
+pub(super) const CUSTODY_SLOTS: &[&str] = &[
+    "super", "pass", "login-control", "key-control", "legacy-secret", "totp",
+];
+
+pub(super) fn validate_custody_slot(account: &str, slot: &str, allowed: &[&str], label: &str) -> Result<()> {
+    anyhow::ensure!(
+        allowed.contains(&slot) && account.starts_with("login-") && account.len() <= 128
+            && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+        "invalid {label}"
+    );
     Ok(())
+}
+
+fn validate_auth_slot_binding(account: &str, slot: &str) -> Result<()> {
+    validate_custody_slot(account, slot, &["super", "pass"], "host auth credential binding")
 }
 
 fn auth_entry(account: &str, backend: &str, slot: &str) -> Result<keyring::Entry> {
@@ -340,22 +350,23 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
         Some(_) => anyhow::bail!("invalid session credential backend metadata"),
     };
     let version = session["vault_version"].as_u64().unwrap_or(1);
-    let read_super = || {
-        if backend == Some("env") { return Ok(None); }
-        let backends = backend.map(|value| vec![value]).unwrap_or_else(|| credential_backends().to_vec());
-        read_provider_credential("rsrs", &format!("super:{account}"), &backends)
-    };
-    let read = |slot: &str| {
-        if backend == Some("env") {
-            return Ok(None);
-        }
-        // A recorded v1 backend owns the password; later login passwords may differ from super.
-        let backends: Vec<_> = match backend {
+    // A recorded v1 backend owns the password; later login passwords may differ from super.
+    let backends_for = |slot: &str| -> Vec<&str> {
+        match backend {
             Some(selected) if slot == "super" || version < 2 => vec![selected],
             Some(selected) => std::iter::once(selected).chain(credential_backends().iter().copied()
                 .filter(|candidate| *candidate != selected)).collect(),
             None => credential_backends().to_vec(),
-        };
+        }
+    };
+    let read_super = || {
+        if backend == Some("env") { return Ok(None); }
+        let value = read_provider_credential("rsrs", &format!("super:{account}"), &backends_for("super"))?;
+        Ok(value.or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
+    };
+    let read = |slot: &str| {
+        if backend == Some("env") { return Ok(None); }
+        let backends = backends_for(slot);
         if version < 2 && slot == "pass" {
             for selected in backends {
                 if let Some(value) = read_session_slot(&format!("{slot}:{account}"), selected)? {
@@ -370,21 +381,12 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
     let session_super = session["super"].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
     let super_password = if version < 2 {
         None
+    } else if version < 4 && session_super.is_some() {
+        if use_environment { resolve_direct_env_super()?.or(session_super) } else { session_super }
+    } else if use_environment {
+        configured_super(backend.unwrap_or(""), read_super)?
     } else {
-        let stored = || -> Result<Option<String>> {
-            if version < 4 && session_super.is_some() { return Ok(session_super.clone()); }
-            Ok(read_super().map_err(|code| anyhow::anyhow!("host session credential read failed ({code:?})"))?
-                .or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
-        };
-        if use_environment && version < 4 && session_super.is_some() {
-            resolve_direct_env_super()?.or(session_super)
-        } else if use_environment {
-            configured_super(backend.unwrap_or(""), || {
-                let value = read_super()?;
-                Ok(value.or_else(|| (version >= 4)
-                    .then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
-            })?
-        } else { stored()? }
+        read_super().map_err(|code| anyhow::anyhow!("host session credential read failed ({code:?})"))?
     };
     let login_password = if version < 2 {
         match use_environment.then(|| crate::env::var("RSRS_PASS").ok()).flatten().filter(|value| !value.is_empty())

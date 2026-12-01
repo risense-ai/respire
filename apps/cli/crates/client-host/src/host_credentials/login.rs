@@ -18,11 +18,7 @@ fn decode_login_control(bytes: &[u8]) -> Result<String> {
 }
 
 fn validate_login_binding(account: &str, backend: &str, slot: &str) -> Result<()> {
-    anyhow::ensure!(account.starts_with("login-") && account.len() <= 128
-        && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-        "invalid login custody account");
-    anyhow::ensure!(matches!(slot, "login-control" | "super" | "pass" | "legacy-secret"),
-        "invalid login custody slot");
+    validate_custody_slot(account, slot, &["login-control", "super", "pass", "legacy-secret"], "login custody binding")?;
     anyhow::ensure!(is_supported_auth_backend(backend), "login custody requires supported host storage");
     Ok(())
 }

@@ -90,53 +90,60 @@ fn credential_backends() -> &'static [&'static str] {
     { &["native"] }
 }
 
-// Only missing, empty, or unreachable entries permit trying another backend; structural failures carry public codes only.
+fn classify_keyring_error(error: keyring::Error, stage: Option<&str>) -> ProviderUnavailableCode {
+    match error {
+        keyring::Error::NoStorageAccess(_) => ProviderUnavailableCode::AccessDenied,
+        keyring::Error::PlatformFailure(_error) => {
+            if let Some(stage) = stage {
+                #[cfg(target_os = "macos")]
+                let os_status = _error.downcast_ref::<security_framework::base::Error>()
+                    .map(|error| error.code());
+                #[cfg(not(target_os = "macos"))]
+                let os_status = None::<i32>;
+                eprintln!("HOST_PROVIDER_CREDENTIAL_FAILURE {}", serde_json::json!({
+                    "schema_version": 1, "stage": stage,
+                    "error_type": if os_status.is_some() { "security_framework" } else { "platform_failure" },
+                    "os_status": os_status, "io_error_code": null,
+                }));
+            }
+            ProviderUnavailableCode::PlatformFailure
+        }
+        keyring::Error::Ambiguous(_) => ProviderUnavailableCode::Ambiguous,
+        keyring::Error::BadEncoding(_) => ProviderUnavailableCode::BadEncoding,
+        keyring::Error::Invalid(_, _) => ProviderUnavailableCode::InvalidConfiguration,
+        _ => ProviderUnavailableCode::BackendUnavailable,
+    }
+}
+
+fn provider_to_credential_error(code: ProviderUnavailableCode) -> CredentialError {
+    match code {
+        ProviderUnavailableCode::Ambiguous => CredentialError::Ambiguous,
+        ProviderUnavailableCode::BadEncoding => CredentialError::BadEncoding,
+        ProviderUnavailableCode::InvalidConfiguration => CredentialError::Invalid,
+        ProviderUnavailableCode::AccessDenied | ProviderUnavailableCode::PlatformFailure
+            | ProviderUnavailableCode::BackendUnavailable => CredentialError::Unavailable,
+    }
+}
+
 fn read_provider_credential(service: &str, account: &str, backends: &[&str])
     -> Result<Option<String>, ProviderUnavailableCode> {
-    let mut last_unavailable: Option<ProviderUnavailableCode> = None;
+    let mut last_unavailable = None;
     let mut any_reachable = false;
     for backend in backends {
-        let credential = match entry(service, account, backend) {
-            Ok(credential) => credential,
-            Err(CredentialError::NoEntry) => { any_reachable = true; continue; }
-            Err(error) => {
-                let code = match error {
-                    CredentialError::Ambiguous => return Err(ProviderUnavailableCode::Ambiguous),
-                    CredentialError::BadEncoding => return Err(ProviderUnavailableCode::BadEncoding),
-                    CredentialError::Invalid => return Err(ProviderUnavailableCode::InvalidConfiguration),
-                    _ => ProviderUnavailableCode::BackendUnavailable,
-                };
-                last_unavailable.get_or_insert(code);
-                continue;
+        let result = entry_provider(service, account, backend).and_then(|credential| {
+            match credential.get_password() {
+                Ok(value) if value.is_empty() => Ok(None),
+                Ok(value) => Ok(Some(value)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(error) => Err(classify_keyring_error(error, Some("keyring_read"))),
             }
-        };
-        match credential.get_password() {
-            Ok(value) if value.is_empty() => { any_reachable = true; }
-            Ok(value) => return Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => { any_reachable = true; }
-            Err(error) => {
-                let code = match error {
-                    keyring::Error::NoStorageAccess(_) => ProviderUnavailableCode::AccessDenied,
-                    keyring::Error::PlatformFailure(_error) => {
-                        #[cfg(target_os = "macos")]
-                        let os_status = _error.downcast_ref::<security_framework::base::Error>()
-                            .map(|error| error.code());
-                        #[cfg(not(target_os = "macos"))]
-                        let os_status = None::<i32>;
-                        eprintln!("HOST_PROVIDER_CREDENTIAL_FAILURE {}", serde_json::json!({
-                            "schema_version": 1, "stage": "keyring_read",
-                            "error_type": if os_status.is_some() { "security_framework" } else { "platform_failure" },
-                            "os_status": os_status, "io_error_code": null,
-                        }));
-                        ProviderUnavailableCode::PlatformFailure
-                    },
-                    keyring::Error::Ambiguous(_) => return Err(ProviderUnavailableCode::Ambiguous),
-                    keyring::Error::BadEncoding(_) => return Err(ProviderUnavailableCode::BadEncoding),
-                    keyring::Error::Invalid(_, _) => return Err(ProviderUnavailableCode::InvalidConfiguration),
-                    _ => ProviderUnavailableCode::BackendUnavailable,
-                };
-                last_unavailable.get_or_insert(code);
-            }
+        });
+        match result {
+            Ok(Some(value)) => return Ok(Some(value)),
+            Ok(None) => any_reachable = true,
+            Err(code @ (ProviderUnavailableCode::Ambiguous | ProviderUnavailableCode::BadEncoding
+                | ProviderUnavailableCode::InvalidConfiguration)) => return Err(code),
+            Err(code) => { last_unavailable.get_or_insert(code); }
         }
     }
     if !any_reachable {
@@ -297,6 +304,11 @@ mod tests {
 
     thread_local! {
         pub(super) static ENTRY: Cell<Option<(String, keyring::Entry)>> = const { Cell::new(None) };
+        pub(super) static BUILD_ERROR: Cell<Option<(String, keyring::Error)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn prime_build_error(account: &str, error: keyring::Error) {
+        BUILD_ERROR.set(Some((account.to_owned(), error)));
     }
 
     pub(super) fn prime(account: &str, value: std::result::Result<&str, keyring::Error>) -> Result<()> {
@@ -324,6 +336,8 @@ mod tests {
             assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Err(expected));
         }
         prime("classify:ds", Err(keyring::Error::NoEntry))?;
+        assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Ok(None));
+        prime("classify:ds", Ok(""))?;
         assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Ok(None));
         prime("classify:ds", Ok("fixture-key"))?;
         assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Ok(Some("fixture-key".into())));

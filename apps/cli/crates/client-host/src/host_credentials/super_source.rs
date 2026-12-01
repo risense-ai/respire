@@ -8,6 +8,7 @@ use respire_protocol::credentials::ProviderUnavailableCode;
 mod env_custody;
 #[cfg(feature = "locks")]
 pub use env_custody::sweep_expired_env_custody;
+pub use env_custody::SweepReport;
 pub(crate) use env_custody::{ephemeral_read, ephemeral_write, ephemeral_remove};
 pub(super) use env_custody::validate_key;
 
@@ -100,40 +101,44 @@ pub fn resolve_env_super() -> Result<Option<String>> {
 pub(super) fn configured_super(backend: &str,
     read: impl FnOnce() -> Result<Option<String>, ProviderUnavailableCode>,
 ) -> Result<Option<String>> {
-    enum ReadError { Provider(ProviderUnavailableCode), Other(anyhow::Error) }
-    let value = resolve_configured_super(backend, || read().map_err(ReadError::Provider),
-        |error| matches!(error, ReadError::Provider(ProviderUnavailableCode::BackendUnavailable)),
-        ReadError::Other).map_err(|error| match error {
-            ReadError::Provider(code) => anyhow::anyhow!("host session credential read failed ({code:?})"),
-            ReadError::Other(error) => error,
-        })?;
+    let value = resolve_configured_super(backend, read).map_err(|error| match error {
+        ConfiguredSuperError::Provider(code) => anyhow::anyhow!("host session credential read failed ({code:?})"),
+        ConfiguredSuperError::Env(error) => error,
+    })?;
     if backend == "env" {
         return Ok(Some(value.context("env session requires RSRS_SUPER or RSRS_SUPER_FILE")?));
     }
     Ok(value)
 }
 
+pub(super) enum ConfiguredSuperError {
+    Provider(ProviderUnavailableCode),
+    Env(anyhow::Error),
+}
+
 // Only absent entries or genuinely absent backends permit a file; failed OS reads remain fatal.
-pub(super) fn resolve_configured_super<E>(
+pub(super) fn resolve_configured_super(
     backend: &str,
-    read_os: impl FnOnce() -> std::result::Result<Option<String>, E>,
-    is_fallback_error: impl Fn(&E) -> bool,
-    map_err: impl Fn(anyhow::Error) -> E,
-) -> std::result::Result<Option<String>, E> {
+    read_os: impl FnOnce() -> std::result::Result<Option<String>, ProviderUnavailableCode>,
+) -> std::result::Result<Option<String>, ConfiguredSuperError> {
     if backend == "env" && !cfg!(target_os = "linux") {
-        return Err(map_err(anyhow::anyhow!(
+        return Err(ConfiguredSuperError::Env(anyhow::anyhow!(
             "headless env mode is supported only on Linux; use native OS credentials")));
     }
-    if let Some(value) = resolve_direct_env_super().map_err(&map_err)? { return Ok(Some(value)); }
-    if backend == "env" { return resolve_env_super().map_err(map_err); }
+    if let Some(value) = resolve_direct_env_super().map_err(ConfiguredSuperError::Env)? {
+        return Ok(Some(value));
+    }
+    if backend == "env" { return resolve_env_super().map_err(ConfiguredSuperError::Env); }
     match read_os() {
         Ok(Some(value)) => Ok(Some(value)),
-        Ok(None) => resolve_env_super().map_err(map_err),
-        Err(error) if is_fallback_error(&error) => match resolve_env_super().map_err(map_err)? {
-            Some(value) => Ok(Some(value)),
-            None => Err(error),
-        },
-        Err(error) => Err(error),
+        Ok(None) => resolve_env_super().map_err(ConfiguredSuperError::Env),
+        Err(code @ ProviderUnavailableCode::BackendUnavailable) => {
+            match resolve_env_super().map_err(ConfiguredSuperError::Env)? {
+                Some(value) => Ok(Some(value)),
+                None => Err(ConfiguredSuperError::Provider(code)),
+            }
+        }
+        Err(code) => Err(ConfiguredSuperError::Provider(code)),
     }
 }
 
@@ -194,25 +199,30 @@ mod tests {
             (true, false),
             (false, true),
         ] {
-            for (error, code, mapped) in [
-                (keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("private-error"))),
-                    AccessDenied, CredentialError::Unavailable),
-                (keyring::Error::PlatformFailure(Box::new(std::io::Error::other("private-error"))),
-                    PlatformFailure, CredentialError::Unavailable),
-                (keyring::Error::Ambiguous(Vec::new()), Ambiguous, CredentialError::Ambiguous),
-                (keyring::Error::BadEncoding(vec![0xff]), BadEncoding, CredentialError::BadEncoding),
-                (keyring::Error::Invalid("private-field".into(), "private-error".into()),
-                    InvalidConfiguration, CredentialError::Invalid),
-            ] {
-                let expected = format!("host session credential read failed ({code:?})");
-                assert_eq!(configured_super(&request.backend, || Err(code)).unwrap_err().to_string(), expected);
-                host::tests::prime(&request.account, Err(error))?;
-                if session_read {
-                    let mut session = serde_json::json!({"vault_version":4, "keyring_account":"login-fixture"});
-                    if recorded_backend { session["keyring_backend"] = serde_json::json!(request.backend); }
-                    assert_eq!(read_session_credentials(&session).unwrap_err().to_string(), expected);
-                } else {
-                    assert_eq!(format!("{:?}", host::execute(&request).unwrap_err()), format!("{mapped:?}"));
+            for build_error in [false, true] {
+                for (error, code, mapped) in [
+                    (keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("private-error"))),
+                        AccessDenied, CredentialError::Unavailable),
+                    (keyring::Error::PlatformFailure(Box::new(std::io::Error::other("private-error"))),
+                        PlatformFailure, CredentialError::Unavailable),
+                    (keyring::Error::Ambiguous(Vec::new()), Ambiguous, CredentialError::Ambiguous),
+                    (keyring::Error::BadEncoding(vec![0xff]), BadEncoding, CredentialError::BadEncoding),
+                    (keyring::Error::Invalid("private-field".into(), "private-error".into()),
+                        InvalidConfiguration, CredentialError::Invalid),
+                ] {
+                    let expected = format!("host session credential read failed ({code:?})");
+                    if build_error {
+                        host::tests::prime_build_error(&request.account, error);
+                    } else {
+                        host::tests::prime(&request.account, Err(error))?;
+                    }
+                    if session_read {
+                        let mut session = serde_json::json!({"vault_version":4, "keyring_account":"login-fixture"});
+                        if recorded_backend { session["keyring_backend"] = serde_json::json!(request.backend); }
+                        assert_eq!(read_session_credentials(&session).unwrap_err().to_string(), expected);
+                    } else {
+                        assert_eq!(format!("{:?}", host::execute(&request).unwrap_err()), format!("{mapped:?}"));
+                    }
                 }
             }
         }
@@ -233,6 +243,8 @@ mod tests {
         assert_eq!(configured_super("native", || Ok(None))?, None);
         request = configured_request();
         host::tests::prime(&request.account, Err(keyring::Error::NoEntry))?;
+        assert!(matches!(host::execute(&request), Err(respire_protocol::credentials::CredentialError::NoEntry)));
+        host::tests::prime(&request.account, Ok(""))?;
         assert!(matches!(host::execute(&request), Err(respire_protocol::credentials::CredentialError::NoEntry)));
         Ok(())
     }
@@ -267,6 +279,8 @@ mod tests {
             assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("healthy-keyring"));
             host::tests::prime(&request.account, Ok("healthy-keyring"))?;
             assert_eq!(host::execute(&request)?.as_deref(), Some("healthy-keyring"));
+            host::tests::prime(&request.account, Ok(""))?;
+            assert_eq!(host::execute(&request)?.as_deref(), Some("file-factor"));
         }
         let mut request = configured_request();
         request.backend = "env".into();
@@ -283,7 +297,8 @@ mod tests {
         let _source = EnvRestore::set("RSRS_SUPER_FILE", None);
         assert_eq!(configured_super("env", || Ok(None)).unwrap_err().to_string(),
             "env session requires RSRS_SUPER or RSRS_SUPER_FILE");
-        assert!(read_session_credentials(&session).is_err());
+        assert_eq!(read_session_credentials(&session).unwrap_err().to_string(),
+            "env session requires RSRS_SUPER or RSRS_SUPER_FILE");
         assert!(matches!(host::execute(&request), Err(respire_protocol::credentials::CredentialError::NoEntry)));
         Ok(())
     }
@@ -313,7 +328,8 @@ mod tests {
         assert_eq!(host::execute(&request)?.as_deref(), Some("direct-factor"));
         assert!(host::tests::ENTRY.take().is_some(), "direct factor consumed the OS entry");
         #[cfg(not(target_os = "linux"))]
-        assert!(configured_super("env", || Ok(None)).is_err());
+        assert_eq!(configured_super("env", || Ok(None)).unwrap_err().to_string(),
+            "headless env mode is supported only on Linux; use native OS credentials");
         Ok(())
     }
 
@@ -465,7 +481,8 @@ mod tests {
         assert_eq!(key_control::read(&account, "env", "key-control")?.as_deref(), Some("k2"));
         key_control::remove(&account, "env", "key-control", "k2")?;
         let session = serde_json::json!({"vault_version":4, "keyring_account":account, "keyring_backend":"env"});
-        assert!(read_session_credentials(&session).is_err());
+        assert_eq!(read_session_credentials(&session).unwrap_err().to_string(),
+            "env session requires RSRS_SUPER or RSRS_SUPER_FILE");
         let mut request = CredentialRequest { credential_request:CREDENTIAL_SCHEMA_V,
             id:uuid::Uuid::new_v4().to_string(), service:"other".into(), account:format!("super:{account}"),
             backend:"env".into(), operation:CredentialOperation::Read };
