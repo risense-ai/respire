@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 struct CandidateManifest {
     sources: HashMap<String, SourceManifest>,
 }
@@ -19,10 +20,9 @@ fn manifest_key(generation: &str) -> String {
 }
 
 fn read_manifest(store: &LocalStore, key: &str) -> Result<Option<CandidateManifest>> {
-    store
+    Ok(store
         .meta_get(key)?
-        .map(|value| serde_json::from_str(&value).context("invalid candidate diary manifest"))
-        .transpose()
+        .and_then(|value| serde_json::from_str(&value).ok()))
 }
 
 fn ids_digest<'a>(ids: impl IntoIterator<Item = &'a String>) -> String {
@@ -35,10 +35,10 @@ fn is_corrupt_artifact_error(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         let message = cause.to_string();
         [
-            "Core error 6:",
             "invalid Core artifact",
             "invalid index artifact encoding",
             "invalid local index locator",
+            "local index is corrupt",
         ]
         .iter()
         .any(|pattern| message.contains(*pattern))
@@ -79,33 +79,73 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     if active_generation(store)? == generation {
         return cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned()));
     }
-    if let Some(manifest) = read_manifest(store, &manifest_key(generation))? {
-        let mut statement = db.prepare("SELECT source_id,id FROM diary_artifacts")?;
+    let tx = db.unchecked_transaction()?;
+    let recorded = {
+        let mut statement = tx.prepare("SELECT id,source FROM diary_sources")?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut ids_by_source = HashMap::<_, Vec<_>>::new();
+        rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
+    };
+    let mut artifacts_by_source = {
+        let mut statement =
+            tx.prepare("SELECT source_id,id,generation,artifact FROM diary_artifacts")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        let mut artifacts = HashMap::<_, Vec<_>>::new();
         for row in rows {
-            let (source_id, id) = row?;
-            ids_by_source.entry(source_id).or_default().push(id);
+            let (source_id, id, key, artifact) = row?;
+            artifacts
+                .entry(source_id)
+                .or_default()
+                .push((id, key, artifact));
         }
-        if manifest.sources.len() != sources.len()
-            || sources.iter().any(|source| {
-                let ids = ids_by_source.get(&source.id).map_or(&[][..], Vec::as_slice);
-                !manifest.sources.get(&source.id).is_some_and(|expected| {
-                    expected.count == ids.len() && expected.ids_digest == ids_digest(ids)
-                })
-            })
+        artifacts
+    };
+    tx.commit()?;
+    if sources.is_empty() {
+        return Ok(!recorded.is_empty() || !artifacts_by_source.is_empty());
+    }
+    let Some(manifest) = read_manifest(store, &manifest_key(generation))? else {
+        return Ok(true);
+    };
+    if recorded.len() != sources.len()
+        || manifest.sources.len() != sources.len()
+        || !artifacts_by_source
+            .keys()
+            .all(|id| recorded.contains_key(id))
+    {
+        return Ok(true);
+    }
+    let mut all_artifacts = Vec::new();
+    for source in &sources {
+        let current_version = version(source);
+        let Some(expected) = manifest.sources.get(&source.id) else {
+            return Ok(true);
+        };
+        let artifacts = artifacts_by_source.remove(&source.id).unwrap_or_default();
+        if recorded.get(&source.id) != Some(&current_version)
+            || expected.source != current_version
+            || expected.count != artifacts.len()
+            || expected.ids_digest != ids_digest(artifacts.iter().map(|(id, _, _)| id))
+            || artifacts
+                .iter()
+                .any(|(_, key, artifact)| key != generation || artifact.is_empty())
         {
             return Ok(true);
         }
-    } else if !sources.is_empty() {
-        return Ok(true);
+        all_artifacts.extend(artifacts.into_iter().map(|(_, _, artifact)| artifact));
     }
-    match cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned())) {
-        Err(error) if is_corrupt_artifact_error(&error) => Ok(true),
-        result => result,
+    if all_artifacts.is_empty() {
+        return Ok(false);
     }
+    Ok(!artifacts_ready(&all_artifacts)?)
 }
 
 /// Progress counts checked fragments, including ready checkpoints, and reports a total when known.

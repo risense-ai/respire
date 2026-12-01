@@ -33,9 +33,9 @@ export function statusCells(entries) {
   return entries.map(([label, value]) => `<div><dt>${h(label)}</dt><dd>${h(value)}</dd></div>`).join("");
 }
 
-export function progressParts(done, total, { percent, format = number, emptyPercent = 100 } = {}) {
+export function progressParts(done, total, { percent, format = number } = {}) {
   const measured = Number.isFinite(done) && (total > 0 || (total === 0 && done === 0));
-  const ratio = measured ? (total === 0 ? emptyPercent : done / total * 100) : percent;
+  const ratio = measured ? (total === 0 ? 0 : done / total * 100) : percent;
   const bounded = Number.isFinite(ratio) ? Math.round(Math.max(0, Math.min(100, ratio))) : null;
   const count = measured ? `${format(done)} / ${format(total)}` : Number.isFinite(done) ? format(done)
     : total > 0 ? `${format(done)} / ${format(total)}` : "";
@@ -90,8 +90,7 @@ export function renderLiveInference({ active, model, health, status, index, shad
       </svg>
     </div>
     <footer class="model-status-footer">
-      ${statusProgress(i18nMessages.modelLocalIndex, status.indexed_count, status.local_alive,
-        { emptyPercent: 0 })}
+      ${statusProgress(i18nMessages.modelLocalIndex, status.indexed_count, status.local_alive)}
       <p class="form-error" data-local-index-error${index?.error ? "" : " hidden"}><strong>${h(i18nMessages.modelLocalIndexError)}</strong> ${h(index?.error || "")}</p>
       ${shadow && servingIndex ? `<p>${h(i18nMessages.modelIncumbentReady)}</p>` : ""}
       ${buildingShadow ? statusProgress(shadowLabel, shadow.done, shadow.total) : ""}

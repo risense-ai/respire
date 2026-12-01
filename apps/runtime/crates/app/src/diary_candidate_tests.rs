@@ -457,8 +457,7 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
     let store = LocalStore::open(&isolate.path().join("diary.db"))?;
     let keys = SessionKeys::from_urk([37; 32])?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
-    let generation = "fixture-candidate";
-    let task_id = "fixture-switch";
+    let (generation, task_id) = ("fixture-candidate", "fixture-switch");
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
     put(&store, &keys, &source("diary-a", "one fragment")?)?;
     put(&store, &keys, &source("diary-b", "first\n[10:00] second")?)?;
@@ -525,6 +524,8 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
         assert!(!candidate_needs_rebuild(&store, generation)?);
         Ok(())
     };
+    store.meta_set(&manifest_key(generation), "{bad")?;
+    repair(&[])?;
     db.execute("DELETE FROM diary_artifacts WHERE id=?1", [first])?;
     repair(&[first])?;
     db.execute("DELETE FROM diary_artifacts WHERE source_id='diary-b'", [])?;
@@ -544,16 +545,15 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
     let identity = locator
         .strip_prefix(b"rsi1:")
         .context("fixture locator missing")?;
-    let path = isolate
-        .path()
-        .join("core-index")
-        .join(std::str::from_utf8(identity)?);
+    let identity = std::str::from_utf8(identity)?;
+    let path = isolate.path().join("core-index").join(identity);
     let mut bytes = std::fs::read(&path)?;
     *bytes.first_mut().context("fixture artifact is empty")? ^= 1;
     std::fs::write(&path, bytes)?;
     repair(&[first])?;
     std::fs::remove_file(&path)?;
     std::fs::create_dir(&path)?;
+    assert!(candidate_needs_rebuild(&store, generation).is_err());
     let (result, _, _, prepared) = rebuild(None);
     let error = result.unwrap_err();
     assert!(error.to_string().contains("local index is unavailable"));

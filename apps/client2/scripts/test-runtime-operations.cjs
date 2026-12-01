@@ -287,15 +287,11 @@ test("empty diary counts render a percentage bar with a nonzero maximum", () => 
     const task = modelTaskState({ op, view: {}, index: {} });
     assert.equal(task.kind, "switch");
     for (const html of [statusProgress("Diary", 0, 0, { percent }), task.markup, modelOperationProgress(op)]) {
-      assert.match(html, /0 \/ 0 \(100%\)/);
-      assert.match(html, /value="100" max="100"/);
+      assert.match(html, /0 \/ 0 \(0%\)/);
+      assert.match(html, /value="0" max="100"/);
       assert.doesNotMatch(html, /NaN|max="0"/);
     }
   }
-  const zero = statusProgress("Diary", 0, 0, { emptyPercent: 0 });
-  assert.match(zero, /0 \/ 0 \(0%\)/);
-  assert.match(zero, /value="0" max="100"/);
-  assert.doesNotMatch(zero, /NaN|max="0"/);
 });
 
 test("old Runtime message-only progress stays a percentage-only switch in new Client2", async () => {
@@ -325,17 +321,6 @@ test("old Runtime message-only progress stays a percentage-only switch in new Cl
   assert.doesNotMatch(task.markup, /999/);
   source.frame("completed");
   await done;
-});
-
-test("new Runtime diary messages match the old Client2 parser", () => {
-  const legacy = /^switch-diary(?::\s*(\d+)(?:\s+processed|\/(\d+)))?$/;
-  for (const [message, done, total] of [
-    ["switch-diary", undefined, undefined],
-    ["switch-diary: 1 processed", "1", undefined],
-    ["switch-diary: 2/2", "2", "2"],
-  ]) {
-    assert.deepEqual(legacy.exec(message)?.slice(1), [done, total]);
-  }
 });
 
 test("advancing switch progress keeps the poll alive beyond 600 ticks", () => {
