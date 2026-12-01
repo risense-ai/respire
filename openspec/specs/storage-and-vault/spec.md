@@ -33,3 +33,11 @@ Unreadable, unparseable, or tampered config, state, and owner-credential files M
 - **GIVEN** a tampered or symlink-redirected owner-credential or config path
 - **WHEN** Runtime validates owner identity or loads configuration
 - **THEN** access is rejected fail-closed without silently falling back to empty state.
+
+### Requirement: [REQ-STORE-005] Headless Linux Credential Backends & Secret File Support
+Host credential management MUST support headless Linux environments without D-Bus Secret Service by falling back from `secret_service` to `kernel` (`keyutils`) and `env` (`--no-keyring` / `RSRS_NO_KEYRING=1`), and MUST support `RSRS_SUPER_FILE` with fail-closed regular-file, symlink, bounded-size, and Unix `0600` permission checks while `rsrs-runtime` strips `RSRS_SUPER_FILE` at startup.
+
+#### Scenario: Headless Linux `env` backend and `RSRS_SUPER_FILE` fail-closed validation
+- **GIVEN** a host environment with `RSRS_SUPER_FILE` pointing to a regular `0600` file (or an insecure/symlinked file)
+- **WHEN** the host resolves unlock credentials or validates `env` / `kernel` auth material
+- **THEN** valid `0600` secret files supply the super password without writing plaintext to `session.json`, while symlinks, oversized files, or group/world-readable files fail closed without leaking secret bytes.

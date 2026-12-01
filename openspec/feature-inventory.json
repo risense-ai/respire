@@ -114,6 +114,13 @@
         "test-cases/plugin-rpc/windows.mjs"
       ]
     },
+    "REQ-CLI-005": {
+      "spec": "openspec/specs/cli-and-mcp/spec.md",
+      "surface": "cli-surface",
+      "proofs": [
+        "openspec/specs/cli-and-mcp/spec.md"
+      ]
+    },
     "REQ-GOV-001": {
       "spec": "openspec/specs/governance/spec.md",
       "surface": "governance",
@@ -217,6 +224,13 @@
       "surface": "runtime-core",
       "proofs": [
         "test-cases/scenarios/005-space-isolation.yaml"
+      ]
+    },
+    "REQ-STORE-005": {
+      "spec": "openspec/specs/storage-and-vault/spec.md",
+      "surface": "runtime-core",
+      "proofs": [
+        "openspec/specs/storage-and-vault/spec.md"
       ]
     },
     "REQ-UI-001": {
