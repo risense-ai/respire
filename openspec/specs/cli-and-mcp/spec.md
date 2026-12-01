@@ -44,10 +44,10 @@
 
 #### Scenario: Linux orphan cleanup preserves durable recovery
 - **GIVEN** receipt-owned Linux custody under `<control_root>/runtime/autostart/.env-custody/`
-- **WHEN** any subsequent custody access, `doctor --fix`, or `runtime start` / `runtime stop` runs
+- **WHEN** `doctor --fix` or `runtime start` / `runtime stop` sweeps custody while holding the existing `takeover_lock` for `runtime/takeover`
 - **THEN** validate opened directory and regular file handles with `libc::O_NOFOLLOW | libc::O_NONBLOCK`, current-user ownership, directory mode 0700, file mode 0600, and bounded reads; use `libc::ELOOP` for symlink errors rather than hand-transcribed architecture constants.
-- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-active.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, invalid, or oversized recovery records fail closed by preserving all slots.
-- **AND** unowned orphaned `.slot` files and orphaned `.tmp-*` files expire after 60 seconds (`ORPHAN_TTL`); `.retiring` files are removed immediately without resuming the operation.
+- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-active.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, oversized, unrecognized, or schema-invalid recovery journals preserve all `.slot` files. Only validated pre-custody or terminal records establish no owner.
+- **AND** unowned orphaned `.slot` files and orphaned `.tmp-*` files expire after 60 seconds (`ORPHAN_TTL`); immediately before slot retirement, revalidate journals and reopen the slot to confirm its device, inode, and expiry. Sweeps remove `.retiring` files immediately without resuming the operation; ordinary slot access touches only its own slot, retiring path, and write temporary file.
 - **AND** writes reject NUL bytes, use unique random per-write temporary filenames, and sync the parent directory after atomic rename; reads reject NUL bytes and never remove an active writer's temporary file.
 - **AND** every committed or rolled-back account, login, key, or space flow retires temporary super, password, invite-code, and control slots immediately, including reused env registration custody.
 - **AND** unlink before zero-overwriting and syncing the held file handle; this best-effort local cleanup does NOT guarantee erasure from copy-on-write filesystems, SSD wear-leveling, or host snapshots/backups.

@@ -5,7 +5,7 @@
 - [x] **T10-03** Wire keygen keyring opt-out through CLI and host control; reject non-Linux requests before creating maintenance state.
 - [x] **T10-04** Support the backend policy in Runtime, scrub secret-file environment aliases, and reject unknown backends.
 - [x] **T10-05** Add coverage for secret-file validation, backend selection, transaction custody, and env key generation.
-- [x] **T10-06** Retire temporary custody after committed or rolled-back flows; preserve record-owned slots indefinitely and fail closed on unreadable recovery records; sweep unowned slots and temp files after 60 seconds, and retiring files immediately on access, `doctor --fix`, and Runtime start/stop. Treat future modification times as unexpired.
+- [x] **T10-06** Retire temporary factors after commit or rollback. Serialize sweeps with the existing `takeover_lock` for `runtime/takeover`; keep ordinary access local to its own paths. Preserve active owners indefinitely and all slots for unreadable, unrecognized, or schema-invalid journals; accept no owner only for validated pre-custody or terminal records. Revalidate journals, device, inode, and expiry immediately before retirement. Sweep unowned slots and temp files after 60 seconds, and retiring files immediately on `doctor --fix` and Runtime start/stop; treat future modification times as unexpired.
 - [x] **T10-07** Return authoritative public terminal status after env custody retirement without reissuing erased recovery codes.
 - [ ] **T10-08** Run all governance gates and relevant CLI and Runtime tests.
 - [ ] **T10-09** Verify Linux two-process auth and key-control recovery with keyring opt-out unset in the second process; confirm child execution and temporary slot cleanup.
