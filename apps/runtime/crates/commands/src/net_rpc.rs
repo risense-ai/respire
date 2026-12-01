@@ -149,9 +149,12 @@ pub fn pid_listening_on(port: u16) -> std::io::Result<Option<u32>> {
     }
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("lsof")
+        let Ok(out) = std::process::Command::new("lsof")
             .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
-            .output()?;
+            .output()
+        else {
+            return Ok(None);
+        };
         Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
             .find_map(|line| line.trim().parse().ok()))

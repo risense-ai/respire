@@ -123,14 +123,20 @@ pub fn spawn_binary_with_readiness(
     spawn_detached(exe, args, None, true)
 }
 
-fn spawn_detached(exe: &Path, args: &[std::ffi::OsString], token: Option<&str>, readiness: bool)
-    -> io::Result<std::process::Child> {
+fn build_detached_runtime_command(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+    token: Option<&str>,
+    readiness: bool,
+) -> Command {
     let mut command = Command::new(exe);
     command
         .env_remove("RSRS_RUNTIME_BOOT_TOKEN")
         .env_remove("RSRS_HOST_PLUGIN_CHANNEL")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN");
+    #[cfg(windows)]
+    command.env("RSRS_RUNTIME_DETACHED_CHILD", "1");
     if let Some(token) = token {
         command.env("RSRS_RUNTIME_BOOT_TOKEN", token);
     }
@@ -139,6 +145,12 @@ fn spawn_detached(exe: &Path, args: &[std::ffi::OsString], token: Option<&str>, 
         .stdin(Stdio::null())
         .stdout(if readiness { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null());
+    command
+}
+
+fn spawn_detached(exe: &Path, args: &[std::ffi::OsString], token: Option<&str>, readiness: bool)
+    -> io::Result<std::process::Child> {
+    let mut command = build_detached_runtime_command(exe, args, token, readiness);
     spawn_detached_command(&mut command)
 }
 
@@ -214,7 +226,6 @@ fn prepare(pipe: impl std::os::windows::io::AsRawHandle) -> io::Result<Option<Sa
 fn configure_detached_command(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.env("RSRS_RUNTIME_DETACHED_CHILD", "1");
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }
 
@@ -232,16 +243,27 @@ fn restore(slot: Option<Saved>) {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::configure_detached_command;
-    use std::ffi::OsStr;
+    use super::{build_detached_runtime_command, configure_detached_command};
+    use std::ffi::{OsStr, OsString};
+    use std::path::Path;
     use std::process::Command;
 
     #[test]
-    fn detached_command_sets_runtime_detached_marker() {
-        let mut command = Command::new("rsrs-runtime.exe");
-        configure_detached_command(&mut command);
-        assert!(command
+    fn detached_runtime_command_sets_marker_without_polluting_generic_detached() {
+        let runtime_cmd = build_detached_runtime_command(
+            Path::new("rsrs-runtime.exe"),
+            &[OsString::from("serve")],
+            None,
+            false,
+        );
+        assert!(runtime_cmd
             .get_envs()
             .any(|(k, v)| k == OsStr::new("RSRS_RUNTIME_DETACHED_CHILD") && v == Some(OsStr::new("1"))));
+
+        let mut generic_cmd = Command::new("helper.exe");
+        configure_detached_command(&mut generic_cmd);
+        assert!(!generic_cmd
+            .get_envs()
+            .any(|(k, _)| k == OsStr::new("RSRS_RUNTIME_DETACHED_CHILD")));
     }
 }

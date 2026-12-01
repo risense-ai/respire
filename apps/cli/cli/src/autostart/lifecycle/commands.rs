@@ -322,7 +322,7 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         || (remove
             && !stop
             && crate::rpc::probe_runtime()
-                .context("cannot verify whether the owned runtime is stopped; stop it explicitly or run autostart remove --stop")?
+                .context("cannot verify whether the owned runtime is stopped (RPC port may be unhealthy or occupied); stop any owned runtime or run autostart remove --stop")?
                 .is_some_and(|health| {
                     health.managed_id.as_deref() == Some(config.id.as_str())
                 }));

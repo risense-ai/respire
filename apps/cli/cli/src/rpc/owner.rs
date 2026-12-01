@@ -332,6 +332,10 @@ pub(crate) fn verify_spawned_runtime_health(
     Ok(())
 }
 
+pub(crate) fn runtime_ready_for_host(health: &crate::net_rpc::Health, off_mode: bool) -> bool {
+    health.store_ready || off_mode || health.credential_state == "required"
+}
+
 pub(super) fn wait_daemon_ready(
     child: &mut std::process::Child,
     runtime_pid: u32,
@@ -350,7 +354,7 @@ pub(super) fn wait_daemon_ready(
         if let Some(health) = probe_runtime()? {
             last_store_ready = Some(health.store_ready);
             verify_spawned_runtime_health(&health, runtime_pid, executable, instance_id)?;
-            if health.store_ready || off_mode || health.credential_state == "required" {
+            if runtime_ready_for_host(&health, off_mode) {
                 expectation.confirm_credentials(&health)?;
                 return Ok(());
             }
