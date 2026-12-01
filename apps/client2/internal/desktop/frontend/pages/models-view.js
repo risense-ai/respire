@@ -5,7 +5,7 @@ import {
   activeDownloadSession, formatModelCombo, isForegroundOperation, isShadowPhase, isSwitchPhase,
   MODEL_CARDS, operationID, readProfileState, sameOperation, variantFilename,
 } from "./model-kit.js";
-import { statusCells, statusProgress } from "./models-status.js";
+import { progressParts, statusCells, statusProgress } from "./models-status.js";
 
 const PHASE_LABELS = {
   queued: i18nMessages.md6f766f2adf53227,
@@ -92,16 +92,13 @@ export const cancellableModelID = (op) => op.active && op.cancellable !== false 
 const modelPhase = (op) => PHASE_LABELS[op.phase] || phase(op.phase);
 
 export function modelOperationProgress(op) {
-  const total = (op.total > 0 || (op.total === 0 && op.done === 0)) && op.done != null;
-  const overallPercent = op.phase === "switch-diary" && op.total == null ? undefined : op.progress_percent;
-  const format = op.phase === "download" || (op.phase === "verify" && total) ? bytes : number;
-  const percent = total ? `${op.total === 0 ? 100 : Math.round(op.done / op.total * 100)}%` : "";
-  const count = total ? `${format(op.done)} / ${format(op.total)} (${percent})`
-    : op.done != null ? format(op.done) : overallPercent == null ? "" : `${overallPercent}%`;
+  const format = op.phase === "download" || (op.phase === "verify" && op.total > 0 && op.done != null) ? bytes : number;
+  const { display, bar } = progressParts(op.done, op.total, {
+    percent: op.phase === "switch-diary" && op.total == null ? undefined : op.progress_percent,
+    format,
+  });
   const elapsed = op.elapsed ?? op.elapsed_secs;
-  const bar = total ? (op.total > 0 ? ` value="${h(op.done)}" max="${h(op.total)}"` : ' value="100" max="100"')
-    : overallPercent == null ? "" : ` value="${h(overallPercent)}" max="100"`;
-  return `<div class="progress-label"><span>${h(modelPhase(op))}${op.item ? `<span> · ${h(op.item)}</span>` : ""}</span><span>${h(count)}</span><span>${elapsed == null ? "" : h(elapsed + i18nMessages.m00fe8dda1fd70f64)}</span></div><progress${bar}></progress>`;
+  return `<div class="progress-label"><span>${h(modelPhase(op))}${op.item ? `<span> · ${h(op.item)}</span>` : ""}</span><span>${h(display)}</span><span>${elapsed == null ? "" : h(elapsed + i18nMessages.m00fe8dda1fd70f64)}</span></div><progress${bar ? ` ${bar}` : ""}></progress>`;
 }
 
 const PIPELINE = [i18nMessages.modelPipelineVerify, i18nMessages.modelPipelineProbe,

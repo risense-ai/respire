@@ -145,9 +145,9 @@ function runtimeModelKit() {
 function modelControls(f) {
   const { $, h, bytes, number } = loadFunctions("ui/core.js", {}, "$, h, bytes, number");
   const kit = runtimeModelKit();
-  const { statusProgress } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress");
+  const { statusProgress, progressParts } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress, progressParts");
   const { activeDownloadSession } = loadFunctions("pages/model-download-modal.js", {}, "activeDownloadSession");
-  return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, ...kit, statusProgress,
+  return loadFunctions("pages/models-view.js", { i18nMessages, $, h, bytes, number, ...kit, statusProgress, progressParts,
     activeDownloadSession, currentRuntimeSwitch: f.currentRuntimeSwitch, phase: value => value },
   "liveModelOperation, modelOperationProgress, syncModelCancel, cancellableModelID, nextSwitchStallState, switchStep, modelTaskState");
 }
@@ -282,15 +282,17 @@ test("empty diary counts render a percentage bar with a nonzero maximum", () => 
   const { h, number } = loadFunctions("ui/core.js", {}, "h, number");
   const { statusProgress } = loadFunctions("pages/models-status.js", { h, number }, "statusProgress");
   const { modelOperationProgress, modelTaskState } = modelControls(fixture());
-  const op = { active: true, phase: "switch-diary", done: 0, total: 0, progress_percent: 99 };
-  const task = modelTaskState({ op, view: {}, index: {} });
-  assert.equal(task.kind, "switch");
-  for (const html of [statusProgress("Diary", 0, 0), task.markup, modelOperationProgress(op)]) {
-    assert.match(html, /0 \/ 0 \(100%\)/);
-    assert.match(html, /value="100" max="100"/);
-    assert.doesNotMatch(html, /NaN|max="0"/);
+  for (const percent of [undefined, 0, 42, 99]) {
+    const op = { active: true, phase: "switch-diary", done: 0, total: 0, progress_percent: percent };
+    const task = modelTaskState({ op, view: {}, index: {} });
+    assert.equal(task.kind, "switch");
+    for (const html of [statusProgress("Diary", 0, 0, { percent }), task.markup, modelOperationProgress(op)]) {
+      assert.match(html, /0 \/ 0 \(100%\)/);
+      assert.match(html, /value="100" max="100"/);
+      assert.doesNotMatch(html, /NaN|max="0"/);
+    }
   }
-  const zero = statusProgress("Diary", 0, 0, { percent: 0 });
+  const zero = statusProgress("Diary", 0, 0, { emptyPercent: 0 });
   assert.match(zero, /0 \/ 0 \(0%\)/);
   assert.match(zero, /value="0" max="100"/);
   assert.doesNotMatch(zero, /NaN|max="0"/);

@@ -147,7 +147,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         },
     )?;
     assert_eq!(progress, [(0, None), (1, None), (2, None), (2, Some(2))]);
-    assert_eq!(opened.replace(0), 1);
+    assert_eq!(opened.replace(0), 0);
 
     let added = source("added", "new diary added during catch-up")?;
     rebuild_candidate_with_progress(
@@ -304,23 +304,27 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
     let streaming = [(0, None), (1, None), (2, None), (2, Some(2))];
     assert_eq!(run("fixture-candidate", 1)?, streaming);
     assert_eq!(std::fs::read(&incumbent_path)?, incumbent_bytes);
-
     std::fs::rename(&incumbent_path, &legacy_path)?;
     std::fs::write(&incumbent_path, b"invalid SQLite cache")?;
     let legacy_bytes = std::fs::read(&legacy_path)?;
     assert_eq!(run("fixture-legacy", 1)?, streaming);
     assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
-
     put(&store, &keys, &source("unindexed", "one more record")?)?;
     assert_eq!(
-        run("fixture-legacy", 2)?,
+        run("fixture-legacy", 1)?,
         [(0, None), (1, None), (2, None), (3, None), (3, Some(3))]
     );
     assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
     assert_eq!(std::fs::read(&incumbent_path)?, b"invalid SQLite cache");
+    store.meta_set(&manifest_key("fixture-legacy"), r#"{"sources":{}}"#)?;
+    assert!(candidate_needs_rebuild(&store, "fixture-legacy")?);
+    store.meta_set(
+        core_sdk::profiles::ACTIVE_SELECTION_KEY,
+        &serde_json::to_string(&selection(provider.model_name(), "fixture-legacy")?)?,
+    )?;
+    assert!(!candidate_needs_rebuild(&store, "fixture-legacy")?);
     Ok(())
 }
-
 #[test]
 fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
@@ -499,11 +503,10 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
             result?;
         }
         assert_eq!(take_rebuild_work_counts().0, expected_sources);
-        assert_eq!(opened, expected_sources);
+        assert_eq!(opened, 0);
         assert!(prepared.is_empty());
         assert_eq!(commits, 1, "only cache initialization needs a checkpoint");
     }
-
     let db = writable_cache(&candidate_cache_path(generation)?)?;
     let ids = db
         .prepare("SELECT id FROM diary_artifacts WHERE source_id='diary-b' ORDER BY id")?
@@ -513,26 +516,26 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
         anyhow::bail!("fixture must contain exactly two fragments");
     };
     let repair = |expected: &[&String]| -> Result<()> {
+        assert!(candidate_needs_rebuild(&store, generation)?);
         let (result, _, _, mut prepared) = rebuild(None);
         result?;
         prepared.sort();
-        let expected: Vec<_> = expected
-            .iter()
-            .map(|id| format!("diary-fragment:{id}"))
-            .collect();
-        assert_eq!(prepared, expected);
+        let expected = expected.iter().map(|id| format!("diary-fragment:{id}"));
+        assert_eq!(prepared, expected.collect::<Vec<_>>());
+        assert!(!candidate_needs_rebuild(&store, generation)?);
         Ok(())
     };
     db.execute("DELETE FROM diary_artifacts WHERE id=?1", [first])?;
     repair(&[first])?;
     db.execute("DELETE FROM diary_artifacts WHERE source_id='diary-b'", [])?;
     repair(&[first, second])?;
-    db.execute(
-        "UPDATE diary_artifacts SET artifact=x'' WHERE id=?1",
-        [first],
-    )?;
-    repair(&[first])?;
-
+    for blob in [b"".as_slice(), b"\x01"] {
+        db.execute(
+            "UPDATE diary_artifacts SET artifact=?1 WHERE id=?2",
+            params![blob, first],
+        )?;
+        repair(&[first])?;
+    }
     let locator: Vec<u8> = db.query_row(
         "SELECT artifact FROM diary_artifacts WHERE id=?1",
         [first],
@@ -545,17 +548,15 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
         .path()
         .join("core-index")
         .join(std::str::from_utf8(identity)?);
-    std::fs::write(path, [1])?;
-    assert!(!core_sdk::index_ready(std::slice::from_ref(&locator))?);
+    let mut bytes = std::fs::read(&path)?;
+    *bytes.first_mut().context("fixture artifact is empty")? ^= 1;
+    std::fs::write(&path, bytes)?;
     repair(&[first])?;
-    assert!(!candidate_needs_rebuild(&store, generation)?);
-
-    db.execute(
-        "UPDATE diary_artifacts SET artifact=x'01' WHERE id=?1",
-        [first],
-    )?;
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(&path)?;
     let (result, _, _, prepared) = rebuild(None);
-    assert!(result.unwrap_err().to_string().contains("Core error 6"));
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("local index is unavailable"));
     assert!(prepared.is_empty());
     Ok(())
 }
