@@ -9,6 +9,7 @@ pub use super_source::{
     is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend, sweep_expired_env_custody,
 };
 
+use super_source::configured_super;
 use anyhow::{Context, Result};
 use respire_protocol::credentials::{
     CredentialError, CredentialOperation, CredentialReply, CredentialRequest, CREDENTIAL_SCHEMA_V,
@@ -67,29 +68,12 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
             return Err(CredentialError::Invalid);
         }
         if request.account.starts_with("super:") {
-            match resolve_direct_env_super() {
-                Ok(Some(value)) => return Ok(Some(value)),
-                Ok(None) => {}
-                Err(_) => return Err(CredentialError::Invalid),
-            }
-            if request.backend == "env" {
-                return match resolve_env_super() {
-                    Ok(Some(value)) => Ok(Some(value)),
-                    Ok(None) => Err(CredentialError::NoEntry),
-                    Err(_) => Err(CredentialError::Invalid),
-                };
-            }
-            let stored = entry(&request.service, &request.account, &request.backend)
-                .and_then(|slot| slot.get_password().map_err(credential_error));
-            return match stored {
-                Ok(value) => Ok(Some(value)),
-                Err(CredentialError::NoEntry | CredentialError::Unavailable) => match resolve_env_super() {
-                    Ok(Some(value)) => Ok(Some(value)),
-                    Ok(None) => stored.map(Some),
-                    Err(_) => Err(CredentialError::Invalid),
-                },
-                Err(error) => Err(error),
-            };
+            return super_source::resolve_configured_super(&request.backend, || {
+                entry(&request.service, &request.account, &request.backend)
+                    .and_then(|slot| slot.get_password().map(Some).map_err(credential_error))
+            }, |error| matches!(error, CredentialError::NoEntry | CredentialError::Unavailable),
+                |_| CredentialError::Invalid)?
+                .map(Some).ok_or(CredentialError::NoEntry);
         }
         if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
             return Ok(Some(value));
@@ -129,25 +113,6 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
                 Err(error) => Err(credential_error(error)),
             }
         }
-    }
-}
-
-// Only missing or unavailable OS custody permits a file; structural failures remain fatal.
-fn configured_super(backend: &str,
-    read: impl FnOnce() -> Result<Option<String>, ProviderUnavailableCode>,
-) -> Result<Option<String>> {
-    if backend == "env" {
-        anyhow::ensure!(cfg!(target_os = "linux"), "headless env mode is supported only on Linux; use native OS credentials");
-    }
-    if let Some(value) = resolve_direct_env_super()? { return Ok(Some(value)); }
-    if backend == "env" {
-        return Ok(Some(resolve_env_super()?.context("env session requires RSRS_SUPER or RSRS_SUPER_FILE")?));
-    }
-    match read() {
-        Ok(Some(value)) => Ok(Some(value)),
-        Ok(None) | Err(ProviderUnavailableCode::BackendUnavailable
-            | ProviderUnavailableCode::AccessDenied | ProviderUnavailableCode::PlatformFailure) => resolve_env_super(),
-        Err(code) => anyhow::bail!("host session credential read failed ({code:?})"),
     }
 }
 

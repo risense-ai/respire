@@ -140,42 +140,59 @@ mod tests {
             let module = module_path!().split_once("::").context("missing test module")?.1;
             let name = format!("{module}::abandoned_env_auth_slot_is_swept_in_unrelated_process");
             let directory = root.join("runtime/autostart/.env-custody");
-            for stage in ["persist", "sweep"] {
-                if stage == "sweep" {
-                    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 60 + 1);
+            for stage in ["persist-orphan", "sweep-orphan", "persist-owned", "recover-owned"] {
+                if matches!(stage, "sweep-orphan" | "recover-owned") {
+                    let seconds = if stage == "recover-owned" { 25 * 60 * 60 } else { 61 };
+                    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
                     for entry in std::fs::read_dir(&directory)? {
                         std::fs::File::options().write(true).open(entry?.path())?
                             .set_times(std::fs::FileTimes::new().set_modified(old))?;
                     }
                 }
-                let output = std::process::Command::new(std::env::current_exe()?)
-                    .args(["--exact", &name, "--test-threads=1", "--nocapture"])
-                    .env(CHILD, stage).env("RSRS_DATA_DIR", &root).output()?;
+                let mut child = std::process::Command::new(std::env::current_exe()?);
+                child.args(["--exact", &name, "--test-threads=1", "--nocapture"])
+                    .env(CHILD, stage).env("RSRS_DATA_DIR", &root);
+                for name in ["RSRS_SUPER", "RSRS_SUPER_FILE", "RSRS_NO_KEYRING",
+                    "ONEMEMORY_SUPER", "ONEMEMORY_SUPER_FILE", "ONEMEMORY_NO_KEYRING",
+                    "RESPIRE_SUPER", "RESPIRE_SUPER_FILE", "RESPIRE_NO_KEYRING"] {
+                    child.env_remove(name);
+                }
+                let output = child.output()?;
                 assert!(output.status.success(), "child {stage} failed: {}",
                     String::from_utf8_lossy(&output.stderr));
                 assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"),
                     "child {stage} did not execute the selected test");
+                if stage == "sweep-orphan" { assert_eq!(std::fs::read_dir(&directory)?.count(), 0); }
             }
             assert_eq!(std::fs::read_dir(directory)?.count(), 0);
             return Ok(());
         };
-        if stage == "persist" {
+        let root = respire_client_host::config::control_roots()?.0;
+        let record = root.join("runtime/autostart/offline-keygen.json");
+        if stage == "persist-orphan" || stage == "persist-owned" {
             let material = generate_with_options(true)?;
             assert_eq!(material.keyring_backend, "env");
-            let root = respire_client_host::config::control_roots()?.0;
             let candidate = serde_json::json!({"stage":"Sent", "material":{
                 "vault_version":4, "kdf_salt":material.kdf_salt, "wrapped_urk":material.wrapped_urk,
                 "urk_nonce":material.urk_nonce, "keyring_account":material.keyring_account,
-                "keyring_backend":material.keyring_backend}});
+                "keyring_backend":material.keyring_backend},
+                "super_sha256":format!("{:x}", Sha256::digest(material.super_password.as_bytes()))});
             persist(&material, || {
-                std::fs::write(root.join("abandoned-sent-candidate.json"), serde_json::to_vec(&candidate)?)?;
+                if stage == "persist-owned" { std::fs::write(&record, serde_json::to_vec(&candidate)?)?; }
                 Ok(())
             })?;
-        } else {
-            assert_eq!(stage, "sweep");
+            assert_eq!(record.try_exists()?, stage == "persist-owned");
+        } else if stage == "sweep-orphan" {
+            assert!(!record.try_exists()?);
             assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody()?, 1);
-            let root = respire_client_host::config::control_roots()?.0;
-            assert_eq!(std::fs::read_dir(root.join("runtime/autostart/.env-custody"))?.count(), 0);
+        } else {
+            assert_eq!(stage, "recover-owned");
+            assert_eq!(respire_client_host::host_credentials::sweep_expired_env_custody()?, 0);
+            let candidate: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+            assert_eq!(candidate["stage"], "Sent");
+            let material = load(&candidate["material"])?;
+            assert_eq!(format!("{:x}", Sha256::digest(material.super_password.as_bytes())), candidate["super_sha256"]);
+            remove(&material, None)?;
         }
         Ok(())
     }

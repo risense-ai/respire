@@ -1,8 +1,8 @@
 //! Receipt-owned transaction factors, never an ordinary session unlock source.
-//! The original operation owner serializes access to each slot, including recovery.
+//! Unique per-write temp files publish by atomic rename; retirement and sweeping tolerate NotFound.
 use anyhow::{ensure, Context, Result};
 #[cfg(target_os = "linux")]
-use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf},
+use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt}, time::{Duration, SystemTime}};
 #[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
@@ -10,9 +10,7 @@ use sha2::{Digest, Sha256};
 #[cfg(target_os = "linux")]
 const MAX_SLOT_BYTES: u64 = 65536;
 #[cfg(target_os = "linux")]
-const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-#[cfg(target_os = "linux")]
-const TEMP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const ORPHAN_TTL: Duration = Duration::from_secs(60);
 
 pub(crate) fn validate_key(key: &str) -> Result<()> {
     let (prefix, account) = key.split_once(':').context("invalid env custody slot key")?;
@@ -38,6 +36,7 @@ pub(crate) fn ephemeral_remove(_key: &str) -> Result<()> {
     Err(anyhow::anyhow!("headless env custody is supported only on Linux; use native OS credentials"))
 }
 
+/// Intentional no-op for doctor --fix and runtime start/stop: non-Linux hosts never create .env-custody.
 #[cfg(not(target_os = "linux"))]
 pub fn sweep_expired_env_custody() -> Result<usize> { Ok(0) }
 
@@ -97,15 +96,6 @@ fn open_slot(path: &Path, write: bool) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
-// Stable UUID names let the receipt owner retire a temp left by an interrupted rename.
-#[cfg(target_os = "linux")]
-fn temporary_path(path: &Path, key: &str) -> PathBuf {
-    let digest = Sha256::digest(key.as_bytes());
-    let mut bytes = [0; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    path.with_file_name(format!(".tmp-{}", uuid::Uuid::from_bytes(bytes)))
-}
-
 #[cfg(target_os = "linux")]
 fn retired_path(path: &Path) -> PathBuf { path.with_extension("retiring") }
 
@@ -113,13 +103,16 @@ fn retired_path(path: &Path) -> PathBuf { path.with_extension("retiring") }
 fn erase_slot(path: &Path) -> Result<()> {
     let Some(mut file) = open_slot(path, true)? else { return Ok(()); };
     let length = file.metadata()?.len();
-    ensure!(length <= MAX_SLOT_BYTES, "env custody slot exceeds maximum size");
+    match fs::remove_file(path) {
+        Ok(()) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error).context("cannot remove env custody slot"),
+    }
     // Best-effort local cleanup only: no erasure guarantee for CoW filesystems,
     // SSD wear-leveling, or host snapshots/backups.
     file.write_all(&vec![0; length as usize])?;
     file.sync_all()?;
-    drop(file);
-    fs::remove_file(path).context("cannot remove env custody slot")
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -128,8 +121,79 @@ fn is_expired(meta: &fs::Metadata, now: SystemTime, ttl: Duration) -> Result<boo
 }
 
 #[cfg(target_os = "linux")]
+fn retire_slot(path: &Path) -> Result<()> {
+    let retired = retired_path(path);
+    match fs::rename(path, &retired) {
+        Ok(()) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("cannot retire env custody slot"),
+    }
+    erase_slot(&retired)
+}
+
+#[cfg(target_os = "linux")]
+fn read_recovery_record(path: &Path) -> Result<Option<serde_json::Value>> {
+    let file = match OpenOptions::new().read(true)
+        .custom_flags(super::nofollow_nonblock()).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("cannot open env custody recovery record"),
+    };
+    let meta = file.metadata()?;
+    ensure!(meta.is_file() && meta.len() <= MAX_SLOT_BYTES, "invalid env custody recovery record");
+    let mut bytes = Vec::new();
+    file.take(MAX_SLOT_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_SLOT_BYTES, "env custody recovery record exceeds maximum size");
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    ensure!(value.is_object(), "env custody recovery record must be an object");
+    Ok(Some(value))
+}
+
+#[cfg(target_os = "linux")]
+fn active_owned_slots(autostart_dir: &Path) -> Result<Option<HashSet<String>>> {
+    let mut records: Vec<_> = ["offline-keygen.json", "key-control.json", "space-write.json",
+        "account-active.registration.json"].into_iter().map(|name| autostart_dir.join(name)).collect();
+    let entries = match fs::read_dir(autostart_dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(None),
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return Ok(None); };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("account-login-") && name.ends_with(".json") {
+            records.push(entry.path());
+        }
+    }
+    let mut owned = HashSet::new();
+    for path in records {
+        let value = match read_recovery_record(&path) {
+            Ok(Some(value)) => value,
+            Ok(None) => continue,
+            Err(_) => return Ok(None),
+        };
+        let account = match path.file_name().and_then(|name| name.to_str()) {
+            Some("offline-keygen.json") => value["material"]["keyring_account"].as_str().map(str::to_owned),
+            Some("key-control.json" | "account-active.registration.json") =>
+                value["candidate"]["keyring_account"].as_str().map(str::to_owned),
+            Some("space-write.json") => value["operation_id"].as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok().map(|_| format!("login-{}", id.replace('-', "")))),
+            _ if value["retired"].as_bool() != Some(true) => value["account"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        if let Some(account) = account.filter(|account| validate_key(&format!("super:{account}")).is_ok()) {
+            for prefix in ["super", "pass", "login-control", "key-control", "legacy-secret"] {
+                owned.insert(format!("{:x}.slot", Sha256::digest(format!("{prefix}:{account}").as_bytes())));
+            }
+        }
+    }
+    Ok(Some(owned))
+}
+
+#[cfg(target_os = "linux")]
 fn sweep_expired_in(directory: &Path, now: SystemTime) -> Result<usize> {
     let Some(_directory) = open_directory(directory)? else { return Ok(0); };
+    let owned = active_owned_slots(directory.parent().context("env custody parent missing")?)?;
     let mut removed = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -141,18 +205,16 @@ fn sweep_expired_in(directory: &Path, now: SystemTime) -> Result<usize> {
             removed += 1;
         } else if name.starts_with(".tmp-") || name.ends_with(".slot") {
             let Some(file) = open_slot(&path, false)? else { continue; };
-            let ttl = if name.starts_with(".tmp-") { TEMP_TTL } else { SLOT_TTL };
-            let expired = is_expired(&file.metadata()?, now, ttl)?;
+            let expired = is_expired(&file.metadata()?, now, ORPHAN_TTL)?;
             drop(file);
             if expired {
-                if name.ends_with(".slot") {
-                    let retired = retired_path(&path);
-                    fs::rename(&path, &retired).context("cannot retire expired env custody slot")?;
-                    erase_slot(&retired)?;
-                } else {
+                if name.starts_with(".tmp-") {
                     erase_slot(&path)?;
+                    removed += 1;
+                } else if owned.as_ref().is_some_and(|owned| !owned.contains(name.as_ref())) {
+                    retire_slot(&path)?;
+                    removed += 1;
                 }
-                removed += 1;
             }
         }
     }
@@ -171,32 +233,26 @@ pub(crate) fn ephemeral_read(key: &str) -> Result<Option<String>> {
     let path = slot_path(key, false)?;
     let now = SystemTime::now();
     sweep_expired_in(path.parent().context("env custody directory missing")?, now)?;
-    erase_slot(&temporary_path(&path, key))?;
     erase_slot(&retired_path(&path))?;
     let Some(file) = open_slot(&path, false)? else { return Ok(None); };
-    if is_expired(&file.metadata()?, now, SLOT_TTL)? {
-        drop(file);
-        let retired = retired_path(&path);
-        fs::rename(&path, &retired).context("cannot retire expired env custody slot")?;
-        erase_slot(&retired)?;
-        return Ok(None);
-    }
     let mut bytes = Vec::new();
     file.take(MAX_SLOT_BYTES + 1).read_to_end(&mut bytes).context("cannot read env custody slot")?;
     ensure!(bytes.len() as u64 <= MAX_SLOT_BYTES, "env custody slot exceeds maximum size");
+    ensure!(!bytes.contains(&0), "env custody slot contains NUL byte");
     Ok(Some(String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("env custody slot is not valid UTF-8"))?))
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn ephemeral_write(key: &str, value: &str) -> Result<()> {
     ensure!(value.len() as u64 <= MAX_SLOT_BYTES, "env custody slot exceeds maximum size");
+    ensure!(!value.as_bytes().contains(&0), "env custody slot contains NUL byte");
     let path = slot_path(key, true)?;
-    sweep_expired_in(path.parent().context("env custody directory missing")?, SystemTime::now())?;
+    let parent = path.parent().context("env custody directory missing")?;
+    sweep_expired_in(parent, SystemTime::now())?;
     erase_slot(&retired_path(&path))?;
     // Inspect an existing destination before replacement, including its privacy and type.
     drop(open_slot(&path, false)?);
-    let temporary = temporary_path(&path, key);
-    erase_slot(&temporary)?;
+    let temporary = path.with_file_name(format!(".tmp-{}", uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600)
         .custom_flags(super::nofollow_nonblock()).open(&temporary)
         .context("cannot create env custody temporary slot")?;
@@ -207,8 +263,8 @@ pub(crate) fn ephemeral_write(key: &str, value: &str) -> Result<()> {
         file.write_all(value.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        drop(open_slot(&path, false)?);
         fs::rename(&temporary, &path).context("cannot publish env custody slot")?;
+        if let Some(dir) = open_directory(parent)? { dir.sync_all()?; }
         Ok(())
     })();
     if result.is_err() {
@@ -221,13 +277,10 @@ pub(crate) fn ephemeral_write(key: &str, value: &str) -> Result<()> {
 pub(crate) fn ephemeral_remove(key: &str) -> Result<()> {
     let path = slot_path(key, false)?;
     sweep_expired_in(path.parent().context("env custody directory missing")?, SystemTime::now())?;
-    erase_slot(&temporary_path(&path, key))?;
     let retired = retired_path(&path);
     erase_slot(&retired)?;
     if open_slot(&path, false)?.is_some() {
-        // Publish deletion before overwriting, so a crash cannot expose a zeroed factor.
-        fs::rename(&path, &retired).context("cannot retire env custody slot")?;
-        erase_slot(&retired)?;
+        retire_slot(&path)?;
     }
     Ok(())
 }
@@ -247,11 +300,15 @@ mod tests {
         let key = "super:login-interrupted";
         ephemeral_write(key, "original-secret")?;
         let slot = slot_path(key, false)?;
-        let temporary = temporary_path(&slot, key);
+        let temporary = slot.with_file_name(format!(".tmp-{}", uuid::Uuid::new_v4()));
         let mut file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&temporary)?;
         file.write_all(b"interrupted-secret")?;
         file.sync_all()?;
         assert_eq!(ephemeral_read(key)?.as_deref(), Some("original-secret"));
+        assert!(temporary.try_exists()?);
+        file.set_times(fs::FileTimes::new()
+            .set_modified(SystemTime::now() - ORPHAN_TTL - Duration::from_secs(1)))?;
+        assert_eq!(sweep_expired_env_custody()?, 1);
         assert!(!temporary.try_exists()?);
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(0))?;
@@ -267,7 +324,10 @@ mod tests {
         drop(interrupted);
         assert!(ephemeral_read(key)?.is_none());
         assert!(!retired.try_exists()?);
+        assert!(ephemeral_write(key, "invalid\0secret").is_err());
         ephemeral_write(key, "original-secret")?;
+        fs::write(&slot, b"invalid\0secret")?;
+        assert!(ephemeral_read(key).unwrap_err().to_string().contains("NUL byte"));
         ephemeral_remove(key)?;
         assert!(!slot.try_exists()?);
         let uid = current_uid()?;
@@ -304,27 +364,82 @@ mod tests {
         let abandoned = "super:login-abandoned";
         ephemeral_write(abandoned, "abandoned-secret")?;
         let slot = slot_path(abandoned, false)?;
-        let temporary = temporary_path(&slot, abandoned);
+        let temporary = slot.with_file_name(format!(".tmp-{}", uuid::Uuid::new_v4()));
         let retired = retired_path(&slot);
         let active = "super:login-active";
         ephemeral_write(active, "active-secret")?;
+        let active_slot = slot_path(active, false)?;
+        let record = root.join("runtime/autostart/offline-keygen.json");
+        fs::write(&record, serde_json::to_vec(&serde_json::json!({
+            "stage":"Sent", "material":{"keyring_account":"login-active"}}))?)?;
         for path in [&temporary, &retired] {
             let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
             file.write_all(b"interrupted-secret")?;
         }
-        let old = SystemTime::now() - SLOT_TTL - Duration::from_secs(1);
-        for (path, ttl) in [(&slot, SLOT_TTL), (&temporary, TEMP_TTL)] {
+        for path in [&slot, &temporary] {
             File::options().write(true).open(path)?.set_times(fs::FileTimes::new()
-                .set_modified(SystemTime::now() - ttl - Duration::from_secs(1)))?;
+                .set_modified(SystemTime::now() - ORPHAN_TTL - Duration::from_secs(1)))?;
         }
+        File::options().write(true).open(&active_slot)?.set_times(fs::FileTimes::new()
+            .set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60)))?;
         assert_eq!(sweep_expired_env_custody()?, 3);
         assert!(!slot.try_exists()? && !temporary.try_exists()? && !retired.try_exists()?);
+        assert!(active_slot.try_exists()?);
         assert_eq!(ephemeral_read(active)?.as_deref(), Some("active-secret"));
-        let active_slot = slot_path(active, false)?;
-        File::options().write(true).open(&active_slot)?
-            .set_times(fs::FileTimes::new().set_modified(old))?;
-        assert!(ephemeral_read(active)?.is_none());
-        assert!(!active_slot.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn unverifiable_recovery_records_preserve_slots() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let _root = EnvRestore::set("RSRS_DATA_DIR", Some(root.to_str().context("UTF-8 path")?));
+        let key = "super:login-unknown-owner";
+        ephemeral_write(key, "pending-secret")?;
+        let slot = slot_path(key, false)?;
+        File::options().write(true).open(&slot)?.set_times(fs::FileTimes::new()
+            .set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60)))?;
+        let record = root.join("runtime/autostart/offline-keygen.json");
+        for bytes in [b"{broken".to_vec(), b"[]".to_vec(), vec![b' '; MAX_SLOT_BYTES as usize + 1]] {
+            fs::write(&record, bytes)?;
+            assert_eq!(sweep_expired_env_custody()?, 0);
+            assert_eq!(ephemeral_read(key)?.as_deref(), Some("pending-secret"));
+        }
+        fs::remove_file(&record)?;
+        symlink(&slot, &record)?;
+        assert_eq!(sweep_expired_env_custody()?, 0);
+        assert!(slot.try_exists()?);
+        fs::remove_file(&record)?;
+        fs::create_dir(&record)?;
+        assert_eq!(sweep_expired_env_custody()?, 0);
+        assert_eq!(ephemeral_read(key)?.as_deref(), Some("pending-secret"));
+        Ok(())
+    }
+
+    #[test]
+    fn all_durable_record_owners_protect_every_factor_prefix() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path();
+        let id = uuid::Uuid::new_v4();
+        let cases = [
+            ("offline-keygen.json", serde_json::json!({"material":{"keyring_account":"login-offline"}}), "login-offline".to_owned()),
+            ("key-control.json", serde_json::json!({"candidate":{"keyring_account":"login-key"}}), "login-key".to_owned()),
+            ("space-write.json", serde_json::json!({"operation_id":id.to_string()}), format!("login-{}", id.simple())),
+            ("account-active.registration.json", serde_json::json!({"candidate":{"keyring_account":"login-registration"}}), "login-registration".to_owned()),
+            ("account-login-active.json", serde_json::json!({"account":"login-account","retired":false}), "login-account".to_owned()),
+        ];
+        for (name, value, _) in &cases { fs::write(directory.join(name), serde_json::to_vec(value)?)?; }
+        fs::write(directory.join("account-login-retired.json"), br#"{"account":"login-retired","retired":true}"#)?;
+        let owned = active_owned_slots(directory)?.context("verified owners")?;
+        assert_eq!(owned.len(), cases.len() * 5);
+        for (_, _, account) in &cases {
+            for prefix in ["super", "pass", "login-control", "key-control", "legacy-secret"] {
+                assert!(owned.contains(&format!("{:x}.slot", Sha256::digest(format!("{prefix}:{account}").as_bytes()))));
+            }
+        }
+        fs::write(directory.join("space-write.json"), br#"{"operation_id":"invalid"}"#)?;
+        assert_eq!(active_owned_slots(directory)?.context("verified owners")?.len(), owned.len() - 5);
         Ok(())
     }
 }

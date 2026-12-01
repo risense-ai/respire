@@ -2,9 +2,8 @@
 #[cfg(target_os = "linux")]
 use std::{io::Read, path::Path, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
 
-use anyhow::Result;
-#[cfg(target_os = "linux")]
-use anyhow::Context;
+use anyhow::{Context, Result};
+use respire_protocol::credentials::ProviderUnavailableCode;
 
 mod env_custody;
 pub use env_custody::sweep_expired_env_custody;
@@ -97,13 +96,49 @@ pub fn resolve_env_super() -> Result<Option<String>> {
     }
 }
 
-// Linux flag values differ on ARM; NONBLOCK prevents a substituted FIFO from hanging.
+pub(super) fn configured_super(backend: &str,
+    read: impl FnOnce() -> Result<Option<String>, ProviderUnavailableCode>,
+) -> Result<Option<String>> {
+    let value = resolve_configured_super(backend, || match read() {
+        Ok(value) => Ok(value),
+        Err(ProviderUnavailableCode::BackendUnavailable | ProviderUnavailableCode::AccessDenied
+            | ProviderUnavailableCode::PlatformFailure) => Ok(None),
+        Err(code) => anyhow::bail!("host session credential read failed ({code:?})"),
+    }, |_| false, |error| error)?;
+    if backend == "env" {
+        return Ok(Some(value.context("env session requires RSRS_SUPER or RSRS_SUPER_FILE")?));
+    }
+    Ok(value)
+}
+
+// Only absent or unavailable OS custody permits a file; structural failures remain fatal.
+pub(super) fn resolve_configured_super<E>(
+    backend: &str,
+    read_os: impl FnOnce() -> std::result::Result<Option<String>, E>,
+    is_fallback_error: impl Fn(&E) -> bool,
+    map_err: impl Fn(anyhow::Error) -> E,
+) -> std::result::Result<Option<String>, E> {
+    if backend == "env" && !cfg!(target_os = "linux") {
+        return Err(map_err(anyhow::anyhow!(
+            "headless env mode is supported only on Linux; use native OS credentials")));
+    }
+    if let Some(value) = resolve_direct_env_super().map_err(&map_err)? { return Ok(Some(value)); }
+    if backend == "env" { return resolve_env_super().map_err(map_err); }
+    match read_os() {
+        Ok(Some(value)) => Ok(Some(value)),
+        Ok(None) => resolve_env_super().map_err(map_err),
+        Err(error) if is_fallback_error(&error) => match resolve_env_super().map_err(map_err)? {
+            Some(value) => Ok(Some(value)),
+            None => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+// NONBLOCK prevents a substituted FIFO from hanging.
 #[cfg(target_os = "linux")]
 pub(super) fn nofollow_nonblock() -> i32 {
-    #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-    { 0x40000 | 0x800 }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
-    { 0x20000 | 0x800 }
+    libc::O_NOFOLLOW | libc::O_NONBLOCK
 }
 
 #[cfg(target_os = "linux")]
@@ -111,7 +146,7 @@ fn read_super_file(path: &Path) -> Result<String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = std::fs::OpenOptions::new().read(true)
         .custom_flags(nofollow_nonblock()).open(path).map_err(|error| {
-            if error.raw_os_error() == Some(40) {
+            if error.raw_os_error() == Some(libc::ELOOP) {
                 anyhow::anyhow!("RSRS_SUPER_FILE must not be a symlink")
             } else { anyhow::anyhow!("cannot open RSRS_SUPER_FILE (io kind: {:?})", error.kind()) }
         })?;

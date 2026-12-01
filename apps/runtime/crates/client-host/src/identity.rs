@@ -199,8 +199,8 @@ fn offline_recovery_candidate(session: &Value) -> bool {
     let Some(version @ (1 | 2 | 4)) = session["vault_version"].as_i64() else { return false; };
     session["user"] == "" && session["addr"] == ""
         && object.len() == (if version == 1 { 10 } else { 9 })
-        && (version != 1 || session["legacy_secret_backend"].as_str()
-            .is_some_and(|value| !value.is_empty() && value != "kernel"))
+        && (version != 1 || (session["legacy_secret_backend"].as_str().is_some_and(is_supported_backend)
+            && session["legacy_secret_backend"] == session["keyring_backend"]))
         && object.keys().all(|field| matches!(field.as_str(), "user" | "addr" | "vault_version"
             | "kdf_salt" | "wrapped_urk" | "urk_nonce" | "keyring_account" | "keyring_backend" | "auth_operation_id")
             || (version == 1 && field == "legacy_secret_backend"))
@@ -338,6 +338,11 @@ mod tests {
             for (field, value) in [("user", "named-account"), ("addr", "https://never-contact.invalid")] {
                 let mut changed = session.clone();
                 changed[field] = serde_json::json!(value);
+                assert!(!offline_recovery_candidate(&changed));
+            }
+            for backend in ["unsupported", "secret_service"] {
+                let mut changed = session.clone();
+                changed["legacy_secret_backend"] = serde_json::json!(backend);
                 assert!(!offline_recovery_candidate(&changed));
             }
             session["vault_version"] = serde_json::json!(3);
