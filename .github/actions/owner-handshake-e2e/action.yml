@@ -73,6 +73,7 @@ runs:
         for case_name in \
           native_job_root_reserves_only_bounded_owner_private_children \
           reclaims_all_four_dead_slots_with_legacy_worker_files \
+          malformed_index_and_its_hardlink_alias_are_preserved \
           reclaim_preserves_broken_slots_and_uses_healthy_slots \
           model_job_rejects_non_directory_without_creating_a_stage \
           concurrent_owners_cannot_reserve_more_than_four_native_slots \
@@ -83,7 +84,7 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then
           run_native_case respire_spawn owner_credential::model_job::tests::explicit_dacl_scratch_files_are_removed
         else
-          run_native_case respire_spawn owner_credential::model_job::tests::scratch_socket_and_fifo_are_removed
+          run_native_case respire_spawn owner_credential::model_job::tests::socket_and_fifo_are_unlinked_without_opening_them
           run_native_case respire_spawn owner_credential::model_job::tests::contended_new_slot_is_preserved_and_skipped
         fi
 

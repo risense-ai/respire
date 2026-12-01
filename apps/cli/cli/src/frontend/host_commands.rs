@@ -26,7 +26,7 @@ pub(crate) fn host_command(args: &Cli) -> Option<Result<()>> {
                 vec![OutputItem::new("instructions", OutputStatus::Ok, text)],
             )))
         }
-        Some(Command::Keygen { pass, force }) => Some(run_keygen(pass.as_deref(), *force)),
+        Some(Command::Keygen { pass, force, no_keyring }) => Some(run_keygen(pass.as_deref(), *force, *no_keyring)),
 
         Some(Command::Inject {
             targets,

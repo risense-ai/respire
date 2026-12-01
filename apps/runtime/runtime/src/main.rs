@@ -38,10 +38,13 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+e2e-loopback-mirror")
 fn main() -> ExitCode {
     for name in [
         "RSRS_SUPER",
+        "RSRS_SUPER_FILE",
         "RSRS_PASS",
         "RESPIRE_SUPER",
+        "RESPIRE_SUPER_FILE",
         "RESPIRE_PASS",
         "ONEMEMORY_SUPER",
+        "ONEMEMORY_SUPER_FILE",
         "ONEMEMORY_PASS",
     ] {
         std::env::remove_var(name);

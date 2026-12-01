@@ -106,6 +106,14 @@ Code slimming across `apps/core`, `apps/runtime`, `apps/cli`, and `apps/client2`
 - **WHEN** feature-parity E2E checks run across CLI, TUI, MCP, IDE `inject`, and all 16 Client2 screens
 - **THEN** every existing user workflow (accounts/spaces/grants, diary, organize, session-import, sync/conflict recovery, model install/switch/online-uninstall, GPU/CPU selection) SHALL operate cleanly without removed features
 
+### Requirement: Strict Platform Boundaries & No Layered Compensating Fallbacks
+Features MUST stay within their declared target platform. Outside that scope, reject requests directly and fail closed instead of stacking cross-platform compensating wrappers, PowerShell ACL layers, or multi-layer cascading fallback stacks.
+
+#### Scenario: Linux-only headless credentials requested on another platform
+- **GIVEN** headless env credentials are scoped strictly to Linux
+- **WHEN** Windows or macOS receives `--no-keyring`, `RSRS_NO_KEYRING`, an `"env"` backend, or `RSRS_SUPER_FILE`
+- **THEN** reject the unsupported request directly and use native OS credentials; do not emulate Linux custody with ACL wrappers or layered fallback stacks.
+
 ### Requirement: Windows Windowless Runtime Detach & Native TCP Listener Lookup
 `rsrs-runtime` MUST remain a standard console-subsystem binary across platforms; on Windows, when `rsrs-runtime serve` starts with an attached console window (`GetConsoleWindow() != NULL`) without `--foreground`, without `RSRS_HOST_PLUGIN_CHANNEL`, and without an internal detachment marker, it MUST re-launch itself detached with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and null stdio (forwarding a single-use boot token if present) and exit `0` immediately. When already launched windowlessly (`GetConsoleWindow() == NULL`), it MUST serve in-process without re-launching. In addition, Windows TCP listener PID lookup in Runtime and CLI MUST use the native Win32 `GetExtendedTcpTable` API inside `respire_spawn` and MUST NOT spawn `netstat.exe`.
 

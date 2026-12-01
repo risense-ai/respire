@@ -45,6 +45,20 @@ fn verify_key_custody(operation_id: &str, source: &Path) -> Result<crate::output
     respire_host_control::KeyCoordinator::verify_custody(operation_id, source, &expected)
 }
 
+fn sweep_env_custody_best_effort(takeover: &respire_client_host::lock::LibraryLock) {
+    match respire_client_host::host_credentials::sweep_expired_env_custody(takeover) {
+        Ok(report) => {
+            if report.skipped_entries > 0 {
+                eprintln!("warning: env custody sweep skipped {} invalid or inaccessible entry/entries", report.skipped_entries);
+            }
+            if let Some(reason) = report.skipped_reason {
+                eprintln!("warning: env custody sweep deferred ({reason})");
+            }
+        }
+        Err(error) => eprintln!("warning: env custody sweep skipped ({error:#})"),
+    }
+}
+
 pub(crate) fn execute(command: &RuntimeCommand) -> Result<()> {
     match command {
         RuntimeCommand::Operation { operation_id, follow } => {
@@ -128,6 +142,10 @@ pub(crate) fn execute(command: &RuntimeCommand) -> Result<()> {
         RuntimeCommand::Stop => {
             let stopped = crate::rpc::probe_runtime()?;
             crate::rpc::stop_if_running()?;
+            match crate::runtime_policy::takeover_lock() {
+                Ok(takeover) => sweep_env_custody_best_effort(&takeover),
+                Err(error) => eprintln!("warning: env custody sweep skipped ({error:#})"),
+            }
             let result = match stopped {
                 Some(health) => crate::net_rpc::final_stop_receipt(&health, None)?,
                 None => json!({"state":"stopped", "already_stopped":true}),
@@ -143,6 +161,7 @@ pub(crate) fn execute(command: &RuntimeCommand) -> Result<()> {
             if !super::supervise::offline_keygen::start_explicit(&ownership)? {
                 start_explicit_locked(&ownership)?;
             }
+            sweep_env_custody_best_effort(&ownership);
             emit("runtime.start", status()?)
         }
         RuntimeCommand::Unlock => {

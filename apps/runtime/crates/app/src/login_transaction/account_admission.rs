@@ -140,7 +140,7 @@ pub fn control_register(ownership: &AuthOwnership, operation_id: &str, key: &str
     let slot = material.keyring_account.strip_prefix("login-").context("invalid host registration credential slot")?;
     ensure!(slot.len() == 32 && slot.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "invalid host registration credential slot");
-    require_persistent_auth_backend(&material.keyring_backend)?;
+    require_supported_auth_backend(&material.keyring_backend)?;
     let keys = crate::memory::SessionKeys::unlock_v4(&material.super_password,
         &material.kdf_salt, &material.wrapped_urk, &material.urk_nonce)
         .context("host registration material does not unlock its vault")?;

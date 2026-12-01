@@ -30,6 +30,11 @@ impl Maintenance {
     fn registration(&self, operation_id: &str, source: &Path,
         identity: &HostAuthIdentity) -> Result<Option<Registration>> {
         self.check_owner()?;
+        self.read_registration(operation_id, source, identity)
+    }
+
+    fn read_registration(&self, operation_id: &str, source: &Path,
+        identity: &HostAuthIdentity) -> Result<Option<Registration>> {
         let bytes = private_io::bounded_bytes(&self.registration_path()?, MAINTENANCE_MARKER_MAX_BYTES)?;
         let Some(bytes) = bytes else { return Ok(None); };
         let record: Registration = serde_json::from_slice(&bytes)?;
@@ -53,7 +58,7 @@ impl Maintenance {
             let material = if reused {
                 let bytes = private_io::bounded_bytes(&source.join("session.json"), MAINTENANCE_MARKER_MAX_BYTES)?
                     .context("unbound registration source is missing")?;
-                crate::auth_material::load(&serde_json::from_slice(&bytes)?)?
+                crate::auth_material::load_reused_session(&serde_json::from_slice(&bytes)?)?
             } else { crate::auth_material::generate()? };
             if let Some(expected) = supplied_super {
                 anyhow::ensure!(expected == material.super_password,
@@ -87,7 +92,26 @@ impl Maintenance {
     pub(crate) fn rollback_registration(&mut self, operation_id: &str, source: &Path,
         identity: &HostAuthIdentity) -> Result<()> {
         let Some(record) = self.registration(operation_id, source, identity)? else { return Ok(()); };
-        if record.reused { return Ok(()); }
+        if record.reused && record.candidate["keyring_backend"] != "env" { return Ok(()); }
+        Self::remove_registration_material(&record)
+    }
+
+    pub(crate) fn retire_env_registration(&mut self, operation_id: &str, source: &Path,
+        identity: &HostAuthIdentity) -> Result<()> {
+        anyhow::ensure!(self.completed, "registration retirement requires completed maintenance");
+        let (root, _) = selected_roots()?;
+        anyhow::ensure!(root == self.root, "maintenance installation changed");
+        ensure_registration(self.host.as_ref(), &self.root, &self.registration)?;
+        let owner = self.account_record.as_ref().context("original account binding unavailable")?;
+        let bytes = private_io::bounded_bytes(&owner.path, MAINTENANCE_MARKER_MAX_BYTES)?
+            .context("original account binding disappeared")?;
+        anyhow::ensure!(hash(&bytes) == owner.digest, "original account binding changed");
+        let Some(record) = self.read_registration(operation_id, source, identity)? else { return Ok(()); };
+        if record.candidate["keyring_backend"] != "env" { return Ok(()); }
+        Self::remove_registration_material(&record)
+    }
+
+    fn remove_registration_material(record: &Registration) -> Result<()> {
         let account = record.candidate["keyring_account"].as_str().context("registration slot is missing")?;
         let backend = record.candidate["keyring_backend"].as_str().context("registration backend is missing")?;
         let super_password = credentials::read_auth_super(account, backend)?;
@@ -102,7 +126,7 @@ impl Maintenance {
     }
 
     pub(crate) fn registration_super(&self, operation_id: &str, source: &Path,
-        identity: &HostAuthIdentity, target: &Path) -> Result<String> {
+        identity: &HostAuthIdentity, target: &Path) -> Result<Option<String>> {
         let record = self.registration(operation_id, source, identity)?
             .context("committed registration custody intent is missing")?;
         let bytes = private_io::bounded_bytes(&target.join("session.json"), MAINTENANCE_MARKER_MAX_BYTES)?
@@ -111,6 +135,12 @@ impl Maintenance {
         anyhow::ensure!(record.candidate.as_object().context("invalid registration candidate")?
             .iter().all(|(field, value)| session.get(field) == Some(value)),
             "committed registration vault differs from host custody intent");
-        Ok(crate::auth_material::load(&record.candidate)?.super_password)
+        let account = record.candidate["keyring_account"].as_str().context("registration slot is missing")?;
+        if record.candidate["keyring_backend"] == "env" && credentials::read_auth_super(account, "env")?.is_none() {
+            anyhow::ensure!(credentials::read_auth_password(account, "env")?.is_none(),
+                "registration custody is incomplete; retain the original operation");
+            return Ok(None);
+        }
+        Ok(Some(crate::auth_material::load(&record.candidate)?.super_password))
     }
 }

@@ -45,7 +45,7 @@ fn unsupported_metadata_keygen_never_enters_side_effects() -> Result<()> {
     // but deliberately lacks offline_keygen_handoff. No installer is called.
     let before=snapshot_tree(&root)?;
     let _trap=AdmissionTrap::install();
-    let error=keygen(None,false).err().context("unsupported Runtime accepted keygen")?;
+    let error=keygen(None,false,false).err().context("unsupported Runtime accepted keygen")?;
     assert_eq!(error.to_string(),"offline_keygen_handoff_unsupported: upgrade Runtime before generating local keys");
     assert_eq!(snapshot_tree(&root)?,before);
     assert!(!path(&root).exists());

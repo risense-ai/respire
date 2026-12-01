@@ -2,7 +2,7 @@
 
 ## 1. Resource & Spec Sync
 - [x] Author Change 011 `proposal.md`, `design.md`, `tasks.md`, and delta specs under `openspec/changes/011-windows-windowless-runtime-and-autostart/`.
-- [x] Sync `REQ-CLI-005` into `openspec/specs/cli-and-mcp/spec.md` and `openspec/feature-inventory.json`, and sync `Windows Windowless Runtime Detach & Native TCP Listener Lookup` into `openspec/specs/architecture-guardrails/spec.md`.
+- [x] Sync `REQ-CLI-006` into `openspec/specs/cli-and-mcp/spec.md` and `openspec/feature-inventory.json`, and sync `Windows Windowless Runtime Detach & Native TCP Listener Lookup` into `openspec/specs/architecture-guardrails/spec.md`.
 - [x] Run `validate-openspec.mjs`, `check-guardrails.mjs`, and `check-feature-inventory.mjs` and commit Resource artifacts first.
 
 ## 2. Runtime (`apps/runtime`)

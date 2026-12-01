@@ -2,7 +2,7 @@
 
 ## ADDED Requirements
 
-### Requirement: [REQ-CLI-005] Windows One-Shot Windowless Autostart & Subprocess Suppression
+### Requirement: [REQ-CLI-006] Windows One-Shot Windowless Autostart & Subprocess Suppression
 On Windows, `rsrs runtime supervise --data-dir <root>` MUST act as a one-shot windowless launcher: it MUST NOT bind `KILL_ON_JOB_CLOSE` to the scheduled task console or remain resident in a foreground terminal window; instead, it MUST verify registration ownership, reuse an active owned Runtime or launch `rsrs-runtime serve --supervised` detached with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, wait for `/api/health` readiness and unlock, and exit `0`. Unlike Unix's resident supervisor retry loop, this Windows one-shot launcher intentionally omits post-exit crash recovery (tracked for follow-up work under `risense-ai/respire#179`). Furthermore, `autostart remove` without `--stop` MUST fail closed when an owned Runtime is actively running, and Windows CLI/Client2 subprocess invocations (`taskkill`, `cmd.exe` hooks, and Client2 `runPluginCommand`) MUST set `CREATE_NO_WINDOW`.
 
 #### Scenario: Windows logon autostart launches Runtime windowlessly and exits

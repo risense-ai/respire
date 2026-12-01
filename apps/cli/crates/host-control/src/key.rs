@@ -179,7 +179,7 @@ fn execute_method(operation: &HostKeyOperation) -> &'static str {
 }
 
 /// Retain the original transaction identity alongside legacy terminal success fields.
-fn committed_summary(receipt: &HostKeyResult) -> Result<Value> {
+fn committed_summary(receipt: &HostKeyResult, original: &Original) -> Result<Value> {
     anyhow::ensure!(receipt.outcome == HostKeyOutcome::Committed && !receipt.verification_required,
         "key success summary requires a verified committed receipt");
     let mut summary = json!({"ok":true, "operation_id":receipt.operation_id,
@@ -190,8 +190,14 @@ fn committed_summary(receipt: &HostKeyResult) -> Result<Value> {
             summary["addr"] = json!(addr);
         }
         HostKeyOperation::SuperReset { .. } => {
-            summary["super"] = json!(receipt.super_password.as_deref()
-                .context("verified key receipt has no issued code")?);
+            if let Some(code) = receipt.super_password.as_deref() {
+                summary["super"] = json!(code);
+            } else {
+                anyhow::ensure!(cfg!(target_os = "linux") && original.candidate.as_ref()
+                    .is_some_and(|candidate| candidate["keyring_backend"] == "env"),
+                    "verified key receipt has no issued code");
+                summary["credential_state"] = json!("retired");
+            }
         }
     }
     Ok(summary)

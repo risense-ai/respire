@@ -6,6 +6,14 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+fn is_persistent_backend(value: &str) -> bool {
+    matches!(value, "native" | "secret_service")
+}
+
+fn is_supported_backend(value: &str) -> bool {
+    is_persistent_backend(value) || (cfg!(target_os = "linux") && matches!(value, "kernel" | "env"))
+}
+
 /// Only a missing file is absent; an existing file must be a valid session object.
 pub fn read_session_json(path: &Path) -> Result<Option<Value>> {
     let bytes = match std::fs::read(path) {
@@ -110,10 +118,11 @@ pub fn read_migrated_local_session(
     let current_namespace = session.get("crypto_namespace").is_some();
     anyhow::ensure!((!current_namespace || session["crypto_namespace"] == "rsrs:v1:")
         && session["wrapped_urk"].as_str().is_some_and(|value| value.starts_with("rsrs:v1:") == current_namespace)
-        && session["keyring_backend"] != "kernel", "invalid migrated local namespace or backend");
+        && session["keyring_backend"].as_str().is_some_and(is_persistent_backend),
+        "invalid migrated local namespace or backend");
     if let Some(field) = match version { 1 => Some("secret"), 3 => Some("secret_key"), _ => None } {
         if let Some(backend) = session.get("legacy_secret_backend") {
-            anyhow::ensure!(backend.as_str().is_some_and(|value| matches!(value, "native" | "secret_service"))
+            anyhow::ensure!(backend.as_str().is_some_and(is_persistent_backend)
                 && session.get("secret").is_none() && session.get("secret_key").is_none(),
                 "invalid migrated local legacy credential custody");
         } else {
@@ -170,8 +179,8 @@ pub fn auth_session_identity(
     anyhow::ensure!((keygen || offline_recovery_candidate(&session))
         && fields.iter().all(|field| session[*field].as_str().is_some_and(|value| !value.is_empty())),
         "unbound auth session must be an exact keygen or offline recovery candidate");
-    anyhow::ensure!(session["keyring_backend"] != "kernel",
-        "unbound auth requires a persistent credential backend");
+    anyhow::ensure!(session["keyring_backend"].as_str().is_some_and(is_supported_backend),
+        "unbound auth requires a supported credential backend");
     let operation_id = session["auth_operation_id"].as_str()
         .context("unbound auth operation ID is missing")?;
     let id = operation_id.as_bytes();
@@ -191,10 +200,11 @@ fn offline_recovery_candidate(session: &Value) -> bool {
     let Some(version @ (1 | 2 | 4)) = session["vault_version"].as_i64() else { return false; };
     session["user"] == "" && session["addr"] == ""
         && object.len() == (if version == 1 { 10 } else { 9 })
-        && (version != 1 || session["secret"].as_str().is_some_and(|value| !value.is_empty()))
+        && (version != 1 || (session["legacy_secret_backend"].as_str().is_some_and(is_supported_backend)
+            && session["legacy_secret_backend"] == session["keyring_backend"]))
         && object.keys().all(|field| matches!(field.as_str(), "user" | "addr" | "vault_version"
             | "kdf_salt" | "wrapped_urk" | "urk_nonce" | "keyring_account" | "keyring_backend" | "auth_operation_id")
-            || (version == 1 && field == "secret"))
+            || (version == 1 && field == "legacy_secret_backend"))
 }
 
 #[cfg(test)]
@@ -222,7 +232,15 @@ mod tests {
         assert!(read(&changed).is_err());
         changed["addr"] = serde_json::json!("");
         assert!(matches!(read(&changed)?, AuthSessionIdentity::Unbound { .. }));
-        for (field, value) in [("keyring_backend", "kernel"), ("auth_operation_id", "foreign-operation"),
+        for backend in ["kernel", "env"] {
+            let mut headless = changed.clone();
+            headless["keyring_backend"] = serde_json::json!(backend);
+            #[cfg(target_os = "linux")]
+            assert!(matches!(read(&headless)?, AuthSessionIdentity::Unbound { .. }));
+            #[cfg(not(target_os = "linux"))]
+            assert!(read(&headless).is_err());
+        }
+        for (field, value) in [("keyring_backend", "unsupported"), ("auth_operation_id", "foreign-operation"),
             ("kdf_salt", ""), ("token", "unexpected-token")] {
             let mut invalid = changed.clone();
             invalid[field] = serde_json::json!(value);
@@ -243,6 +261,13 @@ mod tests {
             if version == 3 { migrated["secret_key"] = serde_json::json!("original-secret-key"); }
             assert!(read(&migrated).is_err());
             assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
+            for backend in ["kernel", "env", "unsupported"] {
+                let mut invalid = migrated.clone();
+                invalid["keyring_backend"] = serde_json::json!(backend);
+                std::fs::write(&path, serde_json::to_vec(&invalid)?)?;
+                assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
+            }
+            std::fs::write(&path, serde_json::to_vec(&migrated)?)?;
             if matches!(version, 1 | 3) {
                 let mut factor_free = migrated.clone();
                 let fields = factor_free.as_object_mut().context("migration fixture must be an object")?;
@@ -251,9 +276,11 @@ mod tests {
                 fields.insert("legacy_secret_backend".into(), serde_json::json!("native"));
                 std::fs::write(&path, serde_json::to_vec(&factor_free)?)?;
                 assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
-                factor_free["legacy_secret_backend"] = serde_json::json!("kernel");
-                std::fs::write(&path, serde_json::to_vec(&factor_free)?)?;
-                assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
+                for invalid_backend in ["kernel", "env", "unsupported"] {
+                    factor_free["legacy_secret_backend"] = serde_json::json!(invalid_backend);
+                    std::fs::write(&path, serde_json::to_vec(&factor_free)?)?;
+                    assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
+                }
                 std::fs::write(&path, serde_json::to_vec(&migrated)?)?;
             }
             assert!(host_session_user_of_dir(root.path(), |_| "digest".to_owned())?.is_none());
@@ -303,9 +330,9 @@ mod tests {
                 "kdf_salt":"salt", "wrapped_urk":"wrap", "urk_nonce":"nonce",
                 "keyring_account":"login-fixture", "keyring_backend":"native",
                 "auth_operation_id":"00000000-0000-4000-8000-000000000001"});
-            if version == 1 { session["secret"] = serde_json::json!("synthetic-account-secret"); }
+            if version == 1 { session["legacy_secret_backend"] = serde_json::json!("native"); }
             assert!(offline_recovery_candidate(&session));
-            for field in ["token", "session_id", "pass", "super", "secret_key"] {
+            for field in ["token", "session_id", "pass", "super", "secret", "secret_key"] {
                 let mut changed = session.clone();
                 changed[field] = serde_json::json!("unexpected");
                 assert!(!offline_recovery_candidate(&changed));
@@ -313,6 +340,11 @@ mod tests {
             for (field, value) in [("user", "named-account"), ("addr", "https://never-contact.invalid")] {
                 let mut changed = session.clone();
                 changed[field] = serde_json::json!(value);
+                assert!(!offline_recovery_candidate(&changed));
+            }
+            for backend in ["unsupported", "secret_service"] {
+                let mut changed = session.clone();
+                changed["legacy_secret_backend"] = serde_json::json!(backend);
                 assert!(!offline_recovery_candidate(&changed));
             }
             session["vault_version"] = serde_json::json!(3);

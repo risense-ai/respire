@@ -477,6 +477,7 @@ mod tests {
         anyhow::ensure!(plain_value("bad\nvalue").is_err());
         for secret in [
             "RSRS_SUPER",
+            "RSRS_SUPER_FILE",
             "RSRS_TOKEN",
             "RSRS_RPC_TOKEN",
             "GH_TOKEN",

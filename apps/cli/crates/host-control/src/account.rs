@@ -513,8 +513,8 @@ impl AccountCoordinator {
                     .verify_account_target(&source, operation_id, &receipt, register)
                     .map_err(|error| error.context(unknown()))?;
                 let registration_super = if register {
-                    Some(maintenance.registration_super(operation_id, &source, &original_identity,
-                        receipt.target_profile.as_deref().context("committed registration target is missing")?)?)
+                    maintenance.registration_super(operation_id, &source, &original_identity,
+                        receipt.target_profile.as_deref().context("committed registration target is missing")?)?
                 } else { None };
                 maintenance.finish().map_err(|error| {
                     error.context(AccountHandoffPending {
@@ -532,7 +532,9 @@ impl AccountCoordinator {
                             register,
                         })
                     })?;
-                if !register {
+                if register {
+                    maintenance.retire_env_registration(operation_id, &source, &original_identity)?;
+                } else {
                     crate::login_custody::LoginCustody::open(&takeover, maintenance.installation_root(),
                         &source, operation_id)?.finish(false)?;
                 }
@@ -549,6 +551,8 @@ impl AccountCoordinator {
                 })?;
                 if let Some(super_password) = registration_super {
                     envelope.summary["super_password"] = serde_json::json!(super_password);
+                } else if register {
+                    envelope.summary["credential_state"] = serde_json::json!("retired");
                 }
                 Ok(envelope)
             }

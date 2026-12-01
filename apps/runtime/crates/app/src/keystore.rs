@@ -7,6 +7,14 @@ use anyhow::{anyhow, Context, Result};
 const SERVICE: &str = "rsrs";
 const VAULT_SERVICE: &str = "rsrs";
 
+pub fn is_persistent_auth_backend(backend: &str) -> bool {
+    matches!(backend, "native" | "secret_service")
+}
+
+pub fn is_supported_auth_backend(backend: &str) -> bool {
+    is_persistent_auth_backend(backend) || (cfg!(target_os = "linux") && matches!(backend, "kernel" | "env"))
+}
+
 #[derive(Clone, Copy)]
 enum Backend {
     #[cfg(any(not(target_os = "linux"), all(any(test, feature = "test-support"), not(feature = "native-credential-fixtures"))))]
