@@ -188,19 +188,22 @@ function collectPatchHeaderPaths(str, addPath, state) {
   }
   for (let i = 0; i < lines.length && !state.tooManyRaw && !state.tooManyUnique; i += 1) {
     const line = lines[i];
-    if (/^\*\*\* (?:Begin Patch|End Patch|End of File)\b/.test(line)) {
+    const patchMarker = /^\*\*\* (?:Begin Patch|End Patch|End of File)\b/.test(line);
+    const patchFileMatch = line.match(/^\*\*\* (?:Update File|Add File|Delete File|Move to):(?:[ \t]*(.*)$)?/);
+    if (patchMarker || patchFileMatch) {
       finishCountedHunk();
-      if (line.startsWith('*** Begin Patch')) sectionMode = 'v4a';
-      if (line.startsWith('*** End Patch')) sectionMode = 'none';
-      continue;
-    }
-    const patchFileMatch = line.match(/^\*\*\* (?:Update File|Add File|Delete File|Move to):[ \t]*(.*)$/);
-    if (patchFileMatch) {
-      finishCountedHunk();
-      sectionMode = 'v4a';
-      const cleaned = unquotePatchToken(patchFileMatch[1]);
-      if (!cleaned || cleaned === '/dev/null') state.unparseablePatch = true;
-      else addPath(cleaned);
+      if (sectionMode !== 'none' && sectionMode !== 'v4a') {
+        state.unparseablePatch = true;
+      } else if (patchFileMatch) {
+        sectionMode = 'v4a';
+        const cleaned = unquotePatchToken(patchFileMatch[1]);
+        if (!cleaned || cleaned === '/dev/null') state.unparseablePatch = true;
+        else addPath(cleaned);
+      } else if (line.startsWith('*** Begin Patch')) {
+        sectionMode = 'v4a';
+      } else if (line.startsWith('*** End Patch')) {
+        sectionMode = 'none';
+      }
       continue;
     }
     if (sectionMode === 'v4a') {

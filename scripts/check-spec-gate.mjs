@@ -451,13 +451,13 @@ async function main(args) {
       declaredSurfaces: history.committedDeclaredSurfaces,
       branchOrder: history.order,
     });
-    if (syncCheck.waived) {
-      console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
-      return 0;
-    }
     if (!syncCheck.ok) {
       for (const v of syncCheck.violations) console.error(`Spec gate (ci-range): ${v}`);
       return 1;
+    }
+    if (syncCheck.waived) {
+      console.log(`Spec gate (ci-range) passed via bounded internal-bugfix waiver (${syncCheck.triggeredRules.join(', ')}).`);
+      return 0;
     }
     const branchState = collectBranchState(repoRoot, mergeBase, head, {
       skipWorktreeStatus: true, precomputedHistory: history, knownMergeBase: mergeBase,

@@ -66,16 +66,17 @@ export function checkSyncAlignment({
   baseRef = null,
   headRef = null,
 }) {
-  const activePaths = (changedFiles || []).filter(Boolean).map(normalizePath);
   const addedPaths = (addedFiles || []).filter(Boolean).map(normalizePath);
+  const activePaths = [...new Set([...(changedFiles || []).filter(Boolean).map(normalizePath), ...addedPaths])];
   const deletedPaths = (deletedFiles || []).filter(Boolean).map(normalizePath);
-  const allPaths = [...new Set([...activePaths, ...addedPaths, ...deletedPaths])];
+  const allPaths = [...new Set([...activePaths, ...deletedPaths])];
   const productPaths = allPaths.filter((file) => Boolean(classifyProductFile(file)));
   const addedProductPaths = addedPaths.filter((file) => Boolean(classifyProductFile(file)));
   const deletedProductPaths = deletedPaths.filter((file) => Boolean(classifyProductFile(file)));
-  const triggered = triggeredRulesForFiles(allPaths);
+  const registeredDeletions = deletedProductPaths.filter((file) => !classifyProductFile(file).unregistered);
+  const triggered = triggeredRulesForFiles([...activePaths, ...registeredDeletions]);
   const triggeredRules = triggered.map(({ id }) => id);
-  const unregistered = unregisteredProductTargets(productPaths);
+  const unregistered = unregisteredProductTargets(activePaths);
   const hasUnregistered = unregistered.length > 0;
   const violations = [];
   let waived = false;
@@ -87,7 +88,6 @@ export function checkSyncAlignment({
       .filter(({ maskedMatch }) => maskedMatch);
 
     if (declarations.length > 0) {
-      if (hasUnregistered) violations.push('No-Drift: internal-bugfix cannot waive unregistered apps/ product surfaces.');
       let hasExistingSpecAnchor = true;
       const hasReason = declarations.every(({ line, maskedMatch }) => {
         if (maskedMatch[1].includes('\x01')) return false;
@@ -129,7 +129,7 @@ export function checkSyncAlignment({
       waived = !hasUnregistered && hasReason && hasExistingSpecAnchor && hasRegressionTest && !hasGovernanceChanges && !exceedsBlastRadius && !hasAddedOrDeletedProduct;
     }
 
-    if (!waived) {
+    if (!waived && !hasUnregistered) {
       const resolvedOrder = typeof branchOrder === 'function' ? branchOrder() : branchOrder;
       if (resolvedOrder && typeof resolvedOrder.ok === 'boolean') {
         if (!resolvedOrder.ok) violations.push(...resolvedOrder.violations);
@@ -140,12 +140,14 @@ export function checkSyncAlignment({
           if (!order.ok) violations.push(...order.violations);
         }
       }
+    }
+    if (!waived) {
+      if (hasUnregistered) violations.push(`unregistered-app-surface: ${formatUnregisteredAppReason(unregistered)}`);
       const resolvedDeclared = declaredSurfaces instanceof Set
         ? declaredSurfaces
         : (Array.isArray(declaredSurfaces)
           ? new Set(declaredSurfaces.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
           : collectDeclaredSurfaces(repoRoot, activePaths, { gitRef: headRef }));
-      if (hasUnregistered) violations.push(`unregistered-app-surface: ${formatUnregisteredAppReason(unregistered)}`);
       for (const rule of triggered) {
         if (rule.unregistered) continue;
         if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
@@ -155,6 +157,7 @@ export function checkSyncAlignment({
     }
   }
 
+  waived = waived && violations.length === 0;
   return { ok: violations.length === 0, triggeredRules, violations, waived };
 }
 

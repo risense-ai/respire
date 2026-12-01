@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { collectBranchState, evaluateSpecGate } from './check-spec-gate.mjs';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
 import { extractHookTargetInfo, resolveRealPath } from './spec-gate-hook.mjs';
-import { classifyProductFile, formatUnregisteredAppReason, readFileAtGitRef, resolveGitDirFast, verifyAnySpecRefExists } from './sync-surfaces.mjs';
+import { classifyProductFile, readFileAtGitRef, resolveGitDirFast, verifyAnySpecRefExists } from './sync-surfaces.mjs';
 
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
@@ -210,6 +210,7 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
   const denyCases = [
     ['header-like hunk body before next hunk', docHeaders + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -4 +4 @@\n-old\n+new\n', /Mode A Resource-First|unparseable patch/],
     ['decoy hunk before governed file headers', docs + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /Mode A Resource-First|unparseable patch/],
+    ['v4a marker after unified hunk', docs + '*** Begin Patch\n--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /unparseable patch/],
     ['c/w headers after completed hunk', docs + '--- c/' + core + '\n+++ w/' + core + '\n', /unparseable patch/],
     ['c/w headers after v4a section', v4aDocs + '--- c/' + core + '\n+++ w/' + core + '\n', /unparseable patch/],
     ['new counted file after uncounted hunk', openDocs + '--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /Mode A Resource-First/],
@@ -504,7 +505,7 @@ test('enforces Resource-first ordering for merge-resolution product edits while 
   assert.equal(goodMergeCi.status, 0, goodMergeCi.stderr);
 });
 test('P3: unregistered app products fail closed across all gates and exemptions still allow', (t) => {
-  assert.equal(formatUnregisteredAppReason([]), 'Unregistered apps/ product targets: (none).');
+  assert.equal(checkSyncAlignment({ deletedFiles: ['apps/neo/x.rs'] }).ok, true);
   const { cwd, git, write } = initHookRepo(t);
   const products = ['apps/neo/crates/engine/src/lib.rs', 'apps/NEW/x.rs', 'apps/evil.rs', 'apps/NEW/Cargo.toml'];
   const exempt = ['apps/neo/docs/README.md', 'apps/neo/scripts/build.sh', 'apps/neo/x_tests.rs', 'apps/README.md', 'apps/runtime/LICENSE'];
@@ -558,8 +559,7 @@ test('P3: unregistered app products fail closed across all gates and exemptions 
         const alignment = checkSyncAlignment({ repoRoot: cwd, baseRef: base, ...support });
         assert.equal(alignment.ok, false, file);
         assert.equal(alignment.waived, false, file);
-        assert.ok(alignment.violations.some((v) => /unregistered/.test(v)), alignment.violations.join('; '));
-        if (support.prBody) assert.ok(alignment.violations.some((v) => /No-Drift: internal-bugfix.*unregistered/.test(v)));
+        assert.equal(alignment.violations.filter((v) => /unregistered/i.test(v)).length, 1, alignment.violations.join('; '));
       }
       write(file, '// changed ' + phase + '\n');
     }
@@ -573,11 +573,10 @@ test('P3: unregistered app products fail closed across all gates and exemptions 
     for (const args of [['--base', base], ['--base', resourceHead, '--pr-body-file', join(cwd, 'waiver.txt')]]) {
       const ci = run('--ci-range', ...args);
       assert.equal(ci.status, 1, ci.stdout);
-      assert.match(ci.stderr, /unregistered-app-surface/);
+      assert.equal(ci.stderr.split(/\r?\n/).filter((line) => /unregistered/i.test(line)).length, 1, ci.stderr);
     }
   }
 });
-
 test('P3: Git C-quoted patch paths are decoded before classification', (t) => {
   const { cwd } = initHookRepo(t);
   const docs = '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n';
@@ -592,7 +591,7 @@ test('P3: Git C-quoted patch paths are decoded before classification', (t) => {
   for (const [escaped, reason] of cases) {
     const diff = 'diff --git "a/' + escaped + '" "b/' + escaped + '"\n';
     for (const header of [diff, '--- "a/' + escaped + '"\n+++ "b/' + escaped + '"\n', 'rename from "' + escaped + '"\n', 'copy to "' + escaped + '"\n', 'Binary files "a/' + escaped + '" and "b/' + escaped + '" differ\n', '*** Update File: "' + escaped + '"\n']) {
-      const out = runHook(cwd, { toolCall: { name: 'apply_patch', args: { patch: docs + header } } });
+      const out = runHook(cwd, { toolCall: { name: 'apply_patch', args: { patch: header.startsWith('***') ? header + '*** End Patch\n' + docs : docs + header } } });
       assert.equal(out.decision, reason ? 'deny' : 'allow', header + JSON.stringify(out));
       if (reason) assert.match(out.reason, reason, header);
     }

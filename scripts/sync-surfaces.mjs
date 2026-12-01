@@ -275,9 +275,7 @@ export function unregisteredProductTargets(files) {
 }
 
 export function formatUnregisteredAppReason(files) {
-  const rule = files.length ? classifyProductFile(files[0]) : null;
-  if (!rule) return 'Unregistered apps/ product targets: (none).';
-  return `Unregistered apps/ product targets: ${files.join(', ')}. Please ${rule.supportPaths}.`;
+  return `Unregistered apps/ product targets: ${files.join(', ')}. Please register the new product surface in SURFACE_RULES (scripts/sync-surfaces.mjs) and governing specs (openspec/specs/governance/spec.md) first.`;
 }
 
 export function triggeredRulesForFiles(files) {
@@ -325,6 +323,14 @@ export function evaluatePerSurfaceOrder(resourceEvents, productEvents, { firstRe
     }
 
     for (const rule of triggeredRulesForFiles(entry.productFiles)) {
+      if (rule.unregistered) {
+        return {
+          ok: false,
+          violations: [formatUnregisteredAppReason(entry.productFiles.filter((f) => classifyProductFile(f)?.unregistered))],
+          firstResourceCommit: resolvedFirstResource,
+          firstProductCommit,
+        };
+      }
       if (checkedRules.has(rule.id)) continue;
       checkedRules.add(rule.id);
       if (ruleSatisfiedBy(rule, priorResources, { declaredSurfaces: priorDeclared })) continue;
