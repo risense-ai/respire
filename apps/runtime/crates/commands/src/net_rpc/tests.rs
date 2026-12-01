@@ -401,31 +401,12 @@ fn port_is_open_sees_local_listener() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let localized = b"\r\n\xbb\xee\xb6\xaf\xc1\xac\xbd\xd3\r\n  TCP  127.0.0.1:43210  0.0.0.0:0  LISTENING  1234\r\n  TCP  [::1]:43211  [::]:0  TIME_WAIT  0\r\n";
-        if windows_listener_pid_from_netstat(localized, 43210).map_err(|err| err.to_string())? != Some(1234) {
-            return Err("localized headings hid a valid TCP listener".into());
-        }
-        if windows_listener_pid_from_netstat(localized, 43211).map_err(|err| err.to_string())?.is_some() {
-            return Err("TIME_WAIT was treated as a listener".into());
-        }
-        for invalid in [
-            &b"  TCP  127.0.0.1:43210  0.0.0.0:0  LISTENING  invalid\r\n"[..],
-            &b"  TCP  127.0.0.1:43210  0.0.0.0:0  LISTENING  \xff\r\n"[..],
-            &b"  TCP  127.0.0.1:43210  0.0.0.0:0  LISTENING\r\n"[..],
-            &b"  TCP  127.0.0.1:43210  0.0.0.0:0  LISTENING  0\r\n"[..],
-            &b"  TCP  127.0.0.1:43210  0.0.0.0:0  LISTENING  1234\r\n  TCP  127.0.0.1:43211  0.0.0.0:0  LISTENING  invalid\r\n"[..],
-        ] {
-            match windows_listener_pid_from_netstat(invalid, 43210) {
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {},
-                other => return Err(format!("invalid TCP row was not rejected: {other:?}")),
-            }
-        }
-        let owner = windows_listener_pid_on(port).map_err(|err| err.to_string())?;
+        let owner = pid_listening_on(port).map_err(|err| err.to_string())?;
         if owner != Some(std::process::id()) {
             return Err(format!("listener on {port} has unexpected owner: {owner:?}"));
         }
         drop(listener);
-        let owner = windows_listener_pid_on(port).map_err(|err| err.to_string())?;
+        let owner = pid_listening_on(port).map_err(|err| err.to_string())?;
         if owner.is_some() {
             return Err(format!("closed listener on {port} still has an owner: {owner:?}"));
         }

@@ -124,6 +124,17 @@
         "apps/cli/crates/host-control/src/auth_material.rs"
       ]
     },
+    "REQ-CLI-006": {
+      "spec": "openspec/specs/cli-and-mcp/spec.md",
+      "surface": "cli-surface",
+      "proofs": [
+        "scripts/check-guardrails.mjs",
+        "apps/runtime/spawn/src/tcp_listener.rs",
+        "apps/cli/spawn/src/lib.rs",
+        "apps/client2/internal/desktop/plugins_windows_test.go",
+        "apps/client2/internal/host/runtime_start_windows_test.go"
+      ]
+    },
     "REQ-GOV-001": {
       "spec": "openspec/specs/governance/spec.md",
       "surface": "governance",

@@ -61,6 +61,14 @@ pub(crate) fn spawn_detached_runtime(
     spawn_serving(binary, arguments, None, true)
 }
 
+pub(crate) fn spawn_managed_detached_runtime(
+    binary: &Path,
+    arguments: &[OsString],
+    managed_id: &str,
+) -> Result<(Child, u32, String)> {
+    spawn_serving(binary, arguments, Some(managed_id), true)
+}
+
 fn spawn_serving(
     binary: &Path,
     arguments: &[OsString],

@@ -58,6 +58,10 @@ func configureCommand(cmd *exec.Cmd) {
 }
 
 func configureRuntimeCommand(cmd *exec.Cmd) {
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, "RSRS_RUNTIME_DETACHED_CHILD=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
 }
 

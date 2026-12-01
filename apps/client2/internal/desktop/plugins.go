@@ -216,6 +216,7 @@ func runPluginCommand(ctx context.Context, command pluginCommand, out *pluginOut
 	if cmd == nil {
 		cmd = exec.CommandContext(ctx, exe, command.args...)
 	}
+	configurePluginCommand(cmd)
 	cmd.Dir = command.dir
 	if len(command.env) > 0 {
 		cmd.Env = command.env

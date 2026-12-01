@@ -21,7 +21,7 @@ pub(crate) fn probe_runtime() -> Result<Option<crate::net_rpc::Health>> {
 /// Recovery must not wait on RPC, model locks or a library lock.
 pub(crate) fn force_stop_for_reset() -> Result<Option<u32>> {
     let port = crate::net_rpc::rpc_port();
-    let Some(pid) = crate::net_rpc::pid_listening_on(port) else {
+    let Some(pid) = crate::net_rpc::pid_listening_on(port)? else {
         if crate::net_rpc::port_is_open() {
             bail!("CPU saved, but cannot identify runtime on port {port}");
         }
@@ -31,11 +31,16 @@ pub(crate) fn force_stop_for_reset() -> Result<Option<u32>> {
         bail!("CPU saved; refusing to terminate non-runtime process {pid} on port {port}");
     }
     #[cfg(windows)]
-    let status = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = {
+        use std::os::windows::process::CommandExt;
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(respire_spawn::CREATE_NO_WINDOW)
+            .status()?
+    };
     #[cfg(unix)]
     let status = Command::new("kill")
         .args(["-KILL", &pid.to_string()])
@@ -294,6 +299,43 @@ pub(crate) fn drain_occupant_for_restart(
     Ok(())
 }
 
+pub(crate) fn verify_spawned_runtime_health(
+    health: &crate::net_rpc::Health,
+    runtime_pid: u32,
+    executable: &std::path::Path,
+    instance_id: &str,
+) -> Result<()> {
+    let birth = crate::autostart::process_birth(runtime_pid)?
+        .context("starting runtime process exited")?;
+    let birth_prefix = if cfg!(windows) {
+        "windows-filetime-"
+    } else if cfg!(target_os = "linux") {
+        "linux-starttime-"
+    } else {
+        "darwin-lstart-"
+    };
+    anyhow::ensure!(
+        health.pid == runtime_pid
+            && health.process_start_id == format!("{birth_prefix}{birth}")
+            && health.v == PROTOCOL_V
+            && health.generation > 0
+            && !health.account_id.is_empty()
+            && health.instance_id == instance_id
+            && crate::mcp::exe_matches_dest(&health.exe, executable)
+            && !health.data_dir.is_empty()
+            && crate::mcp::same_path(
+                std::path::Path::new(&health.data_dir),
+                &respire_client_host::config::control_roots()?.1,
+            ),
+        "runtime owner changed during startup"
+    );
+    Ok(())
+}
+
+pub(crate) fn runtime_ready_for_host(health: &crate::net_rpc::Health, off_mode: bool) -> bool {
+    health.store_ready || off_mode || health.credential_state == "required"
+}
+
 pub(super) fn wait_daemon_ready(
     child: &mut std::process::Child,
     runtime_pid: u32,
@@ -311,32 +353,8 @@ pub(super) fn wait_daemon_ready(
         }
         if let Some(health) = probe_runtime()? {
             last_store_ready = Some(health.store_ready);
-            let birth = crate::autostart::process_birth(runtime_pid)?
-                .context("starting runtime process exited")?;
-            let birth_prefix = if cfg!(windows) {
-                "windows-filetime-"
-            } else if cfg!(target_os = "linux") {
-                "linux-starttime-"
-            } else {
-                "darwin-lstart-"
-            };
-            anyhow::ensure!(
-                health.pid == runtime_pid
-                    && health.process_start_id == format!("{birth_prefix}{birth}")
-                    && health.v == PROTOCOL_V
-                    && health.generation > 0
-                    && !health.account_id.is_empty()
-                    && health.instance_id == instance_id
-                    && crate::mcp::exe_matches_dest(&health.exe, executable)
-                    && health.v == PROTOCOL_V
-                    && !health.data_dir.is_empty()
-                    && crate::mcp::same_path(
-                        std::path::Path::new(&health.data_dir),
-                        &respire_client_host::config::control_roots()?.1
-                    ),
-                "runtime owner changed during startup"
-            );
-            if health.store_ready || off_mode || health.credential_state == "required" {
+            verify_spawned_runtime_health(&health, runtime_pid, executable, instance_id)?;
+            if runtime_ready_for_host(&health, off_mode) {
                 expectation.confirm_credentials(&health)?;
                 return Ok(());
             }

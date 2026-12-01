@@ -141,83 +141,23 @@ pub fn port_is_open_on(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
-/// Query the local TCP table without treating a failed query as an absent listener.
-#[cfg(windows)]
-pub fn windows_listener_pid_on(port: u16) -> std::io::Result<Option<u32>> {
-    let out = std::process::Command::new("netstat")
-        .args(["-ano", "-p", "tcp"])
-        .output()?;
-    if !out.status.success() {
-        return Err(std::io::Error::other(format!("netstat TCP listener query failed: {}", out.status)));
-    }
-    windows_listener_pid_from_netstat(&out.stdout, port)
-}
-
-#[cfg(windows)]
-fn windows_listener_pid_from_netstat(stdout: &[u8], port: u16) -> std::io::Result<Option<u32>> {
-    let needle = format!(":{port}");
-    let mut owner = None;
-    for line in stdout.split(|byte| *byte == b'\n') {
-        let line = line.trim_ascii_start();
-        // Localized headings use the OEM code page; TCP data rows use ASCII fields.
-        if line.split(|byte| byte.is_ascii_whitespace()).next() != Some(&b"TCP"[..]) {
-            continue;
-        }
-        let text = std::str::from_utf8(line)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let fields: Vec<_> = text.split_whitespace().collect();
-        if fields.len() != 5 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid TCP table row"));
-        }
-        let pid = fields[4].parse::<u32>()
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        if fields[3] == "LISTENING" {
-            if pid == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "TCP listener PID is zero"));
-            }
-            if fields[1].ends_with(&needle) && owner.is_none() {
-                owner = Some(pid);
-            }
-        }
-    }
-    Ok(owner)
-}
-
-pub fn pid_listening_on(port: u16) -> Option<u32> {
+/// Query the local TCP listener PID without treating a failed native query as absent.
+pub fn pid_listening_on(port: u16) -> std::io::Result<Option<u32>> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("netstat")
-            .args(["-ano", "-p", "tcp"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let needle = format!(":{}", port);
-        for line in text.lines() {
-            let line = line.trim();
-            if !line.contains("LISTENING")
-                || !line
-                    .split_whitespace()
-                    .nth(1)
-                    .is_some_and(|address| address.ends_with(&needle))
-            {
-                continue;
-            }
-            let pid = line.split_whitespace().last()?.parse().ok()?;
-            if pid != 0 {
-                return Some(pid);
-            }
-        }
-        None
+        respire_spawn::tcp_listener_pid_on(port)
     }
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("lsof")
+        let Ok(out) = std::process::Command::new("lsof")
             .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
             .output()
-            .ok()?;
-        String::from_utf8_lossy(&out.stdout)
+        else {
+            return Ok(None);
+        };
+        Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
-            .find_map(|line| line.trim().parse().ok())
+            .find_map(|line| line.trim().parse().ok()))
     }
 }
 

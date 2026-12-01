@@ -502,7 +502,7 @@ fn stop_native_listener_open(port: u16, _timeout: Duration) -> std::io::Result<b
     #[cfg(windows)]
     {
         // Windows can time out connecting to a closed loopback port; query the OS table instead.
-        respire_commands::net_rpc::windows_listener_pid_on(port).map(|pid| pid.is_some())
+        respire_commands::net_rpc::pid_listening_on(port).map(|pid| pid.is_some())
     }
     #[cfg(not(windows))]
     {

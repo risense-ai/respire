@@ -88,6 +88,7 @@ struct Flags {
     json: bool,
     serve: bool,
     version: bool,
+    foreground: bool,
     host: String,
     port: Option<u16>,
     data_dir: Option<std::path::PathBuf>,
@@ -100,6 +101,7 @@ impl Default for Flags {
             json: false,
             serve: false,
             version: false,
+            foreground: false,
             host: "127.0.0.1".to_owned(),
             port: None,
             data_dir: None,
@@ -109,7 +111,17 @@ impl Default for Flags {
 }
 
 fn usage() -> &'static str {
-    "Usage: rsrs-runtime serve [--host 127.0.0.1] [--port 15169] [--data-dir DIR] [--supervised]\n       rsrs-runtime --version\n"
+    "Usage: rsrs-runtime serve [--host 127.0.0.1] [--port 15169] [--data-dir DIR] [--supervised] [--foreground]\n       rsrs-runtime --version\n"
+}
+
+#[cfg(any(windows, test))]
+fn should_detach_console(
+    foreground: bool,
+    already_detached: bool,
+    has_plugin_channel: bool,
+    has_console: bool,
+) -> bool {
+    !foreground && !already_detached && !has_plugin_channel && has_console
 }
 
 fn run(boot_token: Option<String>) -> Result<i32> {
@@ -208,6 +220,25 @@ fn run(boot_token: Option<String>) -> Result<i32> {
         }
         return Err(error).context("Runtime client configuration is invalid");
     }
+    #[cfg(windows)]
+    {
+        let already_detached = std::env::var_os("RSRS_RUNTIME_DETACHED_CHILD").is_some();
+        std::env::remove_var("RSRS_RUNTIME_DETACHED_CHILD");
+        if should_detach_console(
+            flags.foreground,
+            already_detached,
+            std::env::var_os("RSRS_HOST_PLUGIN_CHANNEL").is_some(),
+            respire_spawn::has_console_window(),
+        ) {
+            let forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            respire_spawn::spawn_detached_self(
+                &std::env::current_exe()?,
+                &forward_args,
+                boot_token.as_deref(),
+            )?;
+            return Ok(0);
+        }
+    }
     // Bare invocation serves in the foreground.
     serve_command(&flags, boot_token.as_deref())
 }
@@ -220,10 +251,15 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags> {
             "--json" => flags.json = true,
             "serve" | "--runtime-internal" => flags.serve = true,
             "--version" => flags.version = true,
+            "--foreground" => flags.foreground = true,
             "--supervised" => flags.supervised = true,
             "--host" => {
                 let value = args.next().context("--host requires a value")?;
-                anyhow::ensure!(!value.is_empty(), "--host requires a loopback address");
+                anyhow::ensure!(
+                    value == "localhost"
+                        || value.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()),
+                    "--host requires an IPv4 loopback address (127.0.0.1) or localhost (IPv4 loopback-only contract; see #184)"
+                );
                 flags.host = value;
             }
             "--port" => {
@@ -320,7 +356,16 @@ mod frontend_route_tests {
         std::fs::remove_dir_all(&directory)?;
         assert!(!parse(&[])?.version);
         assert!(parse(&["serve"])?.serve);
+        assert!(parse(&["serve", "--foreground"])?.foreground);
+        assert!(!parse(&["serve"])?.foreground);
+        assert!(super::should_detach_console(false, false, false, true));
+        assert!(!super::should_detach_console(true, false, false, true));
+        assert!(!super::should_detach_console(false, true, false, true));
+        assert!(!super::should_detach_console(false, false, true, true));
+        assert!(!super::should_detach_console(false, false, false, false));
         assert!(parse(&["--runtime-internal"])?.serve);
+        assert_eq!(parse(&["serve", "--host", "127.0.0.1"])?.host, "127.0.0.1");
+        assert_eq!(parse(&["serve", "--host", "localhost"])?.host, "localhost");
         assert_eq!(parse(&["serve", "--port", "15169"])?.port, Some(15169));
         assert!(parse(&["--version"])?.version);
         for args in [
@@ -332,6 +377,8 @@ mod frontend_route_tests {
             vec!["--runtime-background-internal"],
             vec!["--runtime-exit-observer-internal"],
             vec!["serve", "--port", "0"],
+            vec!["serve", "--host", "::1"],
+            vec!["serve", "--host", "0.0.0.0"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }
@@ -488,7 +535,7 @@ fn native_soft_logout() -> Result<i32> {
         && Path::new(&health.installation_root).canonicalize()? == respire_app::service::main_data_dir().canonicalize()?
         && Path::new(&health.data_dir).canonicalize()? == profile && endpoint["pid"] == health.pid
         && endpoint["instance_id"] == health.instance_id && endpoint["process_start_id"] == health.process_start_id
-        && net_rpc::pid_listening_on(port) == Some(health.pid) && net_rpc::instance_is_running(&health)?,
+        && net_rpc::pid_listening_on(port)? == Some(health.pid) && net_rpc::instance_is_running(&health)?,
         "local serving owner changed");
     let session = startup_identity::read_private_file(&profile.join("session.json"))?.context("missing session")?;
     let revision = Sha256::digest(&session);

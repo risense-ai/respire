@@ -119,7 +119,7 @@ fn run_scoped(request: Request, operation: Operation<'_>) -> Result<i32> {
             == respire_app::service::main_data_dir().canonicalize()?
             && Path::new(&observed.data_dir).canonicalize()?
                 == respire_app::service::data_dir().canonicalize()?
-            && net_rpc::pid_listening_on(port) == Some(request.pid)
+            && net_rpc::pid_listening_on(port)? == Some(request.pid)
             && net_rpc::instance_is_running(&observed)?,
         "Runtime model listener or profile changed"
     );
@@ -180,7 +180,7 @@ fn run_scoped(request: Request, operation: Operation<'_>) -> Result<i32> {
     ensure!(
         super::startup_identity::read_private_file(&endpoint)?.as_deref()
             == Some(published.as_slice())
-            && net_rpc::pid_listening_on(port) == Some(request.pid)
+            && net_rpc::pid_listening_on(port)? == Some(request.pid)
             && net_rpc::instance_is_running(&observed)?,
         UNCONFIRMED
     );

@@ -165,7 +165,7 @@ async fn admit(
 ) -> V1Result<Response> {
     let (parts, body) = request.into_parts();
     owner_request::validate(&parts, peer)?;
-    let request = super::request_metadata(&parts, peer).ok_or_else(|| {
+    let request = super::request_metadata(&parts).ok_or_else(|| {
         Problem::new(
             StatusCode::BAD_REQUEST,
             "invalid_method",
@@ -174,11 +174,6 @@ async fn admit(
     })?;
     if let Err(denial) = super::authorize(&request, state.bound) {
         return Err(match denial {
-            super::Denied::Token => Problem::new(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "Authentication required",
-            ),
             super::Denied::Host => {
                 Problem::new(StatusCode::FORBIDDEN, "forbidden_host", "Forbidden host")
             }

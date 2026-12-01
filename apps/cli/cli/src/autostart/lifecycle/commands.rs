@@ -317,8 +317,24 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         !remove || stop || marker(&config.installation)?.is_none(),
         "interrupted maintenance requires remove --stop or explicit host runtime restart"
     );
+    #[cfg(windows)]
+    let owned_running = if actual.running {
+        true
+    } else if remove && !stop {
+        ensure_control_endpoint(&config)?;
+        match crate::rpc::probe_runtime().context(
+            "cannot verify whether the owned runtime is stopped; stop it explicitly or run autostart remove --stop",
+        )? {
+            Some(health) => health.managed_id.as_deref() == Some(config.id.as_str()),
+            None => windows_recorded_endpoint_live(&config)?,
+        }
+    } else {
+        false
+    };
+    #[cfg(not(windows))]
+    let owned_running = actual.running;
     anyhow::ensure!(
-        !remove || stop || !actual.running,
+        !remove || stop || !owned_running,
         "stop the owned runtime before removing its startup registration"
     );
     if stop {
@@ -347,4 +363,30 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         },
         status()?,
     )
+}
+
+#[cfg(windows)]
+fn windows_recorded_endpoint_live(config: &Registration) -> Result<bool> {
+    let path = crate::rpc::endpoint_path();
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)
+        .context("unreadable runtime endpoint record; run autostart remove --stop")?;
+    if data.get("managed_id").and_then(|v| v.as_str()) != Some(config.id.as_str()) {
+        return Ok(false);
+    }
+    let pid = data
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u32::try_from(p).ok())
+        .context("incomplete runtime endpoint identity; stop any owned runtime or run autostart remove --stop")?;
+    let recorded_start = data
+        .get("process_start_id")
+        .and_then(|v| v.as_str())
+        .context("incomplete runtime endpoint identity; stop any owned runtime or run autostart remove --stop")?;
+    let Some(birth) = manager::process_birth(pid)? else {
+        return Ok(false);
+    };
+    Ok(recorded_start == format!("windows-filetime-{birth}"))
 }

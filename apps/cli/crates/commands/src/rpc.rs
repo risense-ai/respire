@@ -160,41 +160,23 @@ pub fn port_is_open_on(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
-pub fn pid_listening_on(port: u16) -> Option<u32> {
+/// Query the local TCP listener PID without treating a failed native query as absent.
+pub fn pid_listening_on(port: u16) -> std::io::Result<Option<u32>> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("netstat")
-            .args(["-ano", "-p", "tcp"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let needle = format!(":{}", port);
-        for line in text.lines() {
-            let line = line.trim();
-            if !line.contains("LISTENING")
-                || !line
-                    .split_whitespace()
-                    .nth(1)
-                    .is_some_and(|address| address.ends_with(&needle))
-            {
-                continue;
-            }
-            let pid = line.split_whitespace().last()?.parse().ok()?;
-            if pid != 0 {
-                return Some(pid);
-            }
-        }
-        None
+        respire_spawn::tcp_listener_pid_on(port)
     }
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("lsof")
+        let Ok(out) = std::process::Command::new("lsof")
             .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
             .output()
-            .ok()?;
-        String::from_utf8_lossy(&out.stdout)
+        else {
+            return Ok(None);
+        };
+        Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
-            .find_map(|line| line.trim().parse().ok())
+            .find_map(|line| line.trim().parse().ok()))
     }
 }
 
