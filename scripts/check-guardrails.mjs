@@ -132,6 +132,26 @@ try {
   errors.push("Zero-CJK failed: " + error.message);
 }
 
+// 8. Forbid netstat subprocesses in Runtime/CLI production Rust and ensure Client2 plugin commands hide Windows consoles.
+for (const appDir of ["runtime", "cli"]) {
+  for (const rsFile of walkFiles(path.join(root, "apps", appDir), (name) => name.endsWith(".rs"))) {
+    const rel = path.relative(root, rsFile).replace(/\\/g, "/");
+    if (/(?:^|\/)(?:tests|examples)\/|test[^/]*\.rs$/.test(rel)) continue;
+    const prodText = fs.readFileSync(rsFile, "utf8").split(/\r?\n#\[cfg\(test\)\]/)[0];
+    if (/Command::new\(\s*"netstat"\s*\)/.test(prodText)) {
+      errors.push(`${rel} MUST NOT spawn netstat.exe; use respire_spawn::tcp_listener_pid_on`);
+    }
+  }
+}
+const pluginsWinPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins_windows.go");
+const pluginsGoPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins.go");
+if (!fs.existsSync(pluginsWinPath) || !/CREATE_NO_WINDOW/.test(fs.readFileSync(pluginsWinPath, "utf8"))) {
+  errors.push("apps/client2/internal/desktop/plugins_windows.go MUST set CREATE_NO_WINDOW");
+}
+if (!fs.existsSync(pluginsGoPath) || !/configurePluginCommand\s*\(\s*cmd\s*\)/.test(fs.readFileSync(pluginsGoPath, "utf8"))) {
+  errors.push("apps/client2/internal/desktop/plugins.go MUST call configurePluginCommand(cmd)");
+}
+
 if (errors.length > 0) {
   console.error("Respire guardrail checks failed:");
   for (const err of errors) {

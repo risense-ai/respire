@@ -32,6 +32,10 @@ mod process_identity;
 pub use process_identity::{
     process_birth, process_identity, runtime_process_identity, terminate_runtime, ProcessIdentity,
 };
+#[cfg(windows)]
+mod tcp_listener;
+#[cfg(windows)]
+pub use tcp_listener::tcp_listener_pid_on;
 
 #[cfg(windows)]
 mod winml;

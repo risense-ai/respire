@@ -39,6 +39,42 @@ mod process_identity;
 pub use process_identity::{
     process_birth, process_identity, runtime_process_identity, terminate_runtime, ProcessIdentity,
 };
+#[cfg(windows)]
+mod tcp_listener;
+#[cfg(windows)]
+pub use tcp_listener::tcp_listener_pid_on;
+
+#[cfg(windows)]
+pub fn has_console_window() -> bool {
+    // SAFETY: `GetConsoleWindow` takes no arguments and returns HWND or null.
+    unsafe { !windows_sys::Win32::System::Console::GetConsoleWindow().is_null() }
+}
+
+#[cfg(windows)]
+pub fn spawn_detached_self(
+    exe: &std::path::Path,
+    args: &[std::ffi::OsString],
+    boot_token: Option<&str>,
+) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .env("RSRS_RUNTIME_DETACHED_CHILD", "1")
+        .env_remove("RSRS_RUNTIME_BOOT_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    if let Some(token) = boot_token {
+        command.env("RSRS_RUNTIME_BOOT_TOKEN", token);
+    }
+    without_inherited_stdio(|| command.spawn())?;
+    Ok(())
+}
 
 /// Short-lived host service-manager clients must not retain the calling CLI's
 /// unrelated inheritable output handles on Windows or open a console window.

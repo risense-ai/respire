@@ -298,8 +298,12 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         !remove || stop || marker(&config.installation)?.is_none(),
         "interrupted maintenance requires remove --stop or explicit host runtime restart"
     );
+    let owned_running = actual.running
+        || crate::rpc::probe_runtime()?.is_some_and(|health| {
+            health.managed_id.as_deref() == Some(config.id.as_str())
+        });
     anyhow::ensure!(
-        !remove || stop || !actual.running,
+        !remove || stop || !owned_running,
         "stop the owned runtime before removing its startup registration"
     );
     if stop {

@@ -163,28 +163,7 @@ pub fn port_is_open_on(port: u16) -> bool {
 pub fn pid_listening_on(port: u16) -> Option<u32> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("netstat")
-            .args(["-ano", "-p", "tcp"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let needle = format!(":{}", port);
-        for line in text.lines() {
-            let line = line.trim();
-            if !line.contains("LISTENING")
-                || !line
-                    .split_whitespace()
-                    .nth(1)
-                    .is_some_and(|address| address.ends_with(&needle))
-            {
-                continue;
-            }
-            let pid = line.split_whitespace().last()?.parse().ok()?;
-            if pid != 0 {
-                return Some(pid);
-            }
-        }
-        None
+        respire_spawn::tcp_listener_pid_on(port).ok().flatten()
     }
     #[cfg(unix)]
     {

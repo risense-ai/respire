@@ -1,0 +1,89 @@
+use std::io;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_LISTEN,
+    TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Networking::WinSock::AF_INET;
+
+/// Query the owning PID listening on an IPv4 TCP port without spawning `netstat`.
+pub fn tcp_listener_pid_on(port: u16) -> io::Result<Option<u32>> {
+    let mut size = 0u32;
+    let mut words = Vec::<u32>::new();
+    for _ in 0..4 {
+        let ptr = if words.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            words.as_mut_ptr().cast()
+        };
+        // SAFETY: `ptr` is either null (size probe) or a 4-byte-aligned buffer of `size` bytes.
+        let status = unsafe {
+            GetExtendedTcpTable(
+                ptr,
+                &mut size,
+                0,
+                AF_INET as u32,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if status == ERROR_INSUFFICIENT_BUFFER {
+            let needed = usize::try_from(size)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "TCP table size overflow"))?;
+            words.resize(needed.div_ceil(std::mem::size_of::<u32>()).max(1), 0);
+            continue;
+        }
+        if status != NO_ERROR {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let buf_bytes = words.len() * std::mem::size_of::<u32>();
+        if buf_bytes < std::mem::size_of::<u32>() {
+            return Ok(None);
+        }
+        let header_size = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+        if buf_bytes < header_size {
+            return Ok(None);
+        }
+        // SAFETY: `words` is 4-byte aligned and holds at least `dwNumEntries` bytes.
+        let count = unsafe { (*words.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>()).dwNumEntries } as usize;
+        let row_bytes = count
+            .checked_mul(std::mem::size_of::<MIB_TCPROW_OWNER_PID>())
+            .and_then(|n| header_size.checked_add(n))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "TCP table row count overflow"))?;
+        if row_bytes > buf_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated TCP listener table"));
+        }
+        // SAFETY: `table` starts at `header_size` and `count` rows fit inside `words`.
+        let rows = unsafe {
+            let base = words.as_ptr().cast::<u8>().add(header_size).cast::<MIB_TCPROW_OWNER_PID>();
+            std::slice::from_raw_parts(base, count)
+        };
+        for row in rows {
+            if row.dwState == MIB_TCP_STATE_LISTEN as u32
+                && u16::from_be(row.dwLocalPort as u16) == port
+                && row.dwOwningPid != 0
+            {
+                return Ok(Some(row.dwOwningPid));
+            }
+        }
+        return Ok(None);
+    }
+    Err(io::Error::other("TCP listener table size did not stabilize"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tcp_listener_pid_on;
+    use std::io;
+    use std::net::TcpListener;
+
+    #[test]
+    fn resolves_bound_loopback_listener_pid() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        assert_eq!(tcp_listener_pid_on(port)?, Some(std::process::id()));
+        drop(listener);
+        assert_eq!(tcp_listener_pid_on(port)?, None);
+        Ok(())
+    }
+}

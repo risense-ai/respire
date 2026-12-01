@@ -199,6 +199,7 @@ fn run_hook(spec: &HookSpec, envelope: &serde_json::Value) -> HookOutcome {
         let mut command = Command::new("cmd.exe");
         command.args(["/D", "/S", "/C"]);
         command.raw_arg(&spec.cmd);
+        command.creation_flags(0x0800_0000);
         command
     };
     #[cfg(not(windows))]

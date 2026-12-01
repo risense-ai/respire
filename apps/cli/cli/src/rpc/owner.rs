@@ -31,11 +31,16 @@ pub(crate) fn force_stop_for_reset() -> Result<Option<u32>> {
         bail!("CPU saved; refusing to terminate non-runtime process {pid} on port {port}");
     }
     #[cfg(windows)]
-    let status = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = {
+        use std::os::windows::process::CommandExt;
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status()?
+    };
     #[cfg(unix)]
     let status = Command::new("kill")
         .args(["-KILL", &pid.to_string()])

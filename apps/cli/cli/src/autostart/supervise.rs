@@ -3,7 +3,9 @@
 //! itself never registers, restarts or updates anything.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(windows))]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,7 +15,9 @@ use super::{lifecycle, read_registration, Registration};
 
 #[path = "launch_authorization.rs"]
 mod launch_authorization;
-pub(crate) use launch_authorization::{run_detached_plugin_host, spawn_detached_runtime};
+pub(crate) use launch_authorization::{
+    run_detached_plugin_host, spawn_detached_runtime, spawn_managed_detached_runtime,
+};
 mod auth_control;
 pub(crate) use launch_authorization::shared_host::{accounts as rpc_accounts, keys as rpc_keys};
 pub(crate) mod offline_keygen;
@@ -54,15 +58,18 @@ use launch_authorization::control::{
 };
 
 /// Delay between a failed child attempt and the next start.
+#[cfg(not(windows))]
 const RESTART_DELAY: Duration = Duration::from_secs(60);
 /// Child uptime after which the consecutive-failure counter resets.
+#[cfg(any(not(windows), test))]
 const STABLE_UPTIME_RESET: Duration = Duration::from_secs(120);
 /// Consecutive short-lived failures that trip the circuit breaker.
+#[cfg(any(not(windows), test))]
 const MAX_CONSECUTIVE_FAILURES: u8 = 3;
 
 /// Registration entry point (`rsrs runtime supervise --data-dir <root>`).
 /// Resolves the managed runtime, spawns `rsrs-runtime serve --supervised` and
-/// keeps it alive with a bounded retry budget.
+/// keeps it alive with a bounded retry budget on Unix, or launches detached and exits on Windows.
 pub(crate) fn supervise(data_dir: &Path) -> Result<()> {
     let root = data_dir
         .canonicalize()
@@ -100,23 +107,18 @@ pub(crate) fn supervise(data_dir: &Path) -> Result<()> {
     super::super::install_error_logging();
     // Parent-driven launches migrated under takeover before waiting for this child.
     respire_host_control::lifecycle_io::migrate_legacy_session()?;
-    // The registered task is the foreground owner. A kill-on-close job keeps a
-    // dead supervisor from orphaning the runtime child (Windows 8+ nested jobs
-    // preserve the enclosing Task Scheduler job).
     #[cfg(windows)]
-    respire_spawn::confine_supervisor_tree()
-        .context("cannot establish owned supervisor process tree")?;
-    // Unix delivery forwards the signal to the child and exits without
-    // counting the shutdown against the retry budget.
-    #[cfg(unix)]
+    {
+        return supervise_windows_oneshot(&root, &config, &registered_root);
+    }
+    #[cfg(not(windows))]
+    {
     let stopped = {
         let stopped = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(signal_hook::consts::SIGTERM, stopped.clone())?;
         signal_hook::flag::register(signal_hook::consts::SIGINT, stopped.clone())?;
         stopped
     };
-    #[cfg(not(unix))]
-    let stopped = Arc::new(AtomicBool::new(false));
     let mut failures: u8 = 0;
     loop {
         if !supervise_may_run(&root, &config)? {
@@ -180,6 +182,70 @@ pub(crate) fn supervise(data_dir: &Path) -> Result<()> {
             }
         }
     }
+    }
+}
+
+#[cfg(windows)]
+fn supervise_windows_oneshot(
+    root: &Path,
+    config: &Registration,
+    registered_root: &Path,
+) -> Result<()> {
+    if !supervise_may_run(root, config)? {
+        return Ok(());
+    }
+    if let Some(health) = crate::rpc::probe_runtime()? {
+        if health.managed_id.as_deref() == Some(config.id.as_str()) {
+            let _ = configure_background_owner(&health)?;
+            if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
+                eprintln!("host could not unlock Runtime; waiting for explicit host credentials");
+            }
+            return Ok(());
+        }
+    }
+    let binary = match resolve_child_plan() {
+        Ok(binary) => binary,
+        Err(error) => {
+            lifecycle::record_supervise_event(config, "exit_error");
+            return Err(error);
+        }
+    };
+    lifecycle::record_supervise_event(config, "starting");
+    let arguments: Vec<std::ffi::OsString> = vec![
+        std::ffi::OsString::from("serve"),
+        std::ffi::OsString::from("--data-dir"),
+        registered_root.to_path_buf().into_os_string(),
+        std::ffi::OsString::from("--supervised"),
+    ];
+    let (mut child, runtime_pid, instance_id) =
+        spawn_managed_detached_runtime(&binary, &arguments, &config.id)?;
+    let result = (|| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait()? {
+                anyhow::bail!("managed detached Runtime exited early with {status}");
+            }
+            if let Ok(Some(health)) = crate::rpc::probe_runtime() {
+                if health.pid == runtime_pid && health.instance_id == instance_id {
+                    let _ = configure_background_owner(&health)?;
+                    if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
+                        eprintln!("host could not unlock Runtime; waiting for explicit host credentials");
+                    }
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        anyhow::bail!("managed detached Runtime did not become ready within 90s")
+    })();
+    if result.is_err() {
+        if child.try_wait()?.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        lifecycle::record_supervise_event(config, "exit_error");
+    }
+    result
 }
 
 /// Both detached and supervised children use the same single-use startup grant.
@@ -218,6 +284,7 @@ pub(super) fn configure_background_owner(owner: &crate::net_rpc::Health) -> Resu
     Ok(true)
 }
 
+#[cfg(not(windows))]
 /// Wait for the child, honoring a signal flag. `Ok(None)` means the supervisor
 /// was signalled and the child has been stopped.
 fn wait_child(
@@ -274,6 +341,7 @@ fn resolve_child_plan() -> Result<PathBuf> {
     Ok(binary)
 }
 
+#[cfg(not(windows))]
 /// Record the failure, keep the restart budget bounded and sleep out the retry
 /// delay while still honoring disablement. `Ok(false)` stops the supervisor.
 fn failure_backoff(
@@ -316,6 +384,7 @@ fn supervise_may_run(root: &Path, expected: &Registration) -> Result<bool> {
     Ok(current.enabled && !current.manually_stopped)
 }
 
+#[cfg(any(not(windows), test))]
 /// Bounded retry budget: three consecutive short-lived failures trip the
 /// circuit breaker; stable uptime resets the counter.
 fn supervise_retry(failures: &mut u8, uptime: Duration) -> bool {
