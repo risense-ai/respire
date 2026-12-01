@@ -18,6 +18,7 @@ flowchart LR
     C07 --> C08["008 Governance & Contract Hardening"]
     C08 --> C09["009 Mode A Spec-First Gate & Feature Inventory Parity"]
     C07 --> C10["010 Client2 Warm Paper & Amber Polish"]
+    C04 --> C10B["010 Headless Linux Credentials (env / RSRS_SUPER_FILE / keyutils)"]
 ```
 
 - **Repository**: `risense-ai/respire` owns the product, OpenSpec, contracts, prototypes, acceptance tests, and process tooling. The `risense-ai/respire-resources` archive preserves M1–M6 governance history and the [original Change 007 proposal](https://github.com/risense-ai/respire-resources/pull/56). Active cards live in `risense-ai/respire` and use [Project #1](https://github.com/orgs/risense-ai/projects/1). Legacy `risense-ai/respire-core` remains private.
@@ -38,6 +39,7 @@ flowchart LR
 | [008-governance-and-contract-hardening](changes/archive/2026-11-29-008-governance-and-contract-hardening/proposal.md) | `—` | HTTP v1 `46/46` route parity, SHA-pinned workflows, two-phase Evidence gate, frontend budgets & No-Drift expansion | `archived`; see [governance](specs/governance/spec.md), [Runtime API](specs/runtime-api/spec.md), and [prototypes specs](specs/prototypes-and-e2e/spec.md) |
 | [009-spec-first-resource-gate](changes/009-spec-first-resource-gate/proposal.md) | `—` | Mode A Resource-First commit ordering, pre-write & Git hook gates, full-surface No-Drift, bounded bugfix waivers & feature inventory ratchet | `in_progress`; see [governance](specs/governance/spec.md) and [feature-inventory.json](feature-inventory.json) |
 | [010-client2-warm-paper](changes/archive/2026-12-01-010-client2-warm-paper/proposal.md) | `M7` | Warm Paper & Amber polish, close confirmation (`closeBehavior`), 1s live telemetry, and overlay quickpanel tips | `archived`; see the [canonical desktop UI spec](specs/desktop-ui/spec.md) (`#175`) |
+| [010-headless-linux-credentials](changes/archive/2026-12-01-010-headless-linux-credentials/proposal.md) | `—` | Linux-only `--no-keyring`/`env` transaction custody, `keyutils` fallback, `RSRS_SUPER_FILE`, and provider env fallback | `archived`; see [CLI/MCP](specs/cli-and-mcp/spec.md) and [storage/vault specs](specs/storage-and-vault/spec.md) (`#173`) |
 
 ---
 
