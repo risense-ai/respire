@@ -53,7 +53,7 @@ pub(super) fn assert_existing_recovery(root: &Path) -> Result<()> {
         journal.operations[index].phase = AuthPhase::Committed;
         private_write(&root.join("session.json"), journal.operations[index].candidate.as_deref().context("candidate bytes missing")?)?;
         let public = result(&journal, index, &HostKeyInput::default())?;
-        assert_eq!(public.outcome, HostKeyOutcome::Committed);
+        assert!(public.outcome == HostKeyOutcome::Committed);
         assert!(public.super_password.is_none() && !public.verification_required);
         journal.operations[index].backend = Some("secret_service".to_owned());
         assert!(result(&journal, index, &HostKeyInput::default()).is_err());
