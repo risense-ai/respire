@@ -30,7 +30,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
   const installed = new Map([["m3", new Set(["quantized"])]]);
   const hasModel = (model) => (installed.get(model)?.size || 0) > 0;
   const jobs = new Map(), downloads = new Map(), runtime = new Map(), subscribers = new Map();
-  const switches = [], requests = [], cancellations = [], probes = [], deletions = [];
+  const switches = [], requests = [], cancellations = [], probes = [], deletions = [], windowActions = [], panelSizes = [];
   const probed = new Set();
   const comboKey = (model, variant, engine) => `${model}:${variant}:${engine}`;
   let active = baseline, task = {}, rebuild, indexed = 1, sequence = 0, probeFails = false;
@@ -139,6 +139,19 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       .end(JSON.stringify({ ok: true, result }));
     switch (path) {
       case "/api/state": return reply({ connected: true, version: "fixture", platform: "windows-amd64", health, preferences, task, ...scenario.state });
+      case "/api/live-telemetry":
+        return reply(typeof scenario.liveTelemetry === "function" ? await scenario.liveTelemetry(health) : health);
+      case "/api/window-hide":
+        windowActions.push("hide");
+        return reply("hidden");
+      case "/api/window-quit":
+        windowActions.push("quit");
+        return reply("quitting");
+      case "/api/panel-size": {
+        const clamped = Math.max(320, Math.min(1600, Math.round(Number(body?.height) || 0)));
+        panelSizes.push(clamped);
+        return reply(clamped);
+      }
       case "/api/runtime-status":
         if (scenario.statusError) return response.writeHead(503, { "Content-Type": "application/json" })
           .end(JSON.stringify({ ok: false, error: scenario.statusError }));
@@ -257,7 +270,8 @@ export async function startModelsFixture({ scenario = {} } = {}) {
   });
   return {
     url: `http://127.0.0.1:${server.address().port}/`, errors, requests, switches, cancellations, downloads,
-    installed, probes, deletions, health, preferences,
+    installed, probes, deletions, windowActions, panelSizes, health, preferences,
+    setHealth(next) { Object.assign(health, next); },
     setProbeFailure(value) { probeFails = Boolean(value); },
     get selection() { return active; },
     get rebuild() { return rebuild; },

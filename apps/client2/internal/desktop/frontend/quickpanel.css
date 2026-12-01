@@ -1,27 +1,49 @@
 /* Tray quick panel — a compact flyout that reuses dashboard.css variables. */
 body.quickpanel {
+  position: relative;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
-  height: 100dvh;
+  height: calc(100dvh / var(--ui-scale, 1));
   border: 1px solid var(--line);
   overflow: hidden;
   user-select: none;
 }
-/* Explicit row placement: a hidden #notice takes no auto-placement slot,
-   so main and footer must be pinned to their own tracks. */
+/* Explicit row placement: #notice floats as an overlay tip and never shifts layout. */
 body.quickpanel .qp-header {
   grid-row: 1;
 }
 body.quickpanel #notice {
-  grid-row: 2;
-  margin: 0.5rem 0.625rem 0;
+  position: fixed;
+  top: 3.625rem;
+  left: 0.625rem;
+  right: 0.625rem;
+  z-index: 60;
+  margin: 0;
+  max-height: 9rem;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--amber-line);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(28, 29, 25, 0.22);
+}
+html[data-theme="dark"] body.quickpanel #notice {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+body.quickpanel #notice.error {
+  border-color: var(--danger);
+}
+body.quickpanel #notice > span {
+  min-width: 0;
+  max-height: 7.75rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 body.quickpanel .qp-body {
-  grid-row: 3;
+  grid-row: 2;
 }
 body.quickpanel .qp-footer {
-  grid-row: 4;
+  grid-row: 3;
 }
 .qp-header {
   display: flex;
@@ -29,7 +51,7 @@ body.quickpanel .qp-footer {
   gap: 0.5rem;
   padding: 0.625rem 0.75rem 0.5rem;
   border-bottom: 1px solid var(--line);
-  background: var(--panel);
+  background: var(--sidebar);
 }
 .qp-header img {
   width: 1.5rem;
@@ -53,6 +75,7 @@ body.quickpanel .qp-footer {
   gap: 0.375rem;
   color: var(--muted);
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
 }
 .qp-header button {
   min-height: 1.875rem;
@@ -60,11 +83,11 @@ body.quickpanel .qp-footer {
   font-size: 0.8125rem;
 }
 .qp-body {
-  overflow-y: auto;
+  overflow: hidden;
   padding: 0.625rem;
   display: flex;
   flex-direction: column;
-  gap: 0.625rem;
+  gap: 0.5rem;
 }
 /* Flex children must keep their natural height, or the panels get squeezed
    instead of overflowing into a scroll. */
@@ -81,11 +104,6 @@ body.quickpanel .qp-footer {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
 }
-.qp-metrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
-}
 .qp-metrics .metric {
   padding: 0.5rem 0.625rem;
 }
@@ -94,6 +112,7 @@ body.quickpanel .qp-footer {
 }
 .qp-metrics .metric strong {
   font: 1.25rem/1.25 var(--font-serif);
+  font-variant-numeric: tabular-nums;
   margin: 0.125rem 0;
 }
 .qp-metrics .metric small {
@@ -104,28 +123,38 @@ body.quickpanel .qp-footer {
 }
 body.quickpanel .panel {
   margin: 0;
-  border-radius: 6px;
+  border-radius: 10px;
+}
+body.quickpanel .panel-heading {
+  padding: 0.5rem 0.75rem;
 }
 body.quickpanel .panel-heading h2 {
   font-size: 0.875rem;
 }
 body.quickpanel .facts > div {
-  padding: 0.25rem 0.75rem;
+  padding: 0.22rem 0.75rem;
+  gap: 0.75rem;
+  align-items: baseline;
 }
 body.quickpanel .facts dt {
   font-size: 0.8125rem;
+  flex-shrink: 0;
 }
 body.quickpanel .facts dd {
   font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
   text-align: right;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .qp-footer {
   display: flex;
   gap: 0.5rem;
   padding: 0.625rem 0.75rem;
   border-top: 1px solid var(--line);
-  background: var(--panel);
+  background: var(--sidebar);
 }
 .qp-footer button {
   flex: 1;

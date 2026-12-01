@@ -41,6 +41,15 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()
 		result, err = d.m.RuntimeStatus(ctx)
+	case r.Method == "GET" && r.URL.Path == "/api/live-telemetry":
+		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		defer cancel()
+		_, body, healthErr := d.m.Health(ctx)
+		if healthErr != nil {
+			err = healthErr
+			break
+		}
+		result = body
 	case r.Method == "GET" && r.URL.Path == "/api/operations":
 		result = d.m.Operations()
 	case r.Method == "GET" && r.URL.Path == "/api/plugins":
@@ -150,7 +159,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		result = i18n.Messageb4504619611a78dc
 	case r.Method == "GET" && r.URL.Path == "/api/operation":
 		result, err = d.m.Operation(r.URL.Query().Get("id"))
-	case r.URL.Path == "/api/execute" || r.URL.Path == "/api/operation-recover" || r.URL.Path == "/api/operation-continue" || r.URL.Path == "/api/operation-ack" || r.URL.Path == "/api/recovery-material-ack" || r.URL.Path == "/api/file-dialog" || r.URL.Path == "/api/open-dashboard" || r.URL.Path == "/api/open-main" || r.URL.Path == "/api/panel-size" || r.URL.Path == "/api/cli-language" || r.URL.Path == "/api/plugin-install" || r.URL.Path == "/api/inject-set" || r.URL.Path == "/api/inject-mode" || r.URL.Path == "/api/preferences-export" || r.URL.Path == "/api/preferences-import" || r.URL.Path == "/api/diagnostics-export" || r.URL.Path == "/api/open-model-dir":
+	case r.URL.Path == "/api/execute" || r.URL.Path == "/api/operation-recover" || r.URL.Path == "/api/operation-continue" || r.URL.Path == "/api/operation-ack" || r.URL.Path == "/api/recovery-material-ack" || r.URL.Path == "/api/file-dialog" || r.URL.Path == "/api/open-dashboard" || r.URL.Path == "/api/open-main" || r.URL.Path == "/api/window-hide" || r.URL.Path == "/api/window-quit" || r.URL.Path == "/api/panel-size" || r.URL.Path == "/api/cli-language" || r.URL.Path == "/api/plugin-install" || r.URL.Path == "/api/inject-set" || r.URL.Path == "/api/inject-mode" || r.URL.Path == "/api/preferences-export" || r.URL.Path == "/api/preferences-import" || r.URL.Path == "/api/diagnostics-export" || r.URL.Path == "/api/open-model-dir":
 		if r.Method != "POST" || r.Header.Get("X-Respire-Client") != "1" || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusForbidden)
 			err = errors.New(i18n.Message0a8050e64dca06f2)
@@ -216,13 +225,21 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			d.window.Show()
 			d.window.Focus()
 			result = i18n.Messagebbc5abe8f949585a
+		case "/api/window-hide":
+			if d.window != nil {
+				d.window.Hide()
+			}
+			result = "hidden"
+		case "/api/window-quit":
+			go d.quitApp()
+			result = "quitting"
 		case "/api/panel-size":
 			height := int(math.Round(input.Height))
 			if height < 320 {
 				height = 320
 			}
-			if height > 1100 {
-				height = 1100
+			if height > 1600 {
+				height = 1600
 			}
 			if d.panel != nil {
 				d.panel.SetSize(360, height)
@@ -364,7 +381,7 @@ var preferencePatchKeys = []string{
 	"layout", "theme", "language", "modelMirror", "proxyMode", "clientUpdateInterval", "runtimeUpdateInterval",
 	"clientAutoUpdate", "clientAutoRestart", "runtimeAutoUpdate", "runtimeAutoRestart",
 	"sidebarWidth", "memoryIndexWidth",
-	"onboardingVersion", "onboardingCompleted", "onboardingStep", "onboardingSyncChoice",
+	"onboardingVersion", "onboardingCompleted", "onboardingStep", "onboardingSyncChoice", "closeBehavior",
 }
 
 // preferencePatchTargets maps each allowlisted key onto its Preferences
@@ -392,6 +409,7 @@ func preferencePatchTargets(p *host.Preferences) map[string]any {
 		"onboardingCompleted":   &p.OnboardingCompleted,
 		"onboardingStep":        &p.OnboardingStep,
 		"onboardingSyncChoice":  &p.OnboardingSyncChoice,
+		"closeBehavior":         &p.CloseBehavior,
 	}
 }
 

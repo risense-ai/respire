@@ -1,5 +1,6 @@
 :root {
   --bg: #f8f6f2;
+  --sidebar: #f3efe8;
   --panel: #fffdfa;
   --text: #1c1d19;
   --muted: #787269;
@@ -9,10 +10,16 @@
   --green: #39735a;
   --danger: #a93021;
   --amber: #977342;
+  --amber-soft: #f4ebdc;
+  --amber-line: #d4c2a6;
+  --raised: var(--panel);
+  --raised-line: var(--line);
   --font-sans:
     "Work Sans Variable", "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
   --font-serif:
     "Fraunces Variable", "Noto Serif SC Variable", "Songti SC", Georgia, serif;
+  --font-mono:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   /* Root font size tracks the window: every rem-based font, control and
      spacing scales with it automatically. ~14.6px at 1280px, ~16px at 1440px
      and up to 18.8px on large displays (rem here resolves against the
@@ -28,6 +35,7 @@
 }
 html[data-theme="dark"] {
   --bg: #24251f;
+  --sidebar: #1f201a;
   --panel: #2b2c25;
   --text: #f8f6f2;
   --muted: #bbb4a8;
@@ -37,6 +45,10 @@ html[data-theme="dark"] {
   --green: #a1c4b0;
   --danger: #e58b7b;
   --amber: #d8b47d;
+  --amber-soft: rgba(216, 180, 125, 0.14);
+  --amber-line: rgba(216, 180, 125, 0.35);
+  --raised: #3a3326;
+  --raised-line: #5b4f3b;
   color-scheme: dark;
 }
 * {
@@ -61,10 +73,14 @@ select {
   font: inherit;
   color: inherit;
 }
+input,
+select {
+  accent-color: var(--amber);
+}
 button {
   cursor: pointer;
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 8px;
   background: var(--panel);
   padding: 0.4375rem 0.75rem;
   min-height: 2.125rem;
@@ -95,7 +111,7 @@ textarea:focus-visible,
 select:focus-visible,
 a:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--muted);
+  outline: 2px solid var(--amber);
   outline-offset: 2px;
 }
 input,
@@ -103,7 +119,7 @@ select,
 textarea {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 8px;
   padding: 0.5rem 0.625rem;
   min-width: 0;
 }
@@ -176,6 +192,7 @@ small {
   font-size: 0.8125rem;
 }
 .sidebar {
+  background: var(--sidebar);
   border-right: 1px solid var(--line);
   padding: 1.375rem 0.875rem 0.875rem;
   display: flex;
@@ -206,9 +223,9 @@ small {
   align-items: center;
   gap: 9px;
   padding: 10px;
-  background: var(--soft);
+  background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 8px;
   margin-bottom: 22px;
   width: 100%;
   font: inherit;
@@ -250,24 +267,46 @@ nav {
   display: grid;
   gap: 4px;
 }
+.nav-group {
+  padding: 10px 10px 4px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.nav-group:first-child {
+  padding-top: 2px;
+}
 nav button {
+  position: relative;
   justify-content: flex-start;
   border-color: transparent;
+  border-radius: 8px;
   background: transparent;
-  min-height: 2.3125rem;
+  min-height: 2.25rem;
   color: var(--muted);
-  padding: 0.5rem 0.625rem;
-  font-size: 0.9375rem;
+  padding: 0.45rem 0.625rem;
+  font-size: 0.9rem;
 }
 nav button.active {
-  border-color: var(--line);
-  background: var(--soft);
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
   color: var(--text);
+  font-weight: 500;
+}
+nav button.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--amber);
 }
 nav button [id$="-count"] {
   margin-left: auto;
-  font: 0.6875rem ui-monospace,
-    monospace;
+  font: 0.6875rem var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 .nav-bottom {
@@ -348,13 +387,13 @@ main {
   list-style: none;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 10px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
   z-index: 90;
 }
 .dropdown-menu li {
   padding: 6px 10px;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.8125rem;
   white-space: nowrap;
   cursor: pointer;
@@ -365,6 +404,8 @@ main {
   outline: none;
 }
 .dropdown-menu li[aria-selected="true"] {
+  background: var(--amber-soft);
+  color: var(--amber);
   font-weight: 600;
 }
 /* Account identity: two columns of label/value cards with breathing room. */
@@ -442,8 +483,7 @@ main {
   margin-top: 7px;
 }
 .eyebrow {
-  font: 0.6875rem ui-monospace,
-    monospace;
+  font: 0.6875rem var(--font-mono);
   letter-spacing: 1.5px;
   color: var(--muted);
   margin-bottom: 9px;
@@ -461,7 +501,7 @@ main {
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 10px;
   overflow: hidden;
 }
 .panel-heading {
@@ -502,7 +542,7 @@ main {
 .metric {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 10px;
   padding: 1.0625rem 1.125rem;
   min-width: 0;
 }
@@ -513,6 +553,7 @@ main {
 .metric strong {
   display: block;
   font: 2rem/1.25 var(--font-serif);
+  font-variant-numeric: tabular-nums;
   margin: 9px 0 6px;
   overflow-wrap: anywhere;
 }

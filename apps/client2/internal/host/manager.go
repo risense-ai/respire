@@ -46,6 +46,11 @@ type Preferences struct {
 	OnboardingCompleted  bool   `json:"onboardingCompleted"`
 	OnboardingStep       string `json:"onboardingStep"`
 	OnboardingSyncChoice string `json:"onboardingSyncChoice"`
+	CloseBehavior        string `json:"closeBehavior"`
+}
+
+var closeBehaviorValues = map[string]bool{
+	"ask": true, "tray": true, "quit": true,
 }
 
 // updateIntervalValues are the cadences the updates page offers.
@@ -116,6 +121,7 @@ func defaultPreferences() Preferences {
 		OnboardingVersion:   1,
 		OnboardingCompleted: false,
 		OnboardingStep:      "language",
+		CloseBehavior:       "ask",
 	}
 }
 
@@ -184,6 +190,9 @@ func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 	if p.MemoryIndexWidth < 0 {
 		p.MemoryIndexWidth = 0
 	}
+	if !closeBehaviorValues[p.CloseBehavior] {
+		p.CloseBehavior = "ask"
+	}
 	return p
 }
 
@@ -225,6 +234,9 @@ func (p Preferences) validate() error {
 	}
 	if !onboardingSyncChoices[p.OnboardingSyncChoice] {
 		return errors.New(i18n.Messageb4ee4252a554c0a1)
+	}
+	if !closeBehaviorValues[p.CloseBehavior] {
+		return errors.New("closeBehavior must be ask, tray, or quit")
 	}
 	return nil
 }

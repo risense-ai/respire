@@ -93,8 +93,8 @@
   font-weight: 600;
 }
 .wizard-step.current .wizard-step-dot {
-  border-color: var(--text);
-  background: var(--text);
+  border-color: var(--amber);
+  background: var(--amber);
 }
 .wizard-step.done {
   color: var(--green);
@@ -160,8 +160,9 @@
 }
 
 .wizard-choice.active {
-  border-color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--text);
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  box-shadow: inset 0 0 0 0.5px var(--amber);
 }
 
 .wizard-model-grid {

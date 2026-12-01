@@ -4,11 +4,15 @@
   align-items: center;
   padding: 3px 7px;
   border: 1px solid var(--line);
-  border-radius: 4px;
-  font: 0.6875rem ui-monospace,
-    monospace;
+  border-radius: 5px;
+  font: 0.6875rem var(--font-mono);
   color: var(--muted);
   background: var(--soft);
+}
+.badge.amber {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-line);
 }
 .good,
 .good-text {
@@ -29,11 +33,68 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 1.5rem;
+  background: var(--sidebar);
   border-top: 1px solid var(--line);
   font: 0.6875rem var(--font-sans);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
+}
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+}
+.segmented button {
+  border: 1px solid transparent;
+  min-height: 1.75rem;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.8125rem;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+}
+.segmented button:hover {
+  background: transparent;
+  color: var(--text);
+}
+.segmented button[aria-checked="true"] {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--raised-line);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+html[data-theme="dark"] .segmented button[aria-checked="true"] {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.amber-btn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-line);
+  font-weight: 500;
+}
+.stats-modal .scroll-table {
+  max-height: 60vh;
+  overflow: auto;
+}
+.close-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+.close-remember input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--amber);
 }
 .statusbar span {
   overflow: hidden;
@@ -120,7 +181,7 @@
   max-width: 180px;
 }
 .setting-row input[type="checkbox"] {
-  accent-color: var(--text);
+  accent-color: var(--amber);
   width: 1rem;
   height: 1rem;
 }
@@ -137,9 +198,7 @@
 pre.code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 0.8125rem/1.65 ui-monospace,
-    Consolas,
-    monospace;
+  font: 0.8125rem/1.65 var(--font-mono);
   max-height: 350px;
   overflow: auto;
   color: var(--text);
@@ -162,20 +221,24 @@ pre.code {
 }
 .dialog {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--panel);
   color: var(--text);
   width: min(540px, calc(100vw - 48px));
   padding: 0;
   max-height: calc(100vh - 60px);
   overflow: auto;
-  box-shadow: 0 20px 70px #0002;
+  box-shadow: 0 24px 64px rgba(28, 29, 25, 0.22);
 }
 .dialog.wide {
   width: min(800px, calc(100vw - 48px));
 }
 .dialog::backdrop {
-  background: #0005;
+  background: rgba(28, 29, 25, 0.36);
+  backdrop-filter: blur(2px);
+}
+html[data-theme="dark"] .dialog::backdrop {
+  background: rgba(12, 13, 10, 0.62);
 }
 .dialog-heading {
   display: flex;
@@ -234,6 +297,7 @@ td {
 }
 td {
   vertical-align: top;
+  font-variant-numeric: tabular-nums;
 }
 td .actions {
   gap: 4px;
@@ -244,8 +308,7 @@ td button {
   min-height: 1.875rem;
 }
 td code {
-  font: 0.6875rem ui-monospace,
-    monospace;
+  font: 0.6875rem var(--font-mono);
   overflow-wrap: anywhere;
 }
 .tabs {
@@ -264,7 +327,8 @@ td code {
 }
 .tabs button.active {
   color: var(--text);
-  border-bottom-color: var(--text);
+  border-bottom-color: var(--amber);
+  font-weight: 600;
 }
 progress {
   -webkit-appearance: none;
@@ -368,6 +432,7 @@ body[data-layout="compact"] .brand img {
   height: 1.6875rem;
 }
 body[data-layout="compact"] .workspace-label,
+body[data-layout="compact"] .nav-group,
 body[data-layout="compact"] .sidebar-foot {
   display: none;
 }
@@ -375,6 +440,9 @@ body[data-layout="compact"] nav {
   display: flex;
   gap: 3px;
   flex-shrink: 0;
+}
+body[data-layout="compact"] nav button.active::before {
+  display: none;
 }
 body[data-layout="compact"] nav button {
   min-height: 1.9375rem;
@@ -469,7 +537,7 @@ body[data-layout="compact"] h1 {
 .ag-icon {
   width: 2.125rem;
   height: 2.125rem;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--soft);
   display: inline-flex;
@@ -496,6 +564,7 @@ body[data-layout="compact"] h1 {
 }
 .ag-tag {
   flex: none;
+  font-family: var(--font-mono);
   font-size: 0.6875rem;
   color: var(--muted);
   border: 1px solid var(--line);

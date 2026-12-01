@@ -64,7 +64,7 @@
   transform: translateX(calc(2.5rem - 1.375rem + 2px));
 }
 .ag-switch input:focus-visible + .ag-slider {
-  outline: 2px solid var(--muted);
+  outline: 2px solid var(--amber);
   outline-offset: 2px;
 }
 .ag-fold {
@@ -303,7 +303,7 @@ body[data-layout="compact"] #layout-toggle .icon-compact {
   gap: 4px;
   padding: 1rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
   transition: border-color 0.2s, background 0.2s;
   text-align: center;
@@ -312,8 +312,8 @@ body[data-layout="compact"] #layout-toggle .icon-compact {
   border-color: var(--text);
 }
 .mode-card.selected {
-  border: 2px solid var(--text);
-  background: var(--soft);
+  border: 2px solid var(--amber);
+  background: var(--amber-soft);
 }
 .mode-card .mode-badge {
   position: absolute;
@@ -396,7 +396,7 @@ button.success {
   height: 1rem;
   flex: none;
   margin-top: 0.25rem;
-  accent-color: var(--text);
+  accent-color: var(--amber);
 }
 .si-sessions {
   display: grid;
@@ -404,7 +404,8 @@ button.success {
 }
 .si-session {
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 10px;
+  background: var(--panel);
   padding: 0.875rem 1.0625rem;
   display: flex;
   align-items: flex-start;
@@ -460,7 +461,7 @@ button.success {
 .overview-serving-model,
 .overview-model-telemetry > div {
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 0.625rem;
 }
 .overview-serving-model {
@@ -480,6 +481,8 @@ button.success {
 }
 .overview-model-telemetry dd {
   margin: 0.25rem 0 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 .overview-model-strip {

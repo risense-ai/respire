@@ -4,7 +4,7 @@
   grid-template-columns: minmax(185px, 0.35fr) minmax(0, 1fr);
   min-height: 18.75rem;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--panel);
   overflow: hidden;
 }
@@ -30,7 +30,7 @@
   gap: 2px;
   block-size: 2rem;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 6px;
   padding-right: 5px;
   user-select: none;
 }
@@ -39,20 +39,20 @@
 }
 /* Multi-select (checked) rows: soft green wash + left accent bar. */
 .memory-row.selected {
-  background: color-mix(in srgb, var(--green) 12%, var(--panel));
-  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
-  box-shadow: inset 3px 0 0 var(--green);
+  background: var(--amber-soft);
+  border-color: var(--amber-line);
+  box-shadow: inset 3px 0 0 var(--amber);
 }
-/* The row whose content is open in the reader: strong neutral highlight. */
+/* The row whose content is open in the reader: warm amber highlight. */
 .memory-row.active {
-  background: var(--soft);
-  border-color: var(--muted);
+  background: var(--amber-soft);
+  border-color: var(--amber-line);
   font-weight: 500;
 }
 .memory-row.selected.active {
-  background: color-mix(in srgb, var(--green) 18%, var(--panel));
-  border-color: var(--green);
-  box-shadow: inset 3px 0 0 var(--green);
+  background: color-mix(in srgb, var(--amber) 18%, var(--panel));
+  border-color: var(--amber);
+  box-shadow: inset 3px 0 0 var(--amber);
 }
 .tree-toggle {
   padding: 0;
@@ -269,6 +269,7 @@
   min-height: 0;
   overflow: auto;
   padding: 8px;
+  border-radius: 8px;
   border-color: transparent;
   font-size: 0.8125rem;
 }
@@ -276,8 +277,14 @@
   border-color: var(--line);
   background: var(--soft);
 }
+.calendar-day.has-entries small {
+  color: var(--amber);
+  font-weight: 500;
+}
 .calendar-day.today {
-  border-color: var(--muted);
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  font-weight: 600;
 }
 .calendar-day small {
   font-size: 0.6875rem;
@@ -373,10 +380,11 @@
   height: 0.5rem;
   border-radius: 50%;
   background: var(--panel);
-  border: 1.5px solid var(--muted);
+  border: 1.5px solid var(--amber);
 }
 .timeline-item:hover .timeline-dot {
-  border-color: var(--text);
+  border-color: var(--amber);
+  background: var(--amber);
 }
 .timeline-body {
   display: grid;
@@ -389,7 +397,7 @@
   margin: 0 -10px;
   block-size: 2.75rem;
   overflow: auto;
-  border-radius: 4px;
+  border-radius: 8px;
   justify-content: flex-start;
   text-align: left;
   white-space: normal;
@@ -400,10 +408,11 @@
 .timeline-body button:hover {
   background: var(--hover);
 }
-/* Selected entry: same highlight language as the memory tree rows. */
+/* Selected entry: same warm amber highlight language as the memory tree rows. */
 .timeline-body button.active {
-  background: var(--soft);
-  border-color: var(--muted);
+  background: var(--amber-soft);
+  border-color: var(--amber-line);
+  box-shadow: inset 3px 0 0 var(--amber);
   font-weight: 500;
 }
 .timeline-body small {

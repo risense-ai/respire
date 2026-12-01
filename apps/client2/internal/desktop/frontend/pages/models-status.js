@@ -20,10 +20,11 @@ export function rpcLatency(timings) {
   }).filter((value) => Number.isFinite(value) && value >= 0).map((value) => value / 1000);
   const latest = samples.at(-1);
   const average = samples.length ? samples.reduce((sum, value) => sum + value, 0) / samples.length : undefined;
-  const scale = Math.max(1, ...samples);
+  const plotted = samples.slice(-60);
+  const scale = Math.max(1, ...plotted);
   const y = (value) => (23 - value / scale * 22).toFixed(2);
-  const points = samples.length > 1
-    ? samples.map((value, index) => `${(1 + index * 98 / (samples.length - 1)).toFixed(2)},${y(value)}`).join(" ")
+  const points = plotted.length > 1
+    ? plotted.map((value, index) => `${(1 + index * 98 / (plotted.length - 1)).toFixed(2)},${y(value)}`).join(" ")
     : `1,${y(latest ?? 0)} 99,${y(latest ?? 0)}`;
   return { latest, average, points };
 }
@@ -60,7 +61,7 @@ export function renderLiveInference({ active, model, health, status, index, shad
     formatModelCombo({ model: shadow.targetModel, variant: shadow.targetVariant, engine: shadow.targetEngine }),
   ].filter(Boolean).join(" · ") : "";
   return `<section class="panel model-status-card" data-models-live-card>
-    <header class="panel-heading"><h2>${h(i18nMessages.modelLiveInference)}</h2></header>
+    <header class="panel-heading"><h2>${h(i18nMessages.modelLiveInference)}</h2><span class="model-live-pill"><span class="dot ${active ? "online" : ""}"></span>1s</span></header>
     <div class="model-status-body">
       <div class="model-status-identity"><strong>${h(model.title || "—")}</strong>
         ${active?.variant ? `<span class="model-badge">${h(active.variant)}</span>` : ""}
@@ -79,6 +80,7 @@ export function renderLiveInference({ active, model, health, status, index, shad
         [i18nMessages.modelLatencyAvg, ms(latency.average)],
       ])}</dl>
       <svg class="model-latency-sparkline" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
+        <polygon class="model-latency-area" points="1,24 ${latency.points} 99,24"/>
         <polyline points="${latency.points}" vector-effect="non-scaling-stroke"/>
       </svg>
     </div>
