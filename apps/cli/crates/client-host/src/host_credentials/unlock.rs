@@ -159,9 +159,21 @@ fn provider_io_error(stage: &str, error: std::io::Error) -> ProviderUnavailableC
     }
 }
 
+fn classify_env_fallback(account: &str) -> Option<String> {
+    let var = if account == "classify:typesafe" {
+        "TYPESAFE_API_KEY"
+    } else if account == "classify:ds" || account.starts_with("classify:ds@") {
+        "DS_API_KEY"
+    } else {
+        return None;
+    };
+    crate::env::var(var).ok().filter(|value| !value.is_empty())
+}
+
 fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     -> Result<Vec<respire_protocol::credentials::ProvidedCredential>, ProviderUnavailableCode> {
-    fn collect(value: &serde_json::Value, result: &mut Vec<respire_protocol::credentials::ProvidedCredential>)
+    fn collect(value: &serde_json::Value, result: &mut Vec<respire_protocol::credentials::ProvidedCredential>,
+        unavailable_code: &mut Option<ProviderUnavailableCode>)
         -> Result<(), ProviderUnavailableCode> {
         match value {
             serde_json::Value::Object(fields) => {
@@ -175,24 +187,50 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
                         return Err(ProviderUnavailableCode::InvalidConfiguration);
                     }
                     if !result.iter().any(|item| item.service == service && item.account == account) {
-                        if let Some(value) = read_provider_credential(service, account, credential_backends())? {
-                            result.push(respire_protocol::credentials::ProvidedCredential {
-                                service: service.into(), account: account.into(), value,
-                            });
+                        match read_provider_credential(service, account, credential_backends()) {
+                            Ok(Some(value)) => {
+                                result.push(respire_protocol::credentials::ProvidedCredential {
+                                    service: service.into(), account: account.into(), value,
+                                });
+                            }
+                            Ok(None) => {
+                                if service == "rsrs" {
+                                    if let Some(value) = classify_env_fallback(account) {
+                                        result.push(respire_protocol::credentials::ProvidedCredential {
+                                            service: service.into(), account: account.into(), value,
+                                        });
+                                    }
+                                }
+                            }
+                            Err(code @ (ProviderUnavailableCode::Ambiguous
+                                | ProviderUnavailableCode::BadEncoding
+                                | ProviderUnavailableCode::InvalidConfiguration)) => return Err(code),
+                            Err(code) => {
+                                if service == "rsrs" {
+                                    if let Some(value) = classify_env_fallback(account) {
+                                        result.push(respire_protocol::credentials::ProvidedCredential {
+                                            service: service.into(), account: account.into(), value,
+                                        });
+                                        return Ok(());
+                                    }
+                                }
+                                unavailable_code.get_or_insert(code);
+                            }
                         }
                     }
                 }
-                for value in fields.values() { collect(value, result)?; }
+                for value in fields.values() { collect(value, result, unavailable_code)?; }
             }
-            serde_json::Value::Array(values) => for value in values { collect(value, result)?; },
+            serde_json::Value::Array(values) => for value in values { collect(value, result, unavailable_code)?; },
             _ => {},
         }
         Ok(())
     }
     let mut result = Vec::new();
+    let mut unavailable_code = None;
     // Classification settings live in fixed OS slots, independently of embedding profiles.
     for slot in ["typesafe", "ds", "last-backend", "ds-last-base"] {
-        collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result)?;
+        collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result, &mut unavailable_code)?;
     }
     let mut hosts = vec!["api.deepseek.com".to_owned()];
     if let Some(base) = result.iter().find(|item| item.service == "rsrs" && item.account == "classify:ds-last-base") {
@@ -211,12 +249,19 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     hosts.dedup();
     for host in hosts.into_iter().filter(|host| !host.is_empty()) {
         for slot in [format!("ds@{host}"), format!("ds-model@{host}")] {
-            collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result)?;
+            collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result, &mut unavailable_code)?;
         }
     }
     let bytes = match std::fs::read(root.join("embedding-profiles-v1.json")) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(result),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if result.is_empty() {
+                if let Some(code) = unavailable_code {
+                    return Err(code);
+                }
+            }
+            return Ok(result);
+        }
         Err(error) => return Err(provider_io_error("embedding_profiles_read", error)),
     };
     if bytes.len() > 1024 * 1024 {
@@ -224,6 +269,11 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| ProviderUnavailableCode::InvalidConfiguration)?;
-    collect(&value, &mut result)?;
+    collect(&value, &mut result, &mut unavailable_code)?;
+    if let Some(code) = unavailable_code {
+        if result.is_empty() {
+            return Err(code);
+        }
+    }
     Ok(result)
 }

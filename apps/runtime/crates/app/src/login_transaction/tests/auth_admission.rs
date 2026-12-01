@@ -1,11 +1,11 @@
     #[test]
     fn auth_admission_recovers_without_regenerating_and_retains_receipts() -> Result<()> {
-        assert!(require_persistent_auth_backend("").is_err());
-        assert!(require_persistent_auth_backend("unsupported").is_err());
-        require_persistent_auth_backend("native")?;
-        require_persistent_auth_backend("secret_service")?;
-        require_persistent_auth_backend("kernel")?;
-        require_persistent_auth_backend("env")?;
+        assert!(require_supported_auth_backend("").is_err());
+        assert!(require_supported_auth_backend("unsupported").is_err());
+        require_supported_auth_backend("native")?;
+        require_supported_auth_backend("secret_service")?;
+        require_supported_auth_backend("kernel")?;
+        require_supported_auth_backend("env")?;
         let isolated = crate::test_lock::Isolate::new()?;
         let keyring = crate::migration::memory_keyring_for_test();
         let root = isolated.path().canonicalize()?;
@@ -474,7 +474,7 @@
             json!({"version":4,"kdf_salt":salt,"wrapped_urk":wrapped,"urk_nonce":nonce}), None)?;
         let old_alias = format!("login-{}", uuid::Uuid::new_v4().simple());
         let old_backend = crate::keystore::import_credential_checkpoint(&old_alias, "super", &code,
-            require_persistent_auth_backend)?;
+            require_supported_auth_backend)?;
         assert_eq!(old_backend, "native", "app and domain must share the test keyring backend");
         let mut old_session = prepared.session.clone();
         old_session["keyring_account"] = json!(old_alias);
@@ -528,7 +528,7 @@
         let (other_code, _, other_salt, other_wrap, other_nonce) = crate::auth::new_vault_v4()?;
         let other_alias = format!("login-{}", uuid::Uuid::new_v4().simple());
         let other_backend = crate::keystore::import_credential_checkpoint(&other_alias, "super", &other_code,
-            require_persistent_auth_backend)?;
+            require_supported_auth_backend)?;
         let mut other_session = old_session.clone();
         other_session["keyring_account"] = json!(other_alias);
         other_session["keyring_backend"] = json!(other_backend);

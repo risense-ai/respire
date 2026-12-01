@@ -46,7 +46,7 @@ pub fn verify_local_session(session: &Value) -> Result<()> {
         None => 1,
         Some(value) => value.as_i64().context("invalid migration vault version")?,
     };
-    anyhow::ensure!(matches!(backend, "native" | "secret_service" | "kernel" | "env"), "migrated local session requires a supported credential backend");
+    anyhow::ensure!(crate::keystore::is_os_keyring_backend(backend), "migrated local session requires an OS keyring backend");
     let secret = if version == 1 {
         crate::keystore::read_imported_v1_password(alias, backend)?
     } else {

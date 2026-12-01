@@ -100,7 +100,7 @@ fn validate_candidate(record: &AuthRecord) -> Result<Value> {
         && session["auth_operation_id"].as_str() == Some(record.operation_id.as_str())
         && session["keyring_backend"].as_str() == record.backend.as_deref(), "invalid unbound auth candidate");
     let backend = record.backend.as_deref().context("auth credential backend is missing")?;
-    require_persistent_auth_backend(backend)?;
+    require_supported_auth_backend(backend)?;
     Ok(session)
 }
 
@@ -240,9 +240,9 @@ fn keygen_fingerprint(root: &Path, profile: &Path, force: bool) -> Result<String
         "method":"control.auth.keygen", "root":root,"profile":profile,"force":force}))?))
 }
 
-fn require_persistent_auth_backend(backend: &str) -> Result<()> {
+fn require_supported_auth_backend(backend: &str) -> Result<()> {
     ensure!(
-        matches!(backend, "native" | "secret_service" | "kernel" | "env"),
+        crate::keystore::is_supported_auth_backend(backend),
         "unsupported auth credential backend"
     );
     Ok(())
@@ -294,7 +294,7 @@ fn control_keygen_with_fingerprint(
     ensure!(material.keyring_account.starts_with("login-") && material.keyring_account.len() <= 128
         && material.keyring_account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid host keygen credential account");
-    require_persistent_auth_backend(&material.keyring_backend)?;
+    require_supported_auth_backend(&material.keyring_backend)?;
     // Workspace dev-dependency feature unification can enable test-support; Linux accepts secret_service, kernel, or env.
     #[cfg(all(target_os = "linux", any(feature = "native-credential-fixtures", not(test))))]
     ensure!(matches!(material.keyring_backend.as_str(), "secret_service" | "kernel" | "env"), "unsupported host keygen credential backend");

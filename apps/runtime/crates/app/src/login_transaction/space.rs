@@ -130,8 +130,7 @@ fn host_material(params: &HostSpaceParams) -> Result<&HostSpaceMaterial> {
     ensure!(material.keyring_account.starts_with("login-") && material.keyring_account.len() <= 128
         && material.keyring_account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         && !material.super_password.is_empty(), "invalid space host credential binding");
-    require_persistent_auth_backend(&material.keyring_backend)?;
-    ensure!(matches!(material.keyring_backend.as_str(),"native" | "secret_service" | "kernel" | "env"), "invalid space credential backend");
+    require_supported_auth_backend(&material.keyring_backend)?;
     Ok(material)
 }
 
@@ -457,7 +456,7 @@ fn verify_join_candidate(journal: &Journal, index: usize, params: &HostSpacePara
         && session["keyring_account"].as_str() == Some(record.alias.as_str())
         && session["keyring_backend"].as_str() == record.backend.as_deref(), "join candidate identity changed");
     let backend = record.backend.as_deref().context("join backend missing")?;
-    require_persistent_auth_backend(backend)?;
+    require_supported_auth_backend(backend)?;
     let material = host_material(params)?;
     ensure!(material.keyring_account == record.alias && material.keyring_backend == backend, "join host credential reference changed");
     host_keys(&session,params)?;

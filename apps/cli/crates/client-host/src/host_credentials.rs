@@ -56,8 +56,10 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
                 return Err(CredentialError::Invalid);
             }
             if request.account.starts_with("super:") {
-                if let Ok(Some(value)) = resolve_env_super() {
-                    return Ok(Some(value));
+                match resolve_env_super() {
+                    Ok(Some(value)) => return Ok(Some(value)),
+                    Ok(None) => {}
+                    Err(_) => return Err(CredentialError::Invalid),
                 }
             } else if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
                 return Ok(Some(value));
@@ -115,16 +117,21 @@ fn validate_auth_slot_binding(account: &str, slot: &str) -> Result<()> {
 }
 
 fn auth_entry(account: &str, backend: &str, slot: &str) -> Result<keyring::Entry> {
-    validate_auth_slot_binding(account, slot)?;
     anyhow::ensure!(credential_backends().contains(&backend),
         "host auth requires a supported credential backend");
     entry("rsrs", &format!("{slot}:{account}"), backend)
         .map_err(|error| anyhow::anyhow!("host auth credential store unavailable ({error:?})"))
 }
 
-/// Exact host transaction lookup, without environment overrides or backend discovery.
+/// Exact host transaction lookup, falling back to `RSRS_SUPER` / `RSRS_SUPER_FILE` for `"env"` mode.
 pub fn read_auth_super(account: &str, backend: &str) -> Result<Option<String>> {
-    read_auth_slot(account, backend, "super")
+    if let Some(value) = read_auth_slot(account, backend, "super")? {
+        return Ok(Some(value));
+    }
+    if backend == "env" {
+        return resolve_env_super();
+    }
+    Ok(None)
 }
 
 /// Exact registration recovery lookup; the receipt owner verifies its password commitment.
@@ -135,14 +142,7 @@ pub fn read_auth_password(account: &str, backend: &str) -> Result<Option<String>
 fn read_auth_slot(account: &str, backend: &str, slot: &str) -> Result<Option<String>> {
     validate_auth_slot_binding(account, slot)?;
     if backend == "env" {
-        let key = format!("{slot}:{account}");
-        if let Some(value) = super_source::ephemeral_read(&key)? {
-            return Ok(Some(value));
-        }
-        if slot == "super" {
-            return resolve_env_super();
-        }
-        return Ok(None);
+        return super_source::ephemeral_read(&format!("{slot}:{account}"));
     }
     match auth_entry(account, backend, slot)?.get_password() {
         Ok(value) => Ok(Some(value)),
@@ -348,13 +348,15 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
             .map_err(|code| anyhow::anyhow!("host session credential read failed ({code:?})"))
     };
     let session_super = session["super"].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
-    let env_super = if use_environment { resolve_env_super()? } else { None };
-    let super_password = match env_super {
-        Some(value) => Some(value),
-        None if version < 2 => None,
-        None if version < 4 && session_super.is_some() => session_super,
-        None => read("super")?
-            .or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()),
+    let super_password = if version < 2 {
+        None
+    } else if let Some(value) = if use_environment { resolve_env_super()? } else { None } {
+        Some(value)
+    } else if version < 4 && session_super.is_some() {
+        session_super
+    } else {
+        read("super")?
+            .or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten())
     };
     let login_password = if version < 2 {
         match use_environment.then(|| crate::env::var("RSRS_PASS").ok()).flatten().filter(|value| !value.is_empty())
@@ -435,29 +437,26 @@ fn prepare_legacy_session_with(
         .context("historical session primary credential is unavailable; no session was changed")?;
     anyhow::ensure!(version == 1 || !primary.is_empty(),
         "historical session primary credential is empty; no session was changed");
-    let backend = if super_source::no_keyring_env_enabled() {
-        "env"
-    } else {
-        credential_backends()
-            .iter()
-            .copied()
-            .find(|candidate| {
-                !matches!(
-                    exchange(&CredentialRequest {
-                        credential_request: CREDENTIAL_SCHEMA_V,
-                        id: uuid::Uuid::new_v4().to_string(),
-                        service: "rsrs".into(),
-                        account: format!("probe:{alias}"),
-                        backend: (*candidate).into(),
-                        operation: CredentialOperation::Read,
-                    }),
-                    Err(CredentialError::Unavailable)
-                )
-            })
-            .unwrap_or("env")
-    };
+    let backend = credential_backends()
+        .iter()
+        .copied()
+        .find(|candidate| {
+            matches!(
+                exchange(&CredentialRequest {
+                    credential_request: CREDENTIAL_SCHEMA_V,
+                    id: uuid::Uuid::new_v4().to_string(),
+                    service: "rsrs".into(),
+                    account: format!("probe:{alias}"),
+                    backend: (*candidate).into(),
+                    operation: CredentialOperation::Read,
+                }),
+                Ok(_) | Err(CredentialError::NoEntry)
+            )
+        })
+        .context("legacy session migration requires an OS keyring backend; original session retained")?;
     // Never overwrite a conflicting slot or erase an original factor before verified custody.
-    let primary_backend = session["keyring_backend"].as_str().filter(|value| is_supported_auth_backend(value))
+    let primary_backend = session["keyring_backend"].as_str()
+        .filter(|value| credential_backends().contains(value))
         .unwrap_or(backend);
     let mut slots = vec![(if version == 1 { "pass" } else { "super" }, primary.as_str(), primary_backend),
         ("legacy-secret", factor, backend)];
@@ -479,17 +478,7 @@ fn prepare_legacy_session_with(
 // Shared custody primitive: never overwrite a conflict or delete a slot after an uncertain write.
 fn ensure_legacy_slot(alias: &str, slot: &str, value: &str, backend: &str,
     exchange: &mut impl FnMut(&CredentialRequest) -> Result<Option<String>, CredentialError>) -> Result<()> {
-    anyhow::ensure!(is_supported_auth_backend(backend), "legacy migration requires supported host credentials");
-    if backend == "env" {
-        let key = format!("{slot}:{alias}");
-        match super_source::ephemeral_read(&key)? {
-            Some(found) => anyhow::ensure!(found == value, "legacy credential destination conflicts; original session retained"),
-            None => super_source::ephemeral_write(&key, value)?,
-        }
-        anyhow::ensure!(super_source::ephemeral_read(&key)?.as_deref() == Some(value),
-            "legacy credential readback mismatch; original session retained");
-        return Ok(());
-    }
+    anyhow::ensure!(credential_backends().contains(&backend), "legacy migration requires an OS keyring backend");
     let mut request = CredentialRequest {
         credential_request: CREDENTIAL_SCHEMA_V, id: uuid::Uuid::new_v4().to_string(),
         service: "rsrs".into(), account: format!("{slot}:{alias}"), backend: backend.into(),

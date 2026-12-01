@@ -358,7 +358,7 @@ fn legacy_session_factor(data: &serde_json::Value, user: &str, field: &str) -> R
         return Ok(value.to_owned());
     }
     let backend = data["legacy_secret_backend"].as_str().context("original legacy factor is missing")?;
-    anyhow::ensure!(matches!(backend, "native" | "secret_service" | "kernel" | "env"), "legacy factor requires a supported host backend");
+    anyhow::ensure!(crate::keystore::is_os_keyring_backend(backend), "legacy factor requires an OS keyring host backend");
     let alias = data["keyring_account"].as_str().unwrap_or(user);
     crate::keystore::read_imported(alias, "legacy-secret", backend)
 }

@@ -6,6 +6,14 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+fn is_os_keyring_backend(value: &str) -> bool {
+    matches!(value, "native" | "secret_service" | "kernel")
+}
+
+fn is_supported_backend(value: &str) -> bool {
+    is_os_keyring_backend(value) || value == "env"
+}
+
 /// Only a missing file is absent; an existing file must be a valid session object.
 pub fn read_session_json(path: &Path) -> Result<Option<Value>> {
     let bytes = match std::fs::read(path) {
@@ -110,11 +118,11 @@ pub fn read_migrated_local_session(
     let current_namespace = session.get("crypto_namespace").is_some();
     anyhow::ensure!((!current_namespace || session["crypto_namespace"] == "rsrs:v1:")
         && session["wrapped_urk"].as_str().is_some_and(|value| value.starts_with("rsrs:v1:") == current_namespace)
-        && session["keyring_backend"].as_str().is_some_and(|value| matches!(value, "native" | "secret_service" | "kernel" | "env")),
+        && session["keyring_backend"].as_str().is_some_and(is_os_keyring_backend),
         "invalid migrated local namespace or backend");
     if let Some(field) = match version { 1 => Some("secret"), 3 => Some("secret_key"), _ => None } {
         if let Some(backend) = session.get("legacy_secret_backend") {
-            anyhow::ensure!(backend.as_str().is_some_and(|value| matches!(value, "native" | "secret_service" | "kernel" | "env"))
+            anyhow::ensure!(backend.as_str().is_some_and(is_os_keyring_backend)
                 && session.get("secret").is_none() && session.get("secret_key").is_none(),
                 "invalid migrated local legacy credential custody");
         } else {
@@ -171,7 +179,7 @@ pub fn auth_session_identity(
     anyhow::ensure!((keygen || offline_recovery_candidate(&session))
         && fields.iter().all(|field| session[*field].as_str().is_some_and(|value| !value.is_empty())),
         "unbound auth session must be an exact keygen or offline recovery candidate");
-    anyhow::ensure!(session["keyring_backend"].as_str().is_some_and(|value| matches!(value, "native" | "secret_service" | "kernel" | "env")),
+    anyhow::ensure!(session["keyring_backend"].as_str().is_some_and(is_supported_backend),
         "unbound auth requires a supported credential backend");
     let operation_id = session["auth_operation_id"].as_str()
         .context("unbound auth operation ID is missing")?;

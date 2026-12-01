@@ -67,8 +67,13 @@ fn credential_error(operation: &str, backend: Backend, error: keyring::Error) ->
     anyhow!("classification credential {operation} failed ({}, {category})", backend.name())
 }
 
+enum LookupError {
+    Unavailable(anyhow::Error),
+    Structural(anyhow::Error),
+}
+
 // Only absence or unreachable backend permits checking the next backend; structural errors fail closed.
-fn find_credential(label: &str) -> Result<Option<(Backend, String)>> {
+fn find_credential(label: &str) -> std::result::Result<Option<(Backend, String)>, LookupError> {
     let mut last_error: Option<anyhow::Error> = None;
     let mut any_reachable = false;
     for &backend in backends() {
@@ -76,7 +81,7 @@ fn find_credential(label: &str) -> Result<Option<(Backend, String)>> {
             Ok(entry) => entry,
             Err(keyring::Error::NoEntry) => { any_reachable = true; continue; }
             Err(error @ (keyring::Error::Ambiguous(_) | keyring::Error::BadEncoding(_) | keyring::Error::Invalid(_, _))) => {
-                return Err(credential_error("initialization", backend, error));
+                return Err(LookupError::Structural(credential_error("initialization", backend, error)));
             }
             Err(error) => {
                 last_error.get_or_insert_with(|| credential_error("initialization", backend, error));
@@ -87,7 +92,7 @@ fn find_credential(label: &str) -> Result<Option<(Backend, String)>> {
             Ok(value) => return Ok(Some((backend, value))),
             Err(keyring::Error::NoEntry) => { any_reachable = true; continue; }
             Err(error @ (keyring::Error::Ambiguous(_) | keyring::Error::BadEncoding(_) | keyring::Error::Invalid(_, _))) => {
-                return Err(credential_error("read", backend, error));
+                return Err(LookupError::Structural(credential_error("read", backend, error)));
             }
             Err(error) => {
                 last_error.get_or_insert_with(|| credential_error("read", backend, error));
@@ -96,29 +101,42 @@ fn find_credential(label: &str) -> Result<Option<(Backend, String)>> {
     }
     if !any_reachable {
         if let Some(error) = last_error {
-            return Err(error);
+            return Err(LookupError::Unavailable(error));
         }
     }
     Ok(None)
 }
 
-fn read_label(label: &str) -> Result<Option<String>> {
+fn read_label_lookup(label: &str) -> std::result::Result<Option<String>, LookupError> {
     match find_credential(label)? {
         Some((backend, value)) => {
-            anyhow::ensure!(!value.is_empty(), "classification credential is empty ({})", backend.name());
+            if value.is_empty() {
+                return Err(LookupError::Structural(anyhow!(
+                    "classification credential is empty ({})",
+                    backend.name()
+                )));
+            }
             Ok(Some(value))
         }
         None => Ok(None),
     }
 }
 
+fn read_label(label: &str) -> Result<Option<String>> {
+    match read_label_lookup(label) {
+        Ok(value) => Ok(value),
+        Err(LookupError::Unavailable(error) | LookupError::Structural(error)) => Err(error),
+    }
+}
+
 fn save_label(label: &str, value: &str) -> Result<()> {
-    let backend = match find_credential(label).ok().flatten() {
-        Some((backend, _)) => backend,
-        None => backends().iter().copied()
+    let backend = match find_credential(label) {
+        Ok(Some((backend, _))) => backend,
+        Ok(None) | Err(LookupError::Unavailable(_)) => backends().iter().copied()
             .find(|candidate| crate::host_credentials::probe_backend_available(candidate.name()))
             .or_else(|| backends().first().copied())
             .ok_or_else(|| anyhow!("no classification credential backend configured"))?,
+        Err(LookupError::Structural(error)) => return Err(error),
     };
     let entry = credential_entry(label, backend)
         .map_err(|error| credential_error("initialization", backend, error))?;
@@ -153,8 +171,10 @@ pub fn save_classify_key(backend: &str, key: &str) -> Result<()> {
 
 /// Load a classify backend key: OS keyring → env (DS_API_KEY / TYPESAFE_API_KEY) → None.
 pub fn load_classify_key(backend: &str) -> Result<Option<String>> {
-    if let Ok(Some(value)) = read_label(&format!("classify:{backend}")) {
-        return Ok(Some(value));
+    match read_label_lookup(&format!("classify:{backend}")) {
+        Ok(Some(value)) => return Ok(Some(value)),
+        Ok(None) | Err(LookupError::Unavailable(_)) => {}
+        Err(LookupError::Structural(error)) => return Err(error),
     }
     let var = if backend.starts_with("ds") {
         "DS_API_KEY"

@@ -7,6 +7,14 @@ use anyhow::{anyhow, Context, Result};
 const SERVICE: &str = "rsrs";
 const VAULT_SERVICE: &str = "rsrs";
 
+pub fn is_os_keyring_backend(backend: &str) -> bool {
+    matches!(backend, "native" | "secret_service" | "kernel")
+}
+
+pub fn is_supported_auth_backend(backend: &str) -> bool {
+    is_os_keyring_backend(backend) || backend == "env"
+}
+
 #[derive(Clone, Copy)]
 enum Backend {
     #[cfg(any(not(target_os = "linux"), all(any(test, feature = "test-support"), not(feature = "native-credential-fixtures"))))]

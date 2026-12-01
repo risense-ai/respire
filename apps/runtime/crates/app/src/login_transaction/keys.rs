@@ -224,7 +224,7 @@ pub(super) fn verify_boot_candidate(record: &AuthRecord, active: &Recovery) -> R
         "runtime verification does not own the active fivekeys candidate");
     verify_account_config(active)?;
     candidate_session(record)?;
-    require_persistent_auth_backend(record.backend.as_deref().context("key backend is missing")?)
+    require_supported_auth_backend(record.backend.as_deref().context("key backend is missing")?)
 }
 
 fn supplied_credentials(journal: &mut Journal, index: usize, session: &mut Value,
@@ -232,7 +232,7 @@ fn supplied_credentials(journal: &mut Journal, index: usize, session: &mut Value
     let material = input.material.as_ref().context("host key material required")?;
     ensure!(material.keyring_account == journal.operations[index].alias,
         "host credential account differs from the key operation");
-    require_persistent_auth_backend(&material.keyring_backend)?;
+    require_supported_auth_backend(&material.keyring_backend)?;
     session["keyring_account"] = json!(material.keyring_account);
     session["keyring_backend"] = json!(material.keyring_backend);
     if session["vault_version"].as_i64() == Some(1) {

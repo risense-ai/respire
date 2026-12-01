@@ -11,7 +11,6 @@ fn validate_binding(account: &str, backend: &str, name: &str) -> Result<()> {
 }
 
 fn slot(account: &str, backend: &str, name: &str) -> Result<keyring::Entry> {
-    validate_binding(account, backend, name)?;
     entry("rsrs", &format!("{name}:{account}"), backend)
         .map_err(|error| anyhow::anyhow!("host key credential unavailable ({error:?})"))
 }

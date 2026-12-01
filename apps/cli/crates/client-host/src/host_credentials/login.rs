@@ -28,7 +28,6 @@ fn validate_login_binding(account: &str, backend: &str, slot: &str) -> Result<()
 }
 
 fn login_entry(account: &str, backend: &str, slot: &str) -> Result<keyring::Entry> {
-    validate_login_binding(account, backend, slot)?;
     entry("rsrs", &format!("{slot}:{account}"), backend)
         .map_err(|error| anyhow::anyhow!("login custody storage unavailable ({error:?})"))
 }

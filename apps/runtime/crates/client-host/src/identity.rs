@@ -6,6 +6,14 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+fn is_os_keyring_backend(value: &str) -> bool {
+    matches!(value, "native" | "secret_service" | "kernel")
+}
+
+fn is_supported_backend(value: &str) -> bool {
+    is_os_keyring_backend(value) || value == "env"
+}
+
 /// Only a missing file is absent; an existing file must be a valid session object.
 pub fn read_session_json(path: &Path) -> Result<Option<Value>> {
     let bytes = match std::fs::read(path) {
@@ -110,10 +118,11 @@ pub fn read_migrated_local_session(
     let current_namespace = session.get("crypto_namespace").is_some();
     anyhow::ensure!((!current_namespace || session["crypto_namespace"] == "rsrs:v1:")
         && session["wrapped_urk"].as_str().is_some_and(|value| value.starts_with("rsrs:v1:") == current_namespace)
-        && session["keyring_backend"] != "kernel", "invalid migrated local namespace or backend");
+        && session["keyring_backend"].as_str().is_some_and(is_os_keyring_backend),
+        "invalid migrated local namespace or backend");
     if let Some(field) = match version { 1 => Some("secret"), 3 => Some("secret_key"), _ => None } {
         match session.get("legacy_secret_backend") {
-            Some(backend) => anyhow::ensure!(backend.as_str().is_some_and(|value| !value.is_empty() && value != "kernel")
+            Some(backend) => anyhow::ensure!(backend.as_str().is_some_and(is_os_keyring_backend)
                 && ["pass", "super", "secret", "secret_key"].iter().all(|field| session.get(*field).is_none()),
                 "invalid migrated host factor reference"),
             None => anyhow::ensure!(session[field].as_str().is_some_and(|value| !value.is_empty()),
@@ -169,8 +178,8 @@ pub fn auth_session_identity(
     anyhow::ensure!((keygen || offline_recovery_candidate(&session))
         && fields.iter().all(|field| session[*field].as_str().is_some_and(|value| !value.is_empty())),
         "unbound auth session must be an exact keygen or offline recovery candidate");
-    anyhow::ensure!(session["keyring_backend"] != "kernel",
-        "unbound auth requires a persistent credential backend");
+    anyhow::ensure!(session["keyring_backend"].as_str().is_some_and(is_supported_backend),
+        "unbound auth requires a supported credential backend");
     let operation_id = session["auth_operation_id"].as_str()
         .context("unbound auth operation ID is missing")?;
     let id = operation_id.as_bytes();
@@ -222,7 +231,12 @@ mod tests {
         assert!(read(&changed).is_err());
         changed["addr"] = serde_json::json!("");
         assert!(matches!(read(&changed)?, AuthSessionIdentity::Unbound { .. }));
-        for (field, value) in [("keyring_backend", "kernel"), ("auth_operation_id", "foreign-operation"),
+        for backend in ["kernel", "env"] {
+            let mut headless = changed.clone();
+            headless["keyring_backend"] = serde_json::json!(backend);
+            assert!(matches!(read(&headless)?, AuthSessionIdentity::Unbound { .. }));
+        }
+        for (field, value) in [("keyring_backend", "unsupported"), ("auth_operation_id", "foreign-operation"),
             ("kdf_salt", ""), ("token", "unexpected-token")] {
             let mut invalid = changed.clone();
             invalid[field] = serde_json::json!(value);
@@ -252,7 +266,12 @@ mod tests {
                 assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
                 referenced["legacy_secret_backend"] = serde_json::json!("kernel");
                 std::fs::write(&path, serde_json::to_vec(&referenced)?)?;
-                assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
+                assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
+                for invalid_backend in ["env", "unsupported"] {
+                    referenced["legacy_secret_backend"] = serde_json::json!(invalid_backend);
+                    std::fs::write(&path, serde_json::to_vec(&referenced)?)?;
+                    assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
+                }
                 std::fs::write(&path, serde_json::to_vec(&migrated)?)?;
             }
             assert!(host_session_user_of_dir(root.path(), |_| "digest".to_owned())?.is_none());

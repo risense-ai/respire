@@ -106,28 +106,45 @@ pub fn resolve_env_super() -> Result<Option<String>> {
             anyhow::bail!("RSRS_SUPER is not valid Unicode");
         }
     }
-    match crate::env::var("RSRS_SUPER_FILE") {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Ok(None);
-            }
-            read_super_file(Path::new(trimmed)).map(Some)
-        }
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            anyhow::bail!("RSRS_SUPER_FILE is not valid Unicode");
-        }
+    match crate::env::var_os("RSRS_SUPER_FILE") {
+        Some(raw) if !raw.is_empty() => read_super_file(Path::new(&raw)).map(Some),
+        Some(_) | None => Ok(None),
     }
 }
 
 fn read_super_file(path: &Path) -> Result<String> {
-    let meta = std::fs::symlink_metadata(path)
+    let path_meta = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect RSRS_SUPER_FILE {}", path.display()))?;
     anyhow::ensure!(
-        !meta.file_type().is_symlink(),
+        !path_meta.file_type().is_symlink(),
         "RSRS_SUPER_FILE must not be a symlink"
     );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        anyhow::ensure!(
+            path_meta.file_attributes() & 0x400 == 0,
+            "RSRS_SUPER_FILE must not be a reparse point"
+        );
+    }
+    anyhow::ensure!(path_meta.is_file(), "RSRS_SUPER_FILE must be a regular file");
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("cannot open RSRS_SUPER_FILE {}", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("cannot inspect opened RSRS_SUPER_FILE {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        anyhow::ensure!(
+            meta.dev() == path_meta.dev() && meta.ino() == path_meta.ino(),
+            "RSRS_SUPER_FILE changed while opening"
+        );
+        anyhow::ensure!(
+            meta.permissions().mode() & 0o077 == 0,
+            "RSRS_SUPER_FILE permissions are too open; restrict to owner-only (chmod 600)"
+        );
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -141,18 +158,8 @@ fn read_super_file(path: &Path) -> Result<String> {
         meta.len() <= MAX_SUPER_FILE_BYTES,
         "RSRS_SUPER_FILE exceeds maximum size"
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        anyhow::ensure!(
-            meta.permissions().mode() & 0o077 == 0,
-            "RSRS_SUPER_FILE permissions are too open; restrict to owner-only (chmod 600)"
-        );
-    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .with_context(|| format!("cannot open RSRS_SUPER_FILE {}", path.display()))?
-        .take(MAX_SUPER_FILE_BYTES + 1)
+    file.take(MAX_SUPER_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("cannot read RSRS_SUPER_FILE {}", path.display()))?;
     anyhow::ensure!(
@@ -333,6 +340,25 @@ mod tests {
         let (super_pw, login_pw) = read_session_credentials(&session)?;
         assert_eq!(super_pw.as_deref(), Some("A3-from-super-file"));
         assert!(login_pw.is_none());
+
+        // Finding #12: v1 unlock must not fail due to an invalid RSRS_SUPER_FILE.
+        let _r_bad_file = EnvRestore::set(
+            "RSRS_SUPER_FILE",
+            Some(&dir.path().join("does-not-exist.secret").to_string_lossy()),
+        );
+        let v1_session = serde_json::json!({
+            "vault_version": 1,
+            "pass": "v1-login-pass",
+        });
+        let (v1_super, v1_pass) = read_session_credentials(&v1_session)?;
+        assert!(v1_super.is_none());
+        assert_eq!(v1_pass.as_deref(), Some("v1-login-pass"));
+
+        // Finding #2: remove_auth_material for env backend must not conflict with unrelated RSRS_SUPER.
+        let _r_other_super = EnvRestore::set("RSRS_SUPER", Some("A3-unrelated-shell-super"));
+        let rollback_account = format!("login-{}", uuid::Uuid::new_v4().simple());
+        write_auth_super(&rollback_account, "env", "A3-tx-super")?;
+        remove_auth_material(&rollback_account, "env", "A3-tx-super", None)?;
         Ok(())
     }
 }

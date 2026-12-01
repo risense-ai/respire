@@ -4,7 +4,7 @@ pub(super) fn control_login(ownership: &AuthOwnership, id: &str, key: &str,
     ensure!(material.keyring_account.strip_prefix("login-").is_some_and(|suffix|
         suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())),
         "invalid host login credential owner");
-    require_persistent_auth_backend(&material.keyring_backend)?;
+    require_supported_auth_backend(&material.keyring_backend)?;
     ensure!(params.schema_version == respire_protocol::HOST_AUTH_SCHEMA_V
         && params.binding.installation_root == ownership.root && params.binding.profile == ownership.profile,
         "login binding mismatch");

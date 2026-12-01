@@ -87,3 +87,12 @@ fn recorded_legacy_backend_is_never_repaired_from_inline_factors() {
         assert!(read_session_legacy_secret(&session).is_err());
     }
 }
+
+#[test]
+fn legacy_migration_never_falls_back_to_ephemeral_env_when_os_backends_unavailable() {
+    let session = serde_json::json!({"vault_version":1, "pass":"", "secret":"synthetic-factor", "wrapped_urk":"wrap"});
+    let original = session.clone();
+    let result = prepare_legacy_session_with(&session, "legacy-fixture", |_| Err(CredentialError::Unavailable));
+    assert!(result.is_err());
+    assert_eq!(session, original);
+}
