@@ -1,6 +1,6 @@
 use super::*;
 
-fn original() -> Original {
+pub(super) fn original() -> Original {
     Original {
         schema_version: HOST_KEY_SCHEMA_V,
         root: PathBuf::from("/synthetic/root"),
@@ -24,7 +24,7 @@ fn original() -> Original {
     }
 }
 
-fn receipt(original: &Original, outcome: HostKeyOutcome) -> Result<HostKeyResult> {
+pub(super) fn receipt(original: &Original, outcome: HostKeyOutcome) -> Result<HostKeyResult> {
     Ok(HostKeyResult {
         operation_id: original.operation_id.clone(),
         fingerprint: original.fingerprint()?,

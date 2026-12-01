@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import {createHash, randomUUID} from 'node:crypto';
+import {chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {assertBinary, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../test-cases/targets.mjs';
+
+const windows = process.platform === 'win32';
+const linux = process.platform === 'linux';
+const suffix = windows ? '.exe' : '';
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+async function command(binary, args, env) {
+  const process = ownedProcess(binary, args, {
+    cwd: env.HOME, env, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(90_000),
+  });
+  let stdout = '';
+  let stderr = '';
+  process.child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  process.child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const {code, signal} = await process.closed;
+  return {code, signal, stdout, stderr};
+}
+
+function checkExit(result, label) {
+  const diagnostic = result.stderr.replace(/A3-[0-9a-f-]+/gi, '[redacted]').trim();
+  assert(result.code === 0, `${label} failed (exit=${result.code}, signal=${result.signal}): ${diagnostic}`);
+}
+
+function summary(result) {
+  try {
+    return JSON.parse(result.stdout).summary;
+  } catch {
+    throw new Error('Expected a CLI JSON result');
+  }
+}
+
+async function stageRuntime(runtimeBinary, env) {
+  const result = await command(runtimeBinary, ['--version'], env);
+  checkExit(result, 'Runtime version');
+  const version = /^rsrs-runtime (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(result.stdout.trim())?.[1];
+  assert(version, 'Expected a managed Runtime version');
+  const arch = {x64: 'x86_64', arm64: 'aarch64'}[process.arch];
+  const platform = {win32: 'pc-windows-msvc', darwin: 'apple-darwin', linux: 'unknown-linux-gnu'}[process.platform];
+  assert(arch && platform, 'Expected a compiled Runtime target');
+  const triple = `${arch}-${platform}`;
+  const binary = `rsrs-runtime${suffix}`;
+  const binaryFile = `rsrs-runtime-${triple}${suffix}`;
+  const directory = join(env.RSRS_BIN_DIR, 'runtime', version);
+  await mkdir(directory, {recursive: true});
+  await copyFile(runtimeBinary, join(directory, binary));
+  const bytes = await readFile(runtimeBinary);
+  const digest = sha256(bytes);
+  const core = JSON.stringify({schema_version: 1, target: triple, files: [{path: binary, sha256: digest}]});
+  await writeFile(join(directory, 'core-runtime.json'), core);
+
+  // Local fixture for the installed schema-2 inventory, with no archive download.
+  const metadata = JSON.stringify({
+    schema_version: 2, runtime_version: version, tag: `v${version}`, target_triple: triple,
+    source_commit: '1'.repeat(40), archive_file: `rsrs-runtime-${triple}.tar.gz`, archive_sha256: '0'.repeat(64),
+    binary_file: binaryFile, binary_sha256: digest, protocol_range: {minimum: 1, maximum: 1},
+    capabilities: {offline_keygen_handoff: '1'},
+    files: [{path: binaryFile, size: bytes.length, sha256: digest},
+      {path: 'core-runtime.json', size: Buffer.byteLength(core), sha256: sha256(core)}],
+  });
+  await writeFile(join(env.RSRS_BIN_DIR, 'runtime.json'), JSON.stringify({
+    version, sha256: digest, release: {metadata_json: metadata, metadata_sha256: sha256(metadata)},
+  }));
+}
+
+async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
+  const port = await loopbackPort();
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'respire-headless-'));
+  // isolatedEnv drops D-Bus, GNOME keyring and all inherited Respire overrides and credentials.
+  const env = isolatedEnv(root, port, `e2e-${randomUUID()}`);
+  env.RSRS_BIN_DIR = join(env.RSRS_DATA_DIR, 'bin');
+  env.RSRS_M3_DIR = join(root, 'empty-models');
+  env.RSRS_NO_AUTOSYNC = '1';
+  env.RSRS_CORE_TEST_MODE = '1';
+  const cli = (...args) => command(cliBinary, ['--json', ...args], env);
+  await withCleanup(async () => {
+    await mkdir(env.RSRS_M3_DIR);
+    await stageRuntime(runtimeBinary, env);
+    let started = false;
+    await withCleanup(async () => {
+      const generated = await cli('keygen', ...(noKeyring ? ['--no-keyring'] : []));
+      checkExit(generated, 'keygen');
+      const secret = summary(generated)?.super;
+      assert(typeof secret === 'string' && /^A3-(?:[0-9a-f]{6}-){5}[0-9a-f]{6}$/i.test(secret), 'Missing generated Super Key');
+      const text = await readFile(join(env.RSRS_DATA_DIR, 'session.json'), 'utf8');
+      assert(!text.includes(secret), 'Session retained a plaintext Super Key');
+      const session = JSON.parse(text);
+      for (const field of ['super', 'super_password', 'password', 'pass', 'secret', 'secret_key']) {
+        assert(!Object.hasOwn(session, field), `Session retained a plaintext ${field} field`);
+      }
+      if (noKeyring) {
+        assert(session.keyring_backend === 'env', 'Explicit keyring opt-out must record env custody');
+        const file = join(root, 'super.secret');
+        await writeFile(file, `${secret}\n`, {mode: 0o600, flag: 'wx'});
+        env.RSRS_SUPER_FILE = file;
+        if (!windows) {
+          await chmod(file, 0o644);
+          const rejected = await cli('runtime', 'start');
+          assert(!`${rejected.stdout}\n${rejected.stderr}`.includes(secret), 'Runtime echoed the Super Key on rejection');
+          assert(Number.isInteger(rejected.code) && rejected.code !== 0 &&
+            /RSRS_SUPER_FILE permissions are too open/.test(rejected.stdout + rejected.stderr),
+          'Runtime must reject a group/world-readable Super Key file');
+          await chmod(file, 0o600);
+        }
+      } else {
+        const warnings = {kernel: 'using volatile kernel keyring', env: 'using headless env mode'};
+        const backend = session.keyring_backend;
+        assert(Object.hasOwn(warnings, backend), 'Headless Linux keygen must record kernel or env custody');
+        assert(generated.stderr.includes(warnings[backend]), 'Headless Linux keygen must warn about its selected backend');
+        if (backend === 'env') return;
+      }
+      checkExit(await cli('runtime', 'start'), 'runtime start');
+      started = true;
+      const status = await cli('runtime', 'status');
+      checkExit(status, 'runtime status');
+      assert(summary(status)?.runtime?.store_ready === true, 'Headless Runtime store remained locked');
+    }, async () => {
+      delete env.RSRS_SUPER_FILE;
+      const stopped = await cli('runtime', 'stop');
+      if (started) checkExit(stopped, 'runtime stop');
+    });
+  }, () => rm(root, {recursive: true, force: true}));
+}
+
+export async function verifyHeadlessCredentials(runtimeBinary, cliBinary) {
+  await Promise.all([assertBinary(runtimeBinary, 'Runtime'), assertBinary(cliBinary, 'CLI')]);
+  await verifyCase(runtimeBinary, cliBinary, true);
+  if (linux) await verifyCase(runtimeBinary, cliBinary, false);
+}

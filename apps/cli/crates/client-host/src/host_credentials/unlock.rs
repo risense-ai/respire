@@ -172,8 +172,17 @@ fn classify_env_fallback(account: &str) -> Option<String> {
 
 fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     -> Result<Vec<respire_protocol::credentials::ProvidedCredential>, ProviderUnavailableCode> {
+    provider_credentials_with(root, profile, |service, account| {
+        read_provider_credential(service, account, credential_backends())
+    })
+}
+
+fn provider_credentials_with(root: &std::path::Path, profile: &std::path::Path,
+    read: impl Fn(&str, &str) -> Result<Option<String>, ProviderUnavailableCode>)
+    -> Result<Vec<respire_protocol::credentials::ProvidedCredential>, ProviderUnavailableCode> {
     fn collect(value: &serde_json::Value, result: &mut Vec<respire_protocol::credentials::ProvidedCredential>,
-        unavailable_code: &mut Option<ProviderUnavailableCode>)
+        unavailable_code: &mut Option<ProviderUnavailableCode>,
+        read: &impl Fn(&str, &str) -> Result<Option<String>, ProviderUnavailableCode>)
         -> Result<(), ProviderUnavailableCode> {
         match value {
             serde_json::Value::Object(fields) => {
@@ -187,7 +196,7 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
                         return Err(ProviderUnavailableCode::InvalidConfiguration);
                     }
                     if !result.iter().any(|item| item.service == service && item.account == account) {
-                        match read_provider_credential(service, account, credential_backends()) {
+                        match read(service, account) {
                             Ok(Some(value)) => {
                                 result.push(respire_protocol::credentials::ProvidedCredential {
                                     service: service.into(), account: account.into(), value,
@@ -219,9 +228,9 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
                         }
                     }
                 }
-                for value in fields.values() { collect(value, result, unavailable_code)?; }
+                for value in fields.values() { collect(value, result, unavailable_code, read)?; }
             }
-            serde_json::Value::Array(values) => for value in values { collect(value, result, unavailable_code)?; },
+            serde_json::Value::Array(values) => for value in values { collect(value, result, unavailable_code, read)?; },
             _ => {},
         }
         Ok(())
@@ -230,7 +239,7 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     let mut unavailable_code = None;
     // Classification settings live in fixed OS slots, independently of embedding profiles.
     for slot in ["typesafe", "ds", "last-backend", "ds-last-base"] {
-        collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result, &mut unavailable_code)?;
+        collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result, &mut unavailable_code, &read)?;
     }
     let mut hosts = vec!["api.deepseek.com".to_owned()];
     if let Some(base) = result.iter().find(|item| item.service == "rsrs" && item.account == "classify:ds-last-base") {
@@ -249,7 +258,7 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     hosts.dedup();
     for host in hosts.into_iter().filter(|host| !host.is_empty()) {
         for slot in [format!("ds@{host}"), format!("ds-model@{host}")] {
-            collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result, &mut unavailable_code)?;
+            collect(&serde_json::json!({"keyring_service": "rsrs", "keyring_account": format!("classify:{slot}")}), &mut result, &mut unavailable_code, &read)?;
         }
     }
     let bytes = match std::fs::read(root.join("embedding-profiles-v1.json")) {
@@ -269,11 +278,92 @@ fn provider_credentials(root: &std::path::Path, profile: &std::path::Path)
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| ProviderUnavailableCode::InvalidConfiguration)?;
-    collect(&value, &mut result, &mut unavailable_code)?;
+    collect(&value, &mut result, &mut unavailable_code, &read)?;
     if let Some(code) = unavailable_code {
         if result.is_empty() {
             return Err(code);
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::test_support::{EnvRestore, ENV_LOCK};
+    use ProviderUnavailableCode::*;
+    use serde_json::json;
+
+    #[test]
+    fn provider_credentials_fall_back_only_for_missing_or_unavailable_slots() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let _ds = EnvRestore::set("DS_API_KEY", Some("ds-env-fixture"));
+        let _typesafe = EnvRestore::set("TYPESAFE_API_KEY", Some("typesafe-env-fixture"));
+        let root = tempfile::tempdir()?;
+        let host_slot = format!("classify:ds@{}", "api.deepseek.com");
+        let slots = [
+            ("classify:ds", "ds-env-fixture"),
+            (host_slot.as_str(), "ds-env-fixture"),
+            ("classify:typesafe", "typesafe-env-fixture"),
+        ];
+        for (slot, value) in slots {
+            assert_eq!(classify_env_fallback(slot).as_deref(), Some(value));
+        }
+        assert_eq!(classify_env_fallback("classify:ds-model"), None);
+        let load = |error: Option<ProviderUnavailableCode>| {
+            provider_credentials_with(root.path(), root.path(), |service, account| {
+                assert_eq!(service, "rsrs");
+                if slots.iter().any(|(slot, _)| *slot == account) {
+                    if let Some(code) = error { return Err(code); }
+                }
+                Ok(None)
+            })
+        };
+        let unavailable = [BackendUnavailable, AccessDenied, PlatformFailure];
+        for error in [None].into_iter().chain(unavailable.map(Some)) {
+            let credentials = load(error).expect("environment fallback failed");
+            assert_eq!(credentials.len(), slots.len());
+            for (slot, value) in slots {
+                assert!(credentials.iter().any(|item| item.service == "rsrs" && item.account == slot && item.value == value));
+            }
+        }
+        for code in [Ambiguous, BadEncoding, InvalidConfiguration] {
+            assert_eq!(load(Some(code)).err(), Some(code));
+        }
+        let _ds_absent = EnvRestore::set("DS_API_KEY", None);
+        let _typesafe_empty = EnvRestore::set("TYPESAFE_API_KEY", Some(""));
+        for (slot, _) in slots {
+            assert_eq!(classify_env_fallback(slot), None);
+        }
+        for code in unavailable {
+            assert_eq!(load(Some(code)).err(), Some(code));
+        }
+        assert!(load(None).expect("missing credentials are allowed").is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn provider_credentials_reject_invalid_configuration() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let root = tempfile::tempdir()?;
+        let agent = root.path().join("agent.json");
+        let profiles = root.path().join("embedding-profiles-v1.json");
+        let load = || provider_credentials_with(root.path(), root.path(), |_, _| Ok(None));
+        std::fs::write(&agent, b"{")?;
+        assert_eq!(load().err(), Some(InvalidConfiguration));
+        std::fs::remove_file(agent)?;
+        std::fs::write(&profiles, format!("[{}]", " ".repeat(1024 * 1024)))?;
+        assert_eq!(load().err(), Some(InvalidConfiguration));
+        for bad in [
+            json!({"keyring_service": "rsrs"}),
+            json!({"keyring_account": "classify:ds"}),
+            json!({"keyring_service": "", "keyring_account": "classify:ds"}),
+            json!({"keyring_service": "rsrs", "keyring_account": "invalid\naccount"}),
+            json!({"keyring_service": "rsrs", "keyring_account": "x".repeat(513)}),
+        ] {
+            std::fs::write(&profiles, serde_json::to_vec(&bad)?)?;
+            assert_eq!(load().err(), Some(InvalidConfiguration));
+        }
+        Ok(())
+    }
 }

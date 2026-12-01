@@ -270,3 +270,67 @@ pub(super) fn rollback(original: &Original) -> Result<()> {
     }
     slots::remove(&account, backend, "key-control", &payload)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_custody_stays_pinned_after_no_keyring_is_unset() -> Result<()> {
+        const CHILD: &str = "RSRS_TEST_KEY_MATERIAL_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Keep the environment change out of the parallel test harness.
+            let module = module_path!().split_once("::").context("missing test module")?.1;
+            let name = format!("{module}::env_custody_stays_pinned_after_no_keyring_is_unset");
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", &name, "--test-threads=1", "--nocapture"])
+                .env(CHILD, "1")
+                .env("RSRS_NO_KEYRING", "1")
+                .env_remove("ONEMEMORY_NO_KEYRING")
+                .env_remove("RESPIRE_NO_KEYRING")
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
+
+        let mut original = super::super::tests::original();
+        let kit = crate::auth_material::generate()?;
+        original.operation = HostKeyOperation::Fivekeys {
+            addr: String::new(), user: String::new(), kdf_salt: kit.kdf_salt,
+            wrapped_urk: kit.wrapped_urk, urk_nonce: kit.urk_nonce, use_super: true,
+        };
+        let input = HostKeyInput { password: Some(String::new()), super_password: Some(kit.super_password),
+            ..HostKeyInput::default() };
+        let (candidate, private) = prepare(&original, &input)?;
+        original.candidate = candidate;
+        persist(&original, &private)?;
+        let account = alias(&original);
+        assert_eq!(recorded_backend(&original)?, "env");
+        assert!(slots::read(&account, "env", "key-control")?.is_some());
+        std::env::remove_var("RSRS_NO_KEYRING");
+        assert!(std::env::var_os("RSRS_NO_KEYRING").is_none());
+        original.sent = true;
+
+        let loaded = load(&original, None, true)?.material.context("missing loaded material")?;
+        assert_eq!(loaded.keyring_backend, "env");
+        let mut receipt = super::super::tests::receipt(&original, HostKeyOutcome::AwaitingInput)?;
+        receipt.required_inputs.push("totp".into());
+        receipt.challenge = Some("fixture-challenge".into());
+        checkpoint_challenge(&original, &mut receipt)?;
+        assert!(receipt.challenge.is_none());
+        let loaded = load(&original, None, true)?.material.context("missing checkpointed material")?;
+        assert_eq!(loaded.challenge.as_deref(), Some("fixture-challenge"));
+        complete(&original)?;
+        let loaded = load(&original, None, true)?.material.context("missing completed material")?;
+        assert!(loaded.challenge.is_none());
+        rollback(&original)?;
+        for slot in ["key-control", "super", "pass", "legacy-secret"] {
+            assert!(slots::read(&account, "env", slot)?.is_none(), "retained {slot}");
+        }
+
+        original.candidate.as_mut().context("missing public candidate")?["keyring_backend"] = json!("unsupported");
+        assert!(validate_public(&original).is_err());
+        assert!(load(&original, None, false).is_err());
+        Ok(())
+    }
+}
