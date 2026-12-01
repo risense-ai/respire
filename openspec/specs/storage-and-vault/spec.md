@@ -35,12 +35,12 @@ Unreadable, unparseable, or tampered config, state, and owner-credential files M
 - **THEN** access is rejected fail-closed without silently falling back to empty state.
 
 ### Requirement: [REQ-STORE-005] Headless Linux Credential Backends & Secret File Support
-Host credential management MUST support headless Linux without D-Bus by selecting secret_service, kernel, then env, unless an explicit keyring opt-out selects env first. Cache Linux OS probing and emit at most one fallback warning per process. Historical migration and migrated-session identity MUST require persistent native or secret_service custody.
+`--no-keyring`, `RSRS_NO_KEYRING`, `"env"` custody, `.env-custody`, and `RSRS_SUPER_FILE` MUST be strictly Linux-only. Windows and macOS MUST use `"native"` and reject headless env mode fail-closed. Host credential management MUST support headless Linux without D-Bus by selecting secret_service, kernel, then env, unless an explicit keyring opt-out selects env first. Cache Linux OS probing and emit at most one fallback warning per process. Historical migration and migrated-session identity MUST require persistent native or secret_service custody.
 
 #### Scenario: Durable transaction recovery without implicit session unlock
 - **GIVEN** an interrupted env transaction with a receipt-owned login- account
 - **WHEN** another host process resumes the same public candidate
-- **THEN** it reads the original factors from private SHA-256-named files under control_root/runtime/autostart/.env-custody, with strict slot-key and rsrs-service validation, symlink/reparse rejection, Unix 0700 directory and 0600 file permissions, owner checks, bounded reads, and atomic synced writes.
+- **THEN** it reads the original factors from private SHA-256-named files under control_root/runtime/autostart/.env-custody, with strict slot-key and rsrs-service validation, opened-handle symlink rejection, Linux 0700 directory and 0600 file permissions, owner checks, bounded reads, and atomic synced writes.
 - **AND** handoff or rollback zero-overwrites, syncs, and removes temporary slots; ordinary env session unlock reads only external RSRS_SUPER or Linux RSRS_SUPER_FILE.
 
 #### Scenario: Linux secret files fail closed without overriding healthy keyring custody
@@ -49,3 +49,16 @@ Host credential management MUST support headless Linux without D-Bus by selectin
 - **THEN** direct RSRS_SUPER wins; healthy OS custody wins over the file; only absent or unavailable OS custody permits the file.
 - **AND** Linux opens the file once with O_NOFOLLOW and O_NONBLOCK, rejects ELOOP as a symlink, and validates opened metadata: regular file, UID matching /proc/self, no group/world permissions, at most 4096 bytes, and bounded non-empty UTF-8 contents without secret leakage.
 - **AND** non-Linux rejects a non-empty file setting as supported only on Linux; Runtime strips file environment aliases at startup.
+
+#### Scenario: Linux custody expires even when an interruption is never resumed
+- **GIVEN** receipt-owned Linux custody under `<control_root>/runtime/autostart/.env-custody/`
+- **WHEN** any subsequent custody access, `doctor --fix`, or `runtime start` / `runtime stop` runs
+- **THEN** validate the opened directory and regular file handles with `O_NOFOLLOW | O_NONBLOCK`, current-user ownership, directory mode 0700, file mode 0600, and bounded reads; retire slots aged at least 15 minutes, orphaned `.tmp-*` files aged at least 60 seconds, and `.retiring` files immediately, without resuming the abandoned operation.
+- **AND** every committed or rolled-back account, login, key, or space flow retires temporary super, password, invite-code, and control slots immediately, including reused env registration custody.
+- **AND** overwriting before unlink is best-effort local cleanup only; it does NOT guarantee erasure from copy-on-write filesystems, SSD wear-leveling, or host snapshots/backups.
+
+#### Scenario: Platform scope rejects layered compensation
+- **GIVEN** Windows, macOS, or another non-Linux host
+- **WHEN** headless env mode is requested by flag, environment, or a recorded backend
+- **THEN** reject it directly as supported only on Linux, use native OS credentials, and create neither env custody nor a session from the rejected request.
+- **AND** do not stack cross-platform compensating wrappers, PowerShell ACL layers, or cascading fallback stacks to implement this Linux-only feature.

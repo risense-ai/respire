@@ -22,3 +22,9 @@ In V1, headless Linux was supported via automatic `keyutils` fallback and `RSRS_
    - Strip `RSRS_SUPER_FILE` (plus `RESPIRE_SUPER_FILE` / `ONEMEMORY_SUPER_FILE`) at `rsrs-runtime` startup alongside `RSRS_SUPER`.
 4. **Fix provider/classification credential fallback**:
    - Allow `read_provider_credential` and `classification::find_credential` / `load_classify_key` to continue to `kernel` and `DS_API_KEY` / `TYPESAFE_API_KEY` env vars when `secret_service` returns `Unavailable` / `PlatformFailure` / `AccessDenied`.
+
+## Strict Linux Boundary and Custody Lifecycle
+
+`--no-keyring`, `RSRS_NO_KEYRING`, `"env"` custody, `.env-custody`, and `RSRS_SUPER_FILE` are Linux-only. Windows and macOS use `"native"` and reject headless env requests directly. Remove Windows ACL compensation rather than building cross-platform wrappers or cascading fallback stacks.
+
+Linux receipt-owned factors rest in validated owner-only custody files. All commit and rollback paths retire temporary slots, including reused registration slots and invite-code passwords. Subsequent custody access, `doctor --fix`, and `runtime start` / `stop` clean abandoned operations without resumption: slots expire after 15 minutes, orphaned temp files after 60 seconds, and retiring files immediately. Overwriting before unlink is best-effort local cleanup only and does NOT guarantee erasure from copy-on-write filesystems, SSD wear-leveling, or host snapshots/backups.

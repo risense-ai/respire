@@ -5,7 +5,7 @@
 ## Credential Backend Selection & Custody
 
 1. **Backend Precedence**:
-   - When `--no-keyring` or `RSRS_NO_KEYRING=1` (case-insensitive `1`/`true`/`yes`) is set, select `"env"` on all platforms.
+   - When `--no-keyring` or `RSRS_NO_KEYRING=1` (case-insensitive `1`/`true`/`yes`) is set, select `"env"` only on Linux; reject these requests on Windows and macOS with a supported-only-on-Linux error.
    - Otherwise on Windows/macOS, select `"native"`.
    - Otherwise on Linux, probe non-destructively (read-only `get_password` on a probe slot; `Ok` or `NoEntry` indicates an available backend):
      1. `"secret_service"` if D-Bus Secret Service is reachable.
@@ -13,12 +13,12 @@
      3. `"env"` otherwise, emitting a stderr warning instructing the user to retain the `A3-...` recovery code and supply it via `RSRS_SUPER` or `RSRS_SUPER_FILE`.
 2. **Durable Transaction Custody for `"env"`**:
    - Store in-flight slots under `<control_root>/runtime/autostart/.env-custody/<sha256_hex(key)>.slot`. Keys require an allowed prefix (super, pass, login-control, key-control, legacy-secret) and a login- account of at most 128 ASCII alphanumeric or hyphen characters. All env requests require service rsrs.
-   - Refuse directory and file symlinks or reparse points. Create the directory with Unix mode 0700; publish create-new .tmp-<uuid> files with mode 0600, sync_all, and rename. Validate opened regular files, owner UID, private permissions, and the 65536-byte bound. Linux uses O_NOFOLLOW | O_NONBLOCK.
-   - Temporary UUID names are stable per slot, so the original exclusive operation owner also zero-erases interrupted temporary files on recovery. On Windows, initialize an owner-only directory DACL and verify directory/file ownership and access rules through the OS ACL API before storing factors.
+   - Refuse directory and file symlinks through opened Linux handles. Create the directory with Unix mode 0700; publish create-new .tmp-<uuid> files with mode 0600, sync_all, and rename. Validate opened regular files, owner UID, private permissions, and the 65536-byte bound. Linux uses O_NOFOLLOW | O_NONBLOCK.
+   - Temporary UUID names are stable per slot, so the original exclusive operation owner also zero-erases interrupted temporary files on recovery. Validate the opened directory handle with O_NOFOLLOW | O_NONBLOCK, is_dir, current UID, and owner-only mode; apply opened-handle type, size, ownership, and mode checks to files.
    - Removal first renames the slot to a deterministic retiring path, then zero-overwrites, syncs, and unlinks it. Recovery finishes this explicit deletion phase before reading a factor, so interruption cannot return an erased factor or block HandedOff cleanup. Handoff and rollback retire temporary slots. Public receipts and session.json never contain plaintext factors.
    - Ordinary env session unlock reads only external RSRS_SUPER or Linux RSRS_SUPER_FILE, never transaction custody.
 3. **Runtime Validation**:
-   - `apps/runtime` continues to reject empty or unknown `keyring_backend` values fail-closed, accepting `"native"`, `"secret_service"`, `"kernel"`, and `"env"` (`"native"` / `"env"` on non-Linux, `"secret_service"` / `"kernel"` / `"env"` on Linux).
+   - `apps/runtime` continues to reject empty or unknown `keyring_backend` values fail-closed, accepting `"native"`, `"secret_service"`, `"kernel"`, and `"env"` (`"native"` only on non-Linux, `"secret_service"` / `"kernel"` / `"env"` on Linux).
 
 ## Unattended `RSRS_SUPER_FILE` Resolution
 
@@ -35,3 +35,15 @@
 
 - `read_provider_credential` (`apps/cli/crates/client-host/src/host_credentials/unlock.rs`) and `find_credential` (`apps/cli/crates/client-host/src/classification.rs`) treat `Unavailable`, `PlatformFailure`, and `NoStorageAccess` / `AccessDenied` on an earlier backend (`secret_service`) as non-fatal while subsequent backends (`kernel`) remain, failing immediately only on structural errors (`Ambiguous`, `BadEncoding`, `InvalidConfiguration`).
 - `load_classify_key` falls back to `DS_API_KEY` / `TYPESAFE_API_KEY` even when no OS keyring backend is reachable.
+
+## Strict Platform Scope and At-Rest Cleanup
+
+`--no-keyring`, `RSRS_NO_KEYRING`, `"env"` custody, `.env-custody`, and `RSRS_SUPER_FILE` are strictly Linux-only. Windows and macOS use `"native"` and fail closed outside this scope. Do not add stacked cross-platform compensating wrappers, PowerShell ACL layers, or cascading fallback stacks.
+
+Linux custody is an explicit at-rest boundary, not persistent session credential storage. Every commit and rollback path retires temporary account, login, key, and space factors, including reused registration slots and invite-code passwords. Subsequent custody access, `doctor --fix`, and `runtime start` / `stop` sweep abandoned custody even when the interrupted operation is never resumed. Slots have a 15-minute TTL, orphaned `.tmp-*` files have a 60-second TTL, and `.retiring` files are removed immediately.
+
+Overwriting before unlink is best-effort local cleanup only and does NOT guarantee erasure from copy-on-write filesystems, SSD wear-leveling, or host snapshots/backups.
+
+## Public Results After Env Retirement
+
+Committed Linux env key queries do not require erased transaction factors. Runtime still verifies the original operation owner, locked identity, exact current candidate bytes, digest, and target before returning public terminal status. It omits the issued reset code when private material is absent; the CLI reports `credential_state = "retired"` and does not recreate credentials. Pending effects, private completion, and partial or conflicting custody continue to require their original material. Committed registration queries likewise omit fully retired env factors after validating the target against the original public candidate. Users must retain the recovery code returned at commit; erased codes cannot be reissued by a later query.
