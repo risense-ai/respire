@@ -9,7 +9,6 @@ import { collectBranchState, evaluateSpecGate } from './check-spec-gate.mjs';
 import { checkCommitOrdering, checkSyncAlignment } from './check-sync-alignment.mjs';
 import { extractHookTargetInfo, resolveRealPath } from './spec-gate-hook.mjs';
 import { classifyProductFile, readFileAtGitRef, resolveGitDirFast, ruleSatisfiedBy, verifyAnySpecRefExists } from './sync-surfaces.mjs';
-
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
 const specGateLibUrl = new URL('../process/scripts/lib/spec-gate.mjs', import.meta.url).href;
@@ -212,6 +211,8 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     ['c/w headers after v4a section', v4aDocs + '--- c/' + core + '\n+++ w/' + core + '\n', /unparseable patch/],
     ['new counted file after uncounted hunk', openDocs + '--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /Mode A Resource-First/],
     ['bare -p0 headers after docs', docs + '--- ' + core + '\n+++ ' + core + '\n', /unparseable patch/],
+    ['rooted unified paths', '--- a//' + core + '\n+++ b//' + core + '\n', /unparseable patch/],
+    ['rooted git diff paths', 'diff --git a//' + core + ' b//' + core + '\n', /unparseable patch/],
     ['nonstandard git prefixes', docs + 'diff --git c/' + core + ' w/' + core + '\n', /unparseable patch/],
     ['rename after uncounted docs hunk', openDocs + 'rename from ' + core + '\nrename to moved.rs\n', /Mode A Resource-First/],
     ['copy after docs hunk', openDocs + 'copy from ' + core + '\ncopy to copied.rs\n', /Mode A Resource-First/],
@@ -297,7 +298,6 @@ test('resolves repoRoot via git rev-parse from subdirectory, rejects external cw
   assert.equal(verifyAnySpecRefExists(cwd, ['openspec/specs/nope-1/spec.md', 'openspec/specs/nope-2/spec.md'], { gitRef: baseSha }), false);
   assert.equal(verifyAnySpecRefExists(cwd, ['REQ-NONE-001', 'REQ-MODEL-001'], { gitRef: baseSha }), true);
   assert.throws(() => verifyAnySpecRefExists(cwd, ['openspec/specs/model-lifecycle/spec.md'], { gitRef: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' }), /git cat-file .* failed/);
-
   // Pin resolveGitDirFast on both standard .git directory and linked worktree .git file
   assert.equal(resolve(resolveGitDirFast(cwd)), resolve(join(cwd, '.git')));
   const wtStub = mkdtempSync(join(tmpdir(), 'respire-wt-gitfile-'));

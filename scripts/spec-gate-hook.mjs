@@ -161,14 +161,19 @@ function unquotePatchToken(raw) {
   return trimmed;
 }
 
+function isSafeRelativePatchPath(p) {
+  return Boolean(p) && p !== '/dev/null' && !p.startsWith('/') && !p.startsWith('\\') && !path.isAbsolute(p);
+}
+
 function parseUnifiedDiffPath(raw, expectedPrefix) {
   const token = unquotePatchToken(raw);
   if (!token) return { valid: false, path: null };
   if (token === '/dev/null') return { valid: true, path: null };
-  const norm = IS_WIN ? normalizePathText(token) : token;
+  // Preserve repeated slashes until the stripped path has been checked.
+  const norm = IS_WIN ? token.replace(/\\\//g, '/').replaceAll('\\', '/') : token;
   if (norm.startsWith(`${expectedPrefix}/`)) {
     const stripped = norm.slice(expectedPrefix.length + 1);
-    return stripped ? { valid: true, path: stripped } : { valid: false, path: null };
+    return isSafeRelativePatchPath(stripped) ? { valid: true, path: stripped } : { valid: false, path: null };
   }
   return { valid: false, path: null };
 }
@@ -249,8 +254,8 @@ function collectPatchHeaderPaths(str, addPath, state) {
       else {
         const left = unquotePatchToken(gitDiffMatch[1] ? '"' + gitDiffMatch[1] + '"' : gitDiffMatch[2]);
         const right = unquotePatchToken(gitDiffMatch[3] ? '"' + gitDiffMatch[3] + '"' : gitDiffMatch[4]);
-        if (!left || !right) state.unparseablePatch = true;
-        else { addPath(left); addPath(right); }
+        if (isSafeRelativePatchPath(left) && isSafeRelativePatchPath(right)) { addPath(left); addPath(right); }
+        else state.unparseablePatch = true;
       }
       continue;
     }
