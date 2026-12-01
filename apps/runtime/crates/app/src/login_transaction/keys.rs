@@ -224,7 +224,7 @@ pub(super) fn verify_boot_candidate(record: &AuthRecord, active: &Recovery) -> R
         "runtime verification does not own the active fivekeys candidate");
     verify_account_config(active)?;
     candidate_session(record)?;
-    require_persistent_auth_backend(record.backend.as_deref().context("key backend is missing")?)
+    require_supported_auth_backend(record.backend.as_deref().context("key backend is missing")?)
 }
 
 fn supplied_credentials(journal: &mut Journal, index: usize, session: &mut Value,
@@ -232,7 +232,7 @@ fn supplied_credentials(journal: &mut Journal, index: usize, session: &mut Value
     let material = input.material.as_ref().context("host key material required")?;
     ensure!(material.keyring_account == journal.operations[index].alias,
         "host credential account differs from the key operation");
-    require_persistent_auth_backend(&material.keyring_backend)?;
+    require_supported_auth_backend(&material.keyring_backend)?;
     session["keyring_account"] = json!(material.keyring_account);
     session["keyring_backend"] = json!(material.keyring_backend);
     if session["vault_version"].as_i64() == Some(1) {
@@ -391,6 +391,8 @@ fn result(journal: &Journal, index: usize, input: &HostKeyInput) -> Result<HostK
     let record = &journal.operations[index];
     let op = operation(journal, index)?;
     let applied = matches!(record.phase, AuthPhase::Committed | AuthPhase::AwaitingVerification);
+    let public_env_result = cfg!(target_os = "linux") && record.phase == AuthPhase::Committed
+        && record.backend.as_deref() == Some("env") && input.material.is_none();
     let current = read_original(&crate::service::data_dir())?;
     let identity = match current.as_deref() {
         None => HostAuthIdentity::Absent,
@@ -407,7 +409,7 @@ fn result(journal: &Journal, index: usize, input: &HostKeyInput) -> Result<HostK
     let target_profile = if applied {
         let target = op.target.as_ref().context("key result target missing")?;
         ensure!(read_original(target)? == record.candidate, "key result candidate changed");
-        candidate_keys(record, input)?;
+        if !public_env_result { candidate_keys(record, input)?; }
         Some(target.canonicalize()?)
     } else { op.target.clone() };
     let session = if applied { Some(candidate_session(record)?) } else { None };
@@ -422,7 +424,7 @@ fn result(journal: &Journal, index: usize, input: &HostKeyInput) -> Result<HostK
         account_id: session.as_ref().and_then(|session| session["user"].as_str().filter(|user| !user.is_empty()).map(|user| digest(user.as_bytes()))),
         session_sha256: if applied { record.candidate_sha256.clone() } else { None }, identity,
         required_inputs: op.required_inputs.clone(), verification_required: record.phase == AuthPhase::AwaitingVerification,
-        super_password: if applied && matches!(op.operation, HostKeyOperation::SuperReset { .. }) {
+        super_password: if applied && !public_env_result && matches!(op.operation, HostKeyOperation::SuperReset { .. }) {
             Some(input.material.as_ref().and_then(|material| material.reset.as_ref())
                 .context("host reset material required for private result")?.super_password.clone())
         } else { None },

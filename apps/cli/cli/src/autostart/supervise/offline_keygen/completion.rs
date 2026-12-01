@@ -280,6 +280,13 @@ fn remove_finished(record:&Original,digest:&str) -> Result<()> {
     let file=path(&record.root); no_links(&file)?;
     let (_,actual)=load(&record.root)?.context("offline keygen cleanup record disappeared")?;
     anyhow::ensure!(actual == digest, "offline keygen cleanup record changed");
+    if let Some(candidate) = record.material.as_ref().filter(|value| value["keyring_backend"] == "env") {
+        let account = candidate["keyring_account"].as_str().context("offline keygen env account missing")?;
+        if respire_client_host::host_credentials::key_control::read(account, "env", "super")?.is_some() {
+            let material = respire_host_control::auth_material::load(candidate)?;
+            respire_host_control::auth_material::remove(&material, None)?;
+        }
+    }
     std::fs::remove_file(&file)?;
     respire_spawn::durable::sync_directory(file.parent().context("offline keygen cleanup parent missing")?)?;
     Ok(())

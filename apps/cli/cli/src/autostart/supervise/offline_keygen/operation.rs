@@ -1,6 +1,9 @@
-pub(crate) fn keygen(operation: Option<&str>, force: bool) -> Result<ResultEnvelope> {
+pub(crate) fn keygen(operation: Option<&str>, force: bool, no_keyring: bool) -> Result<ResultEnvelope> {
     if let Some(id) = operation {
         anyhow::ensure!(canonical_id(id), "auth operation ID must be a canonical random UUID");
+    }
+    if operation.is_none() {
+        respire_client_host::host_credentials::select_auth_backend(no_keyring)?;
     }
     crate::runtime_policy::require_host("offline keygen handoff")?;
     anyhow::ensure!(lifecycle::current_boot_token().is_none(), "offline keygen requires its own controller");
@@ -79,7 +82,7 @@ pub(crate) fn keygen(operation: Option<&str>, force: bool) -> Result<ResultEnvel
         material=Some(match record.material.as_ref() {
             Some(candidate) => respire_host_control::auth_material::load(candidate)?,
             None => {
-                let generated=respire_host_control::auth_material::generate()?;
+                let generated=respire_host_control::auth_material::generate_with_options(no_keyring)?;
                 respire_host_control::auth_material::persist(&generated, || {
                     record.material=Some(serde_json::json!({"vault_version":4,
                         "kdf_salt":generated.kdf_salt,"wrapped_urk":generated.wrapped_urk,
@@ -115,6 +118,9 @@ pub(crate) fn keygen(operation: Option<&str>, force: bool) -> Result<ResultEnvel
         && control::identity(&record.profile)? == (HostAuthIdentity::Unbound {operation_id:record.operation_id.clone(),session_sha256:session.clone()}),
         "offline keygen committed identity changed");
     let secret=result.super_password.filter(|s| !s.is_empty()).context("offline keygen recovery material missing")?;
+    if material.as_ref().is_some_and(|item| item.keyring_backend == "env") {
+        eprintln!("INFO headless mode (keyring_backend=env): save the recovery code below and set RSRS_SUPER or RSRS_SUPER_FILE before starting Runtime");
+    }
     record.session_sha256=Some(session); record.stage=Stage::Committed;
     update_marker(&mut record,&mut maintenance)?; save(&record,&mut digest)?;
     // Deliberately retain Paused. No serving owner, automatic login or finish here.

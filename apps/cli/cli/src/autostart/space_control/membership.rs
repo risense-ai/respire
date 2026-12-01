@@ -140,7 +140,7 @@ fn control_write(operation: HostSpaceOperation, invite_code: Option<&str>) -> Re
         let binding = maintenance.auth_launch_binding(&profile)?.context("space write requires persistent Paused maintenance")?;
         let id = uuid::Uuid::new_v4().to_string();
         let credential_backend = if matches!(operation, HostSpaceOperation::Kick { .. }) { None }
-            else { Some(if cfg!(target_os = "linux") { "secret_service" } else { "native" }.to_owned()) };
+            else { Some(respire_client_host::host_credentials::select_auth_backend(false)?.to_owned()) };
         let original = Original { schema_version: HOST_SPACE_SCHEMA_V, root: root.clone(), profile: profile.clone(),
             operation_id: id.clone(), key: id, source_identity: expected, operation,
             token: super::lifecycle::current_boot_token().context("identity maintenance token missing")?,
@@ -235,13 +235,13 @@ fn control_write(operation: HostSpaceOperation, invite_code: Option<&str>) -> Re
         finished = true;
         anyhow::ensure!(read_original(&path)?.as_ref().map(|(_, hash)| hash.as_str()) == digest.as_deref(),
             "space recovery context changed before cleanup");
-        if receipt.outcome == HostSpaceOutcome::Rejected {
-            if let Some(value) = &host_material {
+        if let Some(value) = &host_material {
+            if receipt.outcome == HostSpaceOutcome::Rejected || value.keyring_backend == "env" {
                 if let Some(legacy) = value.legacy_secret.as_deref() {
                     respire_client_host::host_credentials::space::remove_legacy(&value.keyring_account,&value.keyring_backend,legacy)?;
                 }
                 respire_client_host::host_credentials::remove_auth_material(&value.keyring_account,
-                    &value.keyring_backend, &value.super_password, None)?;
+                    &value.keyring_backend, &value.super_password, checkpoint_code.as_deref())?;
             }
         }
         std::fs::remove_file(&path)?;

@@ -232,6 +232,14 @@ export async function assertBinary(binary, name) {
   assert(isAbsolute(binary) && (await stat(binary)).isFile(), "Supply an absolute compiled " + name + " executable path");
 }
 
+export async function loopbackPort() {
+  const reserve = createServer().listen(0, "127.0.0.1");
+  await once(reserve, "listening");
+  const port = reserve.address().port;
+  await new Promise((resolve, reject) => reserve.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
 async function assertFixtureDirectory(profile) {
   assert(isAbsolute(profile) && (await lstat(profile)).isDirectory(),
     "Fixture profile must be an absolute directory with sanitized offline data");
@@ -370,10 +378,7 @@ export async function withRuntime(binary, fixture, run, {releasedOld = false, ju
   await assertBinary(binary, "Runtime");
   if (fixture?.profile) await assertFixtureDirectory(fixture.profile);
 
-  const reserve = createServer().listen(0, "127.0.0.1");
-  await once(reserve, "listening");
-  const port = reserve.address().port;
-  await new Promise((resolve, reject) => reserve.close(error => error ? reject(error) : resolve()));
+  const port = await loopbackPort();
   const root = await mkdtemp(join(tmpdir(), "respire " + directory + " "));
   let runtime;
   let alias;

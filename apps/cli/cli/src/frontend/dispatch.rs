@@ -112,7 +112,7 @@ pub(super) fn run(args: Cli) -> Result<()> {
             rpc::recover_legacy_login_before_account_control()?;
         }
         match args.command.as_ref() {
-            Some(Command::Keygen { pass, force }) => return run_keygen(pass.as_deref(), *force),
+            Some(Command::Keygen { pass, force, no_keyring }) => return run_keygen(pass.as_deref(), *force, *no_keyring),
             Some(Command::Register {
                 addr,
                 user,

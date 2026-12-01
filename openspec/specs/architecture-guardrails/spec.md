@@ -105,3 +105,11 @@ Code slimming across `apps/core`, `apps/runtime`, `apps/cli`, and `apps/client2`
 - **GIVEN** completed `CARD-013`–`CARD-016` refactoring PRs
 - **WHEN** feature-parity E2E checks run across CLI, TUI, MCP, IDE `inject`, and all 16 Client2 screens
 - **THEN** every existing user workflow (accounts/spaces/grants, diary, organize, session-import, sync/conflict recovery, model install/switch/online-uninstall, GPU/CPU selection) SHALL operate cleanly without removed features
+
+### Requirement: Strict Platform Boundaries & No Layered Compensating Fallbacks
+Features MUST stay within their declared target platform. Outside that scope, reject requests directly and fail closed instead of stacking cross-platform compensating wrappers, PowerShell ACL layers, or multi-layer cascading fallback stacks.
+
+#### Scenario: Linux-only headless credentials requested on another platform
+- **GIVEN** headless env credentials are scoped strictly to Linux
+- **WHEN** Windows or macOS receives `--no-keyring`, `RSRS_NO_KEYRING`, an `"env"` backend, or `RSRS_SUPER_FILE`
+- **THEN** reject the unsupported request directly and use native OS credentials; do not emulate Linux custody with ACL wrappers or layered fallback stacks.

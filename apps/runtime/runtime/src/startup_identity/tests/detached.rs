@@ -34,8 +34,21 @@ pub(super) fn run() -> Result<()> {
         assert!(matches!(serving_unbound_identity(&offline)?,
             Some(respire_protocol::HostAuthIdentity::Unbound { operation_id, session_sha256 })
                 if operation_id == "12345678-1234-4234-8234-123456789abc" && session_sha256 == hash(&bytes)));
+        for backend in ["kernel", "env"] {
+            let mut changed = session.clone();
+            changed["keyring_backend"] = json!(backend);
+            let bytes = serde_json::to_vec(&changed)?;
+            fs::write(&session_path, &bytes)?;
+            #[cfg(target_os = "linux")]
+            assert!(matches!(serving_unbound_identity(&offline)?,
+                Some(respire_protocol::HostAuthIdentity::Unbound { operation_id, session_sha256 })
+                    if operation_id == "12345678-1234-4234-8234-123456789abc" && session_sha256 == hash(&bytes)),
+                "rejected {backend} custody");
+            #[cfg(not(target_os = "linux"))]
+            assert!(serving_unbound_identity(&offline).is_err(), "accepted {backend} custody");
+        }
         for (field, value) in [("auth_operation_id", Value::Null),
-            ("auth_operation_id", json!("wrong-operation")), ("keyring_backend", json!("kernel")),
+            ("auth_operation_id", json!("wrong-operation")), ("keyring_backend", json!("unsupported")),
             ("user", json!("")), ("extra", json!("unexpected"))] {
             let mut changed = session.clone();
             changed[field] = value;

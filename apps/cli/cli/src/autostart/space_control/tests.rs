@@ -131,7 +131,7 @@ fn typed_success_and_receipt_binding_remain_unchanged() -> Result<()> {
     assert!(material(&fixture.original,None)?.is_none());
     assert!(checkpoint_invite(&fixture.original,None)?.is_none());
     assert!(respire_client_host::host_credentials::space::remove_legacy("foreign-owner","native","fixture-factor").is_err());
-    assert!(respire_client_host::host_credentials::space::remove_legacy("login-fixture","kernel","fixture-factor").is_err());
+    assert!(respire_client_host::host_credentials::space::remove_legacy("login-fixture","unsupported","fixture-factor").is_err());
     let accepted = fixture.validate(fixture.response.clone())?;
     assert_eq!(serde_json::to_value(accepted)?, fixture.response["envelope"]);
     for (pointer, value) in [
