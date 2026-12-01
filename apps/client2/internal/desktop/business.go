@@ -226,7 +226,9 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			d.window.Focus()
 			result = i18n.Messagebbc5abe8f949585a
 		case "/api/window-hide":
-			d.window.Hide()
+			if d.window != nil {
+				d.window.Hide()
+			}
 			result = "hidden"
 		case "/api/window-quit":
 			go d.quitApp()

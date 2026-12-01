@@ -45,7 +45,7 @@ export function models(root, ctx) {
   const activeSelection = () => view.activeKnown() ? activeVariantSelection(view.runtimeActive, view.legacyEngineState || fallbackLegacy()) : null;
   const busy = (op = liveModelOperation(view, ctx.status)) => view.mutating || view.switchInFlight || view.indexInFlight ||
     isForegroundOperation(op) || activeDownloadSession() || modelTaskBusy(ctx.desktop?.task);
-  let snapshot, downloadCancel;
+  let snapshot, downloadCancel, liveTelemetry = null;
 
   root.innerHTML = heading(i18nMessages.mc243416c93c07db7, "") +
     `<div data-live class="grid section-gap"><div data-inference-status></div><section class="panel model-status-card" data-models-tasks-card>
@@ -93,10 +93,23 @@ export function models(root, ctx) {
     view.engine = active?.model === id && engineAvailable(ctx.desktop?.platform, active.engine) ? active.engine : "cpu";
   }
 
+  function activeSelectionKey() {
+    const current = activeSelection();
+    return current ? `${current.model}:${current.variant}:${current.engine}` : "";
+  }
+
   function renderInferenceCard() {
     if (disposed) return;
     const status = ctx.status?.summary || {};
     const health = ctx.desktop?.connected ? ctx.desktop.health : undefined;
+    const owner = scope();
+    const modelKey = activeSelectionKey();
+    if (liveTelemetry && (liveTelemetry.owner !== owner || liveTelemetry.modelKey !== modelKey)) {
+      liveTelemetry = null;
+    }
+    const liveHealth = liveTelemetry
+      ? { ...health, inference: liveTelemetry.inference ?? health?.inference, rpc: liveTelemetry.rpc ?? health?.rpc }
+      : health;
     const index = status.retrieval_index || health?.retrieval_index || {};
     const op = liveModelOperation(view, ctx.status);
     const active = activeSelection();
@@ -112,7 +125,7 @@ export function models(root, ctx) {
       workerReady: health?.inference?.worker_active ?? (health?.inference?.worker_pid ? true : undefined),
       weightsReady: model.installed, mirror: ctx.desktop?.preferences?.modelMirror || "auto" });
     const shadow = state.kind === "switch" ? op : null;
-    $("[data-inference-status]", live).innerHTML = renderLiveInference({ active, model, health, status, index, shadow, servingIndex,
+    $("[data-inference-status]", live).innerHTML = renderLiveInference({ active, model, health: liveHealth, status, index, shadow, servingIndex,
       buildingShadow: state.step === 2 });
     return { status, health, index, op, active, model, servingIndex, session, task, state };
   }
@@ -443,12 +456,24 @@ export function models(root, ctx) {
     if (disposed) return;
     telemetryTimer = setTimeout(async () => {
       if (disposed) return;
-      if (!telemetryBusy && ctx.desktop?.connected && (typeof document === "undefined" || !document.hidden)) {
+      const owner = scope();
+      const modelKey = activeSelectionKey();
+      if (!telemetryBusy && owner && (typeof document === "undefined" || !document.hidden)) {
         telemetryBusy = true;
         try {
           const nextHealth = await api("live-telemetry");
-          if (!disposed && nextHealth && ctx.desktop) {
-            ctx.desktop.health = nextHealth;
+          if (
+            isCurrent(owner) &&
+            activeSelectionKey() === modelKey &&
+            nextHealth &&
+            activeModelScope(nextHealth) === owner
+          ) {
+            liveTelemetry = {
+              owner,
+              modelKey,
+              inference: nextHealth.inference,
+              rpc: nextHealth.rpc,
+            };
             renderInferenceCard();
           }
         } catch {

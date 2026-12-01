@@ -126,11 +126,7 @@ function fit() {
   const natural = main.scrollHeight;
   main.style.height = "";
   const height = Math.ceil(
-    (header.getBoundingClientRect().height +
-      natural +
-      footer.getBoundingClientRect().height +
-      6) *
-      zoom,
+    (header.offsetHeight + natural + footer.offsetHeight + 6) * zoom,
   );
   if (height !== lastPanelHeight) {
     lastPanelHeight = height;
@@ -178,6 +174,7 @@ $("#qp-sync").addEventListener("click", async (event) => {
 });
 // Refresh whenever the flyout gains focus (tray click) and poll gently.
 window.addEventListener("focus", () => refresh());
+window.addEventListener("resize", () => fit());
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });

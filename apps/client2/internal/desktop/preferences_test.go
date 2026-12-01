@@ -246,3 +246,54 @@ func TestPatchPreferencesRejectsGarbage(t *testing.T) {
 		t.Fatal("malformed body must fail")
 	}
 }
+
+func TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize(t *testing.T) {
+	t.Setenv("RSRS_DATA_DIR", t.TempDir())
+	t.Setenv("RSRS_RPC_PORT", "15169")
+	t.Setenv("RSRS_RPC_TOKEN", "fixture-token")
+	manager, err := host.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"test","account_id":"acc","generation":1,"capabilities":["openapi.v1"]}`))
+			return
+		}
+		if r.URL.Path == "/api/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"test","generation":1}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	manager.Endpoint = upstream.URL
+	d := &desktop{m: manager, app: application.New(application.Options{Name: "Respire Client2 Bridge Test"})}
+	handler := d.handler(http.NotFoundHandler())
+	call := func(method, path, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-Respire-Client", "1")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s %s status=%d body=%s", method, path, res.Code, res.Body)
+		}
+		return res.Body.String()
+	}
+	if got := call(http.MethodPost, "/api/window-hide", `{}`); !strings.Contains(got, `"hidden"`) {
+		t.Fatalf("window-hide = %s", got)
+	}
+	if got := call(http.MethodPost, "/api/panel-size", `{"height":200}`); !strings.Contains(got, `320`) {
+		t.Fatalf("panel-size min clamp = %s", got)
+	}
+	if got := call(http.MethodPost, "/api/panel-size", `{"height":1500}`); !strings.Contains(got, `1100`) {
+		t.Fatalf("panel-size max clamp = %s", got)
+	}
+	if got := call(http.MethodGet, "/api/live-telemetry", ""); !strings.Contains(got, `"ok":true`) {
+		t.Fatalf("live-telemetry = %s", got)
+	}
+}
