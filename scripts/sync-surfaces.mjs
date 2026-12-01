@@ -28,7 +28,8 @@ export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a
 export const REGRESSION_TEST_RE = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 
 export function normalizePath(file) {
-  return String(file || '').replaceAll('\\', '/').replace(/^\.\//, '');
+  const text = String(file || '');
+  return (process.platform === 'win32' ? text.replaceAll('\\', '/') : text).replace(/^\.\//, '');
 }
 
 export function hasExcludedSegment(file) {

@@ -10,6 +10,10 @@ export const MAX_WALK_DEPTH = 16;
 export const MAX_HOOK_TARGETS = 512;
 export const MAX_RAW_HOOK_ITEMS = 16384;
 export const MAX_PATH_COMPONENTS = 256;
+const IS_WIN = process.platform === 'win32';
+const ROOT_RE = IS_WIN ? /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/]?|[\\/])/ : /^\//;
+const SEP_RE = IS_WIN ? /[\\/]+/ : /\/+/;
+const TRAIL_SEP_RE = IS_WIN ? /[\\/]$/ : /\/$/;
 const MAX_SYMLINK_HOPS = 40;
 const GLOB_META_RE = /[*?[\]{}]/;
 const BARE_CONTAINER_OR_ANCESTOR_RE = /^(?:\.\.?|\/|[a-zA-Z]:\/?|apps(?:\/[^\s]*)?)$/i;
@@ -70,7 +74,7 @@ export function resolveRealPath(inputPath, baseDir = null, cache = null) {
   let symlinkHops = 0;
   const walk = (raw, relativeBase) => {
     const text = String(raw);
-    const root = text.match(/^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/]?|[\\/])/);
+    const root = text.match(ROOT_RE);
     let base = relativeBase;
     if (root) {
       base = root[0];
@@ -78,7 +82,7 @@ export function resolveRealPath(inputPath, baseDir = null, cache = null) {
     } else if (!base) {
       base = realpathSync(process.cwd());
     }
-    for (const segment of text.slice(root?.[0].length || 0).split(/[\\/]+/)) {
+    for (const segment of text.slice(root?.[0].length || 0).split(SEP_RE)) {
       if (++components > MAX_PATH_COMPONENTS) {
         throw new Error(`path depth exceeded limit (${MAX_PATH_COMPONENTS})`);
       }
@@ -96,10 +100,9 @@ export function resolveRealPath(inputPath, baseDir = null, cache = null) {
         if (++symlinkHops > MAX_SYMLINK_HOPS) {
           throw new Error(`symlink hop count exceeded limit (${MAX_SYMLINK_HOPS})`);
         }
-        try { resolved = realpathSync(candidate); } catch (error) {
-          if (error?.code !== 'ENOENT') throw error;
-          resolved = walk(readlinkSync(candidate), path.dirname(candidate));
-        }
+        const linkTarget = readlinkSync(candidate);
+        const target = IS_WIN ? linkTarget.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '') : linkTarget;
+        resolved = walk(target, path.dirname(candidate));
       }
       if (cache) cache.set(cacheKey, resolved);
       base = resolved;
@@ -162,7 +165,7 @@ function parseUnifiedDiffPath(raw, expectedPrefix) {
   const token = unquotePatchToken(raw);
   if (!token) return { valid: false, path: null };
   if (token === '/dev/null') return { valid: true, path: null };
-  const norm = normalizePathText(token);
+  const norm = IS_WIN ? normalizePathText(token) : token;
   if (norm.startsWith(`${expectedPrefix}/`)) {
     const stripped = norm.slice(expectedPrefix.length + 1);
     return stripped ? { valid: true, path: stripped } : { valid: false, path: null };
@@ -221,13 +224,14 @@ function collectPatchHeaderPaths(str, addPath, state) {
       }
       if (line.startsWith('\\') || line.startsWith(' ')) continue;
       if (line.startsWith('-') || line.startsWith('+')) {
-        if (/^(?:---|\+\+\+)[ \t]/.test(line)) {
-          const token = unquotePatchToken(line.slice(4));
-          const normToken = normalizePathText(token);
-          const nextLine = lines[i + 1] ?? '';
+        const nextLine = lines[i + 1] ?? '';
+        if (/^---[ \t]/.test(line) && /^\+\+\+[ \t]/.test(nextLine)) {
+          const oldToken = unquotePatchToken(line.slice(4));
+          const newToken = unquotePatchToken(nextLine.slice(4));
           const afterNext = lines[i + 2] ?? '';
-          if (token === '/dev/null' || /^[ab]\//i.test(normToken)
-            || (line.startsWith('---') && /^\+\+\+[ \t]/.test(nextLine) && /^@@ -\d/.test(afterNext))) {
+          if (oldToken === '/dev/null' || /^[ab]\//i.test(normalizePathText(oldToken))
+            || newToken === '/dev/null' || /^[ab]\//i.test(normalizePathText(newToken))
+            || /^@@ -\d/.test(afterNext)) {
             state.unparseablePatch = true;
           }
         }
@@ -382,7 +386,7 @@ function walkArgumentPaths(value, addPath, state, depth = 0, { skipBodyKeys = fa
     const joined = Boolean(dirKey && childKey && value[dirKey].trim() && value[childKey].trim() && !path.isAbsolute(value[childKey].trim()));
     if (joined) {
       state.hasStructuredPath = true;
-      addPath(`${value[dirKey].trim().replace(/[/\\]+$/, '')}/${value[childKey].trim()}`);
+      addPath(`${value[dirKey].trim().replace(IS_WIN ? /[/\\]+$/ : /\/+$/, '')}/${value[childKey].trim()}`);
     }
     for (const [key, val] of Object.entries(value)) {
       if (state.truncated || state.tooManyRaw || state.tooManyUnique) return;
@@ -416,7 +420,7 @@ function isRealAppDirectory(raw, rel, realAbs) {
   const norm = normalizePath(rel).replace(/\/+$/, '');
   if (!/^apps(?:\/|$)/i.test(norm)) return false;
   if (norm.toLowerCase() === 'apps' || (/^apps\/[^/]+$/i.test(norm) && !path.extname(norm))) return true;
-  if (/[\\/]$/.test(String(raw || ''))) return true;
+  if (TRAIL_SEP_RE.test(String(raw || ''))) return true;
   if (existsSync(realAbs)) {
     try { return statSync(realAbs).isDirectory(); } catch { return true; }
   }
@@ -467,7 +471,7 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
     const trimmed = rawStr.trim();
     if (!trimmed) return;
     if (GLOB_META_RE.test(trimmed)) { walkState.globTarget = trimmed; return; }
-    const cleaned = normalizePathText(trimmed);
+    const cleaned = IS_WIN ? normalizePathText(trimmed) : trimmed.replace(/(?<![:/])\/\/+/g, '/');
     if (!cleaned) return;
     uniqueRawPaths.add(cleaned);
     if (uniqueRawPaths.size > MAX_HOOK_TARGETS) walkState.tooManyUnique = true;
@@ -522,7 +526,7 @@ export function extractHookTargetInfo(payload, repoRoot, { launchCwd = repoRoot,
       continue;
     }
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      if (!/[\\/]$/.test(cleaned) && !(existsSync(realAbs) && statSync(realAbs).isDirectory())) hasExternalFile = true;
+      if (!TRAIL_SEP_RE.test(cleaned) && !(existsSync(realAbs) && statSync(realAbs).isDirectory())) hasExternalFile = true;
       continue;
     }
     const norm = normalizePath(rel);

@@ -16,9 +16,9 @@ Centralize governed path rules and explicit Resource-to-surface predicates in `s
   2. The first Resource commit MUST strictly precede the first `apps/` product commit; a commit that introduces the branch's first Resource edit and `apps/` edits together is rejected.
 - `No-Drift: internal-bugfix (<reason>)` waivers remain available only when specs, contracts, and prototypes truly need no edits, and now MUST:
   1. Cite an existing requirement or canonical spec anchor (`REQ-[A-Z]+-\d{3}`, `L-\d{3}`, or `openspec/specs/<domain>/spec.md`);
-  2. Touch at most 5 non-test product files with zero newly added or deleted product files;
+  2. Touch at most 5 non-test product files with zero newly added or deleted governed product files;
   3. Include a non-deleted fail-first regression test and zero governance file modifications.
-- Unregistered app roots and top-level `apps/*.<ext>` product files cannot use internal-bugfix waivers or unlock receipts. The pre-write hook, `--staged`, `--ci-range`, and `check-sync-alignment.mjs` all fail closed until explicit surface registration; editing governance specs alone never satisfies this requirement.
+- Additions and modifications to unregistered product files under `apps/<name>/` or directly under `apps/` require explicit surface registration. The pre-write hook, `--staged`, `--ci-range`, and `check-sync-alignment.mjs` reject those changes until registration, including when a waiver or unlock receipt exists. Editing governance specs alone never registers a surface. Deleting existing unregistered `apps/` product files is permitted for cleanup and does not trigger unregistered-surface denials or internal-bugfix waiver or receipt deletion blocks.
 
 ## 3. Pre-Write & Pre-Commit Gate (`scripts/check-spec-gate.mjs` + `.githooks/`)
 

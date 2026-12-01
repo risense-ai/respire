@@ -71,7 +71,7 @@ Every non-waived branch modifying governed product code under `apps/` MUST commi
 
 - Path classification MUST resolve symlinks and `..` components in filesystem order, without discarding parent components before filesystem resolution, so aliases into governed `apps/` paths cannot bypass the gate.
 - The hook MUST decode Git C-quoted paths before classification. Invalid escapes or UTF-8, incomplete or inconsistent counted unified hunks, and any other unclassifiable patch section MUST fail closed even alongside valid targets. The hook MUST enforce separate limits of 512 unique targets and 16,384 raw path items; duplicate targets SHALL count once toward the target limit but every raw item SHALL consume the work budget.
-- Unregistered `apps/<name>/` and top-level `apps/*.<ext>` product targets MUST fail closed before merge allowances, unlock receipts, or committed Resource checks; they require explicit surface registration first.
+- The gate MUST reject additions and modifications to unregistered `apps/<name>/` and top-level `apps/*.<ext>` product files before considering merge allowances, unlock receipts, or committed Resource checks. These changes require explicit surface registration. Deleting existing unregistered `apps/` product files is permitted for cleanup and does not trigger an unregistered-surface denial or a deletion block under an internal-bugfix waiver or unlock receipt.
 
 #### Scenario: Pre-write hook blocks unverified product code edits
 - **GIVEN** a worktree lacking a prior Resource commit and lacking a valid bugfix unlock receipt
@@ -79,19 +79,19 @@ Every non-waived branch modifying governed product code under `apps/` MUST commi
 - **THEN** the gate returns `{"decision":"deny",...}` with remediation commands.
 
 ### Requirement: [REQ-GOV-003] Full-Surface No-Drift Coverage and Bounded Bugfix Waivers
-The pre-write hook, `scripts/check-spec-gate.mjs --staged`, `--ci-range`, and `scripts/check-sync-alignment.mjs` SHALL cover all non-test product code across registered `apps/{core,runtime,cli,client2}/` roots and MUST fail closed for unregistered `apps/<name>/` or top-level `apps/*.<ext>` product files, including case variants. Registration in `SURFACE_RULES` (`scripts/sync-surfaces.mjs`) and governing specs MUST precede product edits; editing governance specs alone SHALL NOT register a surface. Non-product paths, including apps/README.md, `apps/<name>/{docs,scripts,vendor,third-party,examples,fixtures,build,npm,connectors,test-cases,test-support,contracts,.cargo}/`, unit tests, and existing locale exemptions, SHALL remain exempt.
+The pre-write hook, `scripts/check-spec-gate.mjs --staged`, `--ci-range`, and `scripts/check-sync-alignment.mjs` SHALL cover all non-test product code across registered `apps/{core,runtime,cli,client2}/` roots and MUST fail closed for unregistered `apps/<name>/` or top-level `apps/*.<ext>` product files, including case variants, when those files are added or modified. Deleting existing unregistered `apps/` product files is permitted for cleanup. Registration in `SURFACE_RULES` (`scripts/sync-surfaces.mjs`) and governing specs MUST precede product edits; editing governance specs alone SHALL NOT register a surface. Non-product paths, including apps/README.md, `apps/<name>/{docs,scripts,vendor,third-party,examples,fixtures,build,npm,connectors,test-cases,test-support,contracts,.cargo}/`, unit tests, and existing locale exemptions, SHALL remain exempt.
 
-`scripts/check-sync-alignment.mjs` SHALL reject test-only substitutes for spec/contract/prototype updates, SHALL require `client2-ui` changes to sync both `prototypes/` and `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`), and SHALL restrict `No-Drift: internal-bugfix (<reason>)` waivers to at most 5 modified (non-added, non-deleted) registered product files citing an existing `REQ-*`, `L-*`, or `openspec/specs/` anchor. Unregistered app roots and top-level product files SHALL NOT accept internal-bugfix waivers or unlock receipts.
+`scripts/check-sync-alignment.mjs` SHALL reject test-only substitutes for spec/contract/prototype updates, SHALL require `client2-ui` changes to sync both `prototypes/` and `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`), and SHALL restrict `No-Drift: internal-bugfix (<reason>)` waivers to at most 5 modified (non-added, non-deleted) registered product files citing an existing `REQ-*`, `L-*`, or `openspec/specs/` anchor. Internal-bugfix waivers and unlock receipts SHALL NOT authorize additions or modifications to unregistered app products. Deleting existing unregistered product files SHALL NOT trigger their deletion blocks.
 
 #### Scenario: Broad or unreferenced bugfix waiver fails closed
-- **GIVEN** a PR declaring `No-Drift: internal-bugfix` without a spec anchor, deleting a product file, or editing more than 5 product files
+- **GIVEN** a PR declaring `No-Drift: internal-bugfix` without a spec anchor, deleting a registered product file, or editing more than 5 product files
 - **WHEN** `scripts/check-sync-alignment.mjs` runs
 - **THEN** the check fails closed and reports the exact waiver violation.
 
 #### Scenario: Unregistered app products are blocked across the full enforcement chain
 - **GIVEN** a target such as apps/neo/crates/engine/src/lib.rs, apps/NEW/x.rs, or apps/evil.rs has no registered surface
-- **WHEN** the pre-write hook, `--staged`, `--ci-range`, or `check-sync-alignment.mjs` evaluates it
-- **THEN** each gate MUST reject it even with prior committed Resource updates, a bugfix unlock receipt, or an internal-bugfix waiver, while non-product docs, scripts, and unit tests remain exempt.
+- **WHEN** the pre-write hook, `--staged`, `--ci-range`, or `check-sync-alignment.mjs` evaluates an addition or modification to that target
+- **THEN** each gate MUST reject the change even with prior committed Resource updates, a bugfix unlock receipt, or an internal-bugfix waiver. Deleting the existing file for cleanup SHALL be permitted without triggering unregistered-surface denials or waiver or receipt deletion blocks. Non-product docs, scripts, and unit tests remain exempt.
 
 ### Requirement: [REQ-GOV-004] Feature Inventory Parity Ratchet
 `openspec/feature-inventory.json` and `scripts/check-feature-inventory.mjs` MUST maintain bidirectional parity with canonical `REQ-*` requirements, all 16 Client2 views, core black-box scenarios, CLI baseline inventory, and the OpenAPI v1 route floor, failing CI if any inventoried capability is removed without an explicit `## REMOVED Requirements` OpenSpec delta.

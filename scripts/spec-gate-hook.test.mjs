@@ -13,7 +13,6 @@ import { classifyProductFile, readFileAtGitRef, resolveGitDirFast, ruleSatisfied
 const gateScript = fileURLToPath(new URL('./check-spec-gate.mjs', import.meta.url));
 const syncScript = fileURLToPath(new URL('./check-sync-alignment.mjs', import.meta.url));
 const specGateLibUrl = new URL('../process/scripts/lib/spec-gate.mjs', import.meta.url).href;
-
 function initHookRepo(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'respire-hook-edge-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -37,7 +36,6 @@ function initHookRepo(t) {
   git('checkout', '--quiet', '-b', 'feat/hook-edge-tests');
   return { cwd, git, write, baseSha: git('rev-parse', 'HEAD') };
 }
-
 function runHook(cwd, payload, spawnCwd = cwd) {
   const res = spawnSync(process.execPath, [gateScript, '--hook-stdin'], {
     cwd: spawnCwd,
@@ -47,7 +45,6 @@ function runHook(cwd, payload, spawnCwd = cwd) {
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout);
 }
-
 test('fails closed on apps container (even with governed files), ancestor .., case variants, MCP/Task, apply_patch traps, depth & raw cap', (t) => {
   const { cwd, git, write } = initHookRepo(t);
   const denyCases = [
@@ -83,8 +80,8 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     ['untrusted MCP read_file fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'read_file', Arguments: { path: 'apps/runtime/runtime/src/main.rs' } } } }, /tool 'read_file' cannot be statically verified/],
     ['untrusted MCP custom_exec with decoy README path fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'custom_exec', Arguments: { path: 'README.md', cmd: 'rm -rf .' } } } }, /tool 'custom_exec' cannot be statically verified/],
     ['MCP execute_shell_command fails closed', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'execute_shell_command', Arguments: { command: 'cd -- apps/runtime/runtime && echo pwn > src/main.rs' } } } }, /tool 'execute_shell_command' cannot be statically verified/],
-    ['MCP apply_patch backslash-escaped embedded path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps\\/runtime\\/runtime\\/src\\/main.rs\n' } } } }, /Mode A Resource-First gate BLOCKED/],
-    ['MCP apply_patch escaped client2 path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: apps\\/client2\\/internal\\/desktop\\/frontend\\/pages\\/models.js\n' } } } }, /Mode A Resource-First gate BLOCKED/],
+    ['MCP apply_patch backslash-escaped embedded path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: ' + (process.platform === 'win32' ? 'apps\\/runtime\\/runtime\\/src\\/main.rs' : 'apps/runtime/runtime/src/main.rs') + '\n' } } } }, /Mode A Resource-First gate BLOCKED/],
+    ['MCP apply_patch escaped client2 path', { cwd, toolCall: { name: 'call_mcp_tool', args: { ToolName: 'apply_patch', Arguments: { patch: '*** Update File: ' + (process.platform === 'win32' ? 'apps\\/client2\\/internal\\/desktop\\/frontend\\/pages\\/models.js' : 'apps/client2/internal/desktop/frontend/pages/models.js') + '\n' } } } }, /Mode A Resource-First gate BLOCKED/],
     ['apply_patch quoted unified diff header strips a/b after unquoting', { cwd, toolCall: { name: 'apply_patch', args: { patch: '--- "a/apps/runtime/runtime/src/main.rs"\n+++ "b/apps/runtime/runtime/src/main.rs"\n@@ -1 +1 @@\n-fn main() {}\n+fn main() { 1; }\n' } } }, /Mode A Resource-First gate BLOCKED/],
     ['apply_patch git rename-only patch', { cwd, toolCall: { name: 'apply_patch', args: { patch: 'diff --git a/apps/runtime/runtime/src/main.rs b/apps/runtime/runtime/src/moved.rs\nsimilarity index 100%\nrename from apps/runtime/runtime/src/main.rs\nrename to apps/runtime/runtime/src/moved.rs\n' } } }, /Mode A Resource-First gate BLOCKED/],
     ['apply_patch binary diff patch', { cwd, toolCall: { name: 'apply_patch', args: { patch: 'Binary files a/apps/runtime/runtime/src/main.rs and b/apps/runtime/runtime/src/main.rs differ\n' } } }, /Mode A Resource-First gate BLOCKED/],
@@ -98,19 +95,16 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     assert.equal(out.decision, 'deny', `${label}: ${JSON.stringify(out)}`);
     assert.match(out.reason, expected, `${label}: got ${out.reason}`);
   }
-
   // Case variants MUST NOT downgrade surface rules, and dot-prefixed hidden dirs under apps/ remain governed
   assert.equal(classifyProductFile('apps/client2/internal/desktop/FRONTEND/pages/models.js')?.id, 'client2-ui');
   assert.equal(classifyProductFile('apps/core/crates/engine/SRC/lib.rs')?.id, 'core-engine');
   assert.equal(classifyProductFile('apps/runtime/crates/storage/SRC/db.rs')?.id, 'runtime-storage');
   assert.equal(classifyProductFile('Apps/runtime/runtime/src/main.rs')?.id, 'runtime-core');
   assert.equal(classifyProductFile('apps/core/.hidden/src/lib.rs')?.id, 'apps-product');
-
   // Deep path exceeding MAX_PATH_COMPONENTS returns unverifiableReason instead of throwing RangeError
   const deepPath = `${'a/'.repeat(500)}x.rs`;
   const deepInfo = extractHookTargetInfo({ cwd, toolCall: { name: 'write_file', args: { Path: deepPath } } }, cwd);
   assert.match(deepInfo.unverifiableReason || '', /path depth exceeded limit/);
-
   const allowCases = [
     ['read_file returns allow without spawning git', { cwd, toolCall: { name: 'read_file', args: { Path: 'apps/runtime/runtime/src/main.rs' } } }],
     ['replace_content on README.md with code braces/brackets allows', { cwd, toolCall: { name: 'replace_content', args: { relative_path: 'README.md', needle: 'function foo() { return 1; }', repl: 'const a = [1];' } } }],
@@ -126,7 +120,6 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     const out = runHook(cwd, payload);
     assert.equal(out.decision, 'allow', `${label}: expected allow, got ${JSON.stringify(out)}`);
   }
-
   // Even AFTER committing a Resource, multi-path calls mixing apps container with a governed file MUST still deny
   write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Updated\n');
   git('add', 'openspec/specs/model-lifecycle/spec.md');
@@ -141,9 +134,8 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     assert.match(out.reason, /directory or ambiguous write target/, `${label}: got ${out.reason}`);
   }
 });
-
 test('Wave 1: resolve symlinks before parent traversal, including payload cwd and dangling targets', (t) => {
-  const { cwd } = initHookRepo(t);
+  const { cwd, write } = initHookRepo(t);
   mkdirSync(join(cwd, 'd'));
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   symlinkSync(join(cwd, 'apps/runtime'), join(cwd, 'd/l'), linkType);
@@ -151,9 +143,20 @@ test('Wave 1: resolve symlinks before parent traversal, including payload cwd an
     process.platform === 'win32' ? join(cwd, 'apps/core/missing') : 'apps/core/missing',
     join(cwd, 'dangling-core'), linkType,
   );
+  if (process.platform !== 'win32') {
+    symlinkSync('../apps/core', join(cwd, 'd/a\\b'), 'dir');
+    write('d/core/crates/engine/src/lib.rs', 'pub fn decoy() {}\n');
+    symlinkSync('l/../core', join(cwd, 'd/nested'), 'dir');
+    assert.equal(classifyProductFile('apps/core\\evil/x.rs')?.id, 'unregistered-app-surface');
+  }
   for (const [label, payload] of [
     ['symlink then parent', { cwd, toolCall: { name: 'write_file', args: { Path: 'd/l/../core/crates/engine/src/lib.rs' } } }],
-    ['backslash traversal', { cwd, toolCall: { name: 'write_file', args: { Path: 'd\\l\\..\\core\\crates\\engine\\src\\lib.rs' } } }],
+    ...(process.platform === 'win32' ? [
+      ['backslash traversal', { cwd, toolCall: { name: 'write_file', args: { Path: 'd\\l\\..\\core\\crates\\engine\\src\\lib.rs' } } }],
+    ] : [
+      ['literal backslash in symlink name', { cwd, toolCall: { name: 'write_file', args: { Path: 'd/a\\b/crates/engine/src/lib.rs' } } }],
+      ['nested symlink with existing lexical decoy', { cwd, toolCall: { name: 'write_file', args: { Path: 'd/nested/crates/engine/src/lib.rs' } } }],
+    ]),
     ['shared cache after docs traversal', { cwd, toolCall: { name: 'write_file', args: { paths: ['d/l/../../README.md', 'd/l/../core/crates/engine/src/lib.rs'] } } }],
     ['relative payload cwd', { cwd: 'd/l/..', toolCall: { name: 'write_file', args: { Path: 'core/crates/engine/src/lib.rs' } } }],
     ['absolute payload cwd', { cwd: cwd + '/d/l/..', toolCall: { name: 'write_file', args: { Path: 'core/crates/engine/src/lib.rs' } } }],
@@ -168,7 +171,6 @@ test('Wave 1: resolve symlinks before parent traversal, including payload cwd an
   assert.deepEqual(extractHookTargetInfo(doc, cwd).targets, ['README.md']);
   assert.equal(resolveRealPath('crates/engine/src/lib.rs', cwd + '/d/l/../core'), join(cwd, 'apps/core/crates/engine/src/lib.rs'));
 });
-
 test('Wave 1: path component budget applies before collapsing parent and dot segments', () => {
   const cwd = process.cwd();
   const inspect = (Path) => extractHookTargetInfo({ toolCall: { name: 'write_file', args: { Path } } }, cwd);
@@ -176,7 +178,6 @@ test('Wave 1: path component budget applies before collapsing parent and dot seg
   assert.match(inspect('./'.repeat(256) + 'README.md').unverifiableReason, /path depth exceeded limit \(256\)/);
   assert.equal(resolveRealPath('./README.md', cwd), join(cwd, 'README.md'));
 });
-
 test('Wave 1: unique target cap and raw work budget are independent', () => {
   const inspect = (paths) => extractHookTargetInfo({ toolCall: { name: 'write_file', args: { paths } } }, process.cwd());
   for (const length of [5000, 16384]) {
@@ -201,6 +202,9 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     ['decoy hunk before governed file headers', docs + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n', /Mode A Resource-First|unparseable patch/],
     ['v4a marker after unified hunk', docs + '*** Begin Patch\n' + unifiedCore, /unparseable patch/],
     ['v4a body stays body', '*** Update File: README.md\n@@\n' + unifiedCore, /unparseable patch/],
+    ...['--- a/x\n+++ b/x\n', '--- /dev/null\n+++ b/x\n', '--- p0\n+++ p0\n@@ -1 +1 @@\n'].map(
+      (headers) => ['unified headers inside v4a: ' + headers, '*** Update File: README.md\n@@\n' + headers, /unparseable patch/],
+    ),
     ['v4a Begin Patch with unified core hunk', '*** Begin Patch\n*** Update File: README.md\n@@\n+docs\n' + unifiedCore, /unparseable patch/],
     ['v4a body with diff --git', '*** Begin Patch\n*** Update File: README.md\n@@\n+docs\ndiff --git a/' + core + ' b/' + core + '\n', /unparseable patch/],
     ['unified core hunk after End Patch', v4aDocs + unifiedCore, /unparseable patch/],
@@ -247,6 +251,7 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     assert.match(out.reason, reason, label);
   }
   const allowCases = [
+    ['v4a solitary +++ b/example content', '*** Update File: README.md\n@@\n+++ b/example\n'],
     ['quoted timestamps', '--- "a/README.md"\t2026-12-01\n+++ "b/README.md"\t2026-12-01\n@@ -1 +1 @@\n-old\n+new\n'],
     ['single quoted timestamps', "--- 'a/README.md'\t2026-12-01\n+++ 'b/README.md'\t2026-12-01\n"],
     ['tabs inside quoted filenames', '--- "a/docs/a\tb.md"\t2026-12-01\n+++ "b/docs/a\tb.md"\t2026-12-01\n'],
@@ -262,38 +267,31 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     assert.equal(out.decision, 'allow', label + ': ' + JSON.stringify(out));
   }
 });
-
 test('resolves repoRoot via git rev-parse from subdirectory, rejects external cwd, handles HEAD cache & cross-surface order', (t) => {
   const { cwd, git, write, baseSha } = initHookRepo(t);
   const subdir = join(cwd, 'apps', 'runtime');
-
   const subFileDeny = runHook(cwd, { toolCall: { name: 'write_file', args: { Path: 'runtime/src/main.rs' } } }, subdir);
   assert.equal(subFileDeny.decision, 'deny');
   assert.match(subFileDeny.reason, /Mode A Resource-First gate BLOCKED/);
-
   const extCwdDeny = runHook(cwd, { cwd: tmpdir(), toolCall: { name: 'write_file', args: { Path: 'apps/runtime/runtime/src/main.rs' } } });
   assert.equal(extCwdDeny.decision, 'deny');
   assert.match(extCwdDeny.reason, /outside repository root/);
-
   const absDocAllow = runHook(cwd, { cwd: tmpdir(), toolCall: { name: 'write_file', args: { Path: join(cwd, 'README.md') } } });
   assert.equal(absDocAllow.decision, 'allow');
   const absProdDeny = runHook(cwd, { cwd: tmpdir(), toolCall: { name: 'write_file', args: { Path: join(cwd, 'apps/runtime/runtime/src/main.rs') } } });
   assert.equal(absProdDeny.decision, 'deny');
   assert.match(absProdDeny.reason, /Mode A Resource-First gate BLOCKED/);
-
   // collectBranchState exposes getHistory() only (no eager getter on spread)
   const state = collectBranchState(cwd, baseSha, 'HEAD');
   assert.equal(typeof state.getHistory, 'function');
   assert.equal('order' in state, false);
   assert.equal('committedResourceFiles' in state, false);
-
   // readFileAtGitRef must not return stale content for symbolic ref HEAD after a new commit
   assert.equal(readFileAtGitRef(cwd, 'HEAD', 'README.md'), '# Root\n');
   write('README.md', '# Updated Root\n');
   git('add', 'README.md');
   git('commit', '--quiet', '-m', 'docs: update readme');
   assert.equal(readFileAtGitRef(cwd, 'HEAD', 'README.md'), '# Updated Root\n');
-
   // Batched verifyAnySpecRefExists checks multiple spec paths and REQ IDs in one batch
   assert.equal(verifyAnySpecRefExists(cwd, ['openspec/specs/nope-1/spec.md', 'openspec/specs/model-lifecycle/spec.md'], { gitRef: baseSha }), true);
   assert.equal(verifyAnySpecRefExists(cwd, ['openspec/specs/nope-1/spec.md', 'openspec/specs/nope-2/spec.md'], { gitRef: baseSha }), false);
@@ -547,6 +545,8 @@ test('P3: unregistered app products fail closed across all gates and exemptions 
     if (phase === 'receipt') {
       write('.git/respire-spec-gate.json', JSON.stringify({ schema: 1, mode: 'bugfix', branch: 'feat/hook-edge-tests', merge_base: base, ref: 'REQ-GOV-003', reason: 'Fix existing product behavior' }));
       assert.equal(collectBranchState(cwd, base).receipt?.ref, 'REQ-GOV-003');
+      const cleanup = evaluateSpecGate({ repoRoot: cwd, targetFiles: ['apps/core/crates/engine/src/lib.rs'], stagedDeleted: ['apps/neo/x.rs'], mode: 'pre-commit' });
+      assert.deepEqual([cleanup.allowed, cleanup.mode], [true, 'bugfix-unlock'], cleanup.reason);
     }
     for (const file of products) {
       assert.equal(classifyProductFile(file)?.id, 'unregistered-app-surface', file);

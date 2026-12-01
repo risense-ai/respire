@@ -167,8 +167,8 @@ export function collectBranchState(
       return { error: `gate failed closed: git diff failed: ${prodDiff.err}` };
     }
     const parsed = parseNameStatusZ(prodDiff.out);
-    for (const file of [...parsed.changedFiles, ...parsed.deletedFiles]) {
-      if (classifyProductFile(file)) committedProductFiles.add(file);
+    for (const file of governedProductTargets(parsed.changedFiles, parsed.deletedFiles)) {
+      committedProductFiles.add(file);
     }
   }
 
@@ -247,7 +247,7 @@ export function evaluateSpecGate({
 
   const stagedNorm = stagedAll.map(normalizePath);
   const stagedAddedGov = stagedAdded.map(normalizePath).filter((f) => Boolean(classifyProductFile(f)));
-  const stagedDeletedGov = stagedDeleted.map(normalizePath).filter((f) => Boolean(classifyProductFile(f)));
+  const stagedDeletedGov = governedProductTargets([], stagedDeleted);
   const stagedGovBlockers = stagedNorm.filter(isWaiverBlockingGovernanceFile);
 
   if (state.receipt) {
