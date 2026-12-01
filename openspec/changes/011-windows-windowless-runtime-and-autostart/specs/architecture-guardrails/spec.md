@@ -19,3 +19,11 @@
 - **GIVEN** a local TCP listener bound on `127.0.0.1:<port>` on Windows
 - **WHEN** `tcp_listener_pid_on(port)` is queried
 - **THEN** it SHALL return `Some(<current_pid>)` via `GetExtendedTcpTable` without spawning `netstat.exe`, and `None` once the listener is closed.
+
+### Requirement: Project-Wide IPv4 Loopback Runtime Bind Contract
+Across Linux, macOS, and Windows identically (with no `#[cfg(windows)]` split between parser and binder), `rsrs-runtime` `--host` (`parse_flags`) and `bind_runtime` MUST accept only `localhost` (resolving IPv4 loopback) or literal IPv4 loopback addresses (`127.0.0.1`), rejecting IPv6 (`::1`) and non-loopback addresses at both parse time and bind time with a platform-neutral contract message (future spec-first LAN mode is tracked in `risense-ai/respire#184`). Legacy unwired LAN token plumbing (`ACCESS_TOKEN` / `token_ok`) MUST remain absent while `Host`/`Origin` checks, `/api/runtime/unlock` Bearer authentication, and `v1` local owner credentials remain enforced.
+
+#### Scenario: Non-IPv4-loopback `--host` is rejected identically on all platforms
+- **GIVEN** `rsrs-runtime serve` is invoked on Linux, macOS, or Windows with `--host ::1` or `--host 0.0.0.0`
+- **WHEN** `parse_flags` and `bind_runtime` validate the host
+- **THEN** both SHALL reject the address upfront with an error naming the IPv4 loopback contract, and `scripts/check-guardrails.mjs` SHALL verify that parser and binder remain pinned to `Ipv4Addr`.
