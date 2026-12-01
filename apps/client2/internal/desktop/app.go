@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -46,6 +47,7 @@ type desktop struct {
 	updateCancel  context.CancelFunc
 	closing       chan struct{}
 	restarting    bool
+	quitting      atomic.Bool
 	tray          *application.SystemTray
 	notifier      *notifications.NotificationService
 	native        nativeAppearance
@@ -121,7 +123,7 @@ func Run(m *host.Manager, buildVersion string) {
 	// Tray quick panel: a frameless popup anchored to the tray icon; it hides
 	// itself on focus loss so a tray click toggles it like a flyout.
 	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "quickpanel", Title: "Respire", Width: 360, Height: 540,
+		Name: "quickpanel", Title: "Respire", Width: 360, Height: 640,
 		URL: "/quickpanel.html", Hidden: true, Frameless: true, AlwaysOnTop: true,
 		DisableResize: true, HideOnFocusLost: true, HideOnEscape: true,
 		DefaultContextMenuDisabled: true,
@@ -148,7 +150,24 @@ func Run(m *host.Manager, buildVersion string) {
 			d.updateFailureNotification(info.Message)
 		}
 	})
-	d.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { e.Cancel(); d.window.Hide() })
+	d.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if d.quitting.Load() {
+			return
+		}
+		switch d.m.Preferences().CloseBehavior {
+		case "quit":
+			e.Cancel()
+			go d.quitApp()
+		case "tray":
+			e.Cancel()
+			d.window.Hide()
+		default:
+			e.Cancel()
+			d.window.Show()
+			d.window.Focus()
+			d.window.ExecJS("window.dispatchEvent(new CustomEvent('respire-close-request'))")
+		}
+	})
 	d.window.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) { d.applyAppearance() })
 	tray := d.app.SystemTray.New()
 	d.tray = tray
@@ -162,7 +181,7 @@ func Run(m *host.Manager, buildVersion string) {
 	})
 	menu.Add(i18n.Messageedfd72b34b782b9a).OnClick(func(*application.Context) { d.window.Show(); go d.checkClient(false) })
 	menu.AddSeparator()
-	menu.Add(i18n.Message97de2f726109e41f).OnClick(func(*application.Context) { d.app.Quit() })
+	menu.Add(i18n.Message97de2f726109e41f).OnClick(func(*application.Context) { d.quitApp() })
 	tray.SetMenu(menu)
 	// With an attached window and a menu, tray defaults apply: left click
 	// toggles the quick panel next to the icon, right click opens the menu.
@@ -181,6 +200,11 @@ func Run(m *host.Manager, buildVersion string) {
 	if err = d.app.Run(); err != nil {
 		log.Print(err)
 	}
+}
+
+func (d *desktop) quitApp() {
+	d.quitting.Store(true)
+	d.app.Quit()
 }
 
 func (d *desktop) notifySystem(title, body string) {

@@ -1,5 +1,5 @@
 import { messages as i18nMessages } from "./ui/i18n/messages.js";
-import { $, all, api, execute, notify, number, rows } from "./ui/core.js";
+import { $, all, h, api, execute, notify, number, rows } from "./ui/core.js";
 import { overview } from "./pages/overview.js";
 import { memoryWorkspace } from "./memory/workspace.js";
 import { diary, localCalendarDay } from "./memory/diary.js";
@@ -433,6 +433,46 @@ async function poll() {
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden));
 }
+function openCloseDialog() {
+  if (document.querySelector("dialog.close-confirm-dialog[open]")) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "dialog close-confirm-dialog";
+  dialog.innerHTML =
+    `<header class="dialog-heading"><h2>${h(t("Close Respire"))}</h2><button type="button" class="icon-button" data-close-cancel aria-label="${h(t("Close"))}">×</button></header>` +
+    `<div class="dialog-body"><p>${h(t("Choose whether to exit the application or keep it running in the system tray."))}</p><label class="close-remember"><input type="checkbox" data-close-remember /><span>${h(t("Remember my choice (changeable in Settings)"))}</span></label></div>` +
+    `<footer><button type="button" data-close-cancel>${h(t("Cancel"))}</button><button type="button" data-close-action="tray">${h(t("Minimize to tray"))}</button><button type="button" class="primary" data-close-action="quit">${h(t("Exit process"))}</button></footer>`;
+  const close = () => {
+    dialog.close?.();
+    dialog.remove();
+  };
+  dialog.addEventListener("click", async (event) => {
+    if (event.target === dialog || event.target.closest("[data-close-cancel]")) {
+      close();
+      return;
+    }
+    const btn = event.target.closest("[data-close-action]");
+    if (!btn) return;
+    const choice = btn.dataset.closeAction;
+    const remember = Boolean(dialog.querySelector("[data-close-remember]")?.checked);
+    close();
+    try {
+      if (remember && ctx.desktop) {
+        await savePreferences({ closeBehavior: choice });
+        view?.update?.();
+      }
+      await api(choice === "quit" ? "window-quit" : "window-hide", {});
+    } catch (error) {
+      notify(error.message, true);
+    }
+  });
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  document.body.append(dialog);
+  dialog.showModal?.();
+}
+window.addEventListener("respire-close-request", openCloseDialog);
 (async () => {
   try {
     ctx.desktop = await api("state");

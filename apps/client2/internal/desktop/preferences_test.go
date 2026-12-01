@@ -82,7 +82,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 		"modelMirror":" https://HF-MIRROR.COM/ ","clientUpdateInterval":"5m","runtimeUpdateInterval":"1h",
 		"clientAutoUpdate":false,"clientAutoRestart":false,"runtimeAutoUpdate":false,"runtimeAutoRestart":false,
 		"sidebarWidth":242,"memoryIndexWidth":263,"onboardingVersion":1,"onboardingCompleted":true,
-		"onboardingStep":"done","onboardingSyncChoice":"offline"
+		"onboardingStep":"done","onboardingSyncChoice":"offline","closeBehavior":"quit"
 	}`
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(fullPatch), &fields); err != nil {
@@ -109,6 +109,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 	before := readFile()
 	for _, rejected := range []string{
 		`{"unknown":true}`, `{"theme":"light","modelMirror":"ftp://bad"}`, `{"modelMirror":"https://"}`,
+		`{"closeBehavior":"invalid"}`,
 		`{"modelMirror":"https://example.com/path"}`, `{"modelMirror":"https://example.com/?query=1"}`,
 		`{"modelMirror":"http://:8443"}`, `{"modelMirror":"https://exa mple.org"}`,
 		`{"modelMirror":"https://user@example.com"}`, `{"modelMirror":"https://example.com/#fragment"}`,

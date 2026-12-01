@@ -34,6 +34,16 @@ const phases = {
 const phase = (value) => phases[value] || value || "—";
 
 const state = { desktop: null, status: null, syncing: false };
+let lastPanelHeight = 0;
+let tipTimer = 0;
+
+function showTip(message, error = false) {
+  clearTimeout(tipTimer);
+  notify(message, error);
+  if (message && !error) {
+    tipTimer = setTimeout(() => notify(""), 3500);
+  }
+}
 
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 function appearance() {
@@ -98,33 +108,34 @@ function render() {
   $("#qp-sync").disabled = state.syncing || !connected;
   $("#qp-sync").textContent = state.syncing ? i18nMessages.m4e2238b74ec75987 : i18nMessages.m36e7a43a1c674e50;
   applyTranslations();
+  for (const node of document.querySelectorAll(".qp-body .facts dd, .qp-metrics .metric small")) {
+    const text = node.textContent?.trim();
+    if (text) node.title = text;
+  }
   fit();
 }
 
-// Size the popup window to the content so nothing ever scrolls inside.
+// Size the popup window to the fixed expanded content so no scrollbar ever appears.
 function fit() {
   const header = $(".qp-header"),
-    notice = $("#notice"),
     main = $("#qp-body"),
     footer = $(".qp-footer");
   const zoom =
     parseFloat(document.documentElement.style.zoom || "1") || 1;
-  // #qp-body sits on a 1fr grid track and stretches to the window height, so
-  // its scrollHeight reports the stale window size once the content shrinks
-  // and the panel would never shrink back. Measure the natural content
-  // height instead; the inline height is restored before anything paints.
   main.style.height = "fit-content";
   const natural = main.scrollHeight;
   main.style.height = "";
   const height = Math.ceil(
-    (header.offsetHeight +
+    (header.getBoundingClientRect().height +
       natural +
-      footer.offsetHeight +
-      (notice.hidden ? 0 : notice.offsetHeight) +
-      2) *
+      footer.getBoundingClientRect().height +
+      6) *
       zoom,
   );
-  api("panel-size", { height }).catch(() => {});
+  if (height !== lastPanelHeight) {
+    lastPanelHeight = height;
+    api("panel-size", { height }).catch(() => {});
+  }
 }
 
 async function refresh() {
@@ -145,7 +156,7 @@ $("#qp-open").addEventListener("click", async (event) => {
   try {
     await api("open-main", {});
   } catch (error) {
-    notify(error.message, true);
+    showTip(error.message, true);
   } finally {
     button.disabled = false;
   }
@@ -156,9 +167,9 @@ $("#qp-sync").addEventListener("click", async (event) => {
   render();
   try {
     await execute("sync");
-    notify(i18nMessages.m678b02618ee73838);
+    showTip(i18nMessages.m678b02618ee73838);
   } catch (error) {
-    notify(error.message, true);
+    showTip(error.message, true);
   } finally {
     state.syncing = false;
     render();
@@ -187,4 +198,5 @@ setInterval(() => {
   }
   appearance();
   await refresh();
+  document.fonts?.ready?.then(() => fit());
 })();
