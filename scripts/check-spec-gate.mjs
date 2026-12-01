@@ -10,6 +10,7 @@ import {
   MAX_WAIVER_PRODUCT_FILES,
   RESOURCE_PATHSPECS,
   classifyProductFile,
+  formatUnregisteredAppReason,
   gitRunChecked,
   inspectBranchHistory,
   isModeAResourceFile,
@@ -18,6 +19,7 @@ import {
   normalizePath,
   parseNameStatusZ,
   triggeredRulesForFiles,
+  unregisteredProductTargets,
   verifySpecRefExists,
 } from './sync-surfaces.mjs';
 
@@ -204,12 +206,12 @@ export function evaluateSpecGate({
 
   const triggered = triggeredRulesForFiles(governedTargets);
   const triggeredIds = triggered.map((r) => r.id);
-  if (triggered.some((r) => r.unregistered)) {
-    const unregistered = governedTargets.filter((file) => classifyProductFile(file).unregistered);
+  const unregistered = unregisteredProductTargets(governedTargets);
+  if (unregistered.length > 0) {
     return {
       allowed: false,
       triggeredRules: triggeredIds,
-      reason: `Unregistered apps/ product targets: ${unregistered.join(', ')}. Register the new product surface in SURFACE_RULES (scripts/sync-surfaces.mjs) and governing specs (openspec/specs/governance/spec.md) first.`,
+      reason: formatUnregisteredAppReason(unregistered),
     };
   }
   const state = branchState || collectBranchState(repoRoot, baseRef, head, {

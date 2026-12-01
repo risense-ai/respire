@@ -270,6 +270,15 @@ export function classifyProductFile(file) {
   return result;
 }
 
+export function unregisteredProductTargets(files) {
+  return files.filter((file) => classifyProductFile(file)?.unregistered);
+}
+
+export function formatUnregisteredAppReason(files) {
+  const { supportPaths } = classifyProductFile(files[0]);
+  return `Unregistered apps/ product targets: ${files.join(', ')}. Please ${supportPaths}.`;
+}
+
 export function triggeredRulesForFiles(files) {
   const byId = new Map();
   for (const file of files) {

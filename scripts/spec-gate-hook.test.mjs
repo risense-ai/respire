@@ -91,7 +91,7 @@ test('fails closed on apps container (even with governed files), ancestor .., ca
     ['apply_patch multi-file unified diff without diff --git', { cwd, toolCall: { name: 'apply_patch', args: { patch: '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# Root\n+# Updated\n--- a/apps/runtime/runtime/src/main.rs\n+++ b/apps/runtime/runtime/src/main.rs\n@@ -1 +1 @@\n-fn main() {}\n+fn main() { 1; }\n' } } }, /Mode A Resource-First gate BLOCKED/],
     ['apply_patch with no headers fails closed', { cwd, toolCall: { name: 'apply_patch', args: { patch: 'garbage with no file header' } } }, /unverifiable write target/],
     ['oversized distinct targets exceeding MAX_HOOK_TARGETS', { cwd, toolCall: { name: 'write_file', args: { paths: Array.from({ length: 600 }, (_, i) => `scripts/f${i}.mjs`) } } }, /unique target count exceeded limit \(512\)/],
-    ['65537 duplicates exceed raw work budget', { cwd, toolCall: { name: 'write_file', args: { paths: Array.from({ length: 65537 }, () => 'README.md') } } }, /raw path item count exceeded work budget \(65536; 1 unique\)/],
+    ['16385 duplicates exceed raw work budget', { cwd, toolCall: { name: 'write_file', args: { paths: Array.from({ length: 16385 }, () => 'README.md') } } }, /raw path item count exceeded work budget \(16384; 1 unique\)/],
   ];
   for (const [label, payload, expected] of denyCases) {
     const out = runHook(cwd, payload);
@@ -191,11 +191,11 @@ test('Wave 1: path component budget applies before collapsing parent and dot seg
 
 test('Wave 1: unique target cap and raw work budget are independent', () => {
   const inspect = (paths) => extractHookTargetInfo({ toolCall: { name: 'write_file', args: { paths } } }, process.cwd());
-  for (const length of [5000, 65536]) {
+  for (const length of [5000, 16384]) {
     assert.equal(inspect(Array(length).fill('README.md')).unverifiableReason, null, String(length));
   }
-  assert.match(inspect(Array(65537).fill('README.md')).unverifiableReason,
-    /raw path item count exceeded work budget \(65536; 1 unique\)/);
+  assert.match(inspect(Array(16385).fill('README.md')).unverifiableReason,
+    /raw path item count exceeded work budget \(16384; 1 unique\)/);
   assert.equal(inspect(Array.from({ length: 512 }, (_, i) => 'scripts/f' + i + '.mjs')).unverifiableReason, null);
   assert.match(inspect(Array.from({ length: 600 }, (_, i) => 'scripts/f' + i + '.mjs')).unverifiableReason,
     /unique target count exceeded limit \(512\)/);
@@ -204,7 +204,8 @@ test('Wave 1: unique target cap and raw work budget are independent', () => {
 test('Wave 1: patch section boundaries cannot hide unverified or governed headers', (t) => {
   const { cwd } = initHookRepo(t);
   const core = 'apps/core/crates/engine/src/lib.rs';
-  const docs = '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n';
+  const docHeaders = '--- a/README.md\n+++ b/README.md\n';
+  const docs = docHeaders + '@@ -1 +1 @@\n-old\n+new\n';
   const openDocs = '--- a/README.md\n+++ b/README.md\n@@\n+docs\n';
   const v4aDocs = '*** Begin Patch\n*** Update File: README.md\n@@\n+docs\n*** End Patch\n';
   const denyCases = [
@@ -232,6 +233,18 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     ['zero counts end hunk', '--- a/README.md\n+++ b/README.md\n@@ -0,0 +0,0 @@\n--- c/x\n+++ w/x\n', /unparseable patch/],
     ['added lines finish hunk', '--- /dev/null\n+++ b/README.md\n@@ -0,0 +1,2 @@\n+one\n+two\n--- c/x\n+++ w/x\n', /unparseable patch/],
     ['deleted lines finish hunk', '--- a/README.md\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n--- c/x\n+++ w/x\n', /unparseable patch/],
+    ...[
+      ['incomplete at EOF', '@@ -1 +1 @@\n'],
+      ['incomplete before next hunk', '@@ -1,2 +1,2 @@\n context\n@@ -4 +4 @@\n-old\n+new\n'],
+      ['incomplete before next diff', '@@ -1 +1 @@\n-old\ndiff --git a/docs/x.md b/docs/x.md\n'],
+      ['incomplete before next file headers', '@@ -1 +1 @@\n-old\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1 +1 @@\n-old\n+new\n'],
+      ['over-consumed old count', '@@ -1 +1 @@\n-old\n-extra\n+new\n'],
+      ['over-consumed new count', '@@ -1 +1 @@\n+new\n+extra\n-old\n'],
+      ['unexpected hunk line', '@@ -1 +1 @@\n-old\nunexpected\n+new\n'],
+      ['malformed counted header', '@@ -1 +1 @\n-old\n+new\n'],
+      ['extra line after zero counts', '@@ -0,0 +0,0 @@\n+extra\n'],
+      ['extra context after completed hunk', '@@ -1 +1 @@\n-old\n+new\n extra\n'],
+    ].map(([label, hunk]) => [label, docHeaders + hunk, /unparseable patch/]),
   ];
   for (const [label, patch, reason] of denyCases) {
     const out = runHook(cwd, { cwd, toolCall: { name: 'apply_patch', args: { patch } } });
@@ -245,6 +258,7 @@ test('Wave 1: patch section boundaries cannot hide unverified or governed header
     ['quoted git paths', 'diff --git "a/docs/a b.md" "b/docs/a b.md"\n'],
     ['v4a body stays body', '*** Update File: README.md\n@@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -1 +1 @@\n-x\n+y\n'],
     ['counted unified body stays body', '--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n--- a/' + core + '\n+++ b/' + core + '\n context\n'],
+    ['header-like hunk body before next hunk', docHeaders + '@@ -1 +1 @@\n--- a/' + core + '\n+++ b/' + core + '\n@@ -4 +4 @@\n-old\n+new\n'],
     ['omitted counts finish hunk', docs + '--- a/scripts/x.mjs\n+++ b/scripts/x.mjs\n'],
     ['blank context consumes both sides', '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n\n--- a/scripts/x.mjs\n+++ b/scripts/x.mjs\n'],
     ['no-newline marker consumes neither side', '--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n-old\n+new\n\\ No newline at end of file\n--- a/' + core + '\n+++ b/' + core + '\n'],
@@ -510,7 +524,13 @@ test('P3: unregistered app products fail closed across all gates and exemptions 
     assert.equal(classifyProductFile(file), null, file);
     assert.equal(runHook(cwd, { toolCall: { name: 'write_file', args: { Path: file } } }).decision, 'allow', file);
   }
-  assert.equal(runHook(cwd, { toolCall: { name: 'edit_file', args: { Path: 'README.md', description: 'Review apps/neo and apps/NEW before editing' } } }).decision, 'allow');
+  for (const description of ['document the planned apps/neo/src/lib.rs surface', 'apps/neo/src/lib.rs is planned']) {
+    assert.equal(runHook(cwd, { toolCall: { name: 'edit_file', args: { Path: 'README.md', description } } }).decision, 'allow', description);
+  }
+  const custom = runHook(cwd, { toolCall: { name: 'edit_file', args: { CustomPath: 'apps/neo/x.rs' } } });
+  assert.equal(custom.decision, 'deny');
+  assert.match(custom.reason, /Unregistered/);
+  assert.equal(checkCommitOrdering([{ sha: 'u1', changedFiles: ['apps/neo/x.rs'] }]).ok, false);
   assert.equal(checkSyncAlignment({ changedFiles: exempt, repoRoot: cwd }).ok, true);
   git('add', ...exempt);
   assert.equal(run('--staged').status, 0);
@@ -532,10 +552,6 @@ test('P3: unregistered app products fail closed across all gates and exemptions 
       assert.equal(out.decision, 'deny', phase + ': ' + file);
       assert.ok(out.reason.includes(file), out.reason);
       assert.match(out.reason, /SURFACE_RULES/);
-      if (file.split('/').length > 2) {
-        const embedded = runHook(cwd, { toolCall: { name: 'edit_file', args: { Path: 'README.md', description: 'Also edit ' + file } } });
-        assert.equal(embedded.decision, 'deny', 'embedded ' + file);
-      }
       const merge = evaluateSpecGate({ repoRoot: cwd, targetFiles: [file], mode: 'pre-commit', branchState: { mergeInProgress: true } });
       assert.equal(merge.allowed, false, 'merge ' + file);
       for (const support of [{ changedFiles: [file, spec], declaredSurfaces: new Set(['*']) }, { changedFiles: [file, regression], prBody: waiver }]) {
@@ -562,19 +578,23 @@ test('P3: unregistered app products fail closed across all gates and exemptions 
   }
 });
 
-test('P3: unsupported Git path escapes fail closed even alongside valid patch targets', (t) => {
+test('P3: Git C-quoted patch paths are decoded before classification', (t) => {
   const { cwd } = initHookRepo(t);
   const docs = '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n';
-  for (const escaped of [String.raw`\141pps/neo/x.rs`, String.raw`apps/\116EW/x.rs`, String.raw`apps/\145vil.rs`]) {
+  const cases = [
+    ['docs-\\344\\270\\255\\346\\226\\207.md', null],
+    ['\\141pps/neo/x.rs', /Unregistered/],
+    ['apps/\\116EW/x.rs', /Unregistered/],
+    ['apps/\\145vil.rs', /Unregistered/],
+    ['\\141pps/core/crates/engine/src/lib.rs', /Mode A Resource-First/],
+    ...['\\400bad.md', '\\x41bad.md', '\\377bad.md', '\\14'].map((file) => [file, /unparseable patch/]),
+  ];
+  for (const [escaped, reason] of cases) {
     const diff = 'diff --git "a/' + escaped + '" "b/' + escaped + '"\n';
-    const patch = diff + 'new file mode 100644\n--- /dev/null\n+++ "b/' + escaped + '"\n@@ -0,0 +1 @@\n+pub fn run() {}\n';
-    const numstat = spawnSync('git', ['apply', '--numstat', '-'], { cwd, input: patch, encoding: 'utf8' });
-    assert.equal(numstat.status, 0, numstat.stderr);
-    assert.match(numstat.stdout, /apps\/(?:neo|NEW|evil)/);
     for (const header of [diff, '--- "a/' + escaped + '"\n+++ "b/' + escaped + '"\n', 'rename from "' + escaped + '"\n', 'copy to "' + escaped + '"\n', 'Binary files "a/' + escaped + '" and "b/' + escaped + '" differ\n', '*** Update File: "' + escaped + '"\n']) {
       const out = runHook(cwd, { toolCall: { name: 'apply_patch', args: { patch: docs + header } } });
-      assert.equal(out.decision, 'deny', header);
-      assert.match(out.reason, /unparseable patch/);
+      assert.equal(out.decision, reason ? 'deny' : 'allow', header + JSON.stringify(out));
+      if (reason) assert.match(out.reason, reason, header);
     }
   }
 });

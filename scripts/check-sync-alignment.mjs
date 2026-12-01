@@ -9,6 +9,7 @@ import {
   classifyProductFile,
   collectDeclaredSurfaces,
   evaluatePerSurfaceOrder,
+  formatUnregisteredAppReason,
   gitRunChecked,
   hasExcludedSegment,
   inspectBranchHistory,
@@ -20,6 +21,7 @@ import {
   resolveGitDirFast,
   ruleSatisfiedBy,
   triggeredRulesForFiles,
+  unregisteredProductTargets,
   verifyAnySpecRefExists,
 } from './sync-surfaces.mjs';
 
@@ -73,7 +75,8 @@ export function checkSyncAlignment({
   const deletedProductPaths = deletedPaths.filter((file) => Boolean(classifyProductFile(file)));
   const triggered = triggeredRulesForFiles(allPaths);
   const triggeredRules = triggered.map(({ id }) => id);
-  const hasUnregistered = triggered.some((r) => r.unregistered);
+  const unregistered = unregisteredProductTargets(productPaths);
+  const hasUnregistered = unregistered.length > 0;
   const violations = [];
   let waived = false;
 
@@ -84,7 +87,7 @@ export function checkSyncAlignment({
       .filter(({ maskedMatch }) => maskedMatch);
 
     if (declarations.length > 0) {
-      if (hasUnregistered) violations.push('No-Drift: internal-bugfix cannot waive unregistered apps/ product surfaces; register them in SURFACE_RULES first.');
+      if (hasUnregistered) violations.push('No-Drift: internal-bugfix cannot waive unregistered apps/ product surfaces.');
       let hasExistingSpecAnchor = true;
       const hasReason = declarations.every(({ line, maskedMatch }) => {
         if (maskedMatch[1].includes('\x01')) return false;
@@ -143,7 +146,9 @@ export function checkSyncAlignment({
           ? new Set(declaredSurfaces.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
           : collectDeclaredSurfaces(repoRoot, activePaths, { gitRef: headRef }));
       for (const rule of triggered) {
-        if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
+        if (rule.unregistered) {
+          violations.push(`${rule.id}: ${formatUnregisteredAppReason(unregistered)}`);
+        } else if (!ruleSatisfiedBy(rule, activePaths, { declaredSurfaces: resolvedDeclared })) {
           violations.push(`${rule.id} requires a change in ${rule.supportPaths}.`);
         }
       }

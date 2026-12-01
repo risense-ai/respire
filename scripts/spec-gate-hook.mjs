@@ -8,11 +8,16 @@ import { isExemptAppPath, normalizePath } from './sync-surfaces.mjs';
 
 export const MAX_WALK_DEPTH = 16;
 export const MAX_HOOK_TARGETS = 512;
-export const MAX_RAW_HOOK_ITEMS = 65536;
+export const MAX_RAW_HOOK_ITEMS = 16384;
 export const MAX_PATH_COMPONENTS = 256;
 const MAX_SYMLINK_HOPS = 40;
 const GLOB_META_RE = /[*?[\]{}]/;
-const BARE_CONTAINER_OR_ANCESTOR_RE = /^(?:\.\.?|\/|[a-zA-Z]:\/?|apps(?:\/.*)?)$/i;
+const BARE_CONTAINER_OR_ANCESTOR_RE = /^(?:\.\.?|\/|[a-zA-Z]:\/?|apps(?:\/[^\s]*)?)$/i;
+
+const GIT_PATH_ESCAPES = new Map([
+  ['\\', 92], ['"', 34], ['/', 47], ['a', 7], ['b', 8],
+  ['t', 9], ['n', 10], ['v', 11], ['f', 12], ['r', 13],
+]);
 
 const READ_ONLY_BUILTIN_TOOLS = new Set([
   'read_file', 'read_resource', 'list_resources', 'search_web', 'web_fetch',
@@ -42,7 +47,7 @@ const DIRECT_FILE_BODY_KEYS = new Set([
 ]);
 
 // Put client2 before cli and require a strict trailing boundary so apps/client2/... never truncates to apps/cli.
-export const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/[a-z0-9._-]+\/[^\s"'`<>|;,)]+|apps\/(?:core|runtime|client2|cli)(?=$|\/|[\s"'`<>|;,)])(?:\/[^\s"'`<>|;,)]+)?|(?:openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+))/gi;
+export const EMBEDDED_REPO_PATH_RE = /(?:^|[\s"'`(:=,+/-])((?:apps\/(?:core|runtime|client2|cli)(?=$|\/|[\s"'`<>|;,)])(?:\/[^\s"'`<>|;,)]+)?|(?:openspec|contracts|prototypes|test-cases\/fixtures\/(?:db|crypto))\/[^\s"'`<>|;,)]+))/gi;
 
 export function isReadOnlyToolPayload(payload, { readOnlyMcpTools = null } = {}) {
   const toolCall = payload?.toolCall || payload?.tool_call || {};
@@ -126,11 +131,26 @@ function unquotePatchToken(raw) {
     }
   }
   if (!trimmed) return '';
-  if (trimmed.length >= 2 && trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"') {
+  if (trimmed.startsWith('"')) {
+    if (trimmed.length < 2 || !trimmed.endsWith('"')) return '';
     const token = trimmed.slice(1, -1);
-    // Reject unsupported Git C-style escapes rather than classify a different path.
-    if (!/^(?:[^\\]|\\[\\"/])*$/.test(token)) return '';
-    return token.replace(/\\([\\"/])/g, '$1');
+    const bytes = [];
+    for (const [part] of token.matchAll(/[^\\]+|\\(?:[0-3][0-7]{2}|.)?/gs)) {
+      if (!part.startsWith('\\')) {
+        for (const byte of Buffer.from(part, 'utf8')) bytes.push(byte);
+      } else if (part.length === 4) {
+        bytes.push(parseInt(part.slice(1), 8));
+      } else {
+        const byte = GIT_PATH_ESCAPES.get(part[1]);
+        if (byte === undefined) return '';
+        bytes.push(byte);
+      }
+    }
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes));
+    } catch {
+      return '';
+    }
   }
   if (trimmed.length >= 2 && trimmed[0] === "'" && trimmed[trimmed.length - 1] === "'") {
     return trimmed.slice(1, -1).replace(/\\([\\'/])/g, '$1');
@@ -151,23 +171,32 @@ function parseUnifiedDiffPath(raw, expectedPrefix) {
 }
 
 function collectPatchHeaderPaths(str, addPath, state) {
-  const lines = String(str || '').split(/\r?\n/);
+  const rawStr = String(str || '');
+  const lines = rawStr.split(/\r?\n/);
+  if (/\r?\n$/.test(rawStr)) lines.pop();
   let sectionMode = 'none';
   let inHunk = false;
   let oldRemaining = 0;
   let newRemaining = 0;
   let hunkCounted = false;
+  function finishCountedHunk() {
+    if (inHunk && hunkCounted && (oldRemaining !== 0 || newRemaining !== 0)) {
+      state.unparseablePatch = true;
+    }
+    inHunk = false;
+    hunkCounted = false;
+  }
   for (let i = 0; i < lines.length && !state.tooManyRaw && !state.tooManyUnique; i += 1) {
     const line = lines[i];
     if (/^\*\*\* (?:Begin Patch|End Patch|End of File)\b/.test(line)) {
-      inHunk = false;
+      finishCountedHunk();
       if (line.startsWith('*** Begin Patch')) sectionMode = 'v4a';
       if (line.startsWith('*** End Patch')) sectionMode = 'none';
       continue;
     }
     const patchFileMatch = line.match(/^\*\*\* (?:Update File|Add File|Delete File|Move to):[ \t]*(.*)$/);
     if (patchFileMatch) {
-      inHunk = false;
+      finishCountedHunk();
       sectionMode = 'v4a';
       const cleaned = unquotePatchToken(patchFileMatch[1]);
       if (!cleaned || cleaned === '/dev/null') state.unparseablePatch = true;
@@ -175,11 +204,10 @@ function collectPatchHeaderPaths(str, addPath, state) {
       continue;
     }
     if (sectionMode === 'v4a') {
-      if (/^@@(?:$|[ \t])/.test(line)) { inHunk = true; hunkCounted = false; }
       continue;
     }
     if (/^diff --git /.test(line)) {
-      inHunk = false;
+      finishCountedHunk();
       sectionMode = 'unified';
       const gitDiffMatch = line.match(/^diff --git[ \t]+(?:"a\/((?:[^"\\]|\\.)+)"|a\/(.+?))[ \t]+(?:"b\/((?:[^"\\]|\\.)+)"|b\/(.+))$/);
       if (!gitDiffMatch) state.unparseablePatch = true;
@@ -193,7 +221,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
     }
     const renameMatch = line.match(/^(?:rename|copy) (?:from|to)[ \t]*(.*)$/);
     if (renameMatch) {
-      inHunk = false;
+      finishCountedHunk();
       sectionMode = 'unified';
       const cleaned = unquotePatchToken(renameMatch[1]);
       if (!cleaned || cleaned === '/dev/null') state.unparseablePatch = true;
@@ -202,7 +230,7 @@ function collectPatchHeaderPaths(str, addPath, state) {
     }
     const binaryMatch = line.match(/^Binary files[ \t]+(.+?)[ \t]+and[ \t]+(.+?)[ \t]+differ$/);
     if (binaryMatch) {
-      inHunk = false;
+      finishCountedHunk();
       sectionMode = 'unified';
       const left = parseUnifiedDiffPath(binaryMatch[1], 'a');
       const right = parseUnifiedDiffPath(binaryMatch[2], 'b');
@@ -214,34 +242,39 @@ function collectPatchHeaderPaths(str, addPath, state) {
       continue;
     }
     if (/^GIT binary patch$/.test(line)) {
-      inHunk = false;
+      finishCountedHunk();
       sectionMode = 'unified';
       continue;
     }
     const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
-      sectionMode = 'unified';
+      finishCountedHunk();
+      sectionMode = 'counted-hunk';
       oldRemaining = Number(hunk[2] ?? 1);
       newRemaining = Number(hunk[4] ?? 1);
       inHunk = oldRemaining > 0 || newRemaining > 0;
-      hunkCounted = true;
+      hunkCounted = inHunk;
       continue;
     }
     if (/^@@(?:$|[ \t])/.test(line)) {
+      finishCountedHunk();
+      if (line.startsWith('@@ -')) state.unparseablePatch = true;
+      sectionMode = 'unified';
       inHunk = true;
-      hunkCounted = false;
       continue;
     }
     if (line.startsWith('--- ') || line.startsWith('---\t')) {
       const nextLine = i + 1 < lines.length ? lines[i + 1] : '';
       const afterNext = i + 2 < lines.length ? lines[i + 2] : '';
-      if ((nextLine.startsWith('+++ ') || nextLine.startsWith('+++\t')) && (!inHunk || /^@@ -\d/.test(afterNext))) {
+      // A deletion/addition pair can look like a file header just before the next hunk.
+      const completesHunk = inHunk && hunkCounted && oldRemaining === 1 && newRemaining === 1;
+      if (/^\+\+\+[ \t]/.test(nextLine) && (!inHunk || (!completesHunk && /^@@ -\d/.test(afterNext)))) {
+        finishCountedHunk();
         const oldParsed = parseUnifiedDiffPath(line.slice(4), 'a');
         const newParsed = parseUnifiedDiffPath(nextLine.slice(4), 'b');
         if (!oldParsed.valid || !newParsed.valid || (!oldParsed.path && !newParsed.path)) {
           state.unparseablePatch = true;
         } else {
-          inHunk = false;
           sectionMode = 'unified';
           if (oldParsed.path) addPath(oldParsed.path);
           if (newParsed.path) addPath(newParsed.path);
@@ -251,11 +284,21 @@ function collectPatchHeaderPaths(str, addPath, state) {
       }
     }
     if (inHunk && hunkCounted) {
-      if (line === '' || line[0] === '-' || line[0] === ' ') oldRemaining -= 1;
-      if (line === '' || line[0] === '+' || line[0] === ' ') newRemaining -= 1;
-      if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
+      const marker = line[0] ?? ' ';
+      if (marker === '\\') continue;
+      if (marker === ' ' || marker === '-') oldRemaining -= 1;
+      if (marker === ' ' || marker === '+') newRemaining -= 1;
+      if (!' -+'.includes(marker) || oldRemaining < 0 || newRemaining < 0) {
+        state.unparseablePatch = true;
+        finishCountedHunk();
+      } else if (oldRemaining === 0 && newRemaining === 0) {
+        finishCountedHunk();
+      }
+    } else if (sectionMode === 'counted-hunk' && /^[ +\-]/.test(line) && line !== '-- ') {
+      state.unparseablePatch = true;
     }
   }
+  finishCountedHunk();
 }
 
 function collectEmbeddedPaths(str, addPath, state) {
