@@ -198,20 +198,32 @@ fn supervise_windows_oneshot(
     if let Ok(Some(health)) = crate::rpc::probe_runtime() {
         if health.managed_id.as_deref() == Some(config.id.as_str()) {
             lifecycle::verify_owned_runtime(config, &health)?;
+            let owned_pid = health.pid;
             let ready = if crate::rpc::runtime_ready_for_host(&health, off_mode) {
                 health
             } else {
+                let mut last_probe_err: Option<String> = None;
+                let mut last_other_pid: Option<u32> = None;
                 let deadline = Instant::now() + Duration::from_secs(90);
                 loop {
                     anyhow::ensure!(
                         Instant::now() < deadline,
-                        "existing owned Runtime did not become ready within 90s"
+                        "existing owned Runtime did not become ready within 90s (last_probe_err={last_probe_err:?}, last_other_pid={last_other_pid:?})"
                     );
                     std::thread::sleep(Duration::from_millis(100));
-                    if let Ok(Some(current)) = crate::rpc::probe_runtime() {
-                        lifecycle::verify_owned_runtime(config, &current)?;
-                        if crate::rpc::runtime_ready_for_host(&current, off_mode) {
-                            break current;
+                    match crate::rpc::probe_runtime() {
+                        Ok(None) => {}
+                        Err(error) => {
+                            last_probe_err = Some(format!("{error:#}"));
+                        }
+                        Ok(Some(current)) if current.pid != owned_pid => {
+                            last_other_pid = Some(current.pid);
+                        }
+                        Ok(Some(current)) => {
+                            lifecycle::verify_owned_runtime(config, &current)?;
+                            if crate::rpc::runtime_ready_for_host(&current, off_mode) {
+                                break current;
+                            }
                         }
                     }
                 }

@@ -373,16 +373,14 @@ fn windows_recorded_endpoint_live(config: &Registration) -> Result<bool> {
     }
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)
         .context("unreadable runtime endpoint record; run autostart remove --stop")?;
-    if data
-        .get("managed_id")
-        .and_then(|v| v.as_str())
-        .is_some_and(|id| id != config.id)
-    {
+    if data.get("managed_id").and_then(|v| v.as_str()) != Some(config.id.as_str()) {
         return Ok(false);
     }
-    let Some(pid) = data.get("pid").and_then(|v| v.as_u64()).and_then(|p| u32::try_from(p).ok()) else {
-        return Ok(false);
-    };
+    let pid = data
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u32::try_from(p).ok())
+        .context("incomplete runtime endpoint identity; stop any owned runtime or run autostart remove --stop")?;
     let recorded_start = data
         .get("process_start_id")
         .and_then(|v| v.as_str())
