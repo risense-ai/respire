@@ -110,10 +110,11 @@ pub fn read_migrated_local_session(
     let current_namespace = session.get("crypto_namespace").is_some();
     anyhow::ensure!((!current_namespace || session["crypto_namespace"] == "rsrs:v1:")
         && session["wrapped_urk"].as_str().is_some_and(|value| value.starts_with("rsrs:v1:") == current_namespace)
-        && session["keyring_backend"] != "kernel", "invalid migrated local namespace or backend");
+        && session["keyring_backend"].as_str().is_some_and(|value| matches!(value, "native" | "secret_service" | "kernel" | "env")),
+        "invalid migrated local namespace or backend");
     if let Some(field) = match version { 1 => Some("secret"), 3 => Some("secret_key"), _ => None } {
         if let Some(backend) = session.get("legacy_secret_backend") {
-            anyhow::ensure!(backend.as_str().is_some_and(|value| matches!(value, "native" | "secret_service"))
+            anyhow::ensure!(backend.as_str().is_some_and(|value| matches!(value, "native" | "secret_service" | "kernel" | "env"))
                 && session.get("secret").is_none() && session.get("secret_key").is_none(),
                 "invalid migrated local legacy credential custody");
         } else {
@@ -170,8 +171,8 @@ pub fn auth_session_identity(
     anyhow::ensure!((keygen || offline_recovery_candidate(&session))
         && fields.iter().all(|field| session[*field].as_str().is_some_and(|value| !value.is_empty())),
         "unbound auth session must be an exact keygen or offline recovery candidate");
-    anyhow::ensure!(session["keyring_backend"] != "kernel",
-        "unbound auth requires a persistent credential backend");
+    anyhow::ensure!(session["keyring_backend"].as_str().is_some_and(|value| matches!(value, "native" | "secret_service" | "kernel" | "env")),
+        "unbound auth requires a supported credential backend");
     let operation_id = session["auth_operation_id"].as_str()
         .context("unbound auth operation ID is missing")?;
     let id = operation_id.as_bytes();
@@ -222,7 +223,12 @@ mod tests {
         assert!(read(&changed).is_err());
         changed["addr"] = serde_json::json!("");
         assert!(matches!(read(&changed)?, AuthSessionIdentity::Unbound { .. }));
-        for (field, value) in [("keyring_backend", "kernel"), ("auth_operation_id", "foreign-operation"),
+        for backend in ["kernel", "env"] {
+            let mut headless = changed.clone();
+            headless["keyring_backend"] = serde_json::json!(backend);
+            assert!(matches!(read(&headless)?, AuthSessionIdentity::Unbound { .. }));
+        }
+        for (field, value) in [("keyring_backend", "unsupported"), ("auth_operation_id", "foreign-operation"),
             ("kdf_salt", ""), ("token", "unexpected-token")] {
             let mut invalid = changed.clone();
             invalid[field] = serde_json::json!(value);
@@ -251,7 +257,7 @@ mod tests {
                 fields.insert("legacy_secret_backend".into(), serde_json::json!("native"));
                 std::fs::write(&path, serde_json::to_vec(&factor_free)?)?;
                 assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
-                factor_free["legacy_secret_backend"] = serde_json::json!("kernel");
+                factor_free["legacy_secret_backend"] = serde_json::json!("unsupported");
                 std::fs::write(&path, serde_json::to_vec(&factor_free)?)?;
                 assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
                 std::fs::write(&path, serde_json::to_vec(&migrated)?)?;

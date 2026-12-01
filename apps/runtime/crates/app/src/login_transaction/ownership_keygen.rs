@@ -241,7 +241,10 @@ fn keygen_fingerprint(root: &Path, profile: &Path, force: bool) -> Result<String
 }
 
 fn require_persistent_auth_backend(backend: &str) -> Result<()> {
-    ensure!(backend != "kernel", "offline auth requires a persistent credential backend; the volatile kernel keyring cannot recover this transaction");
+    ensure!(
+        matches!(backend, "native" | "secret_service" | "kernel" | "env"),
+        "unsupported auth credential backend"
+    );
     Ok(())
 }
 
@@ -292,11 +295,11 @@ fn control_keygen_with_fingerprint(
         && material.keyring_account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid host keygen credential account");
     require_persistent_auth_backend(&material.keyring_backend)?;
-    // Workspace dev-dependency feature unification can enable test-support, but Linux binaries still require secret_service.
+    // Workspace dev-dependency feature unification can enable test-support; Linux accepts secret_service, kernel, or env.
     #[cfg(all(target_os = "linux", any(feature = "native-credential-fixtures", not(test))))]
-    ensure!(material.keyring_backend == "secret_service", "unsupported host keygen credential backend");
+    ensure!(matches!(material.keyring_backend.as_str(), "secret_service" | "kernel" | "env"), "unsupported host keygen credential backend");
     #[cfg(any(not(target_os = "linux"), all(test, not(feature = "native-credential-fixtures"))))]
-    ensure!(material.keyring_backend == "native", "unsupported host keygen credential backend");
+    ensure!(matches!(material.keyring_backend.as_str(), "native" | "env"), "unsupported host keygen credential backend");
     ensure!(!material.keyring_backend.is_empty() && !material.super_password.is_empty(),
         "host keygen credential metadata or key is missing");
     crate::memory::SessionKeys::unlock_v4(&material.super_password,

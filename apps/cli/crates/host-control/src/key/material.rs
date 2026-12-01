@@ -6,7 +6,7 @@ use respire_crypto::crypto;
 use serde_json::Value;
 
 fn backend() -> &'static str {
-    if cfg!(target_os = "linux") { "secret_service" } else { "native" }
+    respire_client_host::host_credentials::select_auth_backend(false)
 }
 
 fn alias(original: &Original) -> String {
@@ -19,7 +19,7 @@ pub(super) fn validate_public(original: &Original) -> Result<()> {
     ensure!(object.len() == 6 && object.keys().all(|field| matches!(field.as_str(),
         "vault_version" | "kdf_salt" | "wrapped_urk" | "urk_nonce" | "keyring_account" | "keyring_backend"))
         && candidate["keyring_account"].as_str() == Some(alias(original).as_str())
-        && candidate["keyring_backend"].as_str() == Some(backend()), "invalid public host key candidate");
+        && candidate["keyring_backend"].as_str().is_some_and(respire_client_host::host_credentials::is_supported_auth_backend), "invalid public host key candidate");
     for field in ["kdf_salt", "wrapped_urk", "urk_nonce"] {
         ensure!(candidate[field].as_str().is_some_and(|value| !value.is_empty()), "incomplete host key candidate");
     }

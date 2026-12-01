@@ -243,4 +243,22 @@ mod tests {
         assert!(load_journal()?.active.is_none());
         Ok(())
     }
+
+    #[test]
+    fn cold_keygen_supports_env_backend_without_plaintext_in_session() -> Result<()> {
+        let isolated = crate::test_lock::Isolate::new()?;
+        let _credentials = keygen_existing_protocol::memory_keyring();
+        let root = isolated.path().canonicalize()?;
+        let owner = AuthOwnership::acquire(&root, &root)?;
+        let op = uuid::Uuid::new_v4().to_string();
+        let mut material = keygen_existing_protocol::host_material()?;
+        material.keyring_backend = "env".to_owned();
+        let committed = owner.cold_keygen(&op, &op, false, &material)?;
+        assert_eq!(committed.outcome, HostAuthOutcome::Committed);
+        assert!(committed.super_password.is_none());
+        let session_text = fs::read_to_string(root.join("session.json"))?;
+        assert!(session_text.contains("\"env\""));
+        assert!(!session_text.contains(&material.super_password));
+        Ok(())
+    }
 }

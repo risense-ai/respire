@@ -135,8 +135,8 @@ pub(super) fn run_inject(
     }
 }
 
-pub(super) fn run_keygen(pass: Option<&str>, force: bool) -> Result<()> {
-    emit_result(autostart::control_keygen(pass, force)?)
+pub(super) fn run_keygen(pass: Option<&str>, force: bool, no_keyring: bool) -> Result<()> {
+    emit_result(autostart::control_keygen(pass, force, no_keyring)?)
 }
 
 /// Version check (`update-check`): query the npm registry for a newer CLI.

@@ -19,8 +19,8 @@ pub(super) fn assert_existing_recovery(root: &Path) -> Result<()> {
     let (mut journal, index) = admit(&ownership, &id, &id, &params)?;
     let mut candidate: Value = serde_json::from_slice(&original)?;
     candidate["keyring_account"] = json!(journal.operations[index].alias);
-    candidate["keyring_backend"] = json!("kernel");
-    journal.operations[index].backend = Some("kernel".to_owned());
+    candidate["keyring_backend"] = json!("unsupported");
+    journal.operations[index].backend = Some("unsupported".to_owned());
     checkpoint_account_candidate(&mut journal, index, &candidate)?;
     let op = operation_mut(&mut journal, index)?;
     op.target = Some(root.to_owned()); op.target_original_sha256 = Some(digest(&original));

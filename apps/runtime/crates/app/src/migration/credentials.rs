@@ -40,7 +40,7 @@ fn candidate_values(
 fn import_migration_credential(profile: &Profile, stage: &Path, references: &mut Vec<Value>,
     alias: &str, slot: &str, value: &str) -> Result<&'static str> {
     let mut checkpoint = |backend: &str| -> Result<()> {
-        anyhow::ensure!(backend != "kernel", "migration requires a persistent host credential backend");
+        anyhow::ensure!(matches!(backend, "native" | "secret_service" | "kernel" | "env"), "migration requires a supported host credential backend");
         let reference = json!({"slot":slot,"backend":backend});
         if !references.contains(&reference) { references.push(reference); }
         write_json(&stage.join(RECEIPT), &json!({"schema":2,"complete":false,
@@ -64,7 +64,7 @@ fn migrate_credentials(profile: &Profile, stage: &Path, database: &Path, session
     let legacy_secret = if matches!(version, 1 | 3) {
         if let Some(backend) = session.get("legacy_secret_backend") {
             let backend = backend.as_str().context("invalid legacy secret backend")?;
-            anyhow::ensure!(backend != "kernel", "legacy factor requires a persistent host backend");
+            anyhow::ensure!(matches!(backend, "native" | "secret_service" | "kernel" | "env"), "legacy factor requires a supported host backend");
             let alias = session["keyring_account"].as_str().unwrap_or(&user);
             Some(crate::keystore::read_imported(alias, "legacy-secret", backend)?)
         } else {
@@ -140,7 +140,7 @@ fn rewrap_namespace(session: &Value, alias: &str, keys: &crate::memory::SessionK
         else { crate::keystore::read_imported(alias, "super", backend)? };
     let legacy = || -> Result<String> {
         let backend = session["legacy_secret_backend"].as_str().context("original legacy factor backend is missing")?;
-        anyhow::ensure!(backend != "kernel", "legacy factor requires a persistent host backend");
+        anyhow::ensure!(matches!(backend, "native" | "secret_service" | "kernel" | "env"), "legacy factor requires a supported host backend");
         crate::keystore::read_imported(alias, "legacy-secret", backend)
     };
     let kek = match version {

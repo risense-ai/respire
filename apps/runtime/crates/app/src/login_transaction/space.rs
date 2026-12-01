@@ -131,7 +131,7 @@ fn host_material(params: &HostSpaceParams) -> Result<&HostSpaceMaterial> {
         && material.keyring_account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         && !material.super_password.is_empty(), "invalid space host credential binding");
     require_persistent_auth_backend(&material.keyring_backend)?;
-    ensure!(matches!(material.keyring_backend.as_str(),"native" | "secret_service"), "invalid space credential backend");
+    ensure!(matches!(material.keyring_backend.as_str(),"native" | "secret_service" | "kernel" | "env"), "invalid space credential backend");
     Ok(material)
 }
 

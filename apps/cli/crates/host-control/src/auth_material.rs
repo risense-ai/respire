@@ -47,15 +47,17 @@ pub fn prepare_source(takeover: &respire_client_host::lock::LibraryLock) -> Resu
 
 /// Generate only for a newly admitted operation, never when reconnecting to an existing one.
 pub fn generate() -> Result<HostAuthKeygenMaterial> {
+    generate_with_options(false)
+}
+
+/// Generate a new v4 vault, optionally forcing headless `"env"` backend when `no_keyring` is true.
+pub fn generate_with_options(no_keyring: bool) -> Result<HostAuthKeygenMaterial> {
     let super_password = crypto::generate_secret_key();
     let urk = crypto::generate_key();
     let kdf_salt = crypto::random_hex(16);
     let kek = crypto::derive_rsrs_kek(&super_password, &kdf_salt)?;
     let (urk_nonce, wrapped) = crypto::wrap_key(&urk, &kek)?;
-    #[cfg(target_os = "linux")]
-    let backend = "secret_service";
-    #[cfg(not(target_os = "linux"))]
-    let backend = "native";
+    let backend = respire_client_host::host_credentials::select_auth_backend(no_keyring);
     Ok(HostAuthKeygenMaterial { kdf_salt, wrapped_urk: format!("{}{wrapped}", crypto::RSRS_PREFIX),
         urk_nonce, super_password, keyring_account: format!("login-{}", uuid::Uuid::new_v4().simple()),
         keyring_backend: backend.to_owned() })
@@ -105,10 +107,8 @@ fn validate(material: &HostAuthKeygenMaterial) -> Result<()> {
     ensure!(material.keyring_account.starts_with("login-") && material.keyring_account.len() <= 128
         && material.keyring_account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid host auth credential account");
-    #[cfg(target_os = "linux")]
-    ensure!(material.keyring_backend == "secret_service", "host auth requires persistent credentials");
-    #[cfg(not(target_os = "linux"))]
-    ensure!(material.keyring_backend == "native", "host auth requires persistent credentials");
+    ensure!(respire_client_host::host_credentials::is_supported_auth_backend(&material.keyring_backend),
+        "host auth requires supported credentials");
     ensure!(!material.super_password.is_empty(), "host auth material is missing its Super Key");
     let wrapped = material.wrapped_urk.strip_prefix(crypto::RSRS_PREFIX)
         .context("new host auth material requires the current crypto namespace")?;
@@ -116,4 +116,30 @@ fn validate(material: &HostAuthKeygenMaterial) -> Result<()> {
     crypto::unwrap_key(wrapped, &material.urk_nonce, &kek)
         .context("host auth credential does not unlock its candidate")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generate_with_no_keyring_persists_loads_and_removes_ephemerally() -> Result<()> {
+        let material = generate_with_options(true)?;
+        assert_eq!(material.keyring_backend, "env");
+        let candidate = serde_json::json!({
+            "vault_version": 4,
+            "kdf_salt": material.kdf_salt,
+            "wrapped_urk": material.wrapped_urk,
+            "urk_nonce": material.urk_nonce,
+            "keyring_account": material.keyring_account,
+            "keyring_backend": material.keyring_backend,
+        });
+        persist(&material, || Ok(()))?;
+        let loaded = load(&candidate)?;
+        assert_eq!(loaded.super_password, material.super_password);
+        assert_eq!(loaded.keyring_backend, "env");
+        remove(&material, None)?;
+        assert!(read_auth_super(&material.keyring_account, "env")?.is_none());
+        Ok(())
+    }
 }

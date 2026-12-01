@@ -17,21 +17,27 @@ fn decode_login_control(bytes: &[u8]) -> Result<String> {
     String::from_utf16(&units).map_err(|_| anyhow::anyhow!("invalid UTF-16 login custody record"))
 }
 
-fn login_entry(account: &str, backend: &str, slot: &str) -> Result<keyring::Entry> {
+fn validate_login_binding(account: &str, backend: &str, slot: &str) -> Result<()> {
     anyhow::ensure!(account.starts_with("login-") && account.len() <= 128
         && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid login custody account");
     anyhow::ensure!(matches!(slot, "login-control" | "super" | "pass" | "legacy-secret"),
         "invalid login custody slot");
-    #[cfg(target_os = "linux")]
-    anyhow::ensure!(backend == "secret_service", "login custody requires persistent host storage");
-    #[cfg(not(target_os = "linux"))]
-    anyhow::ensure!(backend == "native", "login custody requires native host storage");
+    anyhow::ensure!(is_supported_auth_backend(backend), "login custody requires supported host storage");
+    Ok(())
+}
+
+fn login_entry(account: &str, backend: &str, slot: &str) -> Result<keyring::Entry> {
+    validate_login_binding(account, backend, slot)?;
     entry("rsrs", &format!("{slot}:{account}"), backend)
         .map_err(|error| anyhow::anyhow!("login custody storage unavailable ({error:?})"))
 }
 
 pub fn read(account: &str, backend: &str, slot: &str) -> Result<Option<String>> {
+    validate_login_binding(account, backend, slot)?;
+    if backend == "env" {
+        return super_source::ephemeral_read(&format!("{slot}:{account}"));
+    }
     let entry = login_entry(account, backend, slot)?;
     #[cfg(windows)]
     if slot == "login-control" {
@@ -53,6 +59,13 @@ pub fn write(account: &str, backend: &str, slot: &str, expected: Option<&str>, v
     let original = read(account, backend, slot)?;
     anyhow::ensure!(original.as_deref() == expected || original.as_deref() == Some(value),
         "login custody write conflicts with existing material; original retained");
+    if backend == "env" {
+        let key = format!("{slot}:{account}");
+        super_source::ephemeral_write(&key, value)?;
+        anyhow::ensure!(read(account, backend, slot)?.as_deref() == Some(value),
+            "login custody readback mismatch; retain the original operation");
+        return Ok(());
+    }
     let entry = login_entry(account, backend, slot)?;
     #[cfg(windows)]
     let written = if slot == "login-control" {
@@ -73,9 +86,13 @@ pub fn remove(account: &str, backend: &str, slot: &str, expected: &str) -> Resul
     anyhow::ensure!(original.as_deref().is_none_or(|value| value == expected),
         "login custody cleanup conflicts with existing material; original retained");
     if original.is_some() {
-        match login_entry(account, backend, slot)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {},
-            Err(error) => anyhow::bail!("login custody cleanup failed ({:?})", credential_error(error)),
+        if backend == "env" {
+            super_source::ephemeral_remove(&format!("{slot}:{account}"))?;
+        } else {
+            match login_entry(account, backend, slot)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {},
+                Err(error) => anyhow::bail!("login custody cleanup failed ({:?})", credential_error(error)),
+            }
         }
     }
     anyhow::ensure!(read(account, backend, slot)?.is_none(), "login custody cleanup readback failed");

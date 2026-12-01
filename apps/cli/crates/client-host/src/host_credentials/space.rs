@@ -5,8 +5,16 @@ use super::*;
 pub fn remove_legacy(account: &str, backend: &str, expected: &str) -> Result<()> {
     anyhow::ensure!(account.starts_with("login-") && account.len() <= 128
         && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && credential_backends().contains(&backend) && backend != "kernel", "invalid space legacy credential binding");
+        && is_supported_auth_backend(backend), "invalid space legacy credential binding");
     let name = format!("legacy-secret:{account}");
+    if backend == "env" {
+        if let Some(value) = super_source::ephemeral_read(&name)? {
+            anyhow::ensure!(value == expected, "space legacy credential conflict; original slot retained");
+            super_source::ephemeral_remove(&name)?;
+            anyhow::ensure!(super_source::ephemeral_read(&name)?.is_none(), "space legacy cleanup readback failed");
+        }
+        return Ok(());
+    }
     if let Some(value) = read_session_slot(&name, backend)? {
         anyhow::ensure!(value == expected, "space legacy credential conflict; original slot retained");
         let slot = entry("rsrs", &name, backend)

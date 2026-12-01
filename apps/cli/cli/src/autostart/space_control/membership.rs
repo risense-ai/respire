@@ -140,7 +140,7 @@ fn control_write(operation: HostSpaceOperation, invite_code: Option<&str>) -> Re
         let binding = maintenance.auth_launch_binding(&profile)?.context("space write requires persistent Paused maintenance")?;
         let id = uuid::Uuid::new_v4().to_string();
         let credential_backend = if matches!(operation, HostSpaceOperation::Kick { .. }) { None }
-            else { Some(if cfg!(target_os = "linux") { "secret_service" } else { "native" }.to_owned()) };
+            else { Some(respire_client_host::host_credentials::select_auth_backend(false).to_owned()) };
         let original = Original { schema_version: HOST_SPACE_SCHEMA_V, root: root.clone(), profile: profile.clone(),
             operation_id: id.clone(), key: id, source_identity: expected, operation,
             token: super::lifecycle::current_boot_token().context("identity maintenance token missing")?,

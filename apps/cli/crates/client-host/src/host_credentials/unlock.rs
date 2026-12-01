@@ -90,44 +90,58 @@ fn credential_backends() -> &'static [&'static str] {
     { &["native"] }
 }
 
-// Only missing or empty entries permit trying another backend; failures carry public codes only.
+// Only missing, empty, or unreachable entries permit trying another backend; structural failures carry public codes only.
 fn read_provider_credential(service: &str, account: &str, backends: &[&str])
     -> Result<Option<String>, ProviderUnavailableCode> {
+    let mut last_unavailable: Option<ProviderUnavailableCode> = None;
+    let mut any_reachable = false;
     for backend in backends {
         let credential = match entry(service, account, backend) {
             Ok(credential) => credential,
-            Err(CredentialError::NoEntry) => continue,
-            Err(error) => return Err(match error {
-                CredentialError::Ambiguous => ProviderUnavailableCode::Ambiguous,
-                CredentialError::BadEncoding => ProviderUnavailableCode::BadEncoding,
-                CredentialError::Invalid => ProviderUnavailableCode::InvalidConfiguration,
-                _ => ProviderUnavailableCode::BackendUnavailable,
-            }),
+            Err(CredentialError::NoEntry) => { any_reachable = true; continue; }
+            Err(error) => {
+                let code = match error {
+                    CredentialError::Ambiguous => return Err(ProviderUnavailableCode::Ambiguous),
+                    CredentialError::BadEncoding => return Err(ProviderUnavailableCode::BadEncoding),
+                    CredentialError::Invalid => return Err(ProviderUnavailableCode::InvalidConfiguration),
+                    _ => ProviderUnavailableCode::BackendUnavailable,
+                };
+                last_unavailable.get_or_insert(code);
+                continue;
+            }
         };
         match credential.get_password() {
-            Ok(value) if value.is_empty() => {},
+            Ok(value) if value.is_empty() => { any_reachable = true; }
             Ok(value) => return Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => {},
-            Err(error) => return Err(match error {
-                keyring::Error::NoStorageAccess(_) => ProviderUnavailableCode::AccessDenied,
-                keyring::Error::PlatformFailure(_error) => {
-                    #[cfg(target_os = "macos")]
-                    let os_status = _error.downcast_ref::<security_framework::base::Error>()
-                        .map(|error| error.code());
-                    #[cfg(not(target_os = "macos"))]
-                    let os_status = None::<i32>;
-                    eprintln!("HOST_PROVIDER_CREDENTIAL_FAILURE {}", serde_json::json!({
-                        "schema_version": 1, "stage": "keyring_read",
-                        "error_type": if os_status.is_some() { "security_framework" } else { "platform_failure" },
-                        "os_status": os_status, "io_error_code": null,
-                    }));
-                    ProviderUnavailableCode::PlatformFailure
-                },
-                keyring::Error::Ambiguous(_) => ProviderUnavailableCode::Ambiguous,
-                keyring::Error::BadEncoding(_) => ProviderUnavailableCode::BadEncoding,
-                keyring::Error::Invalid(_, _) => ProviderUnavailableCode::InvalidConfiguration,
-                _ => ProviderUnavailableCode::BackendUnavailable,
-            }),
+            Err(keyring::Error::NoEntry) => { any_reachable = true; }
+            Err(error) => {
+                let code = match error {
+                    keyring::Error::NoStorageAccess(_) => ProviderUnavailableCode::AccessDenied,
+                    keyring::Error::PlatformFailure(_error) => {
+                        #[cfg(target_os = "macos")]
+                        let os_status = _error.downcast_ref::<security_framework::base::Error>()
+                            .map(|error| error.code());
+                        #[cfg(not(target_os = "macos"))]
+                        let os_status = None::<i32>;
+                        eprintln!("HOST_PROVIDER_CREDENTIAL_FAILURE {}", serde_json::json!({
+                            "schema_version": 1, "stage": "keyring_read",
+                            "error_type": if os_status.is_some() { "security_framework" } else { "platform_failure" },
+                            "os_status": os_status, "io_error_code": null,
+                        }));
+                        ProviderUnavailableCode::PlatformFailure
+                    },
+                    keyring::Error::Ambiguous(_) => return Err(ProviderUnavailableCode::Ambiguous),
+                    keyring::Error::BadEncoding(_) => return Err(ProviderUnavailableCode::BadEncoding),
+                    keyring::Error::Invalid(_, _) => return Err(ProviderUnavailableCode::InvalidConfiguration),
+                    _ => ProviderUnavailableCode::BackendUnavailable,
+                };
+                last_unavailable.get_or_insert(code);
+            }
+        }
+    }
+    if !any_reachable {
+        if let Some(code) = last_unavailable {
+            return Err(code);
         }
     }
     Ok(None)

@@ -1,17 +1,26 @@
 //! Exact slot custody for the host's durable key-operation owner.
 use super::*;
 
-fn slot(account: &str, backend: &str, name: &str) -> Result<keyring::Entry> {
+fn validate_binding(account: &str, backend: &str, name: &str) -> Result<()> {
     anyhow::ensure!(account.starts_with("login-") && account.len() <= 128
         && account.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && credential_backends().contains(&backend) && backend != "kernel"
+        && is_supported_auth_backend(backend)
         && matches!(name, "super" | "pass" | "legacy-secret" | "totp" | "key-control"),
         "invalid host key credential binding");
+    Ok(())
+}
+
+fn slot(account: &str, backend: &str, name: &str) -> Result<keyring::Entry> {
+    validate_binding(account, backend, name)?;
     entry("rsrs", &format!("{name}:{account}"), backend)
         .map_err(|error| anyhow::anyhow!("host key credential unavailable ({error:?})"))
 }
 
 pub fn read(account: &str, backend: &str, name: &str) -> Result<Option<String>> {
+    validate_binding(account, backend, name)?;
+    if backend == "env" {
+        return super_source::ephemeral_read(&format!("{name}:{account}"));
+    }
     match slot(account, backend, name)?.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -24,8 +33,14 @@ pub fn persist(account: &str, backend: &str, name: &str, value: &str) -> Result<
     anyhow::ensure!(name == "pass" || !value.is_empty(), "empty host key credential");
     match read(account, backend, name)? {
         Some(existing) => anyhow::ensure!(existing == value, "host key credential conflict; original retained"),
-        None => slot(account, backend, name)?.set_password(value)
-            .map_err(|error| anyhow::anyhow!("host key credential write failed ({:?})", credential_error(error)))?,
+        None => {
+            if backend == "env" {
+                super_source::ephemeral_write(&format!("{name}:{account}"), value)?;
+            } else {
+                slot(account, backend, name)?.set_password(value)
+                    .map_err(|error| anyhow::anyhow!("host key credential write failed ({:?})", credential_error(error)))?;
+            }
+        }
     }
     anyhow::ensure!(read(account, backend, name)?.as_deref() == Some(value), "host key credential readback failed");
     Ok(())
@@ -35,8 +50,12 @@ pub fn persist(account: &str, backend: &str, name: &str, value: &str) -> Result<
 pub fn replace(account: &str, backend: &str, expected: &str, value: &str) -> Result<()> {
     anyhow::ensure!(read(account, backend, "key-control")?.as_deref() == Some(expected),
         "host key continuation changed; original retained");
-    slot(account, backend, "key-control")?.set_password(value)
-        .map_err(|error| anyhow::anyhow!("host key continuation write failed ({:?})", credential_error(error)))?;
+    if backend == "env" {
+        super_source::ephemeral_write(&format!("key-control:{account}"), value)?;
+    } else {
+        slot(account, backend, "key-control")?.set_password(value)
+            .map_err(|error| anyhow::anyhow!("host key continuation write failed ({:?})", credential_error(error)))?;
+    }
     anyhow::ensure!(read(account, backend, "key-control")?.as_deref() == Some(value),
         "host key continuation readback failed");
     Ok(())
@@ -61,9 +80,13 @@ pub fn source(session: &serde_json::Value, input: &mut respire_protocol::key_con
 pub fn remove(account: &str, backend: &str, name: &str, expected: &str) -> Result<()> {
     if let Some(value) = read(account, backend, name)? {
         anyhow::ensure!(value == expected, "host key cleanup conflict; original retained");
-        match slot(account, backend, name)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {},
-            Err(error) => anyhow::bail!("host key credential cleanup failed ({:?})", credential_error(error)),
+        if backend == "env" {
+            super_source::ephemeral_remove(&format!("{name}:{account}"))?;
+        } else {
+            match slot(account, backend, name)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {},
+                Err(error) => anyhow::bail!("host key credential cleanup failed ({:?})", credential_error(error)),
+            }
         }
         anyhow::ensure!(read(account, backend, name)?.is_none(), "host key cleanup readback failed");
     }

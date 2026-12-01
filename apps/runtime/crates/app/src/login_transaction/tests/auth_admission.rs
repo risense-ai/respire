@@ -1,8 +1,11 @@
     #[test]
     fn auth_admission_recovers_without_regenerating_and_retains_receipts() -> Result<()> {
-        assert!(require_persistent_auth_backend("kernel").is_err());
+        assert!(require_persistent_auth_backend("").is_err());
+        assert!(require_persistent_auth_backend("unsupported").is_err());
         require_persistent_auth_backend("native")?;
         require_persistent_auth_backend("secret_service")?;
+        require_persistent_auth_backend("kernel")?;
+        require_persistent_auth_backend("env")?;
         let isolated = crate::test_lock::Isolate::new()?;
         let keyring = crate::migration::memory_keyring_for_test();
         let root = isolated.path().canonicalize()?;

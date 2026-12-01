@@ -67,18 +67,36 @@ fn credential_error(operation: &str, backend: Backend, error: keyring::Error) ->
     anyhow!("classification credential {operation} failed ({}, {category})", backend.name())
 }
 
-// Only absence permits checking the next legacy backend; an existing slot keeps its backend.
+// Only absence or unreachable backend permits checking the next backend; structural errors fail closed.
 fn find_credential(label: &str) -> Result<Option<(Backend, String)>> {
+    let mut last_error: Option<anyhow::Error> = None;
+    let mut any_reachable = false;
     for &backend in backends() {
         let entry = match credential_entry(label, backend) {
             Ok(entry) => entry,
-            Err(keyring::Error::NoEntry) => continue,
-            Err(error) => return Err(credential_error("initialization", backend, error)),
+            Err(keyring::Error::NoEntry) => { any_reachable = true; continue; }
+            Err(error @ (keyring::Error::Ambiguous(_) | keyring::Error::BadEncoding(_) | keyring::Error::Invalid(_, _))) => {
+                return Err(credential_error("initialization", backend, error));
+            }
+            Err(error) => {
+                last_error.get_or_insert_with(|| credential_error("initialization", backend, error));
+                continue;
+            }
         };
         match entry.get_password() {
             Ok(value) => return Ok(Some((backend, value))),
-            Err(keyring::Error::NoEntry) => continue,
-            Err(error) => return Err(credential_error("read", backend, error)),
+            Err(keyring::Error::NoEntry) => { any_reachable = true; continue; }
+            Err(error @ (keyring::Error::Ambiguous(_) | keyring::Error::BadEncoding(_) | keyring::Error::Invalid(_, _))) => {
+                return Err(credential_error("read", backend, error));
+            }
+            Err(error) => {
+                last_error.get_or_insert_with(|| credential_error("read", backend, error));
+            }
+        }
+    }
+    if !any_reachable {
+        if let Some(error) = last_error {
+            return Err(error);
         }
     }
     Ok(None)
@@ -95,9 +113,12 @@ fn read_label(label: &str) -> Result<Option<String>> {
 }
 
 fn save_label(label: &str, value: &str) -> Result<()> {
-    let backend = match find_credential(label)? {
+    let backend = match find_credential(label).ok().flatten() {
         Some((backend, _)) => backend,
-        None => *backends().first().ok_or_else(|| anyhow!("no classification credential backend configured"))?,
+        None => backends().iter().copied()
+            .find(|candidate| crate::host_credentials::probe_backend_available(candidate.name()))
+            .or_else(|| backends().first().copied())
+            .ok_or_else(|| anyhow!("no classification credential backend configured"))?,
     };
     let entry = credential_entry(label, backend)
         .map_err(|error| credential_error("initialization", backend, error))?;
@@ -132,7 +153,7 @@ pub fn save_classify_key(backend: &str, key: &str) -> Result<()> {
 
 /// Load a classify backend key: OS keyring → env (DS_API_KEY / TYPESAFE_API_KEY) → None.
 pub fn load_classify_key(backend: &str) -> Result<Option<String>> {
-    if let Some(value) = read_label(&format!("classify:{backend}"))? {
+    if let Ok(Some(value)) = read_label(&format!("classify:{backend}")) {
         return Ok(Some(value));
     }
     let var = if backend.starts_with("ds") {
