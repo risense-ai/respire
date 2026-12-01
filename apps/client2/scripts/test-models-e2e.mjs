@@ -255,4 +255,140 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await page.locator('[data-weights] [data-choice="quint8_avx2"].active').waitFor();
     await page.locator('.wizard-engines [data-choice="cpu"].active').waitFor();
   });
+
+  test("1s live telemetry updates card and discards stale responses across scope change", async t => {
+    let callCount = 0;
+    let releaseDelayed;
+    const delayedGate = new Promise(resolve => { releaseDelayed = resolve; });
+    const delayedStarted = new Promise(resolve => {
+      const scenario = {
+        async liveTelemetry(health) {
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              ...health,
+              inference: { ...health.inference, worker_pid: 4242 },
+              rpc: { ...health.rpc, recent_timing_micros: [[500, 12000]] },
+            };
+          }
+          if (callCount === 2) {
+            resolve();
+            await delayedGate;
+            return {
+              ...health,
+              generation: 1,
+              inference: { ...health.inference, worker_pid: 9999 },
+              rpc: { ...health.rpc, recent_timing_micros: [[100, 77700]] },
+            };
+          }
+          return health;
+        },
+      };
+      t.after(() => releaseDelayed());
+      t._telemetryScenario = scenario;
+    });
+
+    const { page, fixture } = await openModels(t, { scenario: t._telemetryScenario });
+    await text(page, "[data-models-live-card]", "12.5 ms", 3500);
+    await delayedStarted;
+
+    fixture.setHealth({
+      generation: 2,
+      inference: { ...fixture.health.inference, worker_pid: 5151 },
+      rpc: { ...fixture.health.rpc, recent_timing_micros: [[100, 3300]] },
+    });
+    await page.locator("#refresh").click();
+    await text(page, "[data-models-live-card]", "5,151");
+    await text(page, "[data-models-live-card]", "3.4 ms");
+
+    releaseDelayed();
+    await page.waitForTimeout(200);
+    const cardText = await page.locator("[data-models-live-card]").textContent();
+    assert.ok(cardText.includes("5,151") && cardText.includes("3.4 ms"));
+    assert.equal(cardText.includes("9,999"), false);
+    assert.equal(cardText.includes("77.8 ms"), false);
+  });
+
+  test("close confirmation handles cancel, tray, and remembered quit", async t => {
+    const { page, fixture } = await openModels(t);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("respire-close-request")));
+    await page.locator("dialog.close-confirm-dialog[open] footer [data-close-cancel]").click();
+    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.deepEqual(fixture.windowActions, []);
+    assert.equal(fixture.preferences.closeBehavior, undefined);
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("respire-close-request")));
+    await Promise.all([
+      page.waitForResponse(res => res.url().endsWith("/api/window-hide") && res.status() === 200),
+      page.locator("[data-close-action=tray]").click(),
+    ]);
+    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.deepEqual(fixture.windowActions, ["hide"]);
+    assert.equal(fixture.preferences.closeBehavior, undefined);
+
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("respire-close-request")));
+    await page.locator("[data-close-remember]").check();
+    await Promise.all([
+      page.waitForResponse(res => res.url().endsWith("/api/window-quit") && res.status() === 200),
+      page.locator("[data-close-action=quit]").click(),
+    ]);
+    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.deepEqual(fixture.windowActions, ["hide", "quit"]);
+    assert.equal(fixture.preferences.closeBehavior, "quit");
+  });
+
+  test("tray quickpanel expands at 1.25x scale with zero scrollbars and floats error tip", async t => {
+    const fixture = await startModelsFixture({
+      scenario: {
+        status: { server_addr: "https://sync.example.invalid/very/long/path/that/must/not/wrap" },
+        commands: {
+          sync: () => ({ state: "failed", error: "Sync upstream unreachable" }),
+        },
+      },
+    });
+    const context = await browser.newContext({ viewport: { width: 360, height: 640 } });
+    const errors = [];
+    t.after(async () => {
+      try { await context.close(); } finally { await fixture.close(); }
+      assert.deepEqual([...errors, ...fixture.errors.map(String)], []);
+    });
+    const page = await context.newPage();
+    page.on("pageerror", error => errors.push(error.stack || error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    await page.addInitScript(() => {
+      localStorage.setItem("respire-appearance", JSON.stringify({ uiScale: 1.25 }));
+    });
+    await page.goto(`${fixture.url}quickpanel.html`);
+    await page.waitForFunction(() => document.querySelectorAll(".qp-metrics .metric").length === 4);
+    await page.waitForTimeout(100);
+    assert.ok(fixture.panelSizes.length > 0);
+    const sizedHeight = fixture.panelSizes.at(-1);
+    await page.setViewportSize({ width: 360, height: sizedHeight });
+    await page.waitForTimeout(100);
+
+    const layout = await page.evaluate(() => {
+      const body = document.querySelector(".qp-body");
+      const footer = document.querySelector(".qp-footer");
+      return {
+        overflowY: getComputedStyle(body).overflowY,
+        bodyFits: body.scrollHeight <= body.clientHeight + 1,
+        docFits: document.documentElement.scrollHeight <= window.innerHeight + 1,
+        footerY: footer.getBoundingClientRect().y,
+      };
+    });
+    assert.equal(layout.overflowY, "hidden");
+    assert.equal(layout.bodyFits, true);
+    assert.equal(layout.docFits, true);
+
+    const sizesBeforeError = fixture.panelSizes.length;
+    await page.locator("#qp-sync").click();
+    await page.locator("#notice.error").waitFor();
+    const afterError = await page.evaluate(() => ({
+      noticePos: getComputedStyle(document.querySelector("#notice")).position,
+      footerY: document.querySelector(".qp-footer").getBoundingClientRect().y,
+    }));
+    assert.equal(afterError.noticePos, "fixed");
+    assert.equal(afterError.footerY, layout.footerY);
+    assert.equal(fixture.panelSizes.length, sizesBeforeError);
+  });
 }

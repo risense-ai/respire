@@ -82,7 +82,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 		"modelMirror":" https://HF-MIRROR.COM/ ","clientUpdateInterval":"5m","runtimeUpdateInterval":"1h",
 		"clientAutoUpdate":false,"clientAutoRestart":false,"runtimeAutoUpdate":false,"runtimeAutoRestart":false,
 		"sidebarWidth":242,"memoryIndexWidth":263,"onboardingVersion":1,"onboardingCompleted":true,
-		"onboardingStep":"done","onboardingSyncChoice":"offline"
+		"onboardingStep":"done","onboardingSyncChoice":"offline","closeBehavior":"quit"
 	}`
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(fullPatch), &fields); err != nil {
@@ -109,6 +109,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 	before := readFile()
 	for _, rejected := range []string{
 		`{"unknown":true}`, `{"theme":"light","modelMirror":"ftp://bad"}`, `{"modelMirror":"https://"}`,
+		`{"closeBehavior":"invalid"}`,
 		`{"modelMirror":"https://example.com/path"}`, `{"modelMirror":"https://example.com/?query=1"}`,
 		`{"modelMirror":"http://:8443"}`, `{"modelMirror":"https://exa mple.org"}`,
 		`{"modelMirror":"https://user@example.com"}`, `{"modelMirror":"https://example.com/#fragment"}`,
@@ -243,5 +244,82 @@ func TestPatchPreferencesRejectsGarbage(t *testing.T) {
 	}
 	if _, err := patchPreferences(host.Preferences{}, []byte(`not json`)); err == nil {
 		t.Fatal("malformed body must fail")
+	}
+}
+
+func TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize(t *testing.T) {
+	t.Setenv("RSRS_DATA_DIR", t.TempDir())
+	t.Setenv("RSRS_RPC_PORT", "15169")
+	t.Setenv("RSRS_RPC_TOKEN", "fixture-token")
+	manager, err := host.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"test","generation":1,"inference":{"phase":"idle","worker_pid":4242},"rpc":{"recent_timing_micros":[[100,2500]]}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	manager.Endpoint = upstream.URL
+	d := &desktop{m: manager, app: application.New(application.Options{Name: "Respire Client2 Bridge Test"})}
+	handler := d.handler(http.NotFoundHandler())
+	call := func(method, path, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-Respire-Client", "1")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s %s status=%d body=%s", method, path, res.Code, res.Body)
+		}
+		return res.Body.String()
+	}
+	if got := call(http.MethodPost, "/api/window-hide", `{}`); !strings.Contains(got, `"hidden"`) {
+		t.Fatalf("window-hide = %s", got)
+	}
+	if got := call(http.MethodPost, "/api/panel-size", `{"height":200}`); !strings.Contains(got, `320`) {
+		t.Fatalf("panel-size min clamp = %s", got)
+	}
+	if got := call(http.MethodPost, "/api/panel-size", `{"height":2000}`); !strings.Contains(got, `1600`) {
+		t.Fatalf("panel-size max clamp = %s", got)
+	}
+	raw := call(http.MethodGet, "/api/live-telemetry", "")
+	var telemetry struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Inference struct {
+				WorkerPID int `json:"worker_pid"`
+			} `json:"inference"`
+			RPC struct {
+				RecentTimingMicros [][]int `json:"recent_timing_micros"`
+			} `json:"rpc"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(raw), &telemetry); err != nil {
+		t.Fatalf("live-telemetry unmarshal: %v", err)
+	}
+	if !telemetry.OK || telemetry.Result.Inference.WorkerPID != 4242 || len(telemetry.Result.RPC.RecentTimingMicros) != 1 {
+		t.Fatalf("live-telemetry payload = %s", raw)
+	}
+}
+
+func TestWindowClosingSkipsDuringShutdown(t *testing.T) {
+	d := &desktop{closing: make(chan struct{})}
+	if !d.shouldInterceptClose() {
+		t.Fatal("open closing channel with quitting=false must intercept user close")
+	}
+	close(d.closing)
+	if d.shouldInterceptClose() {
+		t.Fatal("closed closing channel must bypass WindowClosing hook during Wails/updater shutdown")
+	}
+	d2 := &desktop{closing: make(chan struct{})}
+	d2.quitting.Store(true)
+	if d2.shouldInterceptClose() {
+		t.Fatal("quitting=true must bypass WindowClosing hook")
 	}
 }

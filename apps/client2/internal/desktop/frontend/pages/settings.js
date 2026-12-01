@@ -22,11 +22,18 @@ import { heading } from "./overview.js";
 import { typographyPanel } from "../ui/typography.js";
 import { storagePanel } from "./storage.js";
 import { proxyRows } from "../ui/proxy.js";
-import { currentLanguage } from "../ui/i18n.js";
+import { currentLanguage, t } from "../ui/i18n.js";
 import { recoveryMaterialDialog, continueAuthentication } from "./authentication.js";
 
 function setting(label, description, control) {
   return `<div class="setting-row"><div><strong>${h(label)}</strong><p>${h(description)}</p></div>${control}</div>`;
+}
+function segmentedFromSelect(markup, prefName) {
+  const options = [...String(markup).matchAll(/<option\s+value="([^"]*)">([^<]*)<\/option>/g)];
+  if (!options.length) return markup;
+  return `<div class="segmented" role="radiogroup" data-pref-group="${h(prefName)}">${options
+    .map(([, val, label]) => `<button type="button" role="radio" data-pref-opt="${h(val)}" aria-checked="false">${h(label)}</button>`)
+    .join("")}</div>`;
 }
 export function settings(root, ctx) {
   let initialized = false,
@@ -40,17 +47,17 @@ export function settings(root, ctx) {
       setting(
         i18nMessages.m788db1cfec2a3db5,
         i18nMessages.m236fdfb8b6db3d84,
-        `${i18nMessages.me24cfa06d6d99885}`,
+        segmentedFromSelect(i18nMessages.me24cfa06d6d99885, "theme"),
       ) +
         setting(
           i18nMessages.mfaa2f2ed67357847,
           i18nMessages.m10e696d534030dd1,
-          `${i18nMessages.mf955d1db67ab37c6}`,
+          segmentedFromSelect(i18nMessages.mf955d1db67ab37c6, "layout"),
         ) +
         setting(
           i18nMessages.m9f6fee1aba17a565,
           i18nMessages.mf8df890cf9e92109,
-          i18nMessages.m9db37385555efad4,
+          segmentedFromSelect(i18nMessages.m9db37385555efad4, "language"),
         ),
     ) +
     panel(
@@ -64,6 +71,11 @@ export function settings(root, ctx) {
           i18nMessages.m50fe04340ab6371e,
           i18nMessages.m67f4d47eaf567f60,
           i18nMessages.m7877984c14fd1a8f,
+        ) +
+        setting(
+          t("When closing window"),
+          t("Choose what happens when you click the window close button."),
+          `<div class="segmented" role="radiogroup" data-pref-group="closeBehavior"><button type="button" role="radio" data-pref-opt="ask" aria-checked="false">${h(t("Ask every time"))}</button><button type="button" role="radio" data-pref-opt="tray" aria-checked="false">${h(t("Minimize to tray"))}</button><button type="button" role="radio" data-pref-opt="quit" aria-checked="false">${h(t("Exit process"))}</button></div>`,
         ),
     ) +
     panel(
@@ -136,6 +148,32 @@ export function settings(root, ctx) {
   root.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    const prefGroup = button.closest("[data-pref-group]");
+    if (prefGroup && button.dataset.prefOpt !== undefined) {
+      const pref = prefGroup.dataset.prefGroup;
+      const val = button.dataset.prefOpt;
+      const previous = all("[data-pref-opt]", prefGroup).map((b) => [
+        b,
+        b.getAttribute("aria-checked"),
+      ]);
+      all("[data-pref-opt]", prefGroup).forEach((b) =>
+        b.setAttribute("aria-checked", String(b === button)),
+      );
+      action(button, async () => {
+        try {
+          if (pref === "language") {
+            await ctx.changeLanguage(val);
+            return;
+          }
+          await ctx.savePreferences({ [pref]: val });
+          notify(i18nMessages.mbd03c0aad701a8ca);
+        } catch (error) {
+          previous.forEach(([b, state]) => b.setAttribute("aria-checked", state));
+          throw error;
+        }
+      });
+      return;
+    }
     if (button.hasAttribute("data-wizard-reopen")) {
       ctx.openWizard?.();
       return;
@@ -230,6 +268,15 @@ export function settings(root, ctx) {
       $("[data-autostart]", root).checked = state.autostart;
       initialized = true;
     }
+    all("[data-pref-group]", root).forEach((group) => {
+      const pref = group.dataset.prefGroup;
+      const val = pref === "language"
+        ? state.preferences.language || currentLanguage()
+        : state.preferences[pref] || (pref === "theme" ? "system" : pref === "layout" ? "sidebar" : "ask");
+      all("[data-pref-opt]", group).forEach((b) =>
+        b.setAttribute("aria-checked", String(b.dataset.prefOpt === val)),
+      );
+    });
     if (!agentAttempted) {
       agentAttempted = true;
       execute("agent_config")

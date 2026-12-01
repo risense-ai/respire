@@ -48,6 +48,7 @@ type actionInput struct {
 	OnboardingCompleted  bool   `json:"onboardingCompleted"`
 	OnboardingStep       string `json:"onboardingStep"`
 	OnboardingSyncChoice string `json:"onboardingSyncChoice"`
+	CloseBehavior        string `json:"closeBehavior"`
 }
 
 // decodeActionBody strictly parses one action body: unknown fields are

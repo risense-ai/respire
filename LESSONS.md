@@ -107,3 +107,11 @@
 - **Root Cause**: The legacy updater accepted only legacy manifest URLs. The Dev catalog selected the newest release, so listing a bridge did not make older clients install it first.
 - **Guardrail Target**: Ship the bridge first with legacy URLs in its manifest and verified monorepo assets. The bridge must accept both URL layouts before the next release switches its manifest to monorepo URLs. Test both upgrade steps and direct users to the official releases page for manual recovery after an identity rejection.
 - **Status**: Documented only — not enforced. Release tooling still needs a bridge mode that emits legacy manifest URLs and a check that the bridge ships first. Client2 tests for #159 model the shipped dev.31 URL rule. They verify that the current updater selects dev.33 when both releases are listed, checks SHA-256 with either manifest layout, and provides manual recovery guidance when it rejects an artifact identity.
+
+### L-015: Desktop WindowClosing Shutdown Guard, Scoped Live Telemetry & Zoom-Consistent Quickpanel Fit
+<!-- respire-lessons-audit: category=client2-close-hook-telemetry-and-quickpanel -->
+
+- **Symptom**: A `WindowClosing` hook checking only user-triggered `quitting` re-intercepted Wails `App.Quit()`/`cleanup()` during self-update restarts and OS logoff; 1-second telemetry polling mutated shared `ctx.desktop.health` without scope checks and rewrote unchanged card `innerHTML` every second; and mixing `getBoundingClientRect().height` with CSS `zoom` double-scaled tray quickpanel sizing at non-default UI scales.
+- **Root Cause**: `cleanup()` closes `d.closing` in `OnShutdown` before closing windows, whereas `quitting` was only set in `quitApp()`; async telemetry lacked a local scope-checked overlay and DOM diff skip; and `getBoundingClientRect()` already includes CSS `zoom` while `offsetHeight`/`scrollHeight` do not.
+- **Guardrail Target**: Enforce `shouldInterceptClose()` checking `d.closing` in `TestWindowClosingSkipsDuringShutdown`, cover 1s telemetry scope-race discard, close confirmation actions, and `1.25x` quickpanel sizing/overlay tips in `test-models-e2e.mjs`, and verify `TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize` in `client2-ci`.
+- **Status**: Active across Client2 Go and Playwright CI suites (`#175`).

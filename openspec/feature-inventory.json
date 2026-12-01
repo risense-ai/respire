@@ -279,6 +279,15 @@
         "prototypes/mock-api/parity.test.mjs",
         "prototypes/mock-api/gallery.test.mjs"
       ]
+    },
+    "REQ-UI-006": {
+      "spec": "openspec/specs/desktop-ui/spec.md",
+      "surface": "client2-ui",
+      "proofs": [
+        "apps/client2/scripts/test-prototype-and-budget.mjs",
+        "apps/client2/scripts/test-layout-stability-e2e.mjs",
+        "apps/client2/scripts/test-desktop-text-overflow-e2e.mjs"
+      ]
     }
   }
 }
