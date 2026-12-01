@@ -65,15 +65,22 @@ fn parse_tcp_listener_table(words: &[u32], port: u16) -> io::Result<Option<u32>>
         let base = words.as_ptr().cast::<u8>().add(header_size).cast::<MIB_TCPROW_OWNER_PID>();
         std::slice::from_raw_parts(base, count)
     };
+    let loopback_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+    let mut wildcard_pid = None;
     for row in rows {
         if row.dwState == MIB_TCP_STATE_LISTEN as u32
             && u16::from_be(row.dwLocalPort as u16) == port
             && row.dwOwningPid != 0
         {
-            return Ok(Some(row.dwOwningPid));
+            if row.dwLocalAddr == loopback_addr {
+                return Ok(Some(row.dwOwningPid));
+            }
+            if row.dwLocalAddr == 0 {
+                wildcard_pid.get_or_insert(row.dwOwningPid);
+            }
         }
     }
-    Ok(None)
+    Ok(wildcard_pid)
 }
 
 #[cfg(test)]
@@ -139,6 +146,46 @@ mod tests {
             };
         }
         assert_eq!(parse_tcp_listener_table(&words, 15169)?, Some(4242));
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_loopback_over_wildcard_and_ignores_other_interfaces() -> io::Result<()> {
+        let row_words = std::mem::size_of::<MIB_TCPROW_OWNER_PID>() / std::mem::size_of::<u32>();
+        let mut words = vec![0u32; 1 + row_words * 3];
+        words[0] = 3;
+        let base = unsafe { words.as_mut_ptr().add(1).cast::<MIB_TCPROW_OWNER_PID>() };
+        unsafe {
+            *base.add(0) = MIB_TCPROW_OWNER_PID {
+                dwState: MIB_TCP_STATE_LISTEN as u32,
+                dwLocalAddr: u32::from_ne_bytes([192, 168, 1, 5]),
+                dwLocalPort: u32::from(15169u16.to_be()),
+                dwRemoteAddr: 0,
+                dwRemotePort: 0,
+                dwOwningPid: 1001,
+            };
+            *base.add(1) = MIB_TCPROW_OWNER_PID {
+                dwState: MIB_TCP_STATE_LISTEN as u32,
+                dwLocalAddr: 0,
+                dwLocalPort: u32::from(15169u16.to_be()),
+                dwRemoteAddr: 0,
+                dwRemotePort: 0,
+                dwOwningPid: 1002,
+            };
+            *base.add(2) = MIB_TCPROW_OWNER_PID {
+                dwState: MIB_TCP_STATE_LISTEN as u32,
+                dwLocalAddr: u32::from_ne_bytes([127, 0, 0, 1]),
+                dwLocalPort: u32::from(15169u16.to_be()),
+                dwRemoteAddr: 0,
+                dwRemotePort: 0,
+                dwOwningPid: 1003,
+            };
+        }
+        assert_eq!(parse_tcp_listener_table(&words, 15169)?, Some(1003));
+        words[0] = 2;
+        assert_eq!(parse_tcp_listener_table(&words, 15169)?, Some(1002));
+        words[0] = 1;
+        assert_eq!(parse_tcp_listener_table(&words, 15169)?, None);
         Ok(())
     }
 }

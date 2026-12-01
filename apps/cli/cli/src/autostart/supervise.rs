@@ -194,11 +194,30 @@ fn supervise_windows_oneshot(
     if !supervise_may_run(root, config)? {
         return Ok(());
     }
+    let off_mode = respire_client_host::settings::off_mode()?;
     if let Ok(Some(health)) = crate::rpc::probe_runtime() {
         if health.managed_id.as_deref() == Some(config.id.as_str()) {
             lifecycle::verify_owned_runtime(config, &health)?;
-            let _configured = configure_background_owner(&health)?;
-            if respire_host_control::lifecycle_io::unlock_if_needed(&health).is_err() {
+            let ready = if crate::rpc::runtime_ready_for_host(&health, off_mode) {
+                health
+            } else {
+                let deadline = Instant::now() + Duration::from_secs(90);
+                loop {
+                    anyhow::ensure!(
+                        Instant::now() < deadline,
+                        "existing owned Runtime did not become ready within 90s"
+                    );
+                    std::thread::sleep(Duration::from_millis(100));
+                    if let Ok(Some(current)) = crate::rpc::probe_runtime() {
+                        lifecycle::verify_owned_runtime(config, &current)?;
+                        if crate::rpc::runtime_ready_for_host(&current, off_mode) {
+                            break current;
+                        }
+                    }
+                }
+            };
+            let _configured = configure_background_owner(&ready)?;
+            if respire_host_control::lifecycle_io::unlock_if_needed(&ready).is_err() {
                 eprintln!("host could not unlock Runtime; waiting for explicit host credentials");
             }
             return Ok(());
@@ -218,7 +237,6 @@ fn supervise_windows_oneshot(
         registered_root.to_path_buf().into_os_string(),
         std::ffi::OsString::from("--supervised"),
     ];
-    let off_mode = respire_client_host::settings::off_mode()?;
     let (mut child, runtime_pid, instance_id) =
         spawn_managed_detached_runtime(&binary, &arguments, &config.id)?;
     let result = (|| -> Result<()> {

@@ -400,11 +400,18 @@ fn response(status: u16, content_type: &'static str, body: Vec<u8>) -> axum::res
 
 async fn serve_request(
     axum::extract::State(bound): axum::extract::State<SocketAddr>,
-    axum::extract::ConnectInfo(crate::network::Peer(_peer)): axum::extract::ConnectInfo<
+    axum::extract::ConnectInfo(crate::network::Peer(peer)): axum::extract::ConnectInfo<
         crate::network::Peer,
     >,
     request: axum::extract::Request,
 ) -> axum::response::Response {
+    if !peer.ip().is_loopback() {
+        return response(
+            403,
+            "application/json; charset=utf-8",
+            br#"{"error":"loopback required"}"#.to_vec(),
+        );
+    }
     let (parts, body) = request.into_parts();
     let Some(mut local) = request_metadata(&parts) else {
         return response(400, "application/json", br#"{"error":"invalid method"}"#.to_vec());
