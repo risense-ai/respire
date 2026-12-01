@@ -49,3 +49,13 @@ Client2 MUST apply the Warm Paper & Amber visual refinements directly on the zer
 - **GIVEN** the updated zero-build assets under `apps/client2/internal/desktop/frontend/`
 - **WHEN** `scripts/check-guardrails.mjs` and `apps/client2/scripts/test-prototype-and-budget.mjs` run
 - **THEN** all byte budgets, zero-CJK guardrails, and desktop layout invariants pass.
+
+#### Scenario: Close confirmation honors remembered user preference
+- **GIVEN** `closeBehavior` set to `ask`, `tray`, or `quit` in host preferences
+- **WHEN** the user closes the main desktop window
+- **THEN** `ask` prompts whether to minimize to tray or quit (with optional persistence), while `tray` hides and `quit` terminates directly.
+
+#### Scenario: Tray quickpanel expands without scrollbars and floats notice tips
+- **GIVEN** the tray quickpanel popup window
+- **WHEN** status or error notifications are triggered
+- **THEN** `#notice` renders as an overlay tip without altering quickpanel height or introducing body scrollbars.
