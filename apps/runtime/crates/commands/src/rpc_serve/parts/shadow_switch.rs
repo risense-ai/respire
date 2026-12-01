@@ -205,6 +205,7 @@ pub(crate) fn run_shadow_switch(
                     store,
                     &target.generation,
                     task_id,
+                    check,
                     decode_scoped,
                     |entry| worker.prepare(entry, check),
                     |action| switch_store_fence(&check, || commit(false, action)),

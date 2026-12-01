@@ -134,7 +134,7 @@
     if (scenario === "downloading-sse") start("model_download", {model_id:models[1].id,variant:models[1].default_variant,engine:"cpu",mirror:config.model_mirror});
     if (scenario === "shadow-indexing") {
       const {operation_id} = start("model_switch", {model_id:"m3",variant:"q4f16",engine:"cpu"});
-      ops.get(operation_id).progress_percent = 50;
+      Object.assign(ops.get(operation_id), {progress_percent:50,phase:"switch-diary",done:3});
     }
     function operationStatus({target, space, syncAccount, ...status}) {
       return status;
@@ -154,7 +154,18 @@
       if (!op) problem(404, "operation_not_found", "Unknown operation.");
       if (op.state === "running") {
         op.progress_percent += 25;
+        if (op.kind === "model_switch") {
+          if (op.progress_percent === 25) Object.assign(op, {phase:"switch-index",done:500,total:1000});
+          if (op.progress_percent === 50) {
+            Object.assign(op, {phase:"switch-diary",done:1});
+            delete op.total;
+          }
+          if (op.progress_percent === 75) Object.assign(op, {phase:"switch-diary",done:8,total:8});
+        }
         if (op.progress_percent === 100) {
+          delete op.phase;
+          delete op.done;
+          delete op.total;
           op.state = "completed";
           if (op.kind === "backup_import" && !spaces.some(s => s.id === op.target.space)) {
             op.state = "failed";
@@ -439,7 +450,11 @@
         const id = operation[1];
         if (method === "GET") return ok(snapshot(id));
         if (snapshot(id).state !== "running") problem(409,"operation_finished","Operation already finished.");
-        ops.get(id).state = "cancelled";
+        const op = ops.get(id);
+        op.state = "cancelled";
+        delete op.phase;
+        delete op.done;
+        delete op.total;
         return ok(snapshot(id),202);
       }
       if (key === "GET /v1/sync/status") return ok({state:account && [...ops.values()].some(o=>o.kind === "sync" && o.state === "running" && canAccessOperation(o)) ? "syncing" : "idle",pending_outbox:outbox.get(account) ?? 0,last_synced_at:account && !empty ? stamp : null});

@@ -33,14 +33,19 @@ export function statusCells(entries) {
   return entries.map(([label, value]) => `<div><dt>${h(label)}</dt><dd>${h(value)}</dd></div>`).join("");
 }
 
-export function statusProgress(label, done, total, { percent, format = number } = {}) {
-  const measured = Number.isFinite(done) && total > 0;
-  const ratio = measured ? done / total * 100 : percent;
+export function progressParts(done, total, { percent, format = number } = {}) {
+  const measured = Number.isFinite(done) && (total > 0 || (total === 0 && done === 0));
+  const ratio = measured ? (total === 0 ? 0 : done / total * 100) : percent;
   const bounded = Number.isFinite(ratio) ? Math.round(Math.max(0, Math.min(100, ratio))) : null;
   const count = measured ? `${format(done)} / ${format(total)}` : Number.isFinite(done) ? format(done)
     : total > 0 ? `${format(done)} / ${format(total)}` : "";
   const display = count && bounded !== null ? `${count} (${bounded}%)` : count || (bounded === null ? "" : `${bounded}%`);
-  const bar = measured ? `value="${h(done)}" max="${h(total)}"` : bounded === null ? "" : `value="${bounded}" max="100"`;
+  const bar = measured && total > 0 ? `value="${h(done)}" max="${h(total)}"` : bounded === null ? "" : `value="${bounded}" max="100"`;
+  return { measured, display, bar };
+}
+
+export function statusProgress(label, done, total, options) {
+  const { display, bar } = progressParts(done, total, options);
   return `<div class="progress-label"><span>${h(label)}</span><span>${h(display)}</span></div>
     <progress aria-label="${h(label)}" ${bar}></progress>`;
 }
@@ -85,8 +90,7 @@ export function renderLiveInference({ active, model, health, status, index, shad
       </svg>
     </div>
     <footer class="model-status-footer">
-      ${statusProgress(i18nMessages.modelLocalIndex, status.indexed_count, status.local_alive,
-        { percent: status.indexed_count === 0 && status.local_alive === 0 ? 0 : undefined })}
+      ${statusProgress(i18nMessages.modelLocalIndex, status.indexed_count, status.local_alive)}
       <p class="form-error" data-local-index-error${index?.error ? "" : " hidden"}><strong>${h(i18nMessages.modelLocalIndexError)}</strong> ${h(index?.error || "")}</p>
       ${shadow && servingIndex ? `<p>${h(i18nMessages.modelIncumbentReady)}</p>` : ""}
       ${buildingShadow ? statusProgress(shadowLabel, shadow.done, shadow.total) : ""}

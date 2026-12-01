@@ -13,10 +13,24 @@
 ### Requirement: Async Operations & SSE Streams Replace High-Frequency Polling
 Long-running operations (model downloads, index rebuilds, hot-switching, full sync) MUST return `202 Accepted` with an `operation_id`, stream progress and terminal states via `GET /v1/operations/{id}/events` (`text/event-stream`), and support cooperative cancellation via `DELETE /v1/operations/{id}`.
 
+`OperationStatus` SHALL expose optional `phase` (string), `done` (non-negative integer), and `total` (non-negative integer) fields identically in status reads and SSE payloads, without changing required fields. An absent `total` MUST mean unknown work, while `total: 0` MUST mean known empty work. During `switch-diary`, `done` counts processed fragments; `message` MUST remain human-readable display text rather than a machine-readable progress protocol. Completed, failed, and cancelled snapshots MUST omit `phase`, `done`, and `total` so stale counts cannot leak into subsequent tasks.
+
+Runtime MUST publish the initial `switch-diary` frame (`done: 0`, no `total`), the first processed fragment (`done: 1`), every phase change, and the exact final known count (`done: N`, `total: N`, including zero). Subsequent unknown-total diary progress publishes MUST occur at most once per 100 ms per operation. This throttle MUST affect only intermediate SSE publication; cancellation checks and `model_progress::switch_checkpoint` MUST run for every progress callback without throttling.
+
 #### Scenario: Client2 tracks model switch progress via SSE
 - **GIVEN** Client2 submits `POST /v1/models/switch` and receives `202 Accepted` with `operation_id`
 - **WHEN** Client2 subscribes to `/v1/operations/{id}/events`
-- **THEN** Runtime SHALL emit throttled `progress` events followed by `completed` or `failed` (with RFC 9457 `ProblemDetails`), without requiring `/api/state` full-state polling
+- **THEN** Runtime SHALL emit structured `phase`/`done`/`total` in throttled `progress` events followed by `completed`, `failed` (with RFC 9457 `ProblemDetails`), or `cancelled`, without requiring `/api/state` full-state polling; Client2 Models SHALL consume these fields directly without parsing `message` with regular expressions
+
+#### Scenario: Unknown-total diary bursts retain exact final progress and cancellation
+- **GIVEN** a model switch emits `switch-diary` callbacks for a burst of fragments before the total is known
+- **WHEN** Runtime publishes SSE progress while continuing cancellation and watchdog checks on every callback
+- **THEN** the initial and first-fragment frames are delivered, subsequent unknown-total frames are at least 100 ms apart, phase changes and the final `done: N, total: N` frame bypass throttling, and terminal snapshots omit all three structured fields
+
+#### Scenario: Resume reuses complete candidate diary sources without delaying cancellation
+- **GIVEN** a resumed candidate switch has unchanged source versions and complete valid committed diary artifacts
+- **WHEN** Runtime rebuilds the candidate diary index
+- **THEN** Runtime MUST check cancellation before reading or hashing each source, reuse verified complete sources without redundant decryption or per-fragment lookups, preserve required `core_sdk::index_ready` checks, rebuild changed or incomplete sources, and report exact final counts without changing incumbent serving state before readiness
 
 ### Requirement: Capability Negotiation & Legacy JSON-RPC Transition
 Runtime MUST advertise supported flags via `capabilities` on `GET /v1/health` (and legacy health endpoints); clients MUST branch solely on `capabilities`, NEVER on version strings, while the frozen legacy JSON-RPC shim continues sharing the single domain core during transition.

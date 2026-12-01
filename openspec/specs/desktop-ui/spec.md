@@ -21,10 +21,17 @@ All 16 Client2 views MUST expand cards naturally inside outer page scroll withou
 ### Requirement: [REQ-UI-003] Models Screen Two-Level Selection, Probe Gate & Target Switch Status
 Models MUST present the four curated families, wrapping variant cards, mirror selector with custom URL, and unified engine/action dock where Enable stays disabled until candidate probe succeeds. During shadow switches, the live inference card MUST retain the serving model while the task card and live shadow progress bar display target model, quantization variant, and engine, keeping switch errors separate from `retrieval_index.error`.
 
+Models MUST consume optional `OperationStatus.phase`, `done`, and `total` directly from status and SSE payloads without message regex parsing. A `switch-diary` frame with `done` and no `total` MUST display the phase and processed fragment count without inventing a denominator or deriving a percentage from that count. A known total, including zero, MUST display exact `done`/`total` counts. When structured fields are absent, Models MUST retain the existing generic operation percentage display. Human-readable `message` wording MUST NOT determine progress semantics. Models MUST accept throttled intermediate updates, display every received phase change and exact final count, and clear structured phase/count display on completed, failed, or cancelled snapshots.
+
 #### Scenario: Shadow switch displays target identity and separates routine rebuild state
 - **GIVEN** an active shadow switch alongside an independent `retrieval_index.error`
 - **WHEN** Models renders live progress events including `switch-diary`
-- **THEN** live inference retains the serving model, the task card and shadow bar display target model, variant, and engine with live fragment count, and routine `background: true` indexing never disables Probe, Enable, or Delete.
+- **THEN** live inference retains the serving model, the task card and shadow bar display target model, variant, and engine with structured phase and processed fragment count (or exact `done`/`total` when known), throttled unknown-total updates require no message regex parsing, and routine `background: true` indexing never disables Probe, Enable, or Delete.
+
+#### Scenario: Structured diary counts survive wording changes and clear at termination
+- **GIVEN** Models receives `switch-diary` progress with optional structured counts and arbitrary human-readable messages
+- **WHEN** the operation reports an unknown total, a final known total, and then completed, failed, or cancelled state
+- **THEN** Models SHALL render processed counts followed by exact counts, including `0`/`0`, independently of message wording, clear structured phase/count display at termination, and preserve generic percentage rendering for payloads without structured fields.
 
 ### Requirement: [REQ-UI-004] Thin Desktop Host Boundary (No SQLite or Business State Machines)
 `apps/client2` MUST operate solely as a desktop shell, tray, OS proxy/keyring bridge, and OpenAPI/SSE client over `packages/runtime-sdk-go`. It MUST NOT import any SQLite driver in `apps/client2/go.mod`, duplicate Runtime account/space/model state machines in Go, or add `cli.exec` argument tables.
