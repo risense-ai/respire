@@ -105,3 +105,21 @@ Code slimming across `apps/core`, `apps/runtime`, `apps/cli`, and `apps/client2`
 - **GIVEN** completed `CARD-013`–`CARD-016` refactoring PRs
 - **WHEN** feature-parity E2E checks run across CLI, TUI, MCP, IDE `inject`, and all 16 Client2 screens
 - **THEN** every existing user workflow (accounts/spaces/grants, diary, organize, session-import, sync/conflict recovery, model install/switch/online-uninstall, GPU/CPU selection) SHALL operate cleanly without removed features
+
+### Requirement: Windows Windowless Runtime Detach & Native TCP Listener Lookup
+`rsrs-runtime` MUST remain a standard console-subsystem binary across platforms; on Windows, when `rsrs-runtime serve` starts with an attached console window (`GetConsoleWindow() != NULL`) without `--foreground`, without `RSRS_HOST_PLUGIN_CHANNEL`, and without an internal detachment marker, it MUST re-launch itself detached with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and null stdio (forwarding a single-use boot token if present) and exit `0` immediately. When already launched windowlessly (`GetConsoleWindow() == NULL`), it MUST serve in-process without re-launching. In addition, Windows TCP listener PID lookup in Runtime and CLI MUST use the native Win32 `GetExtendedTcpTable` API inside `respire_spawn` and MUST NOT spawn `netstat.exe`.
+
+#### Scenario: Direct Windows serve with a console window detaches into the background
+- **GIVEN** `rsrs-runtime.exe serve` is invoked on Windows with a visible console window and without `--foreground`
+- **WHEN** startup reaches the serving entrypoint
+- **THEN** `rsrs-runtime.exe` SHALL spawn a detached `CREATE_NO_WINDOW` child carrying the single-use detachment marker and exit `0` immediately.
+
+#### Scenario: Windowless host launch serves in-process without PID drift
+- **GIVEN** Client2 or CLI launches `rsrs-runtime.exe serve` with `CREATE_NO_WINDOW` (`GetConsoleWindow() == NULL`)
+- **WHEN** `rsrs-runtime.exe` starts
+- **THEN** it SHALL NOT re-launch itself, preserving `health.pid == child.pid` and avoiding any console popup.
+
+#### Scenario: Native TCP listener lookup resolves bound loopback port without netstat
+- **GIVEN** a local TCP listener bound on `127.0.0.1:<port>` on Windows
+- **WHEN** `tcp_listener_pid_on(port)` is queried
+- **THEN** it SHALL return `Some(<current_pid>)` via `GetExtendedTcpTable` without spawning `netstat.exe`, and `None` once the listener is closed.

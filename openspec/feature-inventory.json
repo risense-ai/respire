@@ -114,6 +114,13 @@
         "test-cases/plugin-rpc/windows.mjs"
       ]
     },
+    "REQ-CLI-005": {
+      "spec": "openspec/specs/cli-and-mcp/spec.md",
+      "surface": "cli-surface",
+      "proofs": [
+        "scripts/check-guardrails.mjs"
+      ]
+    },
     "REQ-GOV-001": {
       "spec": "openspec/specs/governance/spec.md",
       "surface": "governance",
