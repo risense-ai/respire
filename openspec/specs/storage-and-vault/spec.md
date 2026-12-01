@@ -35,9 +35,17 @@ Unreadable, unparseable, or tampered config, state, and owner-credential files M
 - **THEN** access is rejected fail-closed without silently falling back to empty state.
 
 ### Requirement: [REQ-STORE-005] Headless Linux Credential Backends & Secret File Support
-Host credential management MUST support headless Linux environments without D-Bus Secret Service by falling back from `secret_service` to `kernel` (`keyutils`) and `env` (`--no-keyring` / `RSRS_NO_KEYRING=1`), and MUST support `RSRS_SUPER_FILE` with fail-closed regular-file, symlink, bounded-size, and Unix `0600` permission checks while `rsrs-runtime` strips `RSRS_SUPER_FILE` at startup.
+Host credential management MUST support headless Linux without D-Bus by selecting secret_service, kernel, then env, unless an explicit keyring opt-out selects env first. Cache Linux OS probing and emit at most one fallback warning per process. Historical migration and migrated-session identity MUST require persistent native or secret_service custody.
 
-#### Scenario: Headless Linux `env` backend and `RSRS_SUPER_FILE` fail-closed validation
-- **GIVEN** a host environment with `RSRS_SUPER_FILE` pointing to a regular `0600` file (or an insecure/symlinked file)
-- **WHEN** the host resolves unlock credentials or validates `env` / `kernel` auth material
-- **THEN** valid `0600` secret files supply the super password without writing plaintext to `session.json`, while symlinks, oversized files, or group/world-readable files fail closed without leaking secret bytes.
+#### Scenario: Durable transaction recovery without implicit session unlock
+- **GIVEN** an interrupted env transaction with a receipt-owned login- account
+- **WHEN** another host process resumes the same public candidate
+- **THEN** it reads the original factors from private SHA-256-named files under control_root/runtime/autostart/.env-custody, with strict slot-key and rsrs-service validation, symlink/reparse rejection, Unix 0700 directory and 0600 file permissions, owner checks, bounded reads, and atomic synced writes.
+- **AND** handoff or rollback zero-overwrites, syncs, and removes temporary slots; ordinary env session unlock reads only external RSRS_SUPER or Linux RSRS_SUPER_FILE.
+
+#### Scenario: Linux secret files fail closed without overriding healthy keyring custody
+- **GIVEN** direct RSRS_SUPER, a recorded OS backend, or RSRS_SUPER_FILE
+- **WHEN** the host resolves session credentials or ReadConfigured
+- **THEN** direct RSRS_SUPER wins; healthy OS custody wins over the file; only absent or unavailable OS custody permits the file.
+- **AND** Linux opens the file once with O_NOFOLLOW and O_NONBLOCK, rejects ELOOP as a symlink, and validates opened metadata: regular file, UID matching /proc/self, no group/world permissions, at most 4096 bytes, and bounded non-empty UTF-8 contents without secret leakage.
+- **AND** non-Linux rejects a non-empty file setting as supported only on Linux; Runtime strips file environment aliases at startup.
