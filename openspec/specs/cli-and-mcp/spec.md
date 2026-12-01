@@ -37,6 +37,8 @@
 ### Requirement: [REQ-CLI-005] Headless CLI Keygen, Account Custody & Provider Fallback
 `rsrs keygen` MUST support `--no-keyring`, `RSRS_NO_KEYRING`, `"env"` custody, `.env-custody`, and `RSRS_SUPER_FILE` strictly on Linux. Linux selects `secret_service`, then `kernel` (`keyutils`), then `env` unless explicit opt-out selects `env`. Windows and macOS MUST use `"native"` and reject headless env mode fail-closed. Linux transaction factors MAY rest only in private receipt-owned `.env-custody` files; session unlock MUST use external `RSRS_SUPER` or Linux `RSRS_SUPER_FILE`. Provider reads may continue to Linux `kernel` or `DS_API_KEY` / `TYPESAFE_API_KEY` when Secret Service is unavailable.
 
+Transaction persistence and recovery MUST require exact slots, without external RSRS_SUPER or RSRS_SUPER_FILE fallback. Initial reuse of an Unbound env session MUST read only the external factor and validate that it unwraps the candidate before persisting transaction custody.
+
 #### Scenario: Headless `keygen --no-keyring` and provider env fallback without D-Bus
 - **GIVEN** a Linux host without a D-Bus Secret Service daemon or invoked with `rsrs keygen --no-keyring`
 - **WHEN** the user runs `rsrs keygen --no-keyring` or resolves classification provider keys with `DS_API_KEY` set
@@ -46,7 +48,7 @@
 - **GIVEN** receipt-owned Linux custody under `<control_root>/runtime/autostart/.env-custody/`
 - **WHEN** `doctor --fix` or `runtime start` / `runtime stop` sweeps custody while holding the existing `takeover_lock` for `runtime/takeover`
 - **THEN** validate opened directory and regular file handles with `libc::O_NOFOLLOW | libc::O_NONBLOCK`, current-user ownership, directory mode 0700, file mode 0600, and bounded reads; use `libc::ELOOP` for symlink errors rather than hand-transcribed architecture constants.
-- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-active.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, oversized, unrecognized, or schema-invalid recovery journals preserve all `.slot` files. Only validated pre-custody or terminal records establish no owner.
+- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-results/<operation_id>.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, oversized, unrecognized, or schema-invalid recovery journals preserve all `.slot` files. Only validated pre-custody or terminal records establish no owner.
 - **AND** unowned orphaned `.slot` files and orphaned `.tmp-*` files expire after 60 seconds (`ORPHAN_TTL`); immediately before slot retirement, revalidate journals and reopen the slot to confirm its device, inode, and expiry. Sweeps remove `.retiring` files immediately without resuming the operation; ordinary slot access touches only its own slot, retiring path, and write temporary file.
 - **AND** writes reject NUL bytes, use unique random per-write temporary filenames, and sync the parent directory after atomic rename; reads reject NUL bytes and never remove an active writer's temporary file.
 - **AND** every committed or rolled-back account, login, key, or space flow retires temporary super, password, invite-code, and control slots immediately, including reused env registration custody.

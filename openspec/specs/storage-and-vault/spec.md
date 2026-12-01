@@ -41,6 +41,7 @@ Unreadable, unparseable, or tampered config, state, and owner-credential files M
 - **GIVEN** an interrupted env transaction with a receipt-owned login- account
 - **WHEN** another host process resumes the same public candidate
 - **THEN** it reads the original factors from private SHA-256-named files under control_root/runtime/autostart/.env-custody, with strict slot-key and rsrs-service validation, opened-handle symlink rejection, Linux 0700 directory and 0600 file permissions, owner checks, bounded reads, and atomic synced writes.
+- **AND** transaction persistence and recovery require exact slots even when external RSRS_SUPER or RSRS_SUPER_FILE matches; initial reuse of an Unbound env session reads only the external factor and validates that it unwraps the candidate.
 - **AND** handoff or rollback zero-overwrites, syncs, and removes temporary slots; ordinary env session unlock reads only external RSRS_SUPER or Linux RSRS_SUPER_FILE.
 
 #### Scenario: Linux secret files fail closed without overriding healthy keyring custody
@@ -54,7 +55,7 @@ Unreadable, unparseable, or tampered config, state, and owner-credential files M
 - **GIVEN** receipt-owned Linux custody under `<control_root>/runtime/autostart/.env-custody/`
 - **WHEN** `doctor --fix` or `runtime start` / `runtime stop` sweeps custody while holding the existing `takeover_lock` for `runtime/takeover`
 - **THEN** validate opened directory and regular file handles with `libc::O_NOFOLLOW | libc::O_NONBLOCK`, current-user ownership, directory mode 0700, file mode 0600, and bounded reads; use `libc::ELOOP` for symlink errors rather than hand-transcribed architecture constants.
-- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-active.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, oversized, unrecognized, or schema-invalid recovery journals preserve all `.slot` files. Only validated pre-custody or terminal records establish no owner.
+- **AND** slots referenced by `offline-keygen.json`, `key-control.json`, `space-write.json`, `account-results/<operation_id>.registration.json`, or non-retired `account-login-*.json` NEVER expire on a wall-clock timer; unreadable, oversized, unrecognized, or schema-invalid recovery journals preserve all `.slot` files. Only validated pre-custody or terminal records establish no owner.
 - **AND** unowned orphaned `.slot` files and orphaned `.tmp-*` files expire after 60 seconds (`ORPHAN_TTL`); immediately before slot retirement, revalidate journals and reopen the slot to confirm its device, inode, and expiry. Sweeps remove `.retiring` files immediately without resuming the operation; ordinary slot access touches only its own slot, retiring path, and write temporary file.
 - **AND** writes reject NUL bytes, use unique random per-write temporary filenames, and sync the parent directory after atomic rename; reads reject NUL bytes and never remove an active writer's temporary file.
 - **AND** every committed or rolled-back account, login, key, or space flow retires temporary super, password, invite-code, and control slots immediately, including reused env registration custody.
