@@ -530,24 +530,24 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
     repair(&[first])?;
     db.execute("DELETE FROM diary_artifacts WHERE source_id='diary-b'", [])?;
     repair(&[first, second])?;
-    for blob in [b"".as_slice(), b"\x01"] {
-        db.execute(
-            "UPDATE diary_artifacts SET artifact=?1 WHERE id=?2",
-            params![blob, first],
-        )?;
-        repair(&[first])?;
-    }
-    let locator: Vec<u8> = db.query_row(
-        "SELECT artifact FROM diary_artifacts WHERE id=?1",
-        [first],
-        |row| row.get(0),
-    )?;
+    let query = "SELECT artifact FROM diary_artifacts WHERE id=?1";
+    let locator: Vec<u8> = db.query_row(query, [first], |row| row.get(0))?;
     let identity = locator
         .strip_prefix(b"rsi1:")
         .context("fixture locator missing")?;
     let identity = std::str::from_utf8(identity)?;
     let path = isolate.path().join("core-index").join(identity);
     let mut bytes = std::fs::read(&path)?;
+    let decoder = flate2::read::ZlibDecoder::new(bytes.as_slice());
+    let mut artifact: serde_json::Value = serde_json::from_reader(decoder)?;
+    artifact["revision"] = json!("old-revision");
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    serde_json::to_writer(&mut encoder, &artifact)?;
+    let update = "UPDATE diary_artifacts SET artifact=?1 WHERE id=?2";
+    for blob in [b"".as_slice(), b"\x01", encoder.finish()?.as_slice()] {
+        db.execute(update, params![blob, first])?;
+        repair(&[first])?;
+    }
     *bytes.first_mut().context("fixture artifact is empty")? ^= 1;
     std::fs::write(&path, bytes)?;
     repair(&[first])?;

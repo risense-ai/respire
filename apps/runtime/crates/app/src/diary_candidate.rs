@@ -36,6 +36,8 @@ fn is_corrupt_artifact_error(error: &anyhow::Error) -> bool {
         let message = cause.to_string();
         [
             "invalid Core artifact",
+            "unsupported Core artifact version",
+            "unsupported Core artifact revision",
             "invalid index artifact encoding",
             "invalid local index locator",
             "local index is corrupt",
