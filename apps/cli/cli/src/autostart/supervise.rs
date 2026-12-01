@@ -194,7 +194,7 @@ fn supervise_windows_oneshot(
     if !supervise_may_run(root, config)? {
         return Ok(());
     }
-    if let Some(health) = crate::rpc::probe_runtime()? {
+    if let Ok(Some(health)) = crate::rpc::probe_runtime() {
         if health.managed_id.as_deref() == Some(config.id.as_str()) {
             lifecycle::verify_owned_runtime(config, &health)?;
             let _configured = configure_background_owner(&health)?;

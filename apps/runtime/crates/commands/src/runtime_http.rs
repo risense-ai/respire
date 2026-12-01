@@ -304,7 +304,7 @@ pub fn bind_runtime(port: Option<u16>, host: &str) -> anyhow::Result<BoundRuntim
             .ok_or_else(|| anyhow::anyhow!("localhost has no IPv4 loopback address"))?
     } else {
         let ip: Ipv4Addr = host.parse().map_err(|_| {
-            anyhow::anyhow!("local runtime requires an IPv4 loopback address (127.0.0.1) or localhost")
+            anyhow::anyhow!("local runtime requires an IPv4 loopback address (127.0.0.1) or localhost (IPv4 loopback-only contract; see #184)")
         })?;
         anyhow::ensure!(
             ip.is_loopback(),

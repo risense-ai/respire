@@ -318,15 +318,19 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         "interrupted maintenance requires remove --stop or explicit host runtime restart"
     );
     #[cfg(windows)]
-    let owned_running = actual.running
-        || (remove
-            && !stop
-            && crate::rpc::probe_runtime()
-                .ok()
-                .flatten()
-                .is_some_and(|health| {
-                    health.managed_id.as_deref() == Some(config.id.as_str())
-                }));
+    let owned_running = if actual.running {
+        true
+    } else if remove && !stop {
+        ensure_control_endpoint(&config)?;
+        match crate::rpc::probe_runtime().context(
+            "cannot verify whether the owned runtime is stopped; stop it explicitly or run autostart remove --stop",
+        )? {
+            Some(health) => health.managed_id.as_deref() == Some(config.id.as_str()),
+            None => windows_recorded_endpoint_live()?,
+        }
+    } else {
+        false
+    };
     #[cfg(not(windows))]
     let owned_running = actual.running;
     anyhow::ensure!(
@@ -359,4 +363,24 @@ fn disable(stop: bool, remove: bool) -> Result<()> {
         },
         status()?,
     )
+}
+
+#[cfg(windows)]
+fn windows_recorded_endpoint_live() -> Result<bool> {
+    let path = crate::rpc::endpoint_path();
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)
+        .context("unreadable runtime endpoint record; run autostart remove --stop")?;
+    let Some(pid) = data.get("pid").and_then(|v| v.as_u64()).and_then(|p| u32::try_from(p).ok()) else {
+        return Ok(false);
+    };
+    let Some(birth) = manager::process_birth(pid)? else {
+        return Ok(false);
+    };
+    Ok(data
+        .get("process_start_id")
+        .and_then(|v| v.as_str())
+        .is_none_or(|recorded| recorded == format!("windows-filetime-{birth}")))
 }

@@ -258,7 +258,7 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags> {
                 anyhow::ensure!(
                     value == "localhost"
                         || value.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()),
-                    "--host requires an IPv4 loopback address (127.0.0.1) or localhost"
+                    "--host requires an IPv4 loopback address (127.0.0.1) or localhost (IPv4 loopback-only contract; see #184)"
                 );
                 flags.host = value;
             }

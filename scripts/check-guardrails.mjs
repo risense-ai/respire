@@ -132,12 +132,35 @@ try {
   errors.push("Zero-CJK failed: " + error.message);
 }
 
-// 8. Forbid netstat subprocesses in Runtime/CLI production Rust and ensure Client2 plugin commands hide Windows consoles.
+// 8. Forbid netstat subprocesses in Runtime/CLI production Rust, verify Client2 plugin console suppression, and pin #184 IPv4 loopback contract.
+function stripRustCommentsAndInlineTests(source) {
+  const noComments = source.replace(/\/\/[^\r\n]*/g, "");
+  const out = [];
+  let i = 0;
+  while (i < noComments.length) {
+    const rest = noComments.slice(i);
+    const attrMatch = rest.match(/^#\[cfg\((?:all\()?\s*test\b[^\]]*\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{/);
+    if (attrMatch) {
+      let depth = 1;
+      i += attrMatch[0].length;
+      while (i < noComments.length && depth > 0) {
+        if (noComments[i] === "{") depth++;
+        else if (noComments[i] === "}") depth--;
+        i++;
+      }
+      continue;
+    }
+    out.push(noComments[i]);
+    i++;
+  }
+  return out.join("");
+}
+
 for (const appDir of ["runtime", "cli"]) {
   for (const rsFile of walkFiles(path.join(root, "apps", appDir), (name) => name.endsWith(".rs"))) {
     const rel = path.relative(root, rsFile).replace(/\\/g, "/");
     if (/(?:^|\/)(?:tests|examples)\/|test[^/]*\.rs$/.test(rel)) continue;
-    const prodText = fs.readFileSync(rsFile, "utf8").split(/\r?\n#\[cfg\(test\)\]/)[0];
+    const prodText = stripRustCommentsAndInlineTests(fs.readFileSync(rsFile, "utf8"));
     if (/Command::new\(\s*"netstat(?:\.exe)?"\s*\)/s.test(prodText)) {
       errors.push(`${rel} MUST NOT spawn netstat.exe; use respire_spawn::tcp_listener_pid_on`);
     }
@@ -151,11 +174,21 @@ if (!fs.existsSync(runtimeTcpListenerPath) || !fs.existsSync(cliTcpListenerPath)
 }
 const pluginsWinPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins_windows.go");
 const pluginsGoPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins.go");
-if (!fs.existsSync(pluginsWinPath) || !/CREATE_NO_WINDOW/.test(fs.readFileSync(pluginsWinPath, "utf8"))) {
+const pluginsWinCode = fs.existsSync(pluginsWinPath) ? fs.readFileSync(pluginsWinPath, "utf8").replace(/\/\/[^\r\n]*/g, "") : "";
+const pluginsGoCode = fs.existsSync(pluginsGoPath) ? fs.readFileSync(pluginsGoPath, "utf8").replace(/\/\/[^\r\n]*/g, "") : "";
+if (!/CREATE_NO_WINDOW/.test(pluginsWinCode)) {
   errors.push("apps/client2/internal/desktop/plugins_windows.go MUST set CREATE_NO_WINDOW");
 }
-if (!fs.existsSync(pluginsGoPath) || !/configurePluginCommand\s*\(\s*cmd\s*\)/.test(fs.readFileSync(pluginsGoPath, "utf8"))) {
+if (!/configurePluginCommand\s*\(\s*cmd\s*\)/.test(pluginsGoCode)) {
   errors.push("apps/client2/internal/desktop/plugins.go MUST call configurePluginCommand(cmd)");
+}
+const runtimeMainProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "runtime", "src", "main.rs"), "utf8"));
+const runtimeHttpProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "crates", "commands", "src", "runtime_http.rs"), "utf8"));
+if (!/Ipv4Addr/.test(runtimeMainProd) || !/Ipv4Addr/.test(runtimeHttpProd)) {
+  errors.push("apps/runtime parse_flags and bind_runtime MUST enforce IPv4 loopback (Ipv4Addr) uniformly (#184)");
+}
+if (/\b(?:ACCESS_TOKEN|set_access_token|token_ok)\b/.test(runtimeHttpProd)) {
+  errors.push("apps/runtime/crates/commands/src/runtime_http.rs MUST NOT retain unwired legacy LAN token plumbing (#184)");
 }
 
 if (errors.length > 0) {

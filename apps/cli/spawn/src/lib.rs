@@ -222,6 +222,8 @@ fn prepare(pipe: impl std::os::windows::io::AsRawHandle) -> io::Result<Option<Sa
     Ok(Some(Saved { handle, flags }))
 }
 
+/// Generic detached process flags; never set RSRS_RUNTIME_DETACHED_CHILD here
+/// (only build_detached_runtime_command sets it).
 #[cfg(windows)]
 fn configure_detached_command(command: &mut Command) {
     use std::os::windows::process::CommandExt;
