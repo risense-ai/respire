@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
-import {chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {assertBinary, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../test-cases/targets.mjs';
@@ -11,19 +11,22 @@ const suffix = windows ? '.exe' : '';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function command(binary, args, env) {
+  const timeout = AbortSignal.timeout(90_000);
   const process = ownedProcess(binary, args, {
-    cwd: env.HOME, env, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(90_000),
+    cwd: env.HOME, env, stdio: ['ignore', 'pipe', 'pipe'], signal: timeout,
   });
   let stdout = '';
   let stderr = '';
   process.child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
   process.child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   const {code, signal} = await process.closed;
-  return {code, signal, stdout, stderr};
+  return {code, signal, stdout, stderr, timedOut: timeout.aborted};
 }
 
 function checkExit(result, label) {
-  const diagnostic = result.stderr.replace(/A3-[0-9a-f-]+/gi, '[redacted]').trim();
+  const redact = text => text.replace(/A3-[0-9a-f-]+/gi, '[redacted]').trim();
+  const diagnostic = `stdout: ${redact(result.stdout)}\nstderr: ${redact(result.stderr)}`;
+  assert(!result.timedOut, `${label} timed out after 90000ms (signal=${result.signal}): ${diagnostic}`);
   assert(result.code === 0, `${label} failed (exit=${result.code}, signal=${result.signal}): ${diagnostic}`);
 }
 
@@ -49,6 +52,7 @@ async function stageRuntime(runtimeBinary, env) {
   const directory = join(env.RSRS_BIN_DIR, 'runtime', version);
   await mkdir(directory, {recursive: true});
   await copyFile(runtimeBinary, join(directory, binary));
+  if (!windows) await chmod(join(directory, binary), 0o700);
   const bytes = await readFile(runtimeBinary);
   const digest = sha256(bytes);
   const core = JSON.stringify({schema_version: 1, target: triple, files: [{path: binary, sha256: digest}]});
@@ -66,6 +70,12 @@ async function stageRuntime(runtimeBinary, env) {
   await writeFile(join(env.RSRS_BIN_DIR, 'runtime.json'), JSON.stringify({
     version, sha256: digest, release: {metadata_json: metadata, metadata_sha256: sha256(metadata)},
   }));
+}
+
+async function checkCustodyClean(env) {
+  const custody = await readdir(join(env.RSRS_DATA_DIR, 'runtime', 'autostart', '.env-custody'))
+    .catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+  assert.deepEqual(custody, [], 'Completed handoff retained temporary credential custody');
 }
 
 async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
@@ -95,34 +105,53 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
       }
       if (noKeyring) {
         assert(session.keyring_backend === 'env', 'Explicit keyring opt-out must record env custody');
-        const file = join(root, 'super.secret');
-        await writeFile(file, `${secret}\n`, {mode: 0o600, flag: 'wx'});
-        env.RSRS_SUPER_FILE = file;
-        if (!windows) {
-          await chmod(file, 0o644);
-          const rejected = await cli('runtime', 'start');
-          assert(!`${rejected.stdout}\n${rejected.stderr}`.includes(secret), 'Runtime echoed the Super Key on rejection');
-          assert(Number.isInteger(rejected.code) && rejected.code !== 0 &&
-            /RSRS_SUPER_FILE permissions are too open/.test(rejected.stdout + rejected.stderr),
-          'Runtime must reject a group/world-readable Super Key file');
-          await chmod(file, 0o600);
-        }
       } else {
         const warnings = {kernel: 'using volatile kernel keyring', env: 'using headless env mode'};
         const backend = session.keyring_backend;
         assert(Object.hasOwn(warnings, backend), 'Headless Linux keygen must record kernel or env custody');
         assert(generated.stderr.includes(warnings[backend]), 'Headless Linux keygen must warn about its selected backend');
-        if (backend === 'env') return;
       }
-      checkExit(await cli('runtime', 'start'), 'runtime start');
+      const file = join(root, 'super.secret');
+      await writeFile(file, `${secret}\n`, {mode: 0o600, flag: 'wx'});
+      if (linux && (noKeyring || session.keyring_backend === 'env')) {
+        env.RSRS_SUPER_FILE = file;
+      } else if (!linux) {
+        env.RSRS_SUPER = secret;
+      }
       started = true;
+      checkExit(await cli('runtime', 'start'), 'runtime start');
       const status = await cli('runtime', 'status');
       checkExit(status, 'runtime status');
       assert(summary(status)?.runtime?.store_ready === true, 'Headless Runtime store remained locked');
+      await checkCustodyClean(env);
+      checkExit(await cli('runtime', 'stop'), 'runtime stop');
+      started = false;
+      await checkCustodyClean(env);
+      if (linux && (noKeyring || session.keyring_backend === 'env')) {
+        await chmod(file, 0o644);
+        env.RSRS_SUPER_FILE = file;
+        const rejected = await cli('runtime', 'start');
+        assert(!`${rejected.stdout}\n${rejected.stderr}`.includes(secret), 'Runtime echoed the Super Key on rejection');
+        assert(!rejected.timedOut && Number.isInteger(rejected.code) && rejected.code !== 0 &&
+          /RSRS_SUPER_FILE permissions are too open/.test(rejected.stdout + rejected.stderr),
+        'Runtime must reject a group/world-readable Super Key file');
+      } else if (!linux) {
+        env.RSRS_SUPER_FILE = file;
+        delete env.RSRS_SUPER;
+        const rejected = await cli('runtime', 'start');
+        assert(!`${rejected.stdout}\n${rejected.stderr}`.includes(secret), 'Runtime echoed the Super Key on rejection');
+        assert(!rejected.timedOut && Number.isInteger(rejected.code) && rejected.code !== 0 &&
+          /RSRS_SUPER_FILE is supported only on Linux/.test(rejected.stdout + rejected.stderr),
+        'Runtime must reject RSRS_SUPER_FILE outside Linux');
+      }
     }, async () => {
       delete env.RSRS_SUPER_FILE;
       const stopped = await cli('runtime', 'stop');
-      if (started) checkExit(stopped, 'runtime stop');
+      if (started) {
+        checkExit(stopped, 'runtime stop');
+        await checkCustodyClean(env);
+      }
+      delete env.RSRS_SUPER;
     });
   }, () => rm(root, {recursive: true, force: true}));
 }

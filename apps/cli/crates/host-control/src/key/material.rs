@@ -278,38 +278,52 @@ mod tests {
     #[test]
     fn env_custody_stays_pinned_after_no_keyring_is_unset() -> Result<()> {
         const CHILD: &str = "RSRS_TEST_KEY_MATERIAL_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            // Keep the environment change out of the parallel test harness.
+        let Some(stage) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir()?;
+            let root = root.path().canonicalize()?;
             let module = module_path!().split_once("::").context("missing test module")?.1;
             let name = format!("{module}::env_custody_stays_pinned_after_no_keyring_is_unset");
-            let status = std::process::Command::new(std::env::current_exe()?)
-                .args(["--exact", &name, "--test-threads=1", "--nocapture"])
-                .env(CHILD, "1")
-                .env("RSRS_NO_KEYRING", "1")
-                .env_remove("ONEMEMORY_NO_KEYRING")
-                .env_remove("RESPIRE_NO_KEYRING")
-                .status()?;
-            assert!(status.success());
+            for stage in ["persist", "recover"] {
+                let mut child = std::process::Command::new(std::env::current_exe()?);
+                child.args(["--exact", &name, "--test-threads=1", "--nocapture"])
+                    .env(CHILD, stage).env("RSRS_DATA_DIR", &root)
+                    .env_remove("ONEMEMORY_NO_KEYRING").env_remove("RESPIRE_NO_KEYRING");
+                if stage == "persist" { child.env("RSRS_NO_KEYRING", "1"); }
+                else { child.env_remove("RSRS_NO_KEYRING"); }
+                let output = child.output()?;
+                assert!(output.status.success(), "child {stage} failed: {}", String::from_utf8_lossy(&output.stderr));
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "child {stage} did not execute the selected test: {}", String::from_utf8_lossy(&output.stdout));
+            }
+            assert_eq!(std::fs::read_dir(root.join("runtime/autostart/.env-custody"))?.count(), 0);
+            return Ok(());
+        };
+        let root = respire_client_host::config::control_roots()?.0;
+        let record = root.join("key-candidate.json");
+        if stage == "persist" {
+            let mut original = super::super::tests::original();
+            let kit = crate::auth_material::generate()?;
+            original.operation = HostKeyOperation::Fivekeys {
+                addr: String::new(), user: String::new(), kdf_salt: kit.kdf_salt,
+                wrapped_urk: kit.wrapped_urk, urk_nonce: kit.urk_nonce, use_super: true,
+            };
+            let input = HostKeyInput { password: Some(String::new()), super_password: Some(kit.super_password),
+                ..HostKeyInput::default() };
+            let (candidate, private) = prepare(&original, &input)?;
+            original.candidate = candidate;
+            persist(&original, &private)?;
+            let account = alias(&original);
+            assert_eq!(recorded_backend(&original)?, "env");
+            assert!(slots::read(&account, "env", "key-control")?.is_some());
+            original.sent = true;
+            std::fs::write(&record, serde_json::to_vec(&original)?)?;
             return Ok(());
         }
-
-        let mut original = super::super::tests::original();
-        let kit = crate::auth_material::generate()?;
-        original.operation = HostKeyOperation::Fivekeys {
-            addr: String::new(), user: String::new(), kdf_salt: kit.kdf_salt,
-            wrapped_urk: kit.wrapped_urk, urk_nonce: kit.urk_nonce, use_super: true,
-        };
-        let input = HostKeyInput { password: Some(String::new()), super_password: Some(kit.super_password),
-            ..HostKeyInput::default() };
-        let (candidate, private) = prepare(&original, &input)?;
-        original.candidate = candidate;
-        persist(&original, &private)?;
+        assert_eq!(stage, "recover");
+        assert!(std::env::var_os("RSRS_NO_KEYRING").is_none());
+        let mut original: Original = serde_json::from_slice(&std::fs::read(&record)?)?;
         let account = alias(&original);
         assert_eq!(recorded_backend(&original)?, "env");
-        assert!(slots::read(&account, "env", "key-control")?.is_some());
-        std::env::remove_var("RSRS_NO_KEYRING");
-        assert!(std::env::var_os("RSRS_NO_KEYRING").is_none());
-        original.sent = true;
 
         let loaded = load(&original, None, true)?.material.context("missing loaded material")?;
         assert_eq!(loaded.keyring_backend, "env");

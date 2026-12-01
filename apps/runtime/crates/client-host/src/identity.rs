@@ -6,12 +6,12 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-fn is_os_keyring_backend(value: &str) -> bool {
-    matches!(value, "native" | "secret_service" | "kernel")
+fn is_persistent_backend(value: &str) -> bool {
+    matches!(value, "native" | "secret_service")
 }
 
 fn is_supported_backend(value: &str) -> bool {
-    is_os_keyring_backend(value) || value == "env"
+    is_persistent_backend(value) || matches!(value, "kernel" | "env")
 }
 
 /// Only a missing file is absent; an existing file must be a valid session object.
@@ -118,11 +118,11 @@ pub fn read_migrated_local_session(
     let current_namespace = session.get("crypto_namespace").is_some();
     anyhow::ensure!((!current_namespace || session["crypto_namespace"] == "rsrs:v1:")
         && session["wrapped_urk"].as_str().is_some_and(|value| value.starts_with("rsrs:v1:") == current_namespace)
-        && session["keyring_backend"].as_str().is_some_and(is_os_keyring_backend),
+        && session["keyring_backend"].as_str().is_some_and(is_persistent_backend),
         "invalid migrated local namespace or backend");
     if let Some(field) = match version { 1 => Some("secret"), 3 => Some("secret_key"), _ => None } {
         match session.get("legacy_secret_backend") {
-            Some(backend) => anyhow::ensure!(backend.as_str().is_some_and(is_os_keyring_backend)
+            Some(backend) => anyhow::ensure!(backend.as_str().is_some_and(is_persistent_backend)
                 && ["pass", "super", "secret", "secret_key"].iter().all(|field| session.get(*field).is_none()),
                 "invalid migrated host factor reference"),
             None => anyhow::ensure!(session[field].as_str().is_some_and(|value| !value.is_empty()),
@@ -257,6 +257,13 @@ mod tests {
             if version == 3 { migrated["secret_key"] = serde_json::json!("original-secret-key"); }
             assert!(read(&migrated).is_err());
             assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
+            for backend in ["kernel", "env", "unsupported"] {
+                let mut invalid = migrated.clone();
+                invalid["keyring_backend"] = serde_json::json!(backend);
+                std::fs::write(&path, serde_json::to_vec(&invalid)?)?;
+                assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());
+            }
+            std::fs::write(&path, serde_json::to_vec(&migrated)?)?;
             if matches!(version, 1 | 3) {
                 let mut referenced = migrated.clone();
                 referenced.as_object_mut().context("migration fixture must be an object")?
@@ -264,10 +271,7 @@ mod tests {
                 referenced["legacy_secret_backend"] = serde_json::json!("native");
                 std::fs::write(&path, serde_json::to_vec(&referenced)?)?;
                 assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
-                referenced["legacy_secret_backend"] = serde_json::json!("kernel");
-                std::fs::write(&path, serde_json::to_vec(&referenced)?)?;
-                assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned())?.is_some());
-                for invalid_backend in ["env", "unsupported"] {
+                for invalid_backend in ["kernel", "env", "unsupported"] {
                     referenced["legacy_secret_backend"] = serde_json::json!(invalid_backend);
                     std::fs::write(&path, serde_json::to_vec(&referenced)?)?;
                     assert!(read_migrated_local_session(root.path(), |_| "digest".to_owned()).is_err());

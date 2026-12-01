@@ -159,8 +159,9 @@ impl LegacyMigration {
         let backend = credential_backends()
             .iter()
             .copied()
+            .filter(|candidate| matches!(*candidate, "native" | "secret_service"))
             .find(|candidate| probe_backend_available(candidate))
-            .context("legacy migration requires an OS keyring backend; original library preserved")?;
+            .context("legacy migration requires a persistent credential backend; original library preserved")?;
         let (primary_slot, primary, legacy) = match &candidate.factors {
             HostAuthVaultFactors::V1 { password, account_secret } => ("pass", password.as_str(), Some(account_secret.as_str())),
             HostAuthVaultFactors::V2 { super_password } | HostAuthVaultFactors::V4 { super_password } => ("super", super_password.as_str(), None),

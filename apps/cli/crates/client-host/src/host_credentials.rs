@@ -6,7 +6,7 @@ pub mod login;
 pub mod super_source;
 
 pub use super_source::{
-    is_supported_auth_backend, probe_backend_available, resolve_env_super, select_auth_backend,
+    is_supported_auth_backend, probe_backend_available, resolve_direct_env_super, resolve_env_super, select_auth_backend,
 };
 
 use anyhow::{Context, Result};
@@ -18,6 +18,12 @@ use respire_protocol::credentials::{
 use std::io::{Read, Write};
 
 fn entry(service: &str, account: &str, backend: &str) -> Result<keyring::Entry, CredentialError> {
+    #[cfg(test)]
+    if let Some((expected, credential)) = tests::ENTRY.take() {
+        assert_eq!(service, "rsrs");
+        assert_eq!(account, expected);
+        return Ok(credential);
+    }
     let result = match backend {
         "native" => keyring::Entry::new(service, account),
         #[cfg(target_os = "linux")]
@@ -51,41 +57,40 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
     {
         return Err(CredentialError::Invalid);
     }
-    if matches!(request.operation, CredentialOperation::ReadConfigured) {
-            if request.service != "rsrs" || !(request.account.starts_with("super:") || request.account.starts_with("pass:")) {
-                return Err(CredentialError::Invalid);
-            }
-            if request.account.starts_with("super:") {
-                match resolve_env_super() {
-                    Ok(Some(value)) => return Ok(Some(value)),
-                    Ok(None) => {}
-                    Err(_) => return Err(CredentialError::Invalid),
-                }
-            } else if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
-                return Ok(Some(value));
-            }
-        }
     if request.backend == "env" {
-        let key = format!("{}", request.account);
+        if request.service != "rsrs" || super_source::validate_key(&request.account).is_err() {
+            return Err(CredentialError::Invalid);
+        }
+    }
+    if matches!(request.operation, CredentialOperation::ReadConfigured) {
+        if request.service != "rsrs" || !(request.account.starts_with("super:") || request.account.starts_with("pass:")) {
+            return Err(CredentialError::Invalid);
+        }
+        if request.account.starts_with("super:") {
+            return configured_super(&request.backend, || {
+                read_provider_credential(&request.service, &request.account, &[&request.backend])
+            }).map_err(|_| CredentialError::Invalid)?
+                .map(Some).ok_or(CredentialError::NoEntry);
+        }
+        if let Some(value) = crate::env::var("RSRS_PASS").ok().filter(|value| !value.is_empty()) {
+            return Ok(Some(value));
+        }
+        if request.backend == "env" { return Err(CredentialError::NoEntry); }
+    }
+    if request.backend == "env" {
         return match &request.operation {
-            CredentialOperation::Read | CredentialOperation::ReadConfigured => {
-                super_source::ephemeral_read(&key)
-                    .map_err(|_| CredentialError::Unavailable)?
-                    .ok_or(CredentialError::NoEntry)
-                    .map(Some)
-            }
+            CredentialOperation::Read => super_source::ephemeral_read(&request.account)
+                .map_err(|_| CredentialError::Unavailable)?.map(Some).ok_or(CredentialError::NoEntry),
             CredentialOperation::Write(value) => {
-                if request.service != "rsrs" || value.len() > 65536 {
-                    return Err(CredentialError::Invalid);
-                }
-                super_source::ephemeral_write(&key, value).map_err(|_| CredentialError::Unavailable)?;
+                if value.len() > 65536 { return Err(CredentialError::Invalid); }
+                super_source::ephemeral_write(&request.account, value).map_err(|_| CredentialError::Unavailable)?;
                 Ok(None)
             }
             CredentialOperation::Delete => {
-                if request.service != "rsrs" { return Err(CredentialError::Invalid); }
-                super_source::ephemeral_remove(&key).map_err(|_| CredentialError::Unavailable)?;
+                super_source::ephemeral_remove(&request.account).map_err(|_| CredentialError::Unavailable)?;
                 Ok(None)
             }
+            CredentialOperation::ReadConfigured => Err(CredentialError::Invalid),
         };
     }
     let entry = entry(&request.service, &request.account, &request.backend)?;
@@ -105,6 +110,22 @@ fn execute(request: &CredentialRequest) -> Result<Option<String>, CredentialErro
                 Err(error) => Err(credential_error(error)),
             }
         }
+    }
+}
+
+// Only missing or unavailable OS custody permits a file; structural failures remain fatal.
+fn configured_super(backend: &str,
+    read: impl FnOnce() -> Result<Option<String>, ProviderUnavailableCode>,
+) -> Result<Option<String>> {
+    if let Some(value) = resolve_direct_env_super()? { return Ok(Some(value)); }
+    if backend == "env" {
+        return Ok(Some(resolve_env_super()?.context("env session requires RSRS_SUPER or RSRS_SUPER_FILE")?));
+    }
+    match read() {
+        Ok(Some(value)) => Ok(Some(value)),
+        Ok(None) | Err(ProviderUnavailableCode::BackendUnavailable
+            | ProviderUnavailableCode::AccessDenied | ProviderUnavailableCode::PlatformFailure) => resolve_env_super(),
+        Err(code) => anyhow::bail!("host session credential read failed ({code:?})"),
     }
 }
 
@@ -327,7 +348,7 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
     let version = session["vault_version"].as_u64().unwrap_or(1);
     let read = |slot: &str| {
         if backend == Some("env") {
-            return super_source::ephemeral_read(&format!("{slot}:{account}"));
+            return Ok(None);
         }
         // A recorded v1 backend owns the password; later login passwords may differ from super.
         let backends: Vec<_> = match backend {
@@ -350,13 +371,22 @@ fn read_session_credentials_with(session: &serde_json::Value, use_environment: b
     let session_super = session["super"].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
     let super_password = if version < 2 {
         None
-    } else if let Some(value) = if use_environment { resolve_env_super()? } else { None } {
-        Some(value)
-    } else if version < 4 && session_super.is_some() {
-        session_super
     } else {
-        read("super")?
-            .or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten())
+        let stored = || -> Result<Option<String>> {
+            if version < 4 && session_super.is_some() { return Ok(session_super.clone()); }
+            Ok(read("super")?
+                .or_else(|| (version >= 4).then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
+        };
+        if use_environment {
+            configured_super(backend.unwrap_or(""), || {
+                // Preserve keyring error categories for the environment-file fallback policy.
+                if backend == Some("env") { return Ok(None); }
+                let value = read_provider_credential("rsrs", &format!("super:{account}"),
+                    &backend.map(|value| vec![value]).unwrap_or_else(|| credential_backends().to_vec()))?;
+                Ok(value.or(session_super).or_else(|| (version >= 4)
+                    .then(|| session["secret_key"].as_str().map(str::to_owned)).flatten()))
+            })?
+        } else { stored()? }
     };
     let login_password = if version < 2 {
         match use_environment.then(|| crate::env::var("RSRS_PASS").ok()).flatten().filter(|value| !value.is_empty())
@@ -440,6 +470,7 @@ fn prepare_legacy_session_with(
     let backend = credential_backends()
         .iter()
         .copied()
+        .filter(|candidate| matches!(*candidate, "native" | "secret_service"))
         .find(|candidate| {
             matches!(
                 exchange(&CredentialRequest {
@@ -456,7 +487,7 @@ fn prepare_legacy_session_with(
         .context("legacy session migration requires an OS keyring backend; original session retained")?;
     // Never overwrite a conflicting slot or erase an original factor before verified custody.
     let primary_backend = session["keyring_backend"].as_str()
-        .filter(|value| credential_backends().contains(value))
+        .filter(|value| matches!(*value, "native" | "secret_service"))
         .unwrap_or(backend);
     let mut slots = vec![(if version == 1 { "pass" } else { "super" }, primary.as_str(), primary_backend),
         ("legacy-secret", factor, backend)];
@@ -478,7 +509,7 @@ fn prepare_legacy_session_with(
 // Shared custody primitive: never overwrite a conflict or delete a slot after an uncertain write.
 fn ensure_legacy_slot(alias: &str, slot: &str, value: &str, backend: &str,
     exchange: &mut impl FnMut(&CredentialRequest) -> Result<Option<String>, CredentialError>) -> Result<()> {
-    anyhow::ensure!(credential_backends().contains(&backend), "legacy migration requires an OS keyring backend");
+    anyhow::ensure!(matches!(backend, "native" | "secret_service"), "legacy migration requires a persistent credential backend");
     let mut request = CredentialRequest {
         credential_request: CREDENTIAL_SCHEMA_V, id: uuid::Uuid::new_v4().to_string(),
         service: "rsrs".into(), account: format!("{slot}:{alias}"), backend: backend.into(),

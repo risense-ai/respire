@@ -118,11 +118,11 @@ pub(super) fn prepare(profile: &Profile, bytes: &[u8], database: &Path,
         return Ok(Plan { keys, selected: Some(selected), session, references: Vec::new() });
     };
     anyhow::ensure!(material.candidates.len() == 1 && custody.keyring_account == format!("legacy-{}", &profile.identity[..16])
-        && crate::keystore::is_os_keyring_backend(&custody.keyring_backend),
+        && crate::keystore::is_persistent_auth_backend(&custody.keyring_backend),
         "host migration custody differs from its source or OS keyring backend");
     let legacy = matches!(version, 1 | 3);
     anyhow::ensure!(legacy == custody.legacy_secret_backend.is_some()
-        && custody.legacy_secret_backend.as_deref().is_none_or(crate::keystore::is_os_keyring_backend)
+        && custody.legacy_secret_backend.as_deref().is_none_or(crate::keystore::is_persistent_auth_backend)
         && (version != 1 || custody.login_password_retained), "incomplete host migration custody");
     let fields = session.as_object_mut().context("legacy session must be an object")?;
     for field in ["pass", "super", "secret", "secret_key", "legacy_secret_backend"] { fields.remove(field); }

@@ -41,9 +41,13 @@ fn backends() -> &'static [Backend] {
 
 fn credential_entry(label: &str, backend: Backend) -> std::result::Result<keyring::Entry, keyring::Error> {
     #[cfg(test)]
-    if let Some(entry) = tests::ENTRY.take() {
-        return Ok(entry);
+    {
+        let (expected, entry) = tests::ENTRY.take().expect("classification ENTRY hook was not primed");
+        assert_eq!(label, expected, "classification requested the wrong label");
+        let _ = backend;
+        Ok(entry)
     }
+    #[cfg(not(test))]
     match backend {
         #[cfg(any(not(target_os = "linux"), test))]
         Backend::Native => keyring::Entry::new(SERVICE, label),
@@ -235,17 +239,17 @@ mod tests {
     use std::cell::Cell;
 
     thread_local! {
-        pub(super) static ENTRY: Cell<Option<Entry>> = const { Cell::new(None) };
+        pub(super) static ENTRY: Cell<Option<(String, Entry)>> = const { Cell::new(None) };
     }
 
-    fn next_keyring_value(value: Result<&str, Error>) -> Result<()> {
+    fn next_keyring_value(label: &str, value: Result<&str, Error>) -> Result<()> {
         let entry = Entry::new_with_credential(mock::default_credential_builder().build(None, SERVICE, "fixture")?);
         match value {
             Ok(value) => entry.set_password(value)?,
             Err(error) => entry.get_credential().downcast_ref::<mock::MockCredential>()
                 .ok_or_else(|| anyhow!("expected mock credential"))?.set_error(error),
         }
-        ENTRY.set(Some(entry));
+        ENTRY.set(Some((label.to_owned(), entry)));
         Ok(())
     }
 
@@ -267,13 +271,13 @@ mod tests {
         let _guard = ENV_LOCK.lock().map_err(|_| anyhow!("env lock poisoned"))?;
         let _ds = EnvRestore::set("DS_API_KEY", Some("ds-env-fixture"));
         let _typesafe = EnvRestore::set("TYPESAFE_API_KEY", Some("typesafe-env-fixture"));
-        next_keyring_value(Ok("stored-fixture"))?;
+        next_keyring_value("classify:ds", Ok("stored-fixture"))?;
         assert!(matches!(find_credential("classify:ds"), Ok(Some((Backend::Native, key))) if key == "stored-fixture"));
         for (backend, env_key) in [("ds", "ds-env-fixture"), ("typesafe", "typesafe-env-fixture")] {
-            next_keyring_value(Ok("stored-fixture"))?;
+            next_keyring_value(&format!("classify:{backend}"), Ok("stored-fixture"))?;
             assert_eq!(load_classify_key(backend)?.as_deref(), Some("stored-fixture"));
             for error in [Error::NoEntry, Error::NoStorageAccess(Box::new(std::io::Error::other("offline")))] {
-                next_keyring_value(Err(error))?;
+                next_keyring_value(&format!("classify:{backend}"), Err(error))?;
                 assert_eq!(load_classify_key(backend)?.as_deref(), Some(env_key));
             }
             let structural = [
@@ -283,14 +287,14 @@ mod tests {
                 ("invalid", Err(Error::Invalid("account".into(), "invalid".into()))),
             ];
             for (category, value) in structural {
-                next_keyring_value(value)?;
+                next_keyring_value(&format!("classify:{backend}"), value)?;
                 assert!(load_classify_key(backend).expect_err(category).to_string().contains(category));
             }
         }
         let _ds_empty = EnvRestore::set("DS_API_KEY", Some(""));
         let _typesafe_empty = EnvRestore::set("TYPESAFE_API_KEY", Some(""));
         for backend in ["ds", "typesafe"] {
-            next_keyring_value(Err(Error::NoEntry))?;
+            next_keyring_value(&format!("classify:{backend}"), Err(Error::NoEntry))?;
             assert_eq!(load_classify_key(backend)?, None);
         }
         Ok(())

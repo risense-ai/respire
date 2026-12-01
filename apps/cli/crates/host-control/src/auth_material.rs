@@ -121,25 +121,61 @@ fn validate(material: &HostAuthKeygenMaterial) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
-    fn generate_with_no_keyring_persists_loads_and_removes_ephemerally() -> Result<()> {
-        let material = generate_with_options(true)?;
-        assert_eq!(material.keyring_backend, "env");
-        let candidate = serde_json::json!({
-            "vault_version": 4,
-            "kdf_salt": material.kdf_salt,
-            "wrapped_urk": material.wrapped_urk,
-            "urk_nonce": material.urk_nonce,
-            "keyring_account": material.keyring_account,
-            "keyring_backend": material.keyring_backend,
-        });
-        persist(&material, || Ok(()))?;
-        let loaded = load(&candidate)?;
-        assert_eq!(loaded.super_password, material.super_password);
-        assert_eq!(loaded.keyring_backend, "env");
-        remove(&material, None)?;
-        assert!(read_auth_super(&material.keyring_account, "env")?.is_none());
+    fn env_auth_recovers_sent_material_in_a_second_process() -> Result<()> {
+        const CHILD: &str = "RSRS_TEST_AUTH_MATERIAL_CHILD";
+        let Some(stage) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir()?;
+            let root = root.path().canonicalize()?;
+            let module = module_path!().split_once("::").context("missing test module")?.1;
+            let name = format!("{module}::env_auth_recovers_sent_material_in_a_second_process");
+            for stage in ["persist", "recover"] {
+                let mut child = std::process::Command::new(std::env::current_exe()?);
+                child.args(["--exact", &name, "--test-threads=1", "--nocapture"])
+                    .env(CHILD, stage).env("RSRS_DATA_DIR", &root);
+                for name in ["RSRS_SUPER", "RSRS_SUPER_FILE", "RSRS_NO_KEYRING",
+                    "ONEMEMORY_SUPER", "ONEMEMORY_SUPER_FILE", "ONEMEMORY_NO_KEYRING",
+                    "RESPIRE_SUPER", "RESPIRE_SUPER_FILE", "RESPIRE_NO_KEYRING"] {
+                    child.env_remove(name);
+                }
+                let output = child.output()?;
+                assert!(output.status.success(), "child {stage} failed: {}",
+                    String::from_utf8_lossy(&output.stderr));
+                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "child {stage} did not execute the selected test: {}", String::from_utf8_lossy(&output.stdout));
+            }
+            assert_eq!(std::fs::read_dir(root.join("runtime/autostart/.env-custody"))?.count(), 0);
+            return Ok(());
+        };
+        let root = respire_client_host::config::control_roots()?.0;
+        let record = root.join("sent-candidate.json");
+        if stage == "persist" {
+            let material = generate_with_options(true)?;
+            assert_eq!(material.keyring_backend, "env");
+            let candidate = serde_json::json!({"stage":"Sent", "material":{
+                "vault_version":4, "kdf_salt":material.kdf_salt, "wrapped_urk":material.wrapped_urk,
+                "urk_nonce":material.urk_nonce, "keyring_account":material.keyring_account,
+                "keyring_backend":material.keyring_backend},
+                "super_sha256":format!("{:x}", Sha256::digest(material.super_password.as_bytes()))});
+            persist(&material, || {
+                std::fs::write(&record, serde_json::to_vec(&candidate)?)?;
+                Ok(())
+            })?;
+        } else {
+            assert_eq!(stage, "recover");
+            let candidate: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+            assert_eq!(candidate["stage"], "Sent");
+            let material = load(&candidate["material"])?;
+            assert_eq!(format!("{:x}", Sha256::digest(material.super_password.as_bytes())), candidate["super_sha256"]);
+            let slot = root.join("runtime/autostart/.env-custody").join(format!("{:x}.slot",
+                Sha256::digest(format!("super:{}", material.keyring_account).as_bytes())));
+            assert!(slot.is_file());
+            remove(&material, None)?;
+            assert!(!slot.try_exists()?);
+            assert!(read_auth_super(&material.keyring_account, "env")?.is_none());
+        }
         Ok(())
     }
 }

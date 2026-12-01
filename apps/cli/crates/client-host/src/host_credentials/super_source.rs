@@ -1,42 +1,18 @@
-//! Headless credential backend selection, `RSRS_SUPER_FILE`, and in-process `"env"` custody.
-use std::collections::BTreeMap;
-use std::io::Read;
-use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+//! Headless backend selection, Linux secret files, and private transaction custody.
+#[cfg(target_os = "linux")]
+use std::{io::Read, path::Path, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+#[cfg(target_os = "linux")]
+use anyhow::Context;
 
+mod env_custody;
+pub(crate) use env_custody::{ephemeral_read, ephemeral_write, ephemeral_remove};
+pub(super) use env_custody::validate_key;
+
+#[cfg(target_os = "linux")]
 const MAX_SUPER_FILE_BYTES: u64 = 4096;
 const BACKEND_PROBE_ACCOUNT: &str = "probe:respire-backend-check";
-
-static EPHEMERAL_SLOTS: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
-
-fn ephemeral_map() -> &'static Mutex<BTreeMap<String, String>> {
-    EPHEMERAL_SLOTS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-pub(crate) fn ephemeral_read(key: &str) -> Result<Option<String>> {
-    let guard = ephemeral_map()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("ephemeral credential store lock poisoned"))?;
-    Ok(guard.get(key).cloned())
-}
-
-pub(crate) fn ephemeral_write(key: &str, value: &str) -> Result<()> {
-    let mut guard = ephemeral_map()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("ephemeral credential store lock poisoned"))?;
-    guard.insert(key.to_owned(), value.to_owned());
-    Ok(())
-}
-
-pub(crate) fn ephemeral_remove(key: &str) -> Result<()> {
-    let mut guard = ephemeral_map()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("ephemeral credential store lock poisoned"))?;
-    guard.remove(key);
-    Ok(())
-}
 
 /// Whether `backend` is supported for host auth/session custody on this platform.
 pub fn is_supported_auth_backend(backend: &str) -> bool {
@@ -79,177 +55,165 @@ pub fn select_auth_backend(no_keyring: bool) -> &'static str {
     }
     #[cfg(target_os = "linux")]
     {
-        if probe_backend_available("secret_service") {
-            return "secret_service";
+        static BACKEND: OnceLock<&'static str> = OnceLock::new();
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        let backend = *BACKEND.get_or_init(|| {
+            if probe_backend_available("secret_service") { "secret_service" }
+            else if probe_backend_available("kernel") { "kernel" }
+            else { "env" }
+        });
+        if backend != "secret_service" && !WARNED.swap(true, Ordering::Relaxed) {
+            if backend == "kernel" {
+                eprintln!("warning: Linux Secret Service is unavailable; using volatile kernel keyring (keyutils) -- keys do not persist across reboot; set RSRS_SUPER or RSRS_SUPER_FILE for unattended restart");
+            } else {
+                eprintln!("warning: no Linux keyring backend is available; using headless env mode -- save your recovery code and set RSRS_SUPER or RSRS_SUPER_FILE");
+            }
         }
-        if probe_backend_available("kernel") {
-            eprintln!(
-                "warning: Linux Secret Service is unavailable; using volatile kernel keyring (keyutils) -- \
-                 keys do not persist across reboot; set RSRS_SUPER or RSRS_SUPER_FILE for unattended restart"
-            );
-            return "kernel";
-        }
-        eprintln!(
-            "warning: no Linux keyring backend is available; using headless env mode -- \
-             save your recovery code and set RSRS_SUPER or RSRS_SUPER_FILE"
-        );
-        "env"
+        backend
     }
 }
 
-/// Resolve super password from environment: `RSRS_SUPER` > `RSRS_SUPER_FILE` > `None`.
-pub fn resolve_env_super() -> Result<Option<String>> {
+/// Resolve only the direct environment factor, without consulting a file.
+pub fn resolve_direct_env_super() -> Result<Option<String>> {
     match crate::env::var("RSRS_SUPER") {
-        Ok(value) if !value.is_empty() => return Ok(Some(value)),
-        Ok(_) | Err(std::env::VarError::NotPresent) => {}
-        Err(std::env::VarError::NotUnicode(_)) => {
-            anyhow::bail!("RSRS_SUPER is not valid Unicode");
-        }
+        Ok(value) => Ok((!value.is_empty()).then_some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("RSRS_SUPER is not valid Unicode"),
     }
+}
+
+/// Direct environment factors win; secret files are supported only on Linux.
+pub fn resolve_env_super() -> Result<Option<String>> {
+    if let Some(value) = resolve_direct_env_super()? { return Ok(Some(value)); }
     match crate::env::var_os("RSRS_SUPER_FILE") {
-        Some(raw) if !raw.is_empty() => read_super_file(Path::new(&raw)).map(Some),
+        Some(raw) if !raw.is_empty() => {
+            #[cfg(target_os = "linux")]
+            { read_super_file(Path::new(&raw)).map(Some) }
+            #[cfg(not(target_os = "linux"))]
+            { anyhow::bail!("RSRS_SUPER_FILE is supported only on Linux; use RSRS_SUPER or native OS credentials"); }
+        }
         Some(_) | None => Ok(None),
     }
 }
 
+// Linux flag values differ on ARM; NONBLOCK prevents a substituted FIFO from hanging.
+#[cfg(target_os = "linux")]
+pub(super) fn nofollow_nonblock() -> i32 {
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+    { 0x40000 | 0x800 }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+    { 0x20000 | 0x800 }
+}
+
+#[cfg(target_os = "linux")]
 fn read_super_file(path: &Path) -> Result<String> {
-    let path_meta = std::fs::symlink_metadata(path)
-        .with_context(|| format!("cannot inspect RSRS_SUPER_FILE {}", path.display()))?;
-    anyhow::ensure!(
-        !path_meta.file_type().is_symlink(),
-        "RSRS_SUPER_FILE must not be a symlink"
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        anyhow::ensure!(
-            path_meta.file_attributes() & 0x400 == 0,
-            "RSRS_SUPER_FILE must not be a reparse point"
-        );
-    }
-    anyhow::ensure!(path_meta.is_file(), "RSRS_SUPER_FILE must be a regular file");
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("cannot open RSRS_SUPER_FILE {}", path.display()))?;
-    let meta = file
-        .metadata()
-        .with_context(|| format!("cannot inspect opened RSRS_SUPER_FILE {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        anyhow::ensure!(
-            meta.dev() == path_meta.dev() && meta.ino() == path_meta.ino(),
-            "RSRS_SUPER_FILE changed while opening"
-        );
-        anyhow::ensure!(
-            meta.permissions().mode() & 0o077 == 0,
-            "RSRS_SUPER_FILE permissions are too open; restrict to owner-only (chmod 600)"
-        );
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        anyhow::ensure!(
-            meta.file_attributes() & 0x400 == 0,
-            "RSRS_SUPER_FILE must not be a reparse point"
-        );
-    }
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(nofollow_nonblock()).open(path).map_err(|error| {
+            if error.raw_os_error() == Some(40) {
+                anyhow::anyhow!("RSRS_SUPER_FILE must not be a symlink")
+            } else { anyhow::anyhow!("cannot open RSRS_SUPER_FILE (io kind: {:?})", error.kind()) }
+        })?;
+    let meta = file.metadata().context("cannot inspect opened RSRS_SUPER_FILE")?;
     anyhow::ensure!(meta.is_file(), "RSRS_SUPER_FILE must be a regular file");
-    anyhow::ensure!(
-        meta.len() <= MAX_SUPER_FILE_BYTES,
-        "RSRS_SUPER_FILE exceeds maximum size"
-    );
+    anyhow::ensure!(meta.uid() == std::fs::metadata("/proc/self")?.uid(),
+        "RSRS_SUPER_FILE must be owned by the current user");
+    anyhow::ensure!(meta.mode() & 0o077 == 0,
+        "RSRS_SUPER_FILE permissions are too open; restrict to owner-only (chmod 600)");
+    anyhow::ensure!(meta.len() <= MAX_SUPER_FILE_BYTES, "RSRS_SUPER_FILE exceeds maximum size");
     let mut bytes = Vec::new();
-    file.take(MAX_SUPER_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("cannot read RSRS_SUPER_FILE {}", path.display()))?;
-    anyhow::ensure!(
-        bytes.len() as u64 <= MAX_SUPER_FILE_BYTES,
-        "RSRS_SUPER_FILE exceeds maximum size"
-    );
+    file.take(MAX_SUPER_FILE_BYTES + 1).read_to_end(&mut bytes)
+        .context("cannot read RSRS_SUPER_FILE")?;
+    anyhow::ensure!(bytes.len() as u64 <= MAX_SUPER_FILE_BYTES, "RSRS_SUPER_FILE exceeds maximum size");
     let text = String::from_utf8(bytes)
         .map_err(|_| anyhow::anyhow!("RSRS_SUPER_FILE is not valid UTF-8"))?;
-    let trimmed = text.trim();
-    anyhow::ensure!(!trimmed.is_empty(), "RSRS_SUPER_FILE is empty");
-    Ok(trimmed.to_owned())
+    anyhow::ensure!(!text.trim().is_empty(), "RSRS_SUPER_FILE is empty");
+    Ok(text.trim().to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::env::test_support::{EnvRestore, ENV_LOCK};
-    use std::io::Write;
+    use crate::host_credentials::{self as host, read_session_credentials};
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn super_file_reads_trimmed_and_respects_rsrs_super_precedence() -> Result<()> {
+    fn super_file_reads_trimmed_and_rejects_unsafe_sources() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("super.secret");
-        {
-            let mut f = std::fs::File::create(&file)?;
-            writeln!(f, "  A3-synthetic-secret-value  ")?;
+        let _direct = EnvRestore::set("RSRS_SUPER", Some(""));
+        let _source = EnvRestore::set("RSRS_SUPER_FILE", Some(file.to_str().context("UTF-8 path")?));
+        assert!(resolve_env_super().is_err());
+        std::fs::write(&file, b"  A3-never-leak-me\n")?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+        let error = resolve_env_super().unwrap_err().to_string();
+        assert!(error.contains("permissions are too open"));
+        assert!(!error.contains("A3-never-leak-me"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+        assert_eq!(resolve_env_super()?.as_deref(), Some("A3-never-leak-me"));
+        let link = dir.path().join("link.secret");
+        std::os::unix::fs::symlink(&file, &link)?;
+        let _link = EnvRestore::set("RSRS_SUPER_FILE", Some(link.to_str().context("UTF-8 path")?));
+        let error = resolve_env_super().unwrap_err().to_string();
+        assert_eq!(error, "RSRS_SUPER_FILE must not be a symlink");
+        assert!(!error.contains("A3-never-leak-me"));
+        let _file = EnvRestore::set("RSRS_SUPER_FILE", Some(file.to_str().context("UTF-8 path")?));
+        for bytes in [vec![b'A'; 4097], b" \n\t".to_vec(), vec![0xff]] {
+            std::fs::write(&file, bytes)?;
+            assert!(resolve_env_super().is_err());
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
-        }
-        let _r1 = EnvRestore::set("RSRS_SUPER", None);
-        let _r2 = EnvRestore::set("RSRS_SUPER_FILE", Some(&file.to_string_lossy()));
-        assert_eq!(
-            resolve_env_super()?.as_deref(),
-            Some("A3-synthetic-secret-value")
-        );
+        let _directory = EnvRestore::set("RSRS_SUPER_FILE", Some(dir.path().to_str().context("UTF-8 path")?));
+        assert!(resolve_env_super().unwrap_err().to_string().contains("regular file"));
+        let _wins = EnvRestore::set("RSRS_SUPER", Some("A3-direct"));
+        assert_eq!(resolve_env_super()?.as_deref(), Some("A3-direct"));
+        Ok(())
+    }
 
-        let _r3 = EnvRestore::set("RSRS_SUPER", Some("A3-explicit-env-wins"));
-        assert_eq!(resolve_env_super()?.as_deref(), Some("A3-explicit-env-wins"));
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn super_file_is_rejected_off_linux() -> Result<()> {
+        let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let _direct = EnvRestore::set("RSRS_SUPER", Some(""));
+        let _file = EnvRestore::set("RSRS_SUPER_FILE", Some("missing.secret"));
+        assert_eq!(resolve_env_super().unwrap_err().to_string(),
+            "RSRS_SUPER_FILE is supported only on Linux; use RSRS_SUPER or native OS credentials");
+        let _wins = EnvRestore::set("RSRS_SUPER", Some("A3-direct"));
+        assert_eq!(resolve_env_super()?.as_deref(), Some("A3-direct"));
         Ok(())
     }
 
     #[test]
-    fn super_file_rejects_missing_empty_oversized_directory_and_symlink() -> Result<()> {
+    fn healthy_keyring_precedes_invalid_super_file_for_session_and_configured_read() -> Result<()> {
+        use respire_protocol::credentials::{CredentialRequest, CredentialOperation, CREDENTIAL_SCHEMA_V};
         let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
         let dir = tempfile::tempdir()?;
-        let _r1 = EnvRestore::set("RSRS_SUPER", None);
-
-        // Missing file
-        let missing = dir.path().join("missing.secret");
-        let _rm = EnvRestore::set("RSRS_SUPER_FILE", Some(&missing.to_string_lossy()));
-        assert!(resolve_env_super().is_err());
-
-        // Empty / whitespace file
-        let empty = dir.path().join("empty.secret");
-        std::fs::write(&empty, b"   \n\t ")?;
-        let _re = EnvRestore::set("RSRS_SUPER_FILE", Some(&empty.to_string_lossy()));
-        assert!(resolve_env_super().is_err());
-
-        // Oversized file
-        let big = dir.path().join("big.secret");
-        std::fs::write(&big, vec![b'A'; 4097])?;
-        let _rb = EnvRestore::set("RSRS_SUPER_FILE", Some(&big.to_string_lossy()));
-        assert!(resolve_env_super().is_err());
-
-        // Directory
-        let _rd = EnvRestore::set("RSRS_SUPER_FILE", Some(&dir.path().to_string_lossy()));
-        assert!(resolve_env_super().is_err());
-
-        // Symlink (where supported)
+        let file = dir.path().join("super.secret");
+        std::fs::write(&file, b"stale-file-secret")?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let target = dir.path().join("real.secret");
-            std::fs::write(&target, b"A3-never-leak-me\n")?;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644))?;
-            let _rp = EnvRestore::set("RSRS_SUPER_FILE", Some(&target.to_string_lossy()));
-            let err = resolve_env_super().unwrap_err();
-            assert!(!err.to_string().contains("A3-never-leak-me"));
-
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
-            let link = dir.path().join("link.secret");
-            std::os::unix::fs::symlink(&target, &link)?;
-            let _rl = EnvRestore::set("RSRS_SUPER_FILE", Some(&link.to_string_lossy()));
-            let err = resolve_env_super().unwrap_err();
-            assert!(!err.to_string().contains("A3-never-leak-me"));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
         }
+        let _direct = EnvRestore::set("RSRS_SUPER", Some(""));
+        let _source = EnvRestore::set("RSRS_SUPER_FILE", Some(file.to_str().ok_or_else(|| anyhow::anyhow!("UTF-8 path"))?));
+        let backend = if cfg!(target_os = "linux") { "secret_service" } else { "native" };
+        let session = serde_json::json!({"vault_version":4, "keyring_account":"login-fixture", "keyring_backend":backend});
+        let request = CredentialRequest { credential_request: CREDENTIAL_SCHEMA_V,
+            id: uuid::Uuid::new_v4().to_string(), service:"rsrs".into(), account:"super:login-fixture".into(),
+            backend:backend.into(), operation:CredentialOperation::ReadConfigured };
+        for path in [file, dir.path().join("missing.secret")] {
+            let _source = EnvRestore::set("RSRS_SUPER_FILE", Some(path.to_str().ok_or_else(|| anyhow::anyhow!("UTF-8 path"))?));
+            host::tests::prime("super:login-fixture", Ok("healthy-keyring"))?;
+            assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("healthy-keyring"));
+            host::tests::prime("super:login-fixture", Ok("healthy-keyring"))?;
+            assert_eq!(host::execute(&request)?.as_deref(), Some("healthy-keyring"));
+        }
+        let _direct = EnvRestore::set("RSRS_SUPER", Some("direct-factor"));
+        assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("direct-factor"));
+        assert_eq!(host::execute(&request)?.as_deref(), Some("direct-factor"));
         Ok(())
     }
 
@@ -264,74 +228,47 @@ mod tests {
     }
 
     #[test]
-    fn env_backend_ephemeral_custody_and_super_file_unlock_roundtrip() -> Result<()> {
-        use crate::host_credentials::{
-            key_control, login, read_auth_super, read_session_credentials, remove_auth_material,
-            write_auth_super,
-        };
+    fn env_custody_is_private_validated_and_never_unlocks_a_session() -> Result<()> {
+        use host::{key_control, login, read_auth_super, remove_auth_material, write_auth_super};
+        use respire_protocol::credentials::{CredentialRequest, CredentialOperation, CredentialError, CREDENTIAL_SCHEMA_V};
         let _guard = ENV_LOCK.lock().map_err(|_| anyhow::anyhow!("env lock poisoned"))?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let _root = EnvRestore::set("RSRS_DATA_DIR", Some(root.to_str().ok_or_else(|| anyhow::anyhow!("UTF-8 path"))?));
+        let _direct = EnvRestore::set("RSRS_SUPER", Some(""));
+        let _file = EnvRestore::set("RSRS_SUPER_FILE", Some(""));
         let account = format!("login-{}", uuid::Uuid::new_v4().simple());
-        write_auth_super(&account, "env", "A3-ephemeral-super")?;
-        assert_eq!(
-            read_auth_super(&account, "env")?.as_deref(),
-            Some("A3-ephemeral-super")
-        );
-        login::write(&account, "env", "login-control", None, "{\"step\":1}")?;
-        assert_eq!(
-            login::read(&account, "env", "login-control")?.as_deref(),
-            Some("{\"step\":1}")
-        );
-        login::remove(&account, "env", "login-control", "{\"step\":1}")?;
-        assert!(login::read(&account, "env", "login-control")?.is_none());
-
+        write_auth_super(&account, "env", "A3-transaction")?;
+        assert_eq!(read_auth_super(&account, "env")?.as_deref(), Some("A3-transaction"));
+        login::write(&account, "env", "login-control", None, "continuation")?;
+        assert_eq!(login::read(&account, "env", "login-control")?.as_deref(), Some("continuation"));
+        login::remove(&account, "env", "login-control", "continuation")?;
         key_control::persist(&account, "env", "key-control", "k1")?;
         key_control::replace(&account, "env", "k1", "k2")?;
-        assert_eq!(
-            key_control::read(&account, "env", "key-control")?.as_deref(),
-            Some("k2")
-        );
+        assert_eq!(key_control::read(&account, "env", "key-control")?.as_deref(), Some("k2"));
         key_control::remove(&account, "env", "key-control", "k2")?;
-        assert!(key_control::read(&account, "env", "key-control")?.is_none());
-
-        remove_auth_material(&account, "env", "A3-ephemeral-super", None)?;
-
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("super.secret");
-        std::fs::write(&file, b"A3-from-super-file\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+        let session = serde_json::json!({"vault_version":4, "keyring_account":account, "keyring_backend":"env"});
+        assert!(read_session_credentials(&session).is_err());
+        let mut request = CredentialRequest { credential_request:CREDENTIAL_SCHEMA_V,
+            id:uuid::Uuid::new_v4().to_string(), service:"other".into(), account:format!("super:{account}"),
+            backend:"env".into(), operation:CredentialOperation::Read };
+        for operation in [CredentialOperation::Read, CredentialOperation::ReadConfigured,
+            CredentialOperation::Write("x".into()), CredentialOperation::Delete] {
+            request.operation = operation;
+            assert!(matches!(host::execute(&request), Err(CredentialError::Invalid)));
         }
-        let _r1 = EnvRestore::set("RSRS_SUPER", None);
-        let _r2 = EnvRestore::set("RSRS_SUPER_FILE", Some(&file.to_string_lossy()));
-        let session = serde_json::json!({
-            "vault_version": 4,
-            "keyring_account": account,
-            "keyring_backend": "env",
-        });
-        let (super_pw, login_pw) = read_session_credentials(&session)?;
-        assert_eq!(super_pw.as_deref(), Some("A3-from-super-file"));
-        assert!(login_pw.is_none());
-
-        // Finding #12: v1 unlock must not fail due to an invalid RSRS_SUPER_FILE.
-        let _r_bad_file = EnvRestore::set(
-            "RSRS_SUPER_FILE",
-            Some(&dir.path().join("does-not-exist.secret").to_string_lossy()),
-        );
-        let v1_session = serde_json::json!({
-            "vault_version": 1,
-            "pass": "v1-login-pass",
-        });
-        let (v1_super, v1_pass) = read_session_credentials(&v1_session)?;
-        assert!(v1_super.is_none());
-        assert_eq!(v1_pass.as_deref(), Some("v1-login-pass"));
-
-        // Finding #2: remove_auth_material for env backend must not conflict with unrelated RSRS_SUPER.
-        let _r_other_super = EnvRestore::set("RSRS_SUPER", Some("A3-unrelated-shell-super"));
-        let rollback_account = format!("login-{}", uuid::Uuid::new_v4().simple());
-        write_auth_super(&rollback_account, "env", "A3-tx-super")?;
-        remove_auth_material(&rollback_account, "env", "A3-tx-super", None)?;
+        for key in ["super:legacy-fixture", "invalid:login-fixture", "super:login-../escape",
+            "super:login-fixture:other", &format!("super:login-{}", "a".repeat(128))] {
+            assert!(ephemeral_read(key).is_err());
+            assert!(ephemeral_write(key, "x").is_err());
+            assert!(ephemeral_remove(key).is_err());
+        }
+        let _external = EnvRestore::set("RSRS_SUPER", Some("A3-external"));
+        assert_eq!(read_session_credentials(&session)?.0.as_deref(), Some("A3-external"));
+        remove_auth_material(&account, "env", "A3-transaction", None)?;
+        assert_eq!(std::fs::read_dir(root.join("runtime/autostart/.env-custody"))?.count(), 0);
+        let v1 = serde_json::json!({"vault_version":1, "pass":"v1-password"});
+        assert_eq!(read_session_credentials(&v1)?.1.as_deref(), Some("v1-password"));
         Ok(())
     }
 }

@@ -7,12 +7,12 @@ use anyhow::{anyhow, Context, Result};
 const SERVICE: &str = "rsrs";
 const VAULT_SERVICE: &str = "rsrs";
 
-pub fn is_os_keyring_backend(backend: &str) -> bool {
-    matches!(backend, "native" | "secret_service" | "kernel")
+pub fn is_persistent_auth_backend(backend: &str) -> bool {
+    matches!(backend, "native" | "secret_service")
 }
 
 pub fn is_supported_auth_backend(backend: &str) -> bool {
-    is_os_keyring_backend(backend) || backend == "env"
+    is_persistent_auth_backend(backend) || matches!(backend, "kernel" | "env")
 }
 
 #[derive(Clone, Copy)]

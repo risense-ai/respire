@@ -293,6 +293,42 @@ mod tests {
     use crate::env::test_support::{EnvRestore, ENV_LOCK};
     use ProviderUnavailableCode::*;
     use serde_json::json;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static ENTRY: Cell<Option<(String, keyring::Entry)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn prime(account: &str, value: std::result::Result<&str, keyring::Error>) -> Result<()> {
+        let entry = keyring::Entry::new_with_credential(
+            keyring::mock::default_credential_builder().build(None, "rsrs", account)?);
+        match value {
+            Ok(value) => entry.set_password(value)?,
+            Err(error) => entry.get_credential().downcast_ref::<keyring::mock::MockCredential>()
+                .context("expected mock credential")?.set_error(error),
+        }
+        ENTRY.set(Some((account.to_owned(), entry)));
+        Ok(())
+    }
+
+    #[test]
+    fn provider_read_maps_real_keyring_errors_without_secret_leaks() -> Result<()> {
+        for (error, expected) in [
+            (keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("private-error"))), AccessDenied),
+            (keyring::Error::PlatformFailure(Box::new(std::io::Error::other("private-error"))), PlatformFailure),
+            (keyring::Error::Ambiguous(Vec::new()), Ambiguous),
+            (keyring::Error::BadEncoding(vec![0xff]), BadEncoding),
+            (keyring::Error::Invalid("private-field".into(), "private-error".into()), InvalidConfiguration),
+        ] {
+            prime("classify:ds", Err(error))?;
+            assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Err(expected));
+        }
+        prime("classify:ds", Err(keyring::Error::NoEntry))?;
+        assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Ok(None));
+        prime("classify:ds", Ok("fixture-key"))?;
+        assert_eq!(read_provider_credential("rsrs", "classify:ds", &["native"]), Ok(Some("fixture-key".into())));
+        Ok(())
+    }
 
     #[test]
     fn provider_credentials_fall_back_only_for_missing_or_unavailable_slots() -> Result<()> {
