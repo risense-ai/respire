@@ -255,7 +255,11 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags> {
             "--supervised" => flags.supervised = true,
             "--host" => {
                 let value = args.next().context("--host requires a value")?;
-                anyhow::ensure!(!value.is_empty(), "--host requires a loopback address");
+                anyhow::ensure!(
+                    value == "localhost"
+                        || value.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()),
+                    "--host requires an IPv4 loopback address (127.0.0.1) or localhost"
+                );
                 flags.host = value;
             }
             "--port" => {
@@ -360,6 +364,8 @@ mod frontend_route_tests {
         assert!(!super::should_detach_console(false, false, true, true));
         assert!(!super::should_detach_console(false, false, false, false));
         assert!(parse(&["--runtime-internal"])?.serve);
+        assert_eq!(parse(&["serve", "--host", "127.0.0.1"])?.host, "127.0.0.1");
+        assert_eq!(parse(&["serve", "--host", "localhost"])?.host, "localhost");
         assert_eq!(parse(&["serve", "--port", "15169"])?.port, Some(15169));
         assert!(parse(&["--version"])?.version);
         for args in [
@@ -371,6 +377,8 @@ mod frontend_route_tests {
             vec!["--runtime-background-internal"],
             vec!["--runtime-exit-observer-internal"],
             vec!["serve", "--port", "0"],
+            vec!["serve", "--host", "::1"],
+            vec!["serve", "--host", "0.0.0.0"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }

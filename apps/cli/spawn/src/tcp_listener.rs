@@ -37,7 +37,10 @@ pub fn tcp_listener_pid_on(port: u16) -> io::Result<Option<u32>> {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         let buf_bytes = words.len() * std::mem::size_of::<u32>();
-        return parse_tcp_listener_table(&words[..buf_bytes / std::mem::size_of::<u32>()], port);
+        let written = usize::try_from(size)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "TCP table size overflow"))?
+            .min(buf_bytes);
+        return parse_tcp_listener_table(&words[..written / std::mem::size_of::<u32>()], port);
     }
     Err(io::Error::other("TCP listener table size did not stabilize"))
 }

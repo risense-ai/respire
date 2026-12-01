@@ -138,10 +138,16 @@ for (const appDir of ["runtime", "cli"]) {
     const rel = path.relative(root, rsFile).replace(/\\/g, "/");
     if (/(?:^|\/)(?:tests|examples)\/|test[^/]*\.rs$/.test(rel)) continue;
     const prodText = fs.readFileSync(rsFile, "utf8").split(/\r?\n#\[cfg\(test\)\]/)[0];
-    if (/Command::new\(\s*"netstat"\s*\)/.test(prodText)) {
+    if (/Command::new\(\s*"netstat(?:\.exe)?"\s*\)/s.test(prodText)) {
       errors.push(`${rel} MUST NOT spawn netstat.exe; use respire_spawn::tcp_listener_pid_on`);
     }
   }
+}
+const runtimeTcpListenerPath = path.join(root, "apps", "runtime", "spawn", "src", "tcp_listener.rs");
+const cliTcpListenerPath = path.join(root, "apps", "cli", "spawn", "src", "tcp_listener.rs");
+if (!fs.existsSync(runtimeTcpListenerPath) || !fs.existsSync(cliTcpListenerPath) ||
+    !fs.readFileSync(runtimeTcpListenerPath).equals(fs.readFileSync(cliTcpListenerPath))) {
+  errors.push("apps/runtime/spawn/src/tcp_listener.rs and apps/cli/spawn/src/tcp_listener.rs MUST remain byte-identical");
 }
 const pluginsWinPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins_windows.go");
 const pluginsGoPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins.go");

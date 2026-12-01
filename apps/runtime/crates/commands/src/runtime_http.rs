@@ -59,7 +59,7 @@ fn request_metadata(parts: &axum::http::request::Parts, peer: SocketAddr) -> Opt
 
 use serde_json::json;
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 
 struct HttpRequest {
     method: tiny_http::Method,
@@ -350,18 +350,17 @@ pub fn bind_runtime(port: Option<u16>, host: &str) -> anyhow::Result<BoundRuntim
         addresses
             .iter()
             .find(|address| address.is_ipv4())
-            .or_else(|| addresses.first())
             .copied()
-            .ok_or_else(|| anyhow::anyhow!("localhost has no loopback address"))?
+            .ok_or_else(|| anyhow::anyhow!("localhost has no IPv4 loopback address"))?
     } else {
-        let ip: IpAddr = host.parse().map_err(|_| {
-            anyhow::anyhow!("local runtime requires a literal loopback IP or localhost")
+        let ip: Ipv4Addr = host.parse().map_err(|_| {
+            anyhow::anyhow!("local runtime requires an IPv4 loopback address (127.0.0.1) or localhost")
         })?;
         anyhow::ensure!(
             ip.is_loopback(),
             "local runtime cannot bind a non-loopback address"
         );
-        SocketAddr::new(ip, actual)
+        SocketAddr::new(ip.into(), actual)
     };
     set_access_token(None);
     let server = std::net::TcpListener::bind(address)
