@@ -1,15 +1,20 @@
 :root {
   font-size: clamp(14px, 0.5rem + 0.62vw, 18.8px);
   --paper: #f7f7f2;
+  --sidebar: #f3efe8;
   --panel: #fffefa;
   --ink: #1c302d;
   --muted: #51645e;
   --pine: #183e34;
   --accent: #286954;
+  --amber: #977342;
+  --amber-soft: #f4ebdc;
+  --amber-line: #d4c2a6;
   --mint: #e2eee4;
   --rule: #d6ded4;
   --space: 1rem;
   --radius: .8rem;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-family: "Segoe UI", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
