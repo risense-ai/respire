@@ -6,7 +6,7 @@
 - [x] Obtain Maintainer approval and `spec:approved` label on Issue #184, then sync `openspec/specs/architecture-guardrails/spec.md` in the first Resource-only commit on Wave 2.
 
 ## 2. Runtime Bind Policy, Salted-Hash Token & Lifecycle APIs (Wave 2)
-- [x] Extract a shared IPv4 loopback (`127.0.0.1`) vs `--allow-lan` (`0.0.0.0`) policy validator used identically by `parse_flags` (`apps/runtime/runtime/src/main.rs`) and `bind_runtime` (`apps/runtime/crates/commands/src/runtime_http.rs`), keeping `url` pinned to `http://127.0.0.1:<port>`.
+- [x] Extract a shared IPv4 loopback (`127.0.0.1`) vs `--allow-lan` (`0.0.0.0`) policy validator used identically by `parse_flags` (`apps/runtime/runtime/src/main.rs`) and `bind_runtime` (`apps/runtime/crates/commands/src/runtime_http.rs`), keeping `url` pinned to `http://127.0.0.1:<port>` in `--allow-lan` mode (while default loopback mode reflects the actual bound IPv4 loopback address).
 - [x] Implement symlink-checked `<main_data_dir>/runtime/lan_token.hash` (`v1:sha256:<salt>:<digest>`, `durable::replace_file`), `RSRS_RPC_TOKEN` precedence, hot constant-time verification (no `OnceLock` freeze), and Windows pre-detach + pre-bind fail-closed validation.
 - [x] Add mutex-serialized, loopback-only `POST /api/runtime/lan-token/reset` and `DELETE /api/runtime/lan-token` requiring local `runtime/token` Bearer auth, rejecting `Origin`/`Cookie` (`403`), returning `409` when `RSRS_RPC_TOKEN` is set, and returning `Cache-Control: no-store`.
 - [x] Add optional `lan_enabled` and `lan_token_source` to `/api/health` (and `lan_enabled` to `endpoint.json`, omitted when `false`/none) and fail explicitly on `probe_runtime` mode mismatch.
