@@ -19,7 +19,7 @@ fn is_loopback_only_method(method: &str) -> bool {
 
     matches!(
         method,
-        "runtime.stop" | READ_METHOD | VALIDATE_METHOD | APPLY_METHOD
+        "runtime.stop" | "cli.exec" | "model.configure" | READ_METHOD | VALIDATE_METHOD | APPLY_METHOD
     )
 }
 

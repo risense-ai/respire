@@ -153,13 +153,71 @@ fn remote_host_operations_are_forbidden() -> Result<()> {
                 let result = send(&app, route, LAN, &[("authorization", &auth)], Body::from("{}")).await?;
                 assert_eq!(result.status(), 403, "{route:?}");
             }
+            let login = ("POST", "/v1/host/transactions/login");
+            for headers in [&[][..], &[("authorization", auth.as_str())][..]] {
+                let reply = send(&app, login, LAN, headers, Body::empty()).await?;
+                assert_eq!(payload(reply, 403).await?["code"], "loopback_required");
+            }
+            let reply = send(&app, login, LOOPBACK, &[], Body::empty()).await?;
+            assert_eq!(reply.status(), 401);
+            let lan_headers = [("authorization", auth.as_str())];
             for path in ["/api/rpc", "/rpc"] {
-                for method in ["runtime.stop", "core_config.read", "core_config.validate", "core_config.apply"] {
+                for method in ["runtime.stop", "core_config.read", "core_config.validate", "core_config.apply", "cli.exec", "model.configure"] {
                     let body = json!({"v":1,"id":"fixture","method":method});
                     let reply = send(&app, ("POST", path), LAN, &[("authorization", &auth)], Body::from(body.to_string())).await?;
                     assert_eq!(payload(reply, 403).await?["error"], "loopback required", "{path} {method}");
                 }
+                for method in ["cli.exec", "model.configure", "runtime.status"] {
+                    let (local, headers) = if method == "runtime.status" {
+                        (LAN, &lan_headers[..])
+                    } else {
+                        (LOOPBACK, &[][..])
+                    };
+                    let body = json!({"v":1,"id":"fixture","method":method});
+                    let reply = send(&app, ("POST", path), local, headers, Body::from(body.to_string())).await?;
+                    assert_eq!(
+                        payload(reply, 400).await?["error"],
+                        "runtime worker is not running",
+                        "{path} {method}"
+                    );
+                }
             }
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn loopback_unlock_accepts_file_and_environment_bearers() -> Result<()> {
+    isolated(module_path!(), "loopback_unlock_accepts_file_and_environment_bearers", || {
+        run_http(async {
+            let lan_token = reset_lan_token().expect("configure LAN token");
+            fs::write(crate::net_rpc::token_path(), LOCAL_TOKEN)?;
+            std::env::set_var(TOKEN_ENV, format!("  {ENV_TOKEN}  "));
+            let app = app(LOOPBACK, true);
+            let route = ("POST", "/api/runtime/unlock");
+            for token in [LOCAL_TOKEN, ENV_TOKEN] {
+                let auth = format!("Bearer {token}");
+                let reply = send(&app, route, LOOPBACK, &[("authorization", &auth)], Body::from("{}")).await?;
+                assert_eq!(payload(reply, 409).await?["error"], "runtime_unlock_failed");
+                let duplicate = [("authorization", auth.as_str()); 2];
+                let reply = send(&app, route, LOOPBACK, &duplicate, Body::empty()).await?;
+                assert_eq!(reply.status(), 401);
+            }
+            let wrong = format!("Bearer {WRONG}");
+            let reply = send(&app, route, LOOPBACK, &[("authorization", &wrong)], Body::empty()).await?;
+            assert_eq!(reply.status(), 401);
+            for route in [RESET, REVOKE] {
+                let auth = format!("Bearer {ENV_TOKEN}");
+                let reply = send(&app, route, LOOPBACK, &[("authorization", &auth)], Body::empty()).await?;
+                assert_eq!(reply.status(), 401);
+                assert_eq!(payload(manage(&app, route, &[]).await?, 409).await?["error"], "lan_token_managed_by_env");
+            }
+            std::env::remove_var(TOKEN_ENV);
+            fs::remove_file(crate::net_rpc::token_path())?;
+            let hash_token = format!("Bearer {lan_token}");
+            let reply = send(&app, route, LOOPBACK, &[("authorization", &hash_token)], Body::empty()).await?;
+            assert_eq!(reply.status(), 401);
             Ok(())
         })
     })

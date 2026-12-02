@@ -319,6 +319,7 @@ async fn login(State(bound): State<SocketAddr>, ConnectInfo(crate::network::Peer
     request: Request<Body>) -> V1Result<Response> {
     use respire_app::login_transaction::{request_login, LoginAdmission};
     let (parts, body) = request.into_parts();
+    super::owner_request::admit_loopback_only(&parts, peer, bound)?;
     let scope = transport::authorize(&parts, peer, bound).await?;
     if parts.uri.query().is_some() { return Err(transport::invalid()); }
     let intent = transport::json(body, 1024).await?;

@@ -1,5 +1,5 @@
 use super::host_config::{view, ModelNetwork};
-use super::{rest_dispatch, transport, V1Result};
+use super::{rest_dispatch, transport, Problem, V1Result};
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
@@ -22,6 +22,13 @@ pub(super) async fn patch(
     }
     let input: Value = transport::json(body, 8192).await?;
     let fields = input.as_object().ok_or_else(transport::invalid)?;
+    if !peer.ip().is_loopback() && fields.contains_key("proxy_url") {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "loopback_required",
+            "Loopback connection required",
+        ));
+    }
     for (key, value) in fields {
         let valid = match key.as_str() {
             "language" => matches!(value.as_str(), Some("en" | "zh")),

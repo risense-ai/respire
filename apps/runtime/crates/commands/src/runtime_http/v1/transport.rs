@@ -64,12 +64,8 @@ pub(super) async fn require_local_bearer_with_lan(
     }
     let presented = fingerprint(presented);
     super::owner_control::bounded_blocking(move || {
-        let current = current_bearer().ok_or_else(unauthorized)?;
-        if equal_fingerprint(&current, &presented) {
-            Ok(AuthCred::LocalBearer(current))
-        } else {
-            Err(unauthorized())
-        }
+        let credential = AuthCred::LocalBearer(presented);
+        bearer_is_current(&credential).then_some(credential).ok_or_else(unauthorized)
     }).await
 }
 
@@ -104,7 +100,7 @@ pub(super) fn has_live_scope_for(loopback: bool, allow_lan: bool) -> bool {
     use super::super::lan_auth::{lan_token_source, LanTokenSource};
 
     let credential_ready = if loopback {
-        current_bearer().is_some()
+        current_bearers().next().is_some()
     } else {
         allow_lan && matches!(lan_token_source(), Ok(LanTokenSource::Env | LanTokenSource::Hash))
     };
@@ -161,8 +157,14 @@ fn fingerprint(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
 }
 
-fn current_bearer() -> Option<[u8; 32]> {
-    crate::net_rpc::read_token().ok().flatten().map(|token| fingerprint(&token))
+fn current_bearers() -> impl Iterator<Item = [u8; 32]> {
+    [
+        crate::net_rpc::read_local_token_file().ok().flatten(),
+        crate::net_rpc::read_env_token(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|token| fingerprint(&token))
 }
 
 fn equal_fingerprint(left: &[u8; 32], right: &[u8; 32]) -> bool {
@@ -172,7 +174,9 @@ fn equal_fingerprint(left: &[u8; 32], right: &[u8; 32]) -> bool {
 pub(super) fn bearer_is_current(credential: &AuthCred) -> bool {
     match credential {
         AuthCred::LocalBearer(expected) => {
-            current_bearer().is_some_and(|actual| equal_fingerprint(&actual, expected))
+            current_bearers().fold(false, |matched, actual| {
+                matched | equal_fingerprint(&actual, expected)
+            })
         }
         AuthCred::LanToken(fp) => super::super::lan_auth::lan_record_is_current(fp),
     }

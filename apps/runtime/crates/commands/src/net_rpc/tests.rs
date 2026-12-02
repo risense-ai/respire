@@ -423,9 +423,8 @@ fn default_port_is_15169() -> Result<(), String> {
 }
 
 #[test]
-fn rpc_port_reads_env() -> Result<(), String> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn rpc_port_reads_env() {
+    let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let prev = respire_app::env::var("RSRS_RPC_PORT").ok();
     std::env::set_var("RSRS_RPC_PORT", "26111");
     let got = rpc_port();
@@ -433,10 +432,7 @@ fn rpc_port_reads_env() -> Result<(), String> {
         Some(v) => std::env::set_var("RSRS_RPC_PORT", v),
         None => std::env::remove_var("RSRS_RPC_PORT"),
     }
-    if got != 26111 {
-        return Err(format!("got {got}"));
-    }
-    Ok(())
+    assert_eq!(got, 26111);
 }
 
 #[test]
@@ -494,50 +490,111 @@ fn version_newer_dev() -> Result<(), String> {
 }
 
 #[test]
-fn token_env_beats_file() -> Result<(), String> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let prev_data = respire_app::env::var("RSRS_DATA_DIR").ok();
-    let prev_tok = respire_app::env::var("RSRS_RPC_TOKEN").ok();
-    std::env::set_var("RSRS_DATA_DIR", dir.path());
-    std::env::set_var("RSRS_RPC_TOKEN", "from-env");
-    let got = load_token();
-    match prev_data {
-        Some(v) => std::env::set_var("RSRS_DATA_DIR", v),
-        None => std::env::remove_var("RSRS_DATA_DIR"),
-    }
-    match prev_tok {
-        Some(v) => std::env::set_var("RSRS_RPC_TOKEN", v),
-        None => std::env::remove_var("RSRS_RPC_TOKEN"),
-    }
-    if got.as_deref() != Some("from-env") {
-        return Err(format!("{got:?}"));
-    }
-    Ok(())
+fn token_env_beats_file() -> Result<()> {
+    with_token_dir(|_| {
+        persist_token("  file-token\n")?;
+        std::env::set_var("RSRS_RPC_TOKEN", "  from-env\n");
+        assert_eq!(read_env_token().as_deref(), Some("from-env"));
+        assert_eq!(read_token()?.as_deref(), Some("from-env"));
+        assert_eq!(read_local_token_file()?.as_deref(), Some("file-token"));
+        std::env::set_var("RSRS_RPC_TOKEN", " \t ");
+        assert_eq!(read_env_token(), None);
+        assert_eq!(read_token()?.as_deref(), Some("file-token"));
+        Ok(())
+    })
 }
 
 #[test]
-fn persist_and_load_token_file() -> Result<(), String> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let prev_data = respire_app::env::var("RSRS_DATA_DIR").ok();
-    let prev_tok = respire_app::env::var("RSRS_RPC_TOKEN").ok();
-    std::env::remove_var("RSRS_RPC_TOKEN");
+fn persist_and_load_token_file() -> Result<()> {
+    with_token_dir(|dir| {
+        assert_eq!(read_local_token_file()?, None);
+        persist_token("old-token")?;
+        let old = dir.join("old-token");
+        fs::hard_link(token_path(), &old)?;
+        persist_token("file-token")?;
+        assert_eq!(read_token()?.as_deref(), Some("file-token"));
+        assert_eq!(fs::read_to_string(old)?, "old-token");
+        assert_eq!(fs::read_dir(dir.join("runtime"))?.count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(token_path())?.permissions().mode() & 0o777, 0o600);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn persist_rejects_token_and_runtime_symlinks_but_allows_linked_ancestors() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    with_token_dir(|dir| {
+        let outside = dir.join("outside");
+        fs::create_dir(&outside)?;
+        let runtime = dir.join("runtime");
+        symlink(&outside, &runtime)?;
+        assert!(persist_token("new").is_err());
+        assert!(!outside.join("token").exists());
+        fs::remove_file(&runtime)?;
+        fs::create_dir(&runtime)?;
+        let target = outside.join("token");
+        symlink(&target, token_path())?;
+        assert!(persist_token("new").is_err());
+        assert!(!target.exists());
+        fs::write(&target, "original")?;
+        assert!(persist_token("new").is_err());
+        assert_eq!(fs::read_to_string(&target)?, "original");
+        let alias = dir.join("alias");
+        symlink(&outside, &alias)?;
+        std::env::set_var("RSRS_DATA_DIR", &alias);
+        persist_token("under-alias")?;
+        assert_eq!(fs::read_to_string(outside.join("runtime/token"))?, "under-alias");
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn persist_rejects_runtime_and_token_junctions() -> Result<()> {
+    with_token_dir(|dir| {
+        let link = |cwd: &Path, name: &str, target: &str| -> Result<()> {
+            let output = std::process::Command::new("cmd.exe")
+                .current_dir(cwd)
+                .args(["/d", "/c", "mklink", "/j", name, target])
+                .output()?;
+            ensure!(output.status.success(), "could not create test junction: {output:?}");
+            Ok(())
+        };
+        let rejected = || {
+            let error = persist_token("new").expect_err("junction must be rejected").to_string();
+            assert!(error.contains("reparse point") || error.contains("symlink"), "{error}");
+        };
+        fs::create_dir(dir.join("outside"))?;
+        let runtime = dir.join("runtime");
+        link(dir, "runtime", "outside")?;
+        rejected();
+        assert!(!dir.join("outside/token").exists());
+        fs::remove_dir(&runtime)?;
+        fs::create_dir(&runtime)?;
+        link(&runtime, "token", r"..\outside")?;
+        rejected();
+        fs::remove_dir(token_path())?;
+        Ok(())
+    })
+}
+
+fn with_token_dir(run: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir()?;
+    let previous = ["RSRS_DATA_DIR", "RSRS_RPC_TOKEN"].map(|key| (key, std::env::var_os(key)));
     std::env::set_var("RSRS_DATA_DIR", dir.path());
-    persist_token("file-token").map_err(|e| e.to_string())?;
-    let got = load_token();
-    match prev_data {
-        Some(v) => std::env::set_var("RSRS_DATA_DIR", v),
-        None => std::env::remove_var("RSRS_DATA_DIR"),
+    std::env::remove_var("RSRS_RPC_TOKEN");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(dir.path())));
+    for (key, value) in previous {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
     }
-    match prev_tok {
-        Some(v) => std::env::set_var("RSRS_RPC_TOKEN", v),
-        None => std::env::remove_var("RSRS_RPC_TOKEN"),
-    }
-    if got.as_deref() != Some("file-token") {
-        return Err(format!("{got:?}"));
-    }
-    Ok(())
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
