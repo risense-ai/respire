@@ -486,13 +486,14 @@ pub fn dispatch_deferred_with_lan(
             return true;
         }
     };
-    let admission = match admit(&request, &operation) {
-        Ok(Admission::New(guard)) => guard,
-        Ok(Admission::Replay(response)) => {
+    let admission = match admit_with_lan(&request, &operation, lan_fp) {
+        Ok(None) => return false,
+        Ok(Some(Admission::New(guard))) => guard,
+        Ok(Some(Admission::Replay(response))) => {
             action(response);
             return true;
         }
-        Ok(Admission::InProgress) => {
+        Ok(Some(Admission::InProgress)) => {
             action(error_response(
                     &request,
                     "request_in_progress",
@@ -500,7 +501,7 @@ pub fn dispatch_deferred_with_lan(
                 ));
             return true;
         }
-        Ok(Admission::Unknown) => {
+        Ok(Some(Admission::Unknown)) => {
             action(error_response(
                     &request,
                     "result_unknown",
@@ -513,14 +514,6 @@ pub fn dispatch_deferred_with_lan(
             return true;
         }
     };
-    if lan_fp.is_some_and(|fp| !crate::runtime_http::lan_auth::lan_record_is_current(&fp)) {
-        INFLIGHT
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&operation.storage_id);
-        drop(admission);
-        return false;
-    }
     let scope = operation.scope.clone();
     let args = request.args.clone();
     let wait = request

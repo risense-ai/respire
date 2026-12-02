@@ -112,6 +112,9 @@ pub fn serve(flags: RuntimeFlags) -> Result<()> {
     if probe_runtime_with_lan(flags.allow_lan)? {
         return Ok(());
     }
+    if flags.allow_lan {
+        crate::runtime_http::require_lan_token_configured()?;
+    }
     // Keep installation ownership for the listener's entire lifetime. A port
     // override must not start a second host for the same installation or replace
     // its endpoint record, which the former local-socket name also prevented.

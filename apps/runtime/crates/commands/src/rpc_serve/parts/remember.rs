@@ -344,6 +344,16 @@ fn admit(
     request: &RpcRequest,
     operation: &OperationIdentity,
 ) -> Result<Admission, (String, String)> {
+    admit_with_lan(request, operation, None)?.ok_or_else(|| {
+        ("unauthorized".to_owned(), "unauthorized".to_owned())
+    })
+}
+
+fn admit_with_lan(
+    request: &RpcRequest,
+    operation: &OperationIdentity,
+    lan_fp: Option<[u8; 32]>,
+) -> Result<Option<Admission>, (String, String)> {
     let _scope_held = read_request_identity(request)?;
     let gate = shared_exclusive();
     // Legacy progress must observe the command while it holds the execution gate.
@@ -357,12 +367,15 @@ fn admit(
     let mut admitted = ADMISSIONS.lock().map_err(|_| (
         "admission_lock_poisoned".to_owned(), "runtime admission lock is poisoned".to_owned(),
     ))?;
+    if lan_fp.is_some_and(|fp| !crate::runtime_http::lan_auth::lan_record_is_current(&fp)) {
+        return Ok(None);
+    }
     let current = request_current_scope(request)?;
     if !skips_gate && held.is_none() {
         validate_scope(request.scope.as_ref(), &current)?;
         return Err(model_switch_busy());
     }
-    admit_locked(request, operation, &current, &mut admitted)
+    admit_locked(request, operation, &current, &mut admitted).map(Some)
 }
 
 #[cfg(test)]
