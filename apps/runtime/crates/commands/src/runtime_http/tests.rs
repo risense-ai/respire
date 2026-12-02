@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::router;
 use crate::network::{Listener, Peer};
 use std::net::SocketAddr;
@@ -150,5 +151,7 @@ fn bind_runtime_accepts_ipv4_loopback_and_rejects_non_ipv4_or_lan() -> anyhow::R
 }
 
 mod lan_auth_http;
+mod lan_auth_routes;
+mod lan_auth_v1;
 mod large_alias;
 pub(super) use large_alias::LegacyBodyObserver;

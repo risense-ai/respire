@@ -44,9 +44,7 @@ pub(super) async fn require_local_bearer_with_lan(
     local: SocketAddr,
     allow_lan: bool,
 ) -> V1Result<AuthCred> {
-    super::owner_request::admit_selected_with_lan(parts, peer, local, allow_lan)?;
-    if !peer.ip().is_loopback() {
-        let candidate = lan_token(parts)?.to_owned();
+    if let Some(candidate) = super::owner_request::admit_selected_with_lan(parts, peer, local, allow_lan)? {
         return super::owner_control::bounded_blocking(move || {
             super::super::lan_auth::verify_lan_token(&candidate)
                 .map(AuthCred::LanToken)
@@ -73,25 +71,6 @@ pub(super) async fn require_local_bearer_with_lan(
             Err(unauthorized())
         }
     }).await
-}
-
-pub(super) fn lan_token(parts: &axum::http::request::Parts) -> V1Result<&str> {
-    use super::owner_request::single;
-    let auth = single(&parts.headers, header::AUTHORIZATION.as_str()).map_err(|_| unauthorized())?;
-    let token = single(&parts.headers, "x-respire-token").map_err(|_| unauthorized())?;
-    let bearer = auth
-        .map(|value| {
-            value
-                .split_once(' ')
-                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
-                .map(|(_, token)| token)
-                .ok_or_else(unauthorized)
-        })
-        .transpose()?;
-    if matches!((bearer, token), (Some(a), Some(b)) if !super::super::lan_auth::constant_time_eq_str(a, b)) {
-        return Err(unauthorized());
-    }
-    bearer.or(token).ok_or_else(unauthorized)
 }
 
 /// Bind the checked credential to the currently verified unlocked

@@ -156,7 +156,8 @@ async fn handle(
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     let local = super::local_addr(&parts, state.bound);
-    super::owner_request::admit_selected_with_lan(&parts, peer, local, state.allow_lan)?;
+    let lan_candidate =
+        super::owner_request::admit_selected_with_lan(&parts, peer, local, state.allow_lan)?;
     let expires = tokio::time::Instant::from_std(deadline);
 
     // Check the credential under a shared permit before reading the body.
@@ -164,13 +165,12 @@ async fn handle(
         expires,
         bounded_blocking(move || {
             use super::owner_control::OwnerAuth;
-            let auth = if peer.ip().is_loopback() {
-                OwnerAuth::NativeLease(admit_action(&parts, endpoint.action())?)
-            } else {
-                let token = super::transport::lan_token(&parts)?;
-                let fp = super::super::lan_auth::verify_lan_token(token)
+            let auth = if let Some(candidate) = lan_candidate {
+                let fp = super::super::lan_auth::verify_lan_token(&candidate)
                     .ok_or_else(super::transport::unauthorized)?;
                 OwnerAuth::LanToken(fp)
+            } else {
+                OwnerAuth::NativeLease(admit_action(&parts, endpoint.action())?)
             };
             Ok((parts, auth))
         }),

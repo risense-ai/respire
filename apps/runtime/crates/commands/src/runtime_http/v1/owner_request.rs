@@ -39,7 +39,7 @@ pub(super) fn admit_loopback_only(
 }
 
 pub(super) fn admit_selected(parts: &Parts, peer: SocketAddr, bound: SocketAddr) -> V1Result<()> {
-    admit_selected_with_lan(parts, peer, bound, false)
+    admit_selected_with_lan(parts, peer, bound, false).map(|_| ())
 }
 
 pub(super) fn admit_selected_with_lan(
@@ -47,12 +47,12 @@ pub(super) fn admit_selected_with_lan(
     peer: SocketAddr,
     local: SocketAddr,
     allow_lan: bool,
-) -> V1Result<()> {
+) -> V1Result<Option<String>> {
     validate_fields(parts, peer, allow_lan)?;
     if !peer.ip().is_loopback() && local.ip().is_unspecified() {
         return Err(denial_problem(super::super::Denied::Host));
     }
-    super::super::authorize_parts(parts, peer, local, allow_lan).map_err(denial_problem)
+    super::super::authorize_headers_parts(parts, peer, local, allow_lan).map_err(denial_problem)
 }
 
 pub(super) fn denial_problem(denial: super::super::Denied) -> Problem {

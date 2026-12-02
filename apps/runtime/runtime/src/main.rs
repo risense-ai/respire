@@ -235,7 +235,9 @@ fn run(boot_token: Option<String>) -> Result<i32> {
             std::env::var_os("RSRS_HOST_PLUGIN_CHANNEL").is_some(),
             respire_spawn::has_console_window(),
         ) {
-            rpc_serve::probe_runtime_with_lan(flags.allow_lan)?;
+            if rpc_serve::probe_runtime_with_lan(flags.allow_lan)? {
+                return Ok(0);
+            }
             let forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
             respire_spawn::spawn_detached_self(
                 &std::env::current_exe()?,

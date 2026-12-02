@@ -181,7 +181,7 @@ async fn admit(
     let local = local_addr(&parts, state.bound);
     if peer.ip().is_loopback() {
         owner_request::validate(&parts, peer)?;
-        super::authorize_parts(&parts, peer, local, state.allow_lan)
+        super::authorize_headers_parts(&parts, peer, local, state.allow_lan)
             .map_err(owner_request::denial_problem)?;
     } else {
         transport::require_local_bearer_with_lan(&parts, peer, local, state.allow_lan).await?;
