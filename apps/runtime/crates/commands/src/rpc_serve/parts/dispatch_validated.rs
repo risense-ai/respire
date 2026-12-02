@@ -459,26 +459,38 @@ pub fn dispatch_deferred(
     tx: &Sender<Job>,
     action: impl FnOnce(RpcResponse) + Send + 'static,
 ) {
+    let _ = dispatch_deferred_with_lan(request, tx, None, action);
+}
+
+pub fn dispatch_deferred_with_lan(
+    request: RpcRequest,
+    tx: &Sender<Job>,
+    lan_fp: Option<[u8; 32]>,
+    action: impl FnOnce(RpcResponse) + Send + 'static,
+) -> bool {
+    if lan_fp.is_some_and(|fp| !crate::runtime_http::lan_auth::lan_record_is_current(&fp)) {
+        return false;
+    }
     if let Some(response) = validate_rpc_entry(&request) {
         action(response);
-        return;
+        return true;
     }
     if request.method != "cli.exec" {
         action(dispatch_validated(request, tx));
-        return;
+        return true;
     }
     let operation = match operation_identity(&request) {
         Ok(operation) => operation,
         Err((code, error)) => {
             action(error_response(&request, &code, &error));
-            return;
+            return true;
         }
     };
     let admission = match admit(&request, &operation) {
         Ok(Admission::New(guard)) => guard,
         Ok(Admission::Replay(response)) => {
             action(response);
-            return;
+            return true;
         }
         Ok(Admission::InProgress) => {
             action(error_response(
@@ -486,7 +498,7 @@ pub fn dispatch_deferred(
                     "request_in_progress",
                     "operation ID is already executing or queued; inspect runtime.result; command was not replayed",
                 ));
-            return;
+            return true;
         }
         Ok(Admission::Unknown) => {
             action(error_response(
@@ -494,13 +506,21 @@ pub fn dispatch_deferred(
                     "result_unknown",
                     "operation was admitted but its in-memory receipt is unavailable; non-idempotent writes are not replayed",
                 ));
-            return;
+            return true;
         }
         Err((code, error)) => {
             action(error_response(&request, &code, &error));
-            return;
+            return true;
         }
     };
+    if lan_fp.is_some_and(|fp| !crate::runtime_http::lan_auth::lan_record_is_current(&fp)) {
+        INFLIGHT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&operation.storage_id);
+        drop(admission);
+        return false;
+    }
     let scope = operation.scope.clone();
     let args = request.args.clone();
     let wait = request
@@ -522,6 +542,7 @@ pub fn dispatch_deferred(
     if let Err(error) = enqueue_job_scoped(tx, args, false, reply.clone(), wait, operation_id, scope) {
         let _ = reply.send(Err(error));
     }
+    true
 }
 
 pub fn status_response(request: &RpcRequest) -> RpcResponse {

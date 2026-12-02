@@ -104,14 +104,21 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
     router.layer(axum::Extension(state))
 }
 
-async fn health() -> V1Result<Response> {
-    let (identity, scoped_auth, operations) = owner_control::bounded_blocking(|| {
+async fn health(
+    State(state): State<V1State>,
+    ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
+) -> V1Result<Response> {
+    let loopback = peer.ip().is_loopback();
+    let allow_lan = state.allow_lan;
+    let (identity, scoped_auth, operations) = owner_control::bounded_blocking(move || {
         let identity = crate::rpc_serve::v1_health_identity();
         let ready = matches!(identity, Some(("ready", _)));
         Ok((
             identity,
             ready && owner_control::capable(),
-            ready && owner_control::dispatch_live() && transport::has_live_scope(),
+            ready
+                && owner_control::dispatch_live()
+                && transport::has_live_scope_for(loopback, allow_lan),
         ))
     })
     .await?;
@@ -179,13 +186,14 @@ async fn admit(
 ) -> V1Result<Response> {
     let (parts, body) = request.into_parts();
     let local = local_addr(&parts, state.bound);
-    if peer.ip().is_loopback() {
+    let lan_cred = if peer.ip().is_loopback() {
         owner_request::validate(&parts, peer)?;
         super::authorize_headers_parts(&parts, peer, local, state.allow_lan)
             .map_err(owner_request::denial_problem)?;
+        None
     } else {
-        transport::require_local_bearer_with_lan(&parts, peer, local, state.allow_lan).await?;
-    }
+        Some(transport::require_local_bearer_with_lan(&parts, peer, local, state.allow_lan).await?)
+    };
     let result = tokio::time::timeout(
         crate::network::IO_WAIT,
         body::to_bytes(body, super::MAX_BODY as usize),
@@ -208,6 +216,16 @@ async fn admit(
             )))
         }
     };
+    if let Some(cred) = lan_cred {
+        owner_control::bounded_blocking(move || {
+            if transport::bearer_is_current(&cred) {
+                Ok(())
+            } else {
+                Err(transport::unauthorized())
+            }
+        })
+        .await?;
+    }
     Ok(next.run(Request::from_parts(parts, body)).await)
 }
 

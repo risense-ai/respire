@@ -535,14 +535,24 @@ pub fn handle_http_rpc_deferred(
     action: impl FnOnce(RpcResponse) + Send + 'static,
 ) -> Result<()> {
     let request: RpcRequest = serde_json::from_slice(body).context("rpc body is not JSON")?;
-    let tx = JOB_TX
-        .get()
-        .ok_or_else(|| anyhow::anyhow!("runtime worker is not running"))?
-        .lock()
-        .map_err(|_| anyhow::anyhow!("runtime worker lock poisoned"))?
-        .clone();
-    dispatch_deferred(request, &tx, action);
+    let _ = handle_parsed_http_rpc_deferred(request, None, action)?;
     Ok(())
+}
+
+pub fn handle_parsed_http_rpc_deferred(
+    request: RpcRequest,
+    lan_fp: Option<[u8; 32]>,
+    action: impl FnOnce(RpcResponse) + Send + 'static,
+) -> Result<bool> {
+    let tx = {
+        let guard = JOB_TX
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("runtime worker is not running"))?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runtime worker lock poisoned"))?;
+        guard.clone()
+    };
+    Ok(dispatch_deferred_with_lan(request, &tx, lan_fp, action))
 }
 
 fn inference_health_status() -> Value {

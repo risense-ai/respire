@@ -1,27 +1,26 @@
 //! Frozen legacy HTTP transport for the existing command dispatcher.
 use super::response;
+use anyhow::Context;
 use axum::{body::Bytes, response::Response};
-use serde::Deserialize;
 use serde_json::json;
 use std::net::SocketAddr;
 
 const LOOPBACK_REQUIRED: &[u8] = br#"{"error":"loopback required"}"#;
 
-#[derive(Deserialize)]
-struct MethodOnly {
-    method: String,
+enum DeferredOutcome {
+    Accepted,
+    Unauthorized,
+    LoopbackRequired,
+    Invalid(String),
 }
 
-fn requires_loopback(bytes: &[u8], peer: SocketAddr) -> bool {
+fn is_loopback_only_method(method: &str) -> bool {
     use respire_protocol::core_config::{APPLY_METHOD, READ_METHOD, VALIDATE_METHOD};
 
-    !peer.ip().is_loopback()
-        && serde_json::from_slice::<MethodOnly>(bytes).is_ok_and(|request| {
-            matches!(
-                request.method.as_str(),
-                "runtime.stop" | READ_METHOD | VALIDATE_METHOD | APPLY_METHOD
-            )
-        })
+    matches!(
+        method,
+        "runtime.stop" | READ_METHOD | VALIDATE_METHOD | APPLY_METHOD
+    )
 }
 
 pub(super) fn matches(method: &tiny_http::Method, path: &str) -> bool {
@@ -33,41 +32,53 @@ pub(super) async fn deferred_for_peer(
     peer: SocketAddr,
     lan_fp: Option<[u8; 32]>,
 ) -> Response {
-    if requires_loopback(&bytes, peer) {
-        return response(
-            403,
-            "application/json; charset=utf-8",
-            LOOPBACK_REQUIRED.to_vec(),
-        );
-    }
     let (send, receive) = tokio::sync::oneshot::channel();
     // The completion callback only sends an in-memory result. Hyper owns
     // response ordering and all socket backpressure in its async task.
     // Admission may wait for a business gate; never block a network worker.
-    match tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || {
         if lan_fp.is_some_and(|fp| !super::lan_auth::lan_record_is_current(&fp)) {
-            return Err(None);
+            return DeferredOutcome::Unauthorized;
         }
-        crate::rpc_serve::handle_http_rpc_deferred(&bytes, move |value| {
+        let request: respire_protocol::RpcRequest = match serde_json::from_slice(&bytes)
+            .context("rpc body is not JSON")
+        {
+            Ok(request) => request,
+            Err(error) => return DeferredOutcome::Invalid(error.to_string()),
+        };
+        if !peer.ip().is_loopback() && is_loopback_only_method(&request.method) {
+            return DeferredOutcome::LoopbackRequired;
+        }
+        match crate::rpc_serve::handle_parsed_http_rpc_deferred(request, lan_fp, move |value| {
             let _ = send.send(value);
-        })
-        .map_err(Some)
+        }) {
+            Ok(true) => DeferredOutcome::Accepted,
+            Ok(false) => DeferredOutcome::Unauthorized,
+            Err(error) => DeferredOutcome::Invalid(error.to_string()),
+        }
     })
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(None)) => {
+    .await;
+    match outcome {
+        Ok(DeferredOutcome::Accepted) => {}
+        Ok(DeferredOutcome::Unauthorized) => {
             return response(
                 401,
                 "application/json; charset=utf-8",
                 b"{\"error\":\"unauthorized\"}".to_vec(),
             )
         }
-        Ok(Err(Some(error))) => {
+        Ok(DeferredOutcome::LoopbackRequired) => {
+            return response(
+                403,
+                "application/json; charset=utf-8",
+                LOOPBACK_REQUIRED.to_vec(),
+            )
+        }
+        Ok(DeferredOutcome::Invalid(error)) => {
             return response(
                 400,
                 "application/json",
-                json!({"error": error.to_string()}).to_string().into_bytes(),
+                json!({"error": error}).to_string().into_bytes(),
             )
         }
         Err(_) => {

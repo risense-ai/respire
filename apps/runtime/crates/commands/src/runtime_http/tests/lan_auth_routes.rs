@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::super::{bind_runtime_with_lan, lan_auth::*};
-use super::lan_auth_http::{
+use super::lan_auth_support::{
     app, get, isolated, manage, payload, run_http, send, ENV_TOKEN, LAN, LOCAL_TOKEN, LOOPBACK,
     RESET, REVOKE, TOKEN_ENV, WRONG,
 };
@@ -11,7 +11,7 @@ use axum::{
     http::{header, StatusCode},
 };
 use serde_json::{json, Value};
-use std::{fs, net::SocketAddr};
+use std::{fs, net::SocketAddr, sync::{atomic::{AtomicBool, Ordering}, Arc}};
 
 #[test]
 fn binding_loopback_health_and_probe_mode_mismatch() -> Result<()> {
@@ -37,11 +37,7 @@ fn binding_loopback_health_and_probe_mode_mismatch() -> Result<()> {
             run_http(async {
                 let listener = Listener(tokio::net::TcpListener::from_std(bound.server)?);
                 let server = tokio::spawn(async move {
-                    axum::serve(
-                        listener,
-                        app(addr, allow_lan).into_make_service_with_connect_info::<ConnectionPeer>(),
-                    )
-                    .await
+                    axum::serve(listener, app(addr, allow_lan).into_make_service_with_connect_info::<ConnectionPeer>()).await
                 });
                 let reply = super::exchange(local, format!("GET /api/health HTTP/1.1\r\nHost: {local}\r\nConnection: close\r\n\r\n")).await?;
                 let (status, health) = super::body(&reply)?;
@@ -216,25 +212,31 @@ fn local_management_auth_csrf_conflict_and_hot_rotation() -> Result<()> {
 }
 
 #[test]
-fn revoked_token_during_body_stream_is_rejected_before_mcp_and_rpc() -> Result<()> {
-    isolated(module_path!(), "revoked_token_during_body_stream_is_rejected_before_mcp_and_rpc", || {
+fn revoked_token_during_body_stream_is_rejected_before_dispatch() -> Result<()> {
+    isolated(module_path!(), "revoked_token_during_body_stream_is_rejected_before_dispatch", || {
         run_http(async {
-            let token = reset_lan_token().expect("configure LAN token");
             let app = app(LAN, true);
-            for path in ["/mcp", "/api/rpc"] {
-                let token_now = reset_lan_token().unwrap_or_else(|_| token.clone());
+            for (method, path) in [("POST", "/mcp"), ("POST", "/api/rpc"), ("GET", "/v1/health")] {
+                let token_now = reset_lan_token().expect("reset LAN token before streaming");
+                let polled = Arc::new(AtomicBool::new(false));
+                let revoked = Arc::new(AtomicBool::new(false));
+                let polled_flag = Arc::clone(&polled);
+                let revoked_flag = Arc::clone(&revoked);
                 let mut sent = false;
                 let stream = Body::from_stream(futures_util::stream::poll_fn(move |_| {
                     if sent {
                         std::task::Poll::Ready(None)
                     } else {
                         sent = true;
-                        let _ = revoke_lan_token();
-                        std::task::Poll::Ready(Some(Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{}"))))
+                        polled_flag.store(true, Ordering::Release);
+                        revoked_flag.store(revoke_lan_token().is_ok(), Ordering::Release);
+                        std::task::Poll::Ready(Some(Ok::<Bytes, std::io::Error>(Bytes::from_static(br#"{"v":1,"id":"fixture","method":"runtime.status"}"#))))
                     }
                 }));
-                let reply = send(&app, ("POST", path), LAN, &[("x-respire-token", &token_now)], stream).await?;
-                assert_eq!(reply.status(), 401, "{path}");
+                let reply = send(&app, (method, path), LAN, &[("x-respire-token", &token_now)], stream).await?;
+                assert!(polled.load(Ordering::Acquire), "stream body was not polled for {path}");
+                assert!(revoked.load(Ordering::Acquire), "revoke_lan_token failed for {path}");
+                assert_eq!(reply.status(), 401, "{method} {path}");
             }
             Ok(())
         })

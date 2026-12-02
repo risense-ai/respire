@@ -100,12 +100,15 @@ fn capture_scope(bearer: AuthCred) -> V1Result<RestScope> {
     }).unwrap_or_else(|| Err(unavailable()))
 }
 
-pub(super) fn has_live_scope() -> bool {
+pub(super) fn has_live_scope_for(loopback: bool, allow_lan: bool) -> bool {
     use super::super::lan_auth::{lan_token_source, LanTokenSource};
 
-    (current_bearer().is_some()
-        || matches!(lan_token_source(), Ok(LanTokenSource::Env | LanTokenSource::Hash)))
-        && crate::rpc_serve::with_verified_owner_scope(|_, _, _, _, _| ()).is_some()
+    let credential_ready = if loopback {
+        current_bearer().is_some()
+    } else {
+        allow_lan && matches!(lan_token_source(), Ok(LanTokenSource::Env | LanTokenSource::Hash))
+    };
+    credential_ready && crate::rpc_serve::with_verified_owner_scope(|_, _, _, _, _| ()).is_some()
 }
 
 /// Blocking only, for an async caller to run through the shared bounded

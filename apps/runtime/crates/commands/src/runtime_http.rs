@@ -6,7 +6,9 @@
 //! concerns (MCP bridge, managed-registration id) arrive via `host_hooks`.
 pub(crate) mod lan_auth;
 mod lan_token_api;
+mod lan_token_store;
 pub use lan_auth::{require_lan_token_configured, validate_host_policy};
+pub(crate) use lan_token_api::authorize_headers_parts;
 mod legacy_rpc;
 mod v1;
 pub(crate) use v1::operations::PendingSync;
@@ -37,48 +39,6 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a st
         return Err(());
     }
     value.map(std::str::from_utf8).transpose().map_err(|_| ())
-}
-
-fn extract_lan_token(headers: &HeaderMap) -> Result<&str, Denied> {
-    let auth = single_header(headers, "authorization").map_err(|_| Denied::Token)?;
-    let custom = single_header(headers, "x-respire-token").map_err(|_| Denied::Token)?;
-    let bearer = auth
-        .map(|value| {
-            value
-                .split_once(' ')
-                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
-                .map(|(_, token)| token)
-                .ok_or(Denied::Token)
-        })
-        .transpose()?;
-    if matches!((bearer, custom), (Some(a), Some(b)) if !lan_auth::constant_time_eq_str(a, b)) {
-        return Err(Denied::Token);
-    }
-    bearer.or(custom).ok_or(Denied::Token)
-}
-
-fn authorize_headers(headers: &HeaderMap, local: SocketAddr, loopback: bool) -> Result<(), Denied> {
-    let host = single_header(headers, "host")
-        .map_err(|_| Denied::Host)?
-        .ok_or(Denied::Host)?;
-    let origin = format!("http://{local}");
-    if host.trim() != host
-        || host.is_empty()
-        || !crate::net_rpc::origin_ok_strict(
-            &format!("http://{}", host.to_ascii_lowercase()),
-            &origin,
-            loopback,
-        )
-    {
-        return Err(Denied::Host);
-    }
-    let supplied = single_header(headers, "origin").map_err(|_| Denied::Origin)?;
-    if (!loopback && supplied.is_some_and(|value| value.is_empty() || value.trim() != value))
-        || !crate::net_rpc::origin_ok_strict(supplied.unwrap_or_default(), &origin, loopback)
-    {
-        return Err(Denied::Origin);
-    }
-    Ok(())
 }
 
 struct HttpRequest {
@@ -425,12 +385,12 @@ async fn serve_request(
     };
     let lan_candidate = match authorize_headers_parts(&parts, peer, local, allow_lan) {
         Ok(candidate) => candidate,
-        Err(denied) => return denied_response(denied),
+        Err(denied) => return lan_token_api::denied_response(denied),
     };
     let lan_fp = if let Some(candidate) = lan_candidate {
         match tokio::task::spawn_blocking(move || lan_auth::verify_lan_token(&candidate)).await {
             Ok(Some(fp)) => Some(fp),
-            Ok(None) => return denied_response(Denied::Token),
+            Ok(None) => return lan_token_api::denied_response(Denied::Token),
             Err(_) => return http_error(503, "runtime handler unavailable"),
         }
     } else {
@@ -441,24 +401,15 @@ async fn serve_request(
         return http_error(404, "unknown runtime endpoint");
     }
     let path = parts.uri.path();
-    let reset = parts.method == Method::POST && path == "/api/runtime/lan-token/reset";
-    let revoke = parts.method == Method::DELETE && path == "/api/runtime/lan-token";
-    let manages_token = reset || revoke;
-    let host_post =
-        parts.method == Method::POST && matches!(path, "/api/runtime/stop" | "/api/runtime/unlock");
-    if (manages_token || host_post) && !peer.ip().is_loopback() {
-        let mut resp = http_error(403, "loopback required");
-        if manages_token {
-            resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        }
+    let token_op = lan_token_api::token_route(&parts.method, path);
+    if let Some(resp) = token_op.and_then(|_| lan_token_api::admit_token_route(peer, &req.headers)) {
         return resp;
     }
-    if manages_token
-        && (req.headers.contains_key(header::ORIGIN) || req.headers.contains_key(header::COOKIE))
+    if parts.method == Method::POST
+        && matches!(path, "/api/runtime/stop" | "/api/runtime/unlock")
+        && !peer.ip().is_loopback()
     {
-        let mut resp = http_error(403, "forbidden browser credentials");
-        resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return resp;
+        return http_error(403, "loopback required");
     }
     // Partial bodies wait in a connection future, never the accept loop.
     let bytes = match tokio::time::timeout(
@@ -471,7 +422,7 @@ async fn serve_request(
         result => {
             let status = if result.is_err() {
                 408
-            } else if manages_token {
+            } else if token_op.is_some() {
                 400
             } else {
                 413
@@ -485,10 +436,11 @@ async fn serve_request(
                 axum::http::header::CONNECTION,
                 axum::http::HeaderValue::from_static("close"),
             );
-            if manages_token {
-                response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            }
-            return response;
+            return if token_op.is_some() {
+                lan_token_api::with_no_store(response)
+            } else {
+                response
+            };
         }
     };
     if legacy_rpc::matches(&req.method, path) {
@@ -503,7 +455,7 @@ async fn serve_request(
         if lan_fp.is_some_and(|fp| !lan_auth::lan_record_is_current(&fp)) {
             return http_error(401, "unauthorized");
         }
-        if manages_token {
+        if let Some(reset) = token_op {
             return lan_token_api::manage_lan_token(&req.headers, &bytes, reset);
         }
         req.body = std::io::Cursor::new(bytes.to_vec());
@@ -522,30 +474,4 @@ fn http_error(status: u16, message: &str) -> Response {
         "application/json; charset=utf-8",
         json!({"error":message}).to_string().into_bytes(),
     )
-}
-
-fn denied_response(denied: Denied) -> Response {
-    match denied {
-        Denied::Host => http_error(403, "forbidden host"),
-        Denied::Origin => http_error(403, "forbidden origin"),
-        Denied::Token => http_error(401, "unauthorized"),
-    }
-}
-
-pub(crate) fn authorize_headers_parts(
-    parts: &Parts,
-    peer: SocketAddr,
-    local: SocketAddr,
-    allow_lan: bool,
-) -> Result<Option<String>, Denied> {
-    let loopback = peer.ip().is_loopback();
-    if !loopback && !allow_lan {
-        return Err(Denied::Token);
-    }
-    authorize_headers(&parts.headers, local, loopback)?;
-    if loopback {
-        Ok(None)
-    } else {
-        extract_lan_token(&parts.headers).map(|token| Some(token.to_owned()))
-    }
 }

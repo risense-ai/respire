@@ -1,6 +1,7 @@
 #![cfg(test)]
-use super::lan_auth_http::{
-    app, get, isolated, manage, payload, run_http, send, LAN, LOCAL_TOKEN, RESET, REVOKE, WAIT,
+use super::lan_auth_support::{
+    app, get, isolated, manage, payload, run_http, send, LAN, LOCAL_TOKEN, LOOPBACK, RESET, REVOKE,
+    WAIT,
 };
 use super::super::lan_auth::reset_lan_token;
 use anyhow::{Context, Result};
@@ -101,6 +102,13 @@ fn remote_v1_routes_and_live_rest_scope() -> Result<()> {
                     );
                 }
                 assert!(statuses.is_empty(), "REST routes rejected valid credentials: {statuses:?}");
+                // Loopback-only listener with a LAN hash but no local runtime/token must not report openapi.v1.
+                fs::remove_file(crate::net_rpc::token_path())?;
+                reset_lan_token().expect("configure LAN token for health check");
+                let loopback_app = super::lan_auth_support::app(LOOPBACK, false);
+                let health = payload(send(&loopback_app, ("GET", "/v1/health"), LOOPBACK, &[], Body::empty()).await?, 200).await?;
+                let caps = health["capabilities"].as_array().context("v1 health capabilities")?;
+                assert!(!caps.iter().any(|cap| cap == "openapi.v1"), "unexpected openapi.v1: {caps:?}");
                 Ok(())
             })
         })();
