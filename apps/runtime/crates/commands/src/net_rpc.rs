@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::runtime_error::RuntimeError;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -94,18 +94,20 @@ pub fn token_path() -> PathBuf {
     crate::rpc_worker::runtime_dir_path().join("token")
 }
 
-#[cfg(test)]
-fn load_token() -> Option<String> {
-    read_token().ok().flatten()
+pub(crate) fn read_token() -> Result<Option<String>> {
+    if let Some(token) = read_env_token() {
+        return Ok(Some(token));
+    }
+    read_local_token_file()
 }
 
-pub(crate) fn read_token() -> Result<Option<String>> {
-    if let Ok(raw) = respire_app::env::var("RSRS_RPC_TOKEN") {
-        let trimmed = raw.trim().to_owned();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed));
-        }
-    }
+pub(crate) fn read_env_token() -> Option<String> {
+    let raw = respire_app::env::var("RSRS_RPC_TOKEN").ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub(crate) fn read_local_token_file() -> Result<Option<String>> {
     if let Some(token) = read_token_file(&token_path())? {
         return Ok(Some(token));
     }
@@ -230,17 +232,44 @@ pub fn load_or_create_token() -> Result<String> {
 
 pub fn persist_token(token: &str) -> Result<()> {
     let path = token_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
+    let parent = path.parent().context("runtime token path has no parent")?;
+    fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let metadata = fs::symlink_metadata(parent)?;
+    reject_token_link(&metadata)?;
+    ensure!(metadata.is_dir(), "runtime token parent must be a directory");
+    check_token_destination(&path)?;
+
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(token.as_bytes())?;
+    temp.as_file().sync_all()?;
+    let temp_path = temp.into_temp_path();
+    check_token_destination(&path)?;
+    respire_spawn::durable::replace_file(&temp_path, &path)
+        .with_context(|| format!("cannot publish {}", path.display()))
+}
+
+fn check_token_destination(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            reject_token_link(&metadata)?;
+            ensure!(metadata.is_file(), "runtime token must be a regular file");
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("cannot inspect {}", path.display())),
     }
-    let mut file =
-        fs::File::create(&path).with_context(|| format!("cannot write {}", path.display()))?;
-    file.write_all(token.as_bytes())?;
-    #[cfg(unix)]
+    Ok(())
+}
+
+fn reject_token_link(metadata: &fs::Metadata) -> Result<()> {
+    ensure!(!metadata.is_symlink(), "runtime token path contains a symlink");
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "runtime token path contains a reparse point"
+        );
     }
     Ok(())
 }

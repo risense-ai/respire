@@ -131,8 +131,11 @@ fn mcp_http(req: &mut HttpRequest, path: &str, origin: String) -> (u16, &'static
 fn handle_request(req: &mut HttpRequest, path: &str) -> Response {
     if path == "/api/runtime/unlock" && req.method == tiny_http::Method::Post {
         let reply = |status, bytes| response(status, "application/json", bytes);
-        let expected = crate::net_rpc::read_token().ok().flatten();
-        if !lan_token_api::local_bearer_matches(&req.headers, expected.as_deref()) {
+        let file_token = crate::net_rpc::read_local_token_file().ok().flatten();
+        let env_token = crate::net_rpc::read_env_token();
+        let matches_file = lan_token_api::local_bearer_matches(&req.headers, file_token.as_deref());
+        let matches_env = lan_token_api::local_bearer_matches(&req.headers, env_token.as_deref());
+        if !(matches_file | matches_env) {
             return reply(
                 401,
                 br#"{"error":"unlock requires host authentication"}"#.to_vec(),

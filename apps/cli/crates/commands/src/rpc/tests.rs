@@ -160,3 +160,96 @@ fn persist_and_load_token_file() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn persist_token_atomically_creates_and_overwrites_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let runtime = dir.path().join("runtime");
+    let path = runtime.join("token");
+    persist_token_file(&path, "first-token")?;
+    assert_eq!(fs::read_to_string(&path)?, "first-token");
+
+    let previous = dir.path().join("previous");
+    fs::hard_link(&path, &previous)?;
+    persist_token_file(&path, "second-token")?;
+
+    assert_eq!(fs::read_to_string(&path)?, "second-token");
+    assert_eq!(fs::read_to_string(&previous)?, "first-token");
+    assert_eq!(
+        fs::read_dir(&runtime)?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn persist_token_file_has_private_mode() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime").join("token");
+    persist_token_file(&path, "first-token")?;
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    persist_token_file(&path, "second-token")?;
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn persist_token_rejects_symlinks_at_runtime_and_token() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("data");
+    let runtime = data.join("runtime");
+    let path = runtime.join("token");
+    let redirected = dir.path().join("redirected");
+    fs::create_dir(&redirected)?;
+    let original = redirected.join("token");
+    fs::write(&original, "original")?;
+
+    symlink(dir.path(), &data)?;
+    symlink(&redirected, &runtime)?;
+    assert!(persist_token_file(&path, "replacement").is_err());
+    assert_eq!(fs::read_to_string(&original)?, "original");
+
+    fs::remove_file(&runtime)?;
+    fs::create_dir(&runtime)?;
+    symlink(&original, &path)?;
+    assert!(persist_token_file(&path, "replacement").is_err());
+    assert_eq!(fs::read_to_string(&original)?, "original");
+
+    fs::remove_file(&path)?;
+    persist_token_file(&path, "replacement")?;
+    assert_eq!(fs::read_to_string(&path)?, "replacement");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn persist_token_rejects_runtime_junction() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let redirected = dir.path().join("redirected");
+    fs::create_dir(&redirected)?;
+    let original = redirected.join("token");
+    fs::write(&original, "original")?;
+
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J", "runtime", "redirected"])
+        .current_dir(dir.path())
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+
+    let runtime = dir.path().join("runtime");
+    let result = persist_token_file(&runtime.join("token"), "replacement");
+    fs::remove_dir(&runtime)?;
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&original)?, "original");
+    Ok(())
+}

@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::runtime_error::{OperationContext, RuntimeError};
@@ -235,20 +235,74 @@ pub fn load_or_create_token() -> Result<String> {
 }
 
 pub fn persist_token(token: &str) -> Result<()> {
-    let path = token_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
-    let mut file =
-        fs::File::create(&path).with_context(|| format!("cannot write {}", path.display()))?;
-    file.write_all(token.as_bytes())?;
+    persist_token_file(&token_path(), token)
+}
+
+fn persist_token_file(path: &Path, token: &str) -> Result<()> {
+    let parent = path.parent().context("token path has no parent")?;
+    fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    check_token_paths(parent, path)?;
+
+    let staging = parent.join(format!(".token.{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&staging)
+        .with_context(|| format!("cannot create {}", staging.display()))?;
+    let written = file
+        .write_all(token.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+
+    let result = written
+        .with_context(|| format!("cannot write and sync {}", staging.display()))
+        .and_then(|()| check_token_paths(parent, path))
+        .and_then(|()| {
+            respire_spawn::durable::replace_file(&staging, path)
+                .with_context(|| format!("cannot replace {}", path.display()))
+        });
+    if let Err(error) = result {
+        return match fs::remove_file(&staging) {
+            Err(cleanup) if cleanup.kind() != std::io::ErrorKind::NotFound => {
+                Err(error.context(format!("cannot remove {}: {cleanup}", staging.display())))
+            }
+            _ => Err(error),
+        };
     }
     Ok(())
+}
+
+fn check_token_paths(parent: &Path, path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(parent)
+        .with_context(|| format!("cannot inspect {}", parent.display()))?;
+    if !metadata.is_dir() || is_link_or_reparse_point(&metadata) {
+        bail!(
+            "token parent is not a regular directory: {}",
+            parent.display()
+        );
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !is_link_or_reparse_point(&metadata) => Ok(()),
+        Ok(_) => bail!("token target is not a regular file: {}", path.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", path.display())),
+    }
+}
+
+fn is_link_or_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
 }
 
 pub fn origin_ok(origin: &str, bound_origin: &str) -> bool {
