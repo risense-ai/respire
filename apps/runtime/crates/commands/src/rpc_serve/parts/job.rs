@@ -78,6 +78,19 @@ fn watch_queue(deadline: &Arc<crate::admission::QueueDeadline>, reply: &Reply) -
     Ok(())
 }
 
+pub fn probe_runtime_with_lan(allow_lan: bool) -> Result<bool> {
+    let Some(health) = probe_runtime()? else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        health.lan_enabled == allow_lan,
+        "running Runtime LAN mode mismatch: active lan_enabled={}, requested --allow-lan={}",
+        health.lan_enabled,
+        allow_lan
+    );
+    Ok(true)
+}
+
 pub fn serve(flags: RuntimeFlags) -> Result<()> {
     validate_process_identity()?;
     crate::runtime_policy::require_host("runtime startup")?;
@@ -96,7 +109,7 @@ pub fn serve(flags: RuntimeFlags) -> Result<()> {
             });
     }
     // Children only bind. The host caller owns stop/copy/upgrade decisions.
-    if probe_runtime()?.is_some() {
+    if probe_runtime_with_lan(flags.allow_lan)? {
         return Ok(());
     }
     // Keep installation ownership for the listener's entire lifetime. A port
@@ -107,13 +120,13 @@ pub fn serve(flags: RuntimeFlags) -> Result<()> {
             Ok(owner) => owner,
             Err(error) => {
                 // Another host may have completed startup while this caller waited.
-                if probe_runtime()?.is_some() {
+                if probe_runtime_with_lan(flags.allow_lan)? {
                     return Ok(());
                 }
                 return Err(error).context("another runtime owns this installation");
             }
         };
-    if probe_runtime()?.is_some() {
+    if probe_runtime_with_lan(flags.allow_lan)? {
         return Ok(());
     }
     respire_app::service::recover_host_config()?;
@@ -127,9 +140,9 @@ pub fn serve(flags: RuntimeFlags) -> Result<()> {
     .context("runtime failed to lock the library")?;
     crate::host_hooks::verify_managed_boot()?;
     start_host_plugin_reader()?;
-    // Probe and bind only the existing loopback HTTP/TCP transport; no legacy
-    // pipe/socket fallback is necessary.
-    let bound = crate::runtime_http::bind_runtime(flags.port, &flags.host)?;
+    let bound =
+        crate::runtime_http::bind_runtime_with_lan(flags.port, &flags.host, flags.allow_lan)?;
+    crate::rpc_worker::set_lan_enabled(flags.allow_lan);
     {
         let mut url = WEB_URL.lock().unwrap_or_else(|err| err.into_inner());
         *url = bound.url.clone();
@@ -156,7 +169,7 @@ pub fn serve(flags: RuntimeFlags) -> Result<()> {
     }
     // Keep the host entry alive on its actual listener. Drain/worker shutdown
     // retains its existing ownership and process-exit path in dispatch_loop.
-    crate::runtime_http::serve_loop(bound.server)
+    crate::runtime_http::serve_loop_with_lan(bound.server, flags.allow_lan)
 }
 
 fn locked_response(request: &RpcRequest) -> Option<RpcResponse> {

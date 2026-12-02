@@ -79,7 +79,7 @@ pub(super) fn verify_headers(
             "Native model control required",
         ));
     }
-    owner_request::admit_selected(parts, peer, bound)?;
+    owner_request::admit_loopback_only(parts, peer, bound)?;
     let proof = owner_request::single(&parts.headers, PROOF)
         .ok()
         .flatten()

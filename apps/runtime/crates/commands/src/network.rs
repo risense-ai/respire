@@ -22,6 +22,26 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, List
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct LocalAddr(pub std::net::SocketAddr);
+
+#[derive(Clone, Copy)]
+pub(crate) struct ConnectionPeer {
+    pub(crate) remote: std::net::SocketAddr,
+    pub(crate) local: Option<std::net::SocketAddr>,
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Listener>>
+    for ConnectionPeer
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, Listener>) -> Self {
+        Self {
+            remote: *stream.remote_addr(),
+            local: stream.io().local_addr().ok(),
+        }
+    }
+}
+
 impl axum::serve::Listener for Listener {
     type Io = Socket;
     type Addr = std::net::SocketAddr;
@@ -60,6 +80,10 @@ impl tokio::io::AsyncRead for Socket {
 }
 
 impl Socket {
+    pub(crate) fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.stream.local_addr()
+    }
+
     fn stalled(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let deadline = self
             .write_deadline
@@ -120,4 +144,59 @@ pub(crate) fn runtime() -> anyhow::Result<&'static tokio::runtime::Runtime> {
         })
         .as_ref()
         .map_err(|error| anyhow::anyhow!("network runtime: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{extract::ConnectInfo, routing::get, Router};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn connection_peer_on_loopback_listener() -> anyhow::Result<()> {
+        runtime()?.block_on(assert_connection_peer("127.0.0.1:0"))
+    }
+
+    #[test]
+    fn connection_peer_on_wildcard_listener() -> anyhow::Result<()> {
+        runtime()?.block_on(assert_connection_peer("0.0.0.0:0"))
+    }
+
+    async fn assert_connection_peer(bind: &str) -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind(bind).await?;
+        let port = listener.local_addr()?.port();
+        let app = Router::new().route(
+            "/",
+            get(
+                |ConnectInfo(peer): ConnectInfo<ConnectionPeer>| async move {
+                    format!("{} {:?}", peer.remote, peer.local)
+                },
+            ),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(
+                Listener(listener),
+                app.into_make_service_with_connect_info::<ConnectionPeer>(),
+            )
+            .await
+        });
+
+        let result = tokio::time::timeout(IO_WAIT, async {
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+            let expected = format!("{} Some({})", client.local_addr()?, client.peer_addr()?);
+            client
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut response = String::new();
+            client.read_to_string(&mut response).await?;
+            assert_eq!(
+                response.split_once("\r\n\r\n").map(|(_, body)| body),
+                Some(expected.as_str())
+            );
+            Ok(())
+        })
+        .await;
+        server.abort();
+        result?
+    }
 }

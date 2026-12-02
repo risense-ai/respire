@@ -62,6 +62,10 @@ pub struct Health {
     pub managed_id: Option<String>,
     #[serde(default)]
     pub credential_state: String,
+    #[serde(default)]
+    pub lan_enabled: bool,
+    #[serde(default)]
+    pub lan_token_source: Option<String>,
 }
 
 impl Health {
@@ -242,19 +246,24 @@ pub fn persist_token(token: &str) -> Result<()> {
 }
 
 pub fn origin_ok(origin: &str, bound_origin: &str) -> bool {
+    origin_ok_strict(origin, bound_origin, true)
+}
+
+pub fn origin_ok_strict(origin: &str, bound_origin: &str, allow_localhost_alias: bool) -> bool {
     let origin = origin.trim();
     if origin.is_empty() {
         return true;
     }
     let bound = bound_origin.trim_end_matches('/');
     origin == bound
-        || bound
-            .rsplit_once(':')
-            .is_some_and(|(_, port)| origin == format!("http://localhost:{port}"))
-        || (bound.starts_with("http://")
+        || (allow_localhost_alias
             && bound
-                .strip_suffix(":80")
-                .is_some_and(|canonical| origin == canonical || origin == "http://localhost"))
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| origin == format!("http://localhost:{port}")))
+        || (bound.starts_with("http://")
+            && bound.strip_suffix(":80").is_some_and(|canonical| {
+                origin == canonical || (allow_localhost_alias && origin == "http://localhost")
+            }))
 }
 
 pub fn is_our_health(value: &Value) -> bool {

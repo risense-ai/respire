@@ -41,7 +41,7 @@ pub(super) fn routes(bound: SocketAddr) -> Router {
                         "Native model control required",
                     ));
                 }
-                owner_request::admit_selected(&parts, peer, bound)?;
+                owner_request::admit_loopback_only(&parts, peer, bound)?;
                 Ok((
                     StatusCode::NO_CONTENT,
                     [("x-respire-native-model-install", "pinned-pair-v1")],

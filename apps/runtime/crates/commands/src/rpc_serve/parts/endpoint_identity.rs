@@ -3,7 +3,7 @@ pub(crate) fn endpoint_identity(url: &str) -> Result<Value> {
     validate_process_identity()?;
     let process = process_identity();
     let roots = respire_app::service::resolved_roots()?;
-    Ok(json!({
+    Ok(with_lan_status(json!({
         "schema_version": 2, "server": "respire", "v": PROTOCOL_V,
         "pid": std::process::id(), "bin": bin_version(), "url": url,
         "runtime_version": runtime_identity().runtime_version,
@@ -15,7 +15,17 @@ pub(crate) fn endpoint_identity(url: &str) -> Result<Value> {
         "process_start_id": process.process_start_id,
         "account_id": account_identity(), "generation": crate::rpc_worker::wire_generation(),
         "managed_id": crate::host_hooks::managed_id(),
-    }))
+    }), false))
+}
+
+fn with_lan_status(mut body: Value, include_token_source: bool) -> Value {
+    if crate::rpc_worker::lan_enabled() { body["lan_enabled"] = json!(true); }
+    if include_token_source {
+        if let Ok(Some(source)) = crate::runtime_http::lan_auth::lan_token_source().map(|src| src.as_str()) {
+            body["lan_token_source"] = json!(source);
+        }
+    }
+    body
 }
 
 pub fn startup_complete() -> bool {
@@ -148,15 +158,11 @@ pub fn health_body() -> Value {
         .and_then(|roots| serde_json::to_value(roots).map_err(anyhow::Error::from))
     {
         Ok(roots) => roots,
-        Err(_) => return json!({
-            "server": "respire", "v": PROTOCOL_V, "state": "error",
-            "error": {"code": "roots_resolution_failed"},
-        }),
+        Err(_) => return with_lan_status(json!({"server":"respire","v":PROTOCOL_V,"state":"error","error":{"code":"roots_resolution_failed"}}), true),
     };
     let provider_status = match respire_app::credential_io::provider_status() {
         Ok(status) => status,
-        Err(_) => return json!({"server":"respire", "v":PROTOCOL_V, "state":"error",
-            "error":{"code":"provider_state_unavailable"}}),
+        Err(_) => return with_lan_status(json!({"server":"respire","v":PROTOCOL_V,"state":"error","error":{"code":"provider_state_unavailable"}}), true),
     };
     let inference = inference_health_status();
     let (queue_cancelled, timings) = crate::admission::timings();
@@ -194,9 +200,8 @@ pub fn health_body() -> Value {
         "recall_statistics": recall_stats_status(),
         "retrieval_index": index_status(),
         "inference": inference,
-        // Split-era identity: the extension lives under the `runtime` key per
-        // the protocol contract; the flattened runtime_version keeps the
-        // existing Health consumers (pin checks, shell banner) working.
+        // The protocol puts identity under `runtime`. Existing pin checks and
+        // the shell banner still read the top-level `runtime_version`.
         "runtime": identity.health_extension_json(),
         "control": {
             "state": control_state(),
@@ -223,7 +228,7 @@ pub fn health_body() -> Value {
     body["startup_complete"] = json!(startup_complete());
     body["runtime_unlock_schemas"] = json!([1, respire_protocol::credentials::RUNTIME_UNLOCK_SCHEMA_V2]);
     body["provider_status"] = json!(provider_status);
-    body
+    with_lan_status(body, true)
 }
 
 fn write_stop_receipt(directory: &std::path::Path, receipt: &RuntimeStopReceipt) -> Result<()> {

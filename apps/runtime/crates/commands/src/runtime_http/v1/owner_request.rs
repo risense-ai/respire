@@ -27,20 +27,36 @@ pub(super) fn validate(parts: &Parts, peer: SocketAddr) -> V1Result<()> {
     if !owner_path(path) {
         return Ok(());
     }
-    validate_fields(parts, peer)
+    validate_fields(parts, peer, false)
 }
 
-/// Bound to each owner action by registration, not by a separately decoded URI.
+pub(super) fn admit_loopback_only(
+    parts: &Parts,
+    peer: SocketAddr,
+    bound: SocketAddr,
+) -> V1Result<()> {
+    admit_selected(parts, peer, super::local_addr(parts, bound))
+}
+
 pub(super) fn admit_selected(parts: &Parts, peer: SocketAddr, bound: SocketAddr) -> V1Result<()> {
-    validate_fields(parts, peer)?;
-    let request = super::super::request_metadata(parts).ok_or_else(|| {
-        Problem::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_method",
-            "Invalid HTTP method",
-        )
-    })?;
-    super::super::authorize(&request, bound).map_err(|denial| match denial {
+    admit_selected_with_lan(parts, peer, bound, false)
+}
+
+pub(super) fn admit_selected_with_lan(
+    parts: &Parts,
+    peer: SocketAddr,
+    local: SocketAddr,
+    allow_lan: bool,
+) -> V1Result<()> {
+    validate_fields(parts, peer, allow_lan)?;
+    if !peer.ip().is_loopback() && local.ip().is_unspecified() {
+        return Err(denial_problem(super::super::Denied::Host));
+    }
+    super::super::authorize_parts(parts, peer, local, allow_lan).map_err(denial_problem)
+}
+
+pub(super) fn denial_problem(denial: super::super::Denied) -> Problem {
+    match denial {
         super::super::Denied::Host => {
             Problem::new(StatusCode::FORBIDDEN, "forbidden_host", "Forbidden host")
         }
@@ -49,17 +65,23 @@ pub(super) fn admit_selected(parts: &Parts, peer: SocketAddr, bound: SocketAddr)
             "forbidden_origin",
             "Forbidden origin",
         ),
-    })
+        super::super::Denied::Token => super::transport::unauthorized(),
+    }
 }
 
-fn validate_fields(parts: &Parts, peer: SocketAddr) -> V1Result<()> {
+fn loopback_required() -> Problem {
+    Problem::new(
+        StatusCode::FORBIDDEN,
+        "loopback_required",
+        "Loopback connection required",
+    )
+}
+
+fn validate_fields(parts: &Parts, peer: SocketAddr, allow_lan: bool) -> V1Result<()> {
     let path = parts.uri.path();
     let forbidden = |code, title| Problem::new(StatusCode::FORBIDDEN, code, title);
-    if !peer.ip().is_loopback() {
-        return Err(forbidden(
-            "loopback_required",
-            "Loopback connection required",
-        ));
+    if !allow_lan && !peer.ip().is_loopback() {
+        return Err(loopback_required());
     }
     if !matches!(single(&parts.headers, header::HOST.as_str()), Ok(Some(_))) {
         return Err(forbidden("forbidden_host", "Forbidden host"));
@@ -70,6 +92,7 @@ fn validate_fields(parts: &Parts, peer: SocketAddr) -> V1Result<()> {
     let auth = single(&parts.headers, header::AUTHORIZATION.as_str());
     let proof = single(&parts.headers, PROOF);
     if auth.is_err()
+        || single(&parts.headers, "x-respire-token").is_err()
         || proof.is_err()
         || (path == HANDSHAKE
             && (parts.uri.query().is_some() || parts.headers.contains_key(header::COOKIE)))

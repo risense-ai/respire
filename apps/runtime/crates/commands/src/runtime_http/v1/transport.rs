@@ -10,6 +10,12 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use super::{Problem, V1Result};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AuthCred {
+    LocalBearer([u8; 32]),
+    LanToken([u8; 32]),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct RestScope {
     pub(super) account: String,
@@ -17,17 +23,37 @@ pub(super) struct RestScope {
     pub(super) instance: uuid::Uuid,
     pub(super) generation: u64,
     pub(super) vault_epoch: uuid::Uuid,
-    bearer: [u8; 32],
+    bearer: AuthCred,
 }
 
-/// Existing installation-local credential only, not one of the six scoped
-/// leases. Check real peer, raw fields, Host, and Origin before file access.
 pub(super) async fn require_local_bearer(
     parts: &axum::http::request::Parts,
     peer: SocketAddr,
     bound: SocketAddr,
-) -> V1Result<[u8; 32]> {
-    super::owner_request::admit_selected(parts, peer, bound)?;
+) -> V1Result<AuthCred> {
+    let allow_lan = parts
+        .extensions
+        .get::<super::V1State>()
+        .is_some_and(|state| state.allow_lan);
+    require_local_bearer_with_lan(parts, peer, super::local_addr(parts, bound), allow_lan).await
+}
+
+pub(super) async fn require_local_bearer_with_lan(
+    parts: &axum::http::request::Parts,
+    peer: SocketAddr,
+    local: SocketAddr,
+    allow_lan: bool,
+) -> V1Result<AuthCred> {
+    super::owner_request::admit_selected_with_lan(parts, peer, local, allow_lan)?;
+    if !peer.ip().is_loopback() {
+        let candidate = lan_token(parts)?.to_owned();
+        return super::owner_control::bounded_blocking(move || {
+            super::super::lan_auth::verify_lan_token(&candidate)
+                .map(AuthCred::LanToken)
+                .ok_or_else(unauthorized)
+        })
+        .await;
+    }
     let (scheme, presented) = parts.headers.get(header::AUTHORIZATION)
         .and_then(|field| field.to_str().ok())
         .and_then(|value| value.split_once(' '))
@@ -42,14 +68,33 @@ pub(super) async fn require_local_bearer(
     super::owner_control::bounded_blocking(move || {
         let current = current_bearer().ok_or_else(unauthorized)?;
         if equal_fingerprint(&current, &presented) {
-            Ok(current)
+            Ok(AuthCred::LocalBearer(current))
         } else {
             Err(unauthorized())
         }
     }).await
 }
 
-/// Bind the checked local credential to the currently verified unlocked
+pub(super) fn lan_token(parts: &axum::http::request::Parts) -> V1Result<&str> {
+    use super::owner_request::single;
+    let auth = single(&parts.headers, header::AUTHORIZATION.as_str()).map_err(|_| unauthorized())?;
+    let token = single(&parts.headers, "x-respire-token").map_err(|_| unauthorized())?;
+    let bearer = auth
+        .map(|value| {
+            value
+                .split_once(' ')
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+                .map(|(_, token)| token)
+                .ok_or_else(unauthorized)
+        })
+        .transpose()?;
+    if matches!((bearer, token), (Some(a), Some(b)) if !super::super::lan_auth::constant_time_eq_str(a, b)) {
+        return Err(unauthorized());
+    }
+    bearer.or(token).ok_or_else(unauthorized)
+}
+
+/// Bind the checked credential to the currently verified unlocked
 /// profile and generation; identity is never selected by the HTTP caller.
 pub(super) async fn authorize(
     parts: &axum::http::request::Parts,
@@ -60,7 +105,7 @@ pub(super) async fn authorize(
     super::owner_control::bounded_blocking(move || capture_scope(bearer)).await
 }
 
-fn capture_scope(bearer: [u8; 32]) -> V1Result<RestScope> {
+fn capture_scope(bearer: AuthCred) -> V1Result<RestScope> {
     crate::rpc_serve::with_verified_owner_scope(|account, profile, instance, generation, vault_epoch| {
         if !bearer_is_current(&bearer) {
             return Err(unauthorized());
@@ -77,7 +122,11 @@ fn capture_scope(bearer: [u8; 32]) -> V1Result<RestScope> {
 }
 
 pub(super) fn has_live_scope() -> bool {
-    current_bearer().is_some_and(|bearer| capture_scope(bearer).is_ok())
+    use super::super::lan_auth::{lan_token_source, LanTokenSource};
+
+    (current_bearer().is_some()
+        || matches!(lan_token_source(), Ok(LanTokenSource::Env | LanTokenSource::Hash)))
+        && crate::rpc_serve::with_verified_owner_scope(|_, _, _, _, _| ()).is_some()
 }
 
 /// Blocking only, for an async caller to run through the shared bounded
@@ -108,7 +157,7 @@ impl RestScope {
             instance: uuid::Uuid::new_v4(),
             generation: 1,
             vault_epoch: uuid::Uuid::new_v4(),
-            bearer: [1; 32],
+            bearer: AuthCred::LocalBearer([1; 32]),
         }
     }
 
@@ -138,8 +187,13 @@ fn equal_fingerprint(left: &[u8; 32], right: &[u8; 32]) -> bool {
     left.iter().zip(right).fold(0_u8, |difference, (a, b)| difference | (a ^ b)) == 0
 }
 
-pub(super) fn bearer_is_current(expected: &[u8; 32]) -> bool {
-    current_bearer().is_some_and(|actual| equal_fingerprint(&actual, expected))
+pub(super) fn bearer_is_current(credential: &AuthCred) -> bool {
+    match credential {
+        AuthCred::LocalBearer(expected) => {
+            current_bearer().is_some_and(|actual| equal_fingerprint(&actual, expected))
+        }
+        AuthCred::LanToken(fp) => super::super::lan_auth::lan_record_is_current(fp),
+    }
 }
 
 pub(super) fn unauthorized() -> Problem {

@@ -19,7 +19,7 @@ use super::{
     problem::{Problem, V1Result},
 };
 
-pub(super) fn routes(bound: SocketAddr) -> Router {
+pub(super) fn routes(state: super::V1State) -> Router {
     use super::registration::{bind, RouteSpec, Verb};
     let router = bind(Router::new(), RouteSpec::new(Verb::Get, "/v1/grants", "listAccessGrants"), list_grants);
     let router = bind(router, RouteSpec::new(Verb::Delete, "/v1/grants/{grantId}", "revokeAccessGrant"), revoke);
@@ -28,7 +28,7 @@ pub(super) fn routes(bound: SocketAddr) -> Router {
     let router = bind(router, RouteSpec::new(Verb::Get, "/v1/memories/{memoryId}/reviews", "listMemoryReviews"), reviews);
     bind(router, RouteSpec::new(Verb::Get, "/v1/sync/conflicts", "listSyncConflicts"), conflicts)
         .method_not_allowed_fallback(super::method_not_allowed)
-        .with_state(bound)
+        .with_state(state)
 }
 
 #[derive(Clone, Copy)]
@@ -144,7 +144,7 @@ use super::transport::decode;
 
 async fn handle(
     endpoint: Endpoint,
-    bound: SocketAddr,
+    state: super::V1State,
     peer: SocketAddr,
     request: Request<Body>,
 ) -> V1Result<Response> {
@@ -155,16 +155,24 @@ async fn handle(
         return Err(super::method_not_allowed().await);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    super::owner_request::admit_selected(&parts, peer, bound)?;
+    let local = super::local_addr(&parts, state.bound);
+    super::owner_request::admit_selected_with_lan(&parts, peer, local, state.allow_lan)?;
     let expires = tokio::time::Instant::from_std(deadline);
 
-    // Hold a shared permit while checking native ownership and library state.
-    // Nothing from the body is read until the action-specific ticket is issued.
-    let (parts, ticket) = tokio::time::timeout_at(
+    // Check the credential under a shared permit before reading the body.
+    let (parts, auth) = tokio::time::timeout_at(
         expires,
         bounded_blocking(move || {
-            let ticket = admit_action(&parts, endpoint.action())?;
-            Ok((parts, ticket))
+            use super::owner_control::OwnerAuth;
+            let auth = if peer.ip().is_loopback() {
+                OwnerAuth::NativeLease(admit_action(&parts, endpoint.action())?)
+            } else {
+                let token = super::transport::lan_token(&parts)?;
+                let fp = super::super::lan_auth::verify_lan_token(token)
+                    .ok_or_else(super::transport::unauthorized)?;
+                OwnerAuth::LanToken(fp)
+            };
+            Ok((parts, auth))
         }),
     )
     .await
@@ -179,7 +187,7 @@ async fn handle(
     let call = endpoint.parse(&parts.uri)?;
     let body_expires = expires.min(tokio::time::Instant::now() + crate::network::IO_WAIT);
     match tokio::time::timeout_at(body_expires, body::to_bytes(body, 0)).await {
-        Ok(Ok(_)) => submit(call, ticket, deadline).await,
+        Ok(Ok(_)) => submit(call, auth, deadline).await,
         Ok(Err(_)) => Err(invalid()),
         Err(_) => Err(Problem::new(
             StatusCode::REQUEST_TIMEOUT,
@@ -192,11 +200,11 @@ async fn handle(
 macro_rules! handler {
     ($name:ident, $endpoint:ident) => {
         async fn $name(
-            State(bound): State<SocketAddr>,
+            State(state): State<super::V1State>,
             ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
             request: Request<Body>,
         ) -> V1Result<Response> {
-            handle(Endpoint::$endpoint, bound, peer, request).await
+            handle(Endpoint::$endpoint, state, peer, request).await
         }
     };
 }

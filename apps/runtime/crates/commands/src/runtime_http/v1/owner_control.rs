@@ -77,9 +77,14 @@ impl SoftLogout {
     }
 }
 
+pub(super) enum OwnerAuth {
+    NativeLease(LeaseTicket),
+    LanToken([u8; 32]),
+}
+
 struct Work {
     call: OwnerCall,
-    ticket: LeaseTicket,
+    auth: OwnerAuth,
     deadline: Instant,
     reply: oneshot::Sender<V1Result<Response>>,
 }
@@ -308,7 +313,7 @@ pub(super) fn enqueue_model_switch(work: super::operations::model_switch::Pendin
 
 pub(super) async fn submit(
     call: OwnerCall,
-    ticket: LeaseTicket,
+    auth: OwnerAuth,
     deadline: Instant,
 ) -> V1Result<Response> {
     if Instant::now() >= deadline {
@@ -319,7 +324,7 @@ pub(super) async fn submit(
     sender
         .try_send(DispatchWork::Scoped(Work {
             call,
-            ticket,
+            auth,
             deadline,
             reply,
         }))
@@ -333,7 +338,7 @@ pub(super) async fn submit(
 fn service_work(work: Work, store: Option<&LocalStore>, ownership: &LibraryLock) {
     let Work {
         call,
-        ticket,
+        auth,
         deadline,
         reply,
     } = work;
@@ -348,10 +353,9 @@ fn service_work(work: Work, store: Option<&LocalStore>, ownership: &LibraryLock)
                 let store = store
                     .filter(|_| ownership.protects(profile).unwrap_or(false))
                     .ok_or_else(unavailable)?;
-                let live = binding(account, profile, instance, generation, vault_epoch);
-                with_bound_native(&live, |owner, live| {
-                    let action = call.action();
-                    owner.recheck(live, &ticket, action).map_err(|_| unauthorized())?;
+                let action = call.action();
+                let execute = |recheck: &mut dyn FnMut() -> V1Result<()>| {
+                    recheck()?;
                     let current = || reply.as_ref().is_some_and(|sender| !sender.is_closed())
                         && Instant::now() < deadline;
                     if !current() {
@@ -360,23 +364,40 @@ fn service_work(work: Work, store: Option<&LocalStore>, ownership: &LibraryLock)
                     let Some(space) = library.active_device_space(ownership)
                         .map_err(|_| super::transport::unavailable())?
                     else {
-                        owner.recheck(live, &ticket, action).map_err(|_| unauthorized())?;
+                        recheck()?;
                         if !current() {
                             return Err(busy());
                         }
                         return call.run(store, false);
                     };
                     // Same verified Vault, account/profile/instance/generation
-                    // and exact scoped lease; no parent fallback on any child error.
+                    // and credential apply to the child store too.
                     library.with_device_space_store(ownership, &space, current, |child_store| {
-                        owner.recheck(live, &ticket, action).map_err(|_| unauthorized())?;
+                        recheck()?;
                         if !current() {
                             return Err(busy());
                         }
                         call.run(child_store, true)
                     }).map_err(|_| super::transport::unavailable())?
                         .ok_or_else(super::transport::unavailable)?
-                })
+                };
+                match auth {
+                    OwnerAuth::NativeLease(ticket) => {
+                        let live = binding(account, profile, instance, generation, vault_epoch);
+                        with_bound_native(&live, |owner, live| {
+                            execute(&mut || {
+                                owner.recheck(live, &ticket, action).map_err(|_| unauthorized())
+                            })
+                        })
+                    }
+                    OwnerAuth::LanToken(fp) => execute(&mut || {
+                        if super::super::lan_auth::lan_record_is_current(&fp) {
+                            Ok(())
+                        } else {
+                            Err(unauthorized())
+                        }
+                    }),
+                }
             })();
             if let Some(sender) = reply.take() {
                 let _ = sender.send(result);
@@ -426,7 +447,7 @@ pub(super) async fn host_logout(request: axum::extract::Request, peer: std::net:
         HostIdentityWriteOperation, HostIdentityWriteParams, HOST_IDENTITY_WRITE_SCHEMA_V}};
     use sha2::{Digest, Sha256};
     let (parts, body) = request.into_parts();
-    super::owner_request::admit_selected(&parts, peer, bound)?;
+    super::owner_request::admit_loopback_only(&parts, peer, bound)?;
     if parts.method != axum::http::Method::POST || parts.uri.path() != "/v1/host/transactions/logout"
         || parts.uri.query().is_some() || parts.headers.contains_key(header::COOKIE)
         || parts.headers.contains_key(header::ORIGIN) { return Err(unauthorized()); }

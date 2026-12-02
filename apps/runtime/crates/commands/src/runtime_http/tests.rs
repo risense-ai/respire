@@ -149,5 +149,6 @@ fn bind_runtime_accepts_ipv4_loopback_and_rejects_non_ipv4_or_lan() -> anyhow::R
     Ok(())
 }
 
+mod lan_auth_http;
 mod large_alias;
 pub(super) use large_alias::LegacyBodyObserver;

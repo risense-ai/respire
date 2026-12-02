@@ -2,13 +2,32 @@
 use super::{response, HttpRequest, MAX_BODY};
 use axum::{body::Bytes, response::Response};
 use serde_json::json;
-use std::io::Read;
+use std::{io::Read, net::SocketAddr};
+
+const LOOPBACK_REQUIRED: &[u8] = br#"{"error":"loopback required"}"#;
+
+fn requires_loopback(bytes: &[u8], peer: SocketAddr) -> bool {
+    use respire_protocol::core_config::{APPLY_METHOD, READ_METHOD, VALIDATE_METHOD};
+    use respire_protocol::RpcRequest;
+
+    !peer.ip().is_loopback()
+        && serde_json::from_slice::<RpcRequest>(bytes).is_ok_and(|request| {
+            matches!(
+                request.method.as_str(),
+                "runtime.stop" | READ_METHOD | VALIDATE_METHOD | APPLY_METHOD
+            )
+        })
+}
 
 pub(super) fn matches(method: &tiny_http::Method, path: &str) -> bool {
     method == &tiny_http::Method::Post && matches!(path, "/rpc" | "/api/rpc")
 }
 
 pub(super) fn synchronous(req: &mut HttpRequest) -> (u16, &'static str, Vec<u8>) {
+    synchronous_for_peer(req)
+}
+
+pub(super) fn synchronous_for_peer(req: &mut HttpRequest) -> (u16, &'static str, Vec<u8>) {
     let mut body = String::new();
     if req
         .as_reader()
@@ -33,6 +52,13 @@ pub(super) fn synchronous(req: &mut HttpRequest) -> (u16, &'static str, Vec<u8>)
                 .into_bytes(),
         );
     }
+    if requires_loopback(body.as_bytes(), req.peer) {
+        return (
+            403,
+            "application/json; charset=utf-8",
+            LOOPBACK_REQUIRED.to_vec(),
+        );
+    }
     match crate::rpc_serve::handle_http_rpc(body.as_bytes()) {
         Ok(response) => (
             200,
@@ -47,6 +73,17 @@ pub(super) fn synchronous(req: &mut HttpRequest) -> (u16, &'static str, Vec<u8>)
                 .into_bytes(),
         ),
     }
+}
+
+pub(super) async fn deferred_for_peer(bytes: Bytes, peer: SocketAddr) -> Response {
+    if requires_loopback(&bytes, peer) {
+        return response(
+            403,
+            "application/json; charset=utf-8",
+            LOOPBACK_REQUIRED.to_vec(),
+        );
+    }
+    deferred(bytes).await
 }
 
 pub(super) async fn deferred(bytes: Bytes) -> Response {
