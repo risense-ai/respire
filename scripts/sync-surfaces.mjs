@@ -5,7 +5,7 @@ const EXCLUDED_SEGMENT = /(?:^|\/)(?:\.|archive(?:\/|$))/i;
 const APP_EXCLUDED_SEGMENT = /(?:^|\/)(?:\.\.?|archive)(?:\/|$)/i;
 const PRODUCT_EXT = /\.(?:rs|go|js|mjs|cjs|ts|css|html|sql|proto)$/i;
 const PRODUCT_MANIFEST = /(?:^|\/)(?:Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|package-lock\.json)$/i;
-const NON_PRODUCT_APP_DIR = /^apps\/(?:core|runtime|cli|client2)\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/i;
+const NON_PRODUCT_APP_DIR = /^apps\/[^/]+\/(?:docs|scripts|vendor|third-party|examples|fixtures|build|npm|connectors|test-cases|test-support|contracts|\.cargo)(?:\/|$)/i;
 const NESTED_NON_PRODUCT_DIR = /(?:^|\/)(?:i18n|locales|fonts|examples|fixtures|notices|test-cases|test-support|vendor)(?:\/|$)/i;
 const UNIT_TEST_FILE = /(?:(?:^|\/)tests\/.*|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:m?js|cjs|js)$|(?:^|\/)runtime_fetch_tests\/)/i;
 
@@ -23,12 +23,17 @@ const modeAResourceCache = new Map();
 
 export const MAX_WAIVER_PRODUCT_FILES = 5;
 export const RESOURCE_PATHSPECS = ['openspec', 'contracts', 'prototypes', 'test-cases/fixtures/db', 'test-cases/fixtures/crypto'];
-export const APP_PATHSPECS = [':(icase)apps/core', ':(icase)apps/runtime', ':(icase)apps/cli', ':(icase)apps/client2'];
+export const APP_PATHSPECS = [':(icase)apps'];
 export const SPEC_ANCHOR_RE = /\b(?:REQ-[A-Z]+-\d{3}|L-\d{3}|openspec\/specs\/[a-z0-9-]+\/spec\.md)\b/;
 export const REGRESSION_TEST_RE = /(?:^test-cases\/(?:scenarios\/[^/]+\.ya?ml$|[^/]+-e2e\/.+\.(?:m?js|cjs|ts|rs|go|py)$)|(?:^|\/)tests\/.*\.rs$|(?:^|\/|_)tests?\.rs$|_test\.go$|\.test\.(?:m?js|cjs|ts)$|(?:^|\/)test-[^/]+\.(?:cjs|mjs|js)$)/;
 
+export function normalizePathForPlatform(file, isWin) {
+  const text = String(file || '');
+  return (isWin ? text.replaceAll('\\', '/') : text).replace(/^\.\//, '');
+}
+
 export function normalizePath(file) {
-  return String(file || '').replaceAll('\\', '/').replace(/^\.\//, '');
+  return normalizePathForPlatform(file, process.platform === 'win32');
 }
 
 export function hasExcludedSegment(file) {
@@ -143,7 +148,7 @@ export function isUnitTestFile(file) {
 
 export function isGovernedProductCandidate(file) {
   const rel = normalizePath(file);
-  if (!/^apps\/(?:core|runtime|cli|client2)\//i.test(rel)) return false;
+  if (!/^apps\//i.test(rel)) return false;
   if (isExemptAppPath(rel)) return false;
   if ((!PRODUCT_EXT.test(rel) && !PRODUCT_MANIFEST.test(rel)) || isUnitTestFile(rel)) return false;
   return true;
@@ -162,6 +167,8 @@ function hasGoverningOpenSpec(files, ruleId, governingDomains, context = null) {
   }
   return false;
 }
+
+const UNREGISTERED_APP_GUIDANCE = 'register the new product surface in SURFACE_RULES (scripts/sync-surfaces.mjs) and governing specs (openspec/specs/governance/spec.md) first';
 
 export const SURFACE_RULES = [
   {
@@ -245,9 +252,17 @@ export const SURFACE_RULES = [
     supportPaths: 'governing openspec/ specs (governance, architecture-guardrails), contracts/, or prototypes/ Resource artifacts',
     recommendedSpecs: ['openspec/specs/governance/spec.md', 'openspec/specs/architecture-guardrails/spec.md'],
   },
+  {
+    id: 'unregistered-app-surface',
+    match: /^apps\//i,
+    unregistered: true,
+    supportPaths: UNREGISTERED_APP_GUIDANCE,
+    recommendedSpecs: ['openspec/specs/governance/spec.md', 'scripts/sync-surfaces.mjs'],
+  },
 ];
 
 export function ruleSatisfiedBy(rule, files, context = null) {
+  if (rule?.unregistered) throw new Error(`Cannot evaluate satisfaction for unregistered surface rule '${rule.id}'.`);
   return rule.satisfiedBy(files, context);
 }
 
@@ -259,6 +274,23 @@ export function classifyProductFile(file) {
     : null;
   classifyCache.set(rel, result);
   return result;
+}
+
+export function governedProductTargets(activeFiles, deletedFiles = []) {
+  const active = new Set(activeFiles.map(normalizePath).filter((file) => Boolean(classifyProductFile(file))));
+  const registeredDeleted = [...new Set(deletedFiles.map(normalizePath))].filter((file) => {
+    const rule = classifyProductFile(file);
+    return !active.has(file) && rule && !rule.unregistered;
+  });
+  return [...active, ...registeredDeleted];
+}
+
+export function unregisteredProductTargets(files) {
+  return files.filter((file) => classifyProductFile(file)?.unregistered);
+}
+
+export function formatUnregisteredAppReason(files) {
+  return `Unregistered apps/ product targets: ${files.join(', ')}. Please ${UNREGISTERED_APP_GUIDANCE}.`;
 }
 
 export function triggeredRulesForFiles(files) {
@@ -280,7 +312,11 @@ export function evaluatePerSurfaceOrder(resourceEvents, productEvents, { firstRe
   let resIdx = 0;
 
   for (const entry of productEvents) {
-    if (!entry.productFiles || entry.productFiles.length === 0) continue;
+    const registeredFiles = (entry.productFiles || []).filter((file) => {
+      const rule = classifyProductFile(file);
+      return rule && !rule.unregistered;
+    });
+    if (registeredFiles.length === 0) continue;
     if (!firstProductCommit) firstProductCommit = entry.sha;
     if (!firstRes) {
       return {
@@ -305,7 +341,7 @@ export function evaluatePerSurfaceOrder(resourceEvents, productEvents, { firstRe
       sameIdx += 1;
     }
 
-    for (const rule of triggeredRulesForFiles(entry.productFiles)) {
+    for (const rule of triggeredRulesForFiles(registeredFiles)) {
       if (checkedRules.has(rule.id)) continue;
       checkedRules.add(rule.id);
       if (ruleSatisfiedBy(rule, priorResources, { declaredSurfaces: priorDeclared })) continue;

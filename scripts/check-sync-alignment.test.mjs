@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkSyncAlignment } from './check-sync-alignment.mjs';
 import { extractVisibleWaiverBody, extractVisibleWaiverLines, extractWaiverReason } from './sync-alignment-markdown.mjs';
+import { normalizePathForPlatform } from './sync-surfaces.mjs';
 
 const route = 'apps/runtime/crates/commands/src/runtime_http/v1/memories.rs';
 const routeTest = 'apps/runtime/crates/commands/src/runtime_http/v1/memories_tests.rs';
@@ -118,12 +119,24 @@ for (const [rule, sources, supporting] of surfaces) {
 }
 
 test('checks each triggered rule against its own allowed directories and normalizes Windows paths', () => {
-  const changedFiles = [route.replaceAll('/', '\\'), page, 'contracts\\runtime-api\\openapi.yaml'];
+  const changedFiles = ['./' + route, page, './contracts/runtime-api/openapi.yaml'];
   const result = checkSyncAlignment({ changedFiles });
   assert.equal(result.ok, false);
   assert.deepEqual(result.triggeredRules, ['runtime-http', 'client2-ui']);
   assert.equal(result.violations.length, 1);
   assert.match(result.violations[0], /^client2-ui/);
+  assert.equal(normalizePathForPlatform('contracts\\runtime-api\\openapi.yaml', true), 'contracts/runtime-api/openapi.yaml');
+  assert.equal(normalizePathForPlatform('contracts\\runtime-api\\openapi.yaml', false), 'contracts\\runtime-api\\openapi.yaml');
+  if (process.platform === 'win32') {
+    const windows = checkSyncAlignment({ changedFiles: [route.replaceAll('/', '\\'), page, 'contracts\\runtime-api\\openapi.yaml'] });
+    assert.deepEqual(windows.triggeredRules, ['runtime-http', 'client2-ui']);
+    assert.equal(windows.violations.length, 1);
+  } else {
+    const posix = checkSyncAlignment({ changedFiles: ['apps/core\\docs/x.rs'] });
+    assert.equal(posix.ok, false);
+    assert.deepEqual(posix.triggeredRules, ['unregistered-app-surface']);
+    assert.equal(checkSyncAlignment({ changedFiles: [route, 'contracts\\runtime-api\\openapi.yaml'] }).ok, false);
+  }
 });
 
 test('documentation, dotfiles, and archived changes do not satisfy governance requirements', () => {
@@ -537,7 +550,7 @@ test('a waiver requires a complete, standalone reason on every declaration line'
 
 test('rejects a waiver when a contract, spec, or prototype changes', () => {
   for (const [source, supporting] of [
-    [route, 'contracts\\runtime-api\\openapi.yaml'],
+    [route, 'contracts/runtime-api/openapi.yaml'],
     [route, 'contracts/core-abi/README.md'],
     [route, 'contracts/core-abi/v1.md'],
     [route, 'contracts/core-abi/header.h'],
@@ -554,6 +567,13 @@ test('rejects a waiver when a contract, spec, or prototype changes', () => {
     assert.equal(result.ok, false, supporting);
     assert.equal(result.waived, false, supporting);
     assert.match(result.violations[0], /governance changes/);
+  }
+  const result = checkSyncAlignment({ changedFiles: [route, routeTest, 'contracts\\runtime-api\\openapi.yaml'], prBody: waiver });
+  if (process.platform === 'win32') {
+    assert.equal(result.ok, false);
+    assert.match(result.violations[0], /governance changes/);
+  } else {
+    assert.equal(result.waived, true);
   }
 });
 
