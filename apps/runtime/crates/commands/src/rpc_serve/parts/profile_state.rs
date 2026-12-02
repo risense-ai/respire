@@ -572,6 +572,7 @@ fn flight_loop() {
 pub struct RuntimeFlags {
     pub port: Option<u16>,
     pub host: String,
+    pub allow_lan: bool,
     pub status: bool,
     pub stop: bool,
 }

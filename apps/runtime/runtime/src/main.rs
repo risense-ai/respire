@@ -89,6 +89,7 @@ struct Flags {
     serve: bool,
     version: bool,
     foreground: bool,
+    allow_lan: bool,
     host: String,
     port: Option<u16>,
     data_dir: Option<std::path::PathBuf>,
@@ -102,6 +103,7 @@ impl Default for Flags {
             serve: false,
             version: false,
             foreground: false,
+            allow_lan: false,
             host: "127.0.0.1".to_owned(),
             port: None,
             data_dir: None,
@@ -111,7 +113,7 @@ impl Default for Flags {
 }
 
 fn usage() -> &'static str {
-    "Usage: rsrs-runtime serve [--host 127.0.0.1] [--port 15169] [--data-dir DIR] [--supervised] [--foreground]\n       rsrs-runtime --version\n"
+    "Usage: rsrs-runtime serve [--allow-lan] [--host 127.0.0.1] [--port 15169] [--data-dir DIR] [--supervised] [--foreground]\n       rsrs-runtime --version\n"
 }
 
 #[cfg(any(windows, test))]
@@ -230,6 +232,12 @@ fn run(boot_token: Option<String>) -> Result<i32> {
             std::env::var_os("RSRS_HOST_PLUGIN_CHANNEL").is_some(),
             respire_spawn::has_console_window(),
         ) {
+            if rpc_serve::probe_runtime_with_lan(flags.allow_lan)? {
+                return Ok(0);
+            }
+            if flags.allow_lan {
+                respire_commands::runtime_http::require_lan_token_configured()?;
+            }
             let forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
             respire_spawn::spawn_detached_self(
                 &std::env::current_exe()?,
@@ -253,14 +261,9 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags> {
             "--version" => flags.version = true,
             "--foreground" => flags.foreground = true,
             "--supervised" => flags.supervised = true,
+            "--allow-lan" => flags.allow_lan = true,
             "--host" => {
-                let value = args.next().context("--host requires a value")?;
-                anyhow::ensure!(
-                    value == "localhost"
-                        || value.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()),
-                    "--host requires an IPv4 loopback address (127.0.0.1) or localhost (IPv4 loopback-only contract; see #184)"
-                );
-                flags.host = value;
+                flags.host = args.next().context("--host requires a value")?;
             }
             "--port" => {
                 let value = args.next().context("--port requires a value")?;
@@ -286,6 +289,7 @@ fn parse_flags(args: impl Iterator<Item = String>) -> Result<Flags> {
         .filter(|requested| *requested)
         .count();
     anyhow::ensure!(requested <= 1, "combine at most one of serve and version");
+    respire_commands::runtime_http::validate_host_policy(&flags.host, flags.allow_lan)?;
     Ok(flags)
 }
 
@@ -325,6 +329,28 @@ mod frontend_route_tests {
             assert!(parse(&args).is_err(), "{args:?}");
         }
     }
+    #[test]
+    fn runtime_flags_enforce_ipv4_lan_policy() -> anyhow::Result<()> {
+        assert!(!parse(&["serve"])?.allow_lan);
+        assert!(parse(&["serve", "--allow-lan"])?.allow_lan);
+        assert!(parse(&["serve", "--host", "127.0.0.1", "--allow-lan"])?.allow_lan);
+        assert_eq!(
+            parse(&["serve", "--host", "127.0.0.2"])?.host,
+            "127.0.0.2"
+        );
+
+        for args in [
+            &["--host", "0.0.0.0"][..],
+            &["--host", "::1"],
+            &["--host", "192.168.1.10"],
+            &["--allow-lan", "--host", "127.0.0.2"],
+            &["--host", "127.0.0.2", "--allow-lan"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn runtime_only_serves_in_the_foreground() -> anyhow::Result<()> {
         const CHILD: &str = "RSRS_RUNTIME_DATA_ROOT_TEST_CHILD";
@@ -377,8 +403,6 @@ mod frontend_route_tests {
             vec!["--runtime-background-internal"],
             vec!["--runtime-exit-observer-internal"],
             vec!["serve", "--port", "0"],
-            vec!["serve", "--host", "::1"],
-            vec!["serve", "--host", "0.0.0.0"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }
@@ -474,6 +498,7 @@ fn serve_command(flags: &Flags, boot_token: Option<&str>) -> Result<i32> {
     rpc_serve::serve(RuntimeFlags {
         port: flags.port,
         host: flags.host.clone(),
+        allow_lan: flags.allow_lan,
         status: false,
         stop: false,
     })

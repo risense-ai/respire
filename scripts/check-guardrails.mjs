@@ -132,7 +132,7 @@ try {
   errors.push("Zero-CJK failed: " + error.message);
 }
 
-// 8. Forbid netstat subprocesses in Runtime/CLI production Rust, verify Client2 plugin console suppression, and pin #184 IPv4 loopback contract.
+// 8. Forbid netstat subprocesses in Runtime/CLI production Rust, verify Client2 plugin console suppression, and pin the #184 IPv4 bind policy.
 function stripRustCommentsAndInlineTests(source) {
   const noComments = source.replace(/\/\/[^\r\n]*/g, "");
   const out = [];
@@ -184,11 +184,19 @@ if (!/configurePluginCommand\s*\(\s*cmd\s*\)/.test(pluginsGoCode)) {
 }
 const runtimeMainProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "runtime", "src", "main.rs"), "utf8"));
 const runtimeHttpProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "crates", "commands", "src", "runtime_http.rs"), "utf8"));
-if (!/Ipv4Addr/.test(runtimeMainProd) || !/Ipv4Addr/.test(runtimeHttpProd)) {
-  errors.push("apps/runtime parse_flags and bind_runtime MUST enforce IPv4 loopback (Ipv4Addr) uniformly (#184)");
+const lanPolicyProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "crates", "commands", "src", "runtime_http", "lan_auth.rs"), "utf8"));
+const flagParser = runtimeMainProd.match(/^fn parse_flags\([\s\S]*?^\}/m)?.[0] ?? "";
+const runtimeBinder = runtimeHttpProd.match(/^pub fn bind_runtime_with_lan\([\s\S]*?^\}/m)?.[0] ?? "";
+if (!/\bvalidate_host_policy\s*\(\s*&flags\.host\s*,\s*flags\.allow_lan\s*\)\s*\?/.test(flagParser) ||
+    !/\bresolve_bind_addr\s*\(\s*host\s*,\s*allow_lan\s*,/.test(runtimeBinder) ||
+    !/\bvalidate_host_policy\s*\(\s*host\s*,\s*allow_lan\s*\)\s*\?/.test(lanPolicyProd) ||
+    /#\s*\[\s*cfg(?:_attr)?\s*\(/.test(flagParser + runtimeBinder)) {
+  errors.push("apps/runtime parse_flags and bind_runtime_with_lan MUST share validate_host_policy via resolve_bind_addr for both bind modes (#184)");
 }
-if (/\b(?:ACCESS_TOKEN|set_access_token|token_ok)\b/.test(runtimeHttpProd)) {
-  errors.push("apps/runtime/crates/commands/src/runtime_http.rs MUST NOT retain unwired legacy LAN token plumbing (#184)");
+if (!/\bIpv4Addr::LOCALHOST\b/.test(lanPolicyProd) ||
+    !/\bIpv4Addr::UNSPECIFIED\b/.test(lanPolicyProd) ||
+    /\b(?:Ipv6Addr|SocketAddrV6)\b/.test(runtimeMainProd + runtimeHttpProd + lanPolicyProd)) {
+  errors.push("apps/runtime parse_flags and bind_runtime_with_lan MUST enforce an IPv4-only bind policy (#184)");
 }
 
 if (errors.length > 0) {

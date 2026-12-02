@@ -35,7 +35,7 @@ async fn serve(request: axum::extract::Request, peer: SocketAddr, bound: SocketA
 
     let deadline = Instant::now() + HANDSHAKE_BODY_TIMEOUT;
     let (parts, body) = request.into_parts();
-    if let Err(problem) = owner_request::admit_selected(&parts, peer, bound) {
+    if let Err(problem) = owner_request::admit_loopback_only(&parts, peer, bound) {
         return problem.into_response();
     }
     let candidate = parts
@@ -174,7 +174,7 @@ fn role(name: &str) -> Option<OwnerAction> {
 
 #[cfg(test)]
 fn admitted_proof(parts: &Parts, peer: SocketAddr, bound: SocketAddr) -> V1Result<&str> {
-    owner_request::admit_selected(parts, peer, bound)?;
+    owner_request::admit_loopback_only(parts, peer, bound)?;
     let proof = parts
         .headers
         .get(PROOF)

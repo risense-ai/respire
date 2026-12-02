@@ -303,6 +303,16 @@ thread_local! {
     pub static SYNC_CONTEXT: Cell<Option<(usize, i64)>> = const { Cell::new(None) };
 }
 
+pub static LAN_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn lan_enabled() -> bool {
+    LAN_ENABLED.load(Ordering::Acquire)
+}
+
+pub fn set_lan_enabled(enabled: bool) {
+    LAN_ENABLED.store(enabled, Ordering::Release);
+}
+
 pub static STOPPING: AtomicBool = AtomicBool::new(false);
 pub static STATS_PENDING: AtomicUsize = AtomicUsize::new(0);
 pub static STATS_ENQUEUED: AtomicUsize = AtomicUsize::new(0);
