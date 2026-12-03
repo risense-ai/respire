@@ -393,10 +393,15 @@ pub fn client_config_path() -> PathBuf {
 }
 
 #[cfg(test)]
+pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+    tests::lock_env()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
         crate::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner())

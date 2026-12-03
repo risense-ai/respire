@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- reviewed-through: 4848d1b (2026-12-03) -->
+<!-- reviewed-through: 2246dc1 (2026-12-03) -->
 
 Record concrete incidents with their symptoms, root causes, guard targets,
 verification status, and remaining limits. Preserve historical evidence without
@@ -103,28 +103,35 @@ all later commits or all historical acceptance cases have been verified.
 - **Client2 Rule**: Match operation IDs before consuming errors or settling a switch. Resolve the target from one record and use an explicit phase allowlist. Label the index error under Local Index, keep it on the Overview KPI during active shadow progress, and preserve the foreground activity badge alongside the shadow badge.
 - **Status**: Documented in the architecture and UI specs for #163, extending the Runtime API and UI rules for #157.
 
-### L-014: Client2 Dev Updater Repository Migration
+### L-014: Cross-Platform Verification Gaps Around PR #197 and PR #199
+
+- **Symptom**: Review and verification around [#197](https://github.com/risense-ai/respire/pull/197) and [#199](https://github.com/risense-ai/respire/pull/199) exposed CLI/Runtime credential-check drift, an implicit `RSRS_CONTRACT_FIXTURES` environment dependency, a parallel `i18n` test race, and path assertions affected by macOS `/var` symlink canonicalization.
+- **Root Cause**: CLI credential checks duplicated Runtime rules; local shell setup hid missing fixture defaults; language readers did not all share the environment lock; and tests compared lexical temporary paths with canonical paths.
+- **Guardrail Target**: Check credential acceptance against Runtime, resolve repository fixtures when no explicit override exists, serialize language-dependent tests with the same environment mutex, and compare canonical paths on both sides of macOS path assertions. Run `node scripts/verify.mjs` and the relevant native component suites in clean environments.
+- **Status**: PR #199 aligned LAN credential checks. This follow-up adds fixture defaults, locks the output regression, and supplies cross-platform verification and exact-HEAD merge-readiness helpers. Native macOS path behavior still requires macOS verification; a Windows pass does not establish it.
+
+### L-015: Client2 Dev Updater Repository Migration
 
 - **Symptom**: With dev.32 and dev.33 both listed, dev.31 selected dev.33 and rejected its monorepo artifact URL.
 - **Root Cause**: The legacy updater accepted only legacy manifest URLs. The Dev catalog selected the newest release, so listing a bridge did not make older clients install it first.
 - **Guardrail Target**: Ship the bridge first with legacy URLs in its manifest and verified monorepo assets. The bridge must accept both URL layouts before the next release switches its manifest to monorepo URLs. Test both upgrade steps and direct users to the official releases page for manual recovery after an identity rejection.
 - **Status**: Documented only — not enforced. Release tooling still needs a bridge mode that emits legacy manifest URLs and a check that the bridge ships first. Client2 tests for #159 model the shipped dev.31 URL rule. They verify that the current updater selects dev.33 when both releases are listed, checks SHA-256 with either manifest layout, and provides manual recovery guidance when it rejects an artifact identity.
 
-### L-015: Desktop WindowClosing Shutdown Guard, Scoped Live Telemetry & Zoom-Consistent Quickpanel Fit
+### L-016: Desktop WindowClosing Shutdown Guard, Scoped Live Telemetry & Zoom-Consistent Quickpanel Fit
 
 - **Symptom**: A `WindowClosing` hook checking only user-triggered `quitting` re-intercepted Wails `App.Quit()`/`cleanup()` during self-update restarts and OS logoff; 1-second telemetry polling mutated shared `ctx.desktop.health` without scope checks and rewrote unchanged card `innerHTML` every second; and mixing `getBoundingClientRect().height` with CSS `zoom` double-scaled tray quickpanel sizing at non-default UI scales.
 - **Root Cause**: `cleanup()` closes `d.closing` in `OnShutdown` before closing windows, whereas `quitting` was only set in `quitApp()`; async telemetry lacked a local scope-checked overlay and DOM diff skip; and `getBoundingClientRect()` already includes CSS `zoom` while `offsetHeight`/`scrollHeight` do not.
 - **Guardrail Target**: Enforce `shouldInterceptClose()` checking `d.closing` in `TestWindowClosingSkipsDuringShutdown`, cover 1s telemetry scope-race discard, close confirmation actions, and `1.25x` quickpanel sizing/overlay tips in `test-models-e2e.mjs`, and verify `TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize` in `client2-ci`.
 - **Status**: Active across Client2 Go and Playwright CI suites (`#175`).
 
-### L-016: Headless Credential Scope Creep, OS Read Error Masking & Non-Fatal Custody Sweeps
+### L-017: Headless Credential Scope Creep, OS Read Error Masking & Non-Fatal Custody Sweeps
 
 - **Symptom**: Implementing headless Linux credential support triggered multi-round review rejections: cross-platform ACL compensation leaked onto Windows and macOS instead of failing closed; `configured_super` and `ReadConfigured` collapsed denied or failed OS reads (`AccessDenied`, `PlatformFailure`, and entry-construction errors) into file fallback; duplicated slot allow-lists omitted `"totp"`; and `?`-wired `.env-custody` sweeps aborted `runtime start`/`stop` and `doctor --fix` when any single sibling entry was malformed.
 - **Root Cause**: Linux-only scope boundaries were blurred with layered cross-platform wrappers; keyring error classification and file-fallback rules were duplicated across `unlock.rs`, `host_credentials.rs`, and `super_source.rs`; custody slot validation lived in four separate lists; and best-effort orphan sweeps shared fail-closed error propagation with direct custody reads and writes.
 - **Guardrail Target**: Keep `--no-keyring`, `RSRS_NO_KEYRING`, `"env"` custody, `.env-custody`, and `RSRS_SUPER_FILE` strictly Linux-only without stacked cross-platform compensation (see [subsystem documentation](docs/subsystems/README.md)); centralize keyring error mapping (`classify_keyring_error`, `entry_provider`, `resolve_configured_super`) and canonical `CUSTODY_SLOTS` (`validate_custody_slot`); return `SweepReport` for non-fatal CLI sweeps while keeping direct slot operations fail-closed; and keep executable proofs (`scripts/e2e/headless-credentials.mjs`, `apps/cli/scripts/test-runtime-private-credentials.py`, `super_source.rs`, `env_custody/tests.rs`, `auth_material.rs`) tracked alongside the [subsystem documentation](docs/subsystems/README.md).
 - **Status**: Active across `cli-ci`, `runtime-ci`, and cross-platform `compiled` E2E suites (`#173`).
 
-### L-017: Runtime LAN Host Red-Lines, Loopback Dual-Bearer Coexistence & Symlink-Safe Token Persistence
+### L-018: Runtime LAN Host Red-Lines, Loopback Dual-Bearer Coexistence & Symlink-Safe Token Persistence
 
 - **Symptom**: Opt-in `--allow-lan` initially left `cli.exec` and `model.configure` callable over `/api/rpc`, exposed `/v1/host/transactions/login` and `PATCH /v1/host/config` (`proxy_url`) to LAN peers, broke loopback callers holding `RSRS_RPC_TOKEN` when `runtime/token` differed, and risked symlink-following writes in `persist_token`.
 - **Root Cause**: `legacy_rpc.rs` only gated `runtime.stop` and `core_config.*` as loopback-only; `writes.rs` and `host_config_patch.rs` lacked loopback checks for host credential/proxy mutations; loopback `LocalBearer` checks ignored `RSRS_RPC_TOKEN`; and `persist_token` wrote directly to `runtime/token` without target-only symlink/reparse validation.

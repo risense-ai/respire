@@ -19,6 +19,8 @@ From the repository root, run:
 node scripts/setup.mjs
 # Alternative: make setup
 make check
+# Cross-platform verification, including Windows without make:
+node scripts/verify.mjs
 ```
 
 Use [CONTRIBUTING.md](CONTRIBUTING.md) for clone, worktree, and component test steps.

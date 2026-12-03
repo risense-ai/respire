@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { buildPlan, parseArgs, scopesForPaths } from './verify.mjs';
+
+test('default plan matches repository checks and includes both workflow test suites', () => {
+  const options = parseArgs([]);
+  assert.deepEqual(options, { scope: 'check', base: null, changed: null, dryRun: false });
+  const plan = buildPlan(options);
+  assert.equal(plan.length, 3);
+  assert.deepEqual(plan.slice(0, 2).map(step => step.args), [
+    ['scripts/check-guardrails.mjs'], ['scripts/check-docs.mjs'],
+  ]);
+  assert.deepEqual(plan[2].args, ['--test', 'scripts/check-docs.test.mjs', 'scripts/bump-version.test.mjs',
+    'scripts/release-notes.test.mjs', 'scripts/dev-stack.test.mjs', 'scripts/verify.test.mjs', 'scripts/pr-merge-ready.test.mjs']);
+});
+
+test('flags parse values and reject unknown, missing, or conflicting options', () => {
+  assert.equal(parseArgs(['--changed']).changed, 'origin/main');
+  assert.equal(parseArgs(['--changed', 'HEAD~1', '--dry-run']).changed, 'HEAD~1');
+  assert.equal(parseArgs(['--base', 'abc', '--scope', 'cli']).base, 'abc');
+  for (const args of [['--base'], ['--scope'], ['--scope', 'bad'], ['--bad'],
+    ['--scope', '--dry-run'], ['--changed', '--scope', 'check'], ['--base', '-bad']]) {
+    assert.throws(() => parseArgs(args));
+  }
+});
+
+test('changed paths select components once, with shared check scripts and docs', () => {
+  assert.deepEqual(scopesForPaths([]), ['check']);
+  assert.deepEqual(scopesForPaths(['scripts/verify.mjs', 'docs/code-standards.md']), ['check']);
+  assert.deepEqual(scopesForPaths(['apps/core/src/lib.rs', 'apps/runtime/Cargo.toml',
+    'apps/cli/README.md', 'apps/client2/frontend/a.js', 'apps/core/README.md']),
+  ['check', 'core', 'runtime', 'cli', 'client2', 'ui']);
+  assert.deepEqual(scopesForPaths(['apps\\cli\\cli\\build.rs', 'apps/core-other/a.rs']), ['check', 'cli']);
+  const plan = buildPlan(parseArgs(['--changed']), ['apps/cli/Cargo.toml']);
+  assert.equal(plan.length, 4);
+  assert.deepEqual(plan[3], { command: 'cargo', args: ['test', '--locked', '--workspace'], cwd: 'apps/cli' });
+});
+
+test('component plans preserve Makefile commands and platform tags without make', () => {
+  const plan = buildPlan(parseArgs(['--scope', 'all', '--base', 'abc']), [], 'linux');
+  assert.equal(plan.length, 10);
+  assert.deepEqual(plan[3].args, ['scripts/check-line-ratchet.mjs', '--base', 'abc']);
+  assert.deepEqual(plan[4].args, ['test', '--locked', '--manifest-path', 'apps/core/Cargo.toml']);
+  assert.deepEqual(plan[5].args, ['test', '--locked', '--manifest-path', 'apps/runtime/Cargo.toml', '--workspace', '--lib', '--tests', '--bins']);
+  assert.deepEqual(plan[7].args, ['-C', 'packages/runtime-sdk-go', 'generate', './...']);
+  assert.ok(plan[8].args.includes('production,gtk3'));
+  assert.deepEqual(plan[9].args, ['apps/client2/scripts/run-frontend-ci.mjs']);
+  for (const platform of ['win32', 'darwin']) {
+    const desktop = buildPlan(parseArgs(['--scope', 'client2']), [], platform);
+    assert.ok(desktop.at(-1).args.includes('production'));
+    assert.ok(desktop.every(step => step.command !== 'make'));
+  }
+  for (const scope of ['check', 'core', 'runtime', 'cli', 'ui']) {
+    assert.equal(buildPlan(parseArgs(['--scope', scope])).length, scope === 'check' ? 3 : 4);
+  }
+});
+
+test('dry run prints the plan without recursively executing checks', () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./verify.mjs', import.meta.url)),
+    '--scope', 'all', '--dry-run'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /check-guardrails\.mjs/);
+  assert.match(result.stdout, /pr-merge-ready\.test\.mjs/);
+  assert.match(result.stdout, /cargo/);
+  assert.equal(result.stdout.trim().split('\n').length, 9);
+});
