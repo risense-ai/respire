@@ -303,6 +303,32 @@ mod tests {
     }
 
     #[test]
+    fn stopped_status_reports_invalid_tokens_without_losing_state() -> Result<()> {
+        let _isolation = crate::host_ui::test_lock::Isolate::new()?;
+        let _environment = Environment::new();
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        std::env::set_var("RSRS_RPC_PORT", listener.local_addr()?.port().to_string());
+        drop(listener);
+        crate::client_config::prepare_allow_lan(true)?.publish()?;
+        let root = respire_client_host::paths::main_data_dir();
+        fs::create_dir_all(root.join("runtime"))?;
+        fs::write(root.join("runtime/lan_token.hash"), "corrupt")?;
+        for token in [None, Some("weak")] {
+            if let Some(token) = token {
+                std::env::set_var("RSRS_RPC_TOKEN", token);
+            }
+            let value = status()?;
+            assert_eq!(value["runtime"]["running"], false);
+            assert_eq!(value["lan_enabled"], false);
+            assert_eq!(value["lan_configured"], true);
+            assert_eq!(value["lan_token_source"], "invalid");
+            assert!(lan_set(true).is_err());
+            assert!(respire_client_host::config::allow_lan()?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn enable_without_token_preserves_absent_or_existing_config() -> Result<()> {
         let _isolation = crate::host_ui::test_lock::Isolate::new()?;
         let _environment = Environment::new();

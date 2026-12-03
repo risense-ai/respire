@@ -171,10 +171,12 @@ reported alongside the original failure.
 
 `rsrs runtime lan status` is read-only and never starts Runtime. It reports
 `lan_enabled`, `lan_configured`, `lan_token_source` (`env`, `hash`, `none`,
-or `unknown`), and `runtime_running`. `rsrs runtime status` adds the first three
+`invalid`, or `unknown`), and `runtime_running`. `rsrs runtime status` adds the first three
 fields at the top level and live LAN fields inside `runtime`. An unreachable
 or foreign Runtime has unknown live state; a stopped Runtime reports disabled
 and inspects the local token source without following symlinks or reparse points.
+A valid environment token takes precedence over the stored hash. Invalid local
+token state reports `invalid` without suppressing stopped or configured state.
 The legacy `runtime --status` output is unchanged.
 
 `rsrs runtime lan token revoke` revokes the stored token. If LAN is still

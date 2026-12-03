@@ -154,7 +154,11 @@ fn allow_lan_defaults_validates_and_rolls_back_exact_bytes() -> Result<()> {
     let edit = prepare_allow_lan(true)?;
     let competing = prepare_allow_lan(true)?;
     assert!(!edit.previous_enabled());
-    edit.publish()?;
+    let published = edit.publish()?;
+    assert_eq!(published.path, path);
+    assert_eq!(published.bytes.as_deref(), Some(edit.updated.as_slice()));
+    assert_eq!(published.revision, revision(Some(&edit.updated)));
+    assert_eq!(published.value, serde_json::from_slice::<Value>(&edit.updated)?);
     assert!(competing.publish().is_err());
     assert!(competing.rollback().is_err());
     assert!(config::allow_lan()?);
@@ -172,8 +176,15 @@ fn allow_lan_defaults_validates_and_rolls_back_exact_bytes() -> Result<()> {
     assert_eq!(fs::read(&path)?, external);
     fs::write(&path, original)?;
     edit.publish()?;
+    let reformatted = serde_json::to_vec(&read_config()?.value)?;
+    assert_ne!(reformatted, edit.updated);
+    fs::write(&path, &reformatted)?;
+    let conflict = edit.rollback().err().context("rollback overwrote concurrent bytes")?;
+    assert!(conflict.downcast_ref::<ConfigConflict>().is_some());
+    assert_eq!(fs::read(&path)?, reformatted);
     fs::write(&path, external)?;
-    assert!(edit.rollback().is_err());
+    let conflict = edit.rollback().err().context("rollback overwrote concurrent config")?;
+    assert!(conflict.downcast_ref::<ConfigConflict>().is_some());
     assert_eq!(fs::read(&path)?, external);
     for invalid in ["null", "1", "\"true\"", "[]"] {
         fs::write(&path, format!("{{\"allow_lan\":{invalid}}}"))?;

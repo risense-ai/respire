@@ -9,17 +9,14 @@ use anyhow::{bail, Context, Result};
 const NOT_RUNNING: &str = "Runtime is not running; start Runtime before managing the LAN token";
 
 pub fn local_lan_token_source(root: &Path) -> Result<&'static str> {
-    let token = respire_client_host::env::var_os("RSRS_RPC_TOKEN");
-    if let Some(token) = &token {
+    if let Some(token) = respire_client_host::env::var_os("RSRS_RPC_TOKEN") {
         anyhow::ensure!(token.to_str().is_some_and(|token|
             token.chars().take(32).count() == 32
                 && !token.chars().any(|ch| ch.is_ascii_whitespace() || ch.is_control() || ch == ',')),
             "RSRS_RPC_TOKEN must be at least 32 characters without ASCII whitespace, control characters, or commas");
+        return Ok("env");
     }
-    let persistent = has_persistent_lan_token(root)?;
-    Ok(if token.is_some() {
-        "env"
-    } else if persistent {
+    Ok(if has_persistent_lan_token(root)? {
         "hash"
     } else {
         "none"
@@ -404,6 +401,9 @@ mod tests {
         }
         std::env::set_var("RSRS_RPC_TOKEN", "x".repeat(32));
         assert_eq!(local_lan_token_source(dir.path())?, "env");
+        fs::write(&hash, "corrupt")?;
+        assert_eq!(local_lan_token_source(dir.path())?, "env");
+        assert!(has_persistent_lan_token(dir.path()).is_err());
         std::env::remove_var("RSRS_RPC_TOKEN");
         fs::remove_file(&hash)?;
         fs::create_dir(&hash)?;
@@ -436,7 +436,8 @@ mod tests {
             fs::write(&path, record)?;
             assert!(local_lan_token_source(dir.path()).is_err());
             std::env::set_var("RSRS_RPC_TOKEN", "x".repeat(32));
-            assert!(local_lan_token_source(dir.path()).is_err());
+            assert_eq!(local_lan_token_source(dir.path())?, "env");
+            assert!(has_persistent_lan_token(dir.path()).is_err());
             std::env::remove_var("RSRS_RPC_TOKEN");
         }
         Ok(())

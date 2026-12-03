@@ -72,6 +72,7 @@ pub(crate) struct ConfigEdit {
 pub(crate) struct AllowLanEdit {
     original: ConfigSnapshot,
     updated: Vec<u8>,
+    updated_value: Value,
     published: std::cell::Cell<bool>,
 }
 
@@ -81,7 +82,7 @@ pub(crate) fn prepare_allow_lan(enabled: bool) -> Result<AllowLanEdit> {
     updated["allow_lan"] = json!(enabled);
     config::validate_client_config(&updated, &original.path)?;
     Ok(AllowLanEdit { original, updated: serde_json::to_vec_pretty(&updated)?,
-        published: std::cell::Cell::new(false) })
+        updated_value: updated, published: std::cell::Cell::new(false) })
 }
 
 impl AllowLanEdit {
@@ -99,12 +100,25 @@ impl AllowLanEdit {
                 expected: self.original.revision.clone(), actual: current.revision,
             }.into());
         }
-        let publication = replace_config(&self.original.path, Some(&self.updated));
-        let current = read_at(self.original.path.clone())
-            .context("cannot verify LAN config publication")?;
-        self.published.set(current.bytes.as_deref() == Some(self.updated.as_slice()));
-        publication?;
-        Ok(current)
+        match replace_config(&self.original.path, Some(&self.updated)) {
+            Ok(()) => {
+                self.published.set(true);
+                Ok(ConfigSnapshot {
+                    path: self.original.path.clone(),
+                    revision: revision(Some(&self.updated)),
+                    value: self.updated_value.clone(),
+                    bytes: Some(self.updated.clone()),
+                })
+            }
+            Err(error) => {
+                if let Ok(current) = read_at(self.original.path.clone()) {
+                    if current.bytes.as_deref() == Some(self.updated.as_slice()) {
+                        self.published.set(true);
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn rollback(&self) -> Result<()> {

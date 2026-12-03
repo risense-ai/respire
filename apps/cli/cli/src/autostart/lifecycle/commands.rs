@@ -29,7 +29,7 @@ fn status() -> Result<Value> {
         Ok(None) => {
             value["runtime"] = json!({"running":false});
             value["lan_enabled"] = json!(false);
-            value["lan_token_source"] = json!(crate::net_rpc::local_lan_token_source(&root)?);
+            value["lan_token_source"] = json!(crate::net_rpc::local_lan_token_source(&root).unwrap_or("invalid"));
         }
         Err(_) => value["runtime"] = json!({"running":null,"state":"unreachable_or_unverified"}),
     }
