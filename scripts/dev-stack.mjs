@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -62,6 +63,7 @@ export function buildDevStackPlan(args = [], env = process.env) {
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^RSRS_/i.test(key)));
   Object.assign(childEnv, {
     RSRS_DATA_DIR: dataDir, RSRS_RPC_PORT: String(+port),
+    RSRS_INSTANCE_ID: `dev-${+port}-${createHash('sha256').update(dataDir).digest('hex').slice(0, 8)}`,
     HOME: path.join(dataDir, 'home'), USERPROFILE: path.join(dataDir, 'home'),
     APPDATA: path.join(dataDir, 'appdata'), LOCALAPPDATA: path.join(dataDir, 'localappdata'),
     XDG_CONFIG_HOME: path.join(dataDir, 'config'), XDG_DATA_HOME: path.join(dataDir, 'data'),
@@ -178,6 +180,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     const plan = buildDevStackPlan(process.argv.slice(2));
     if (plan.dryRun) console.log(JSON.stringify({ ...plan, env: {
       RSRS_DATA_DIR: plan.env.RSRS_DATA_DIR, RSRS_RPC_PORT: plan.env.RSRS_RPC_PORT, HOME: plan.env.HOME,
+      RSRS_INSTANCE_ID: plan.env.RSRS_INSTANCE_ID,
     } }, null, 2));
     else await runDevStack(plan);
   } catch (error) {

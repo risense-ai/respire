@@ -33,7 +33,8 @@ test('custom options connect both applications to the same isolated profile', t 
   const { root, env } = fixture(t);
   const dataDir = path.join(root, 'dev profile');
   const plan = buildDevStackPlan(['--dry-run', '--port', '17170', '--data-dir', dataDir, '--with-client2'], {
-    ...env, RSRS_RPC_TOKEN: 'not-for-development', RSRS_SUPER: 'not-for-development', PATH: 'kept',
+    ...env, RSRS_RPC_TOKEN: 'not-for-development', RSRS_SUPER: 'not-for-development',
+    RSRS_INSTANCE_ID: 'live-override', PATH: 'kept',
   });
   assert.equal(plan.dryRun, true);
   assert.equal(plan.port, 17170);
@@ -42,6 +43,8 @@ test('custom options connect both applications to the same isolated profile', t 
   assert.equal(plan.processes.length, 2);
   assert.equal(plan.env.RSRS_DATA_DIR, dataDir);
   assert.equal(plan.env.RSRS_RPC_PORT, '17170');
+  assert.match(plan.env.RSRS_INSTANCE_ID, /^dev-\d+-[0-9a-f]{8}$/);
+  assert.notEqual(plan.env.RSRS_INSTANCE_ID, 'live-override');
   assert.equal(plan.env.RSRS_RPC_TOKEN, undefined);
   assert.equal(plan.env.RSRS_SUPER, undefined);
   assert.equal(plan.env.PATH, 'kept');
@@ -49,6 +52,18 @@ test('custom options connect both applications to the same isolated profile', t 
     assert.ok(plan.env[key].startsWith(dataDir + path.sep), key);
   }
   assert.equal(env.RSRS_DATA_DIR, path.join(root, 'live'));
+});
+
+test('instance IDs are deterministic and isolated by port and data directory', t => {
+  const { root, env } = fixture(t);
+  const dataDir = path.join(root, 'dev');
+  const plan = buildDevStackPlan(['--port', '17170', '--data-dir', dataDir], env);
+  const same = buildDevStackPlan(['--port', '17170', '--data-dir', dataDir], env);
+  const otherPort = buildDevStackPlan(['--port', '17171', '--data-dir', dataDir], env);
+  const otherDir = buildDevStackPlan(['--port', '17170', '--data-dir', path.join(root, 'other-dev')], env);
+  assert.equal(plan.env.RSRS_INSTANCE_ID, same.env.RSRS_INSTANCE_ID);
+  assert.notEqual(plan.env.RSRS_INSTANCE_ID, otherPort.env.RSRS_INSTANCE_ID);
+  assert.notEqual(plan.env.RSRS_INSTANCE_ID, otherDir.env.RSRS_INSTANCE_ID);
 });
 
 test('rejects live and invalid ports, unknown flags, and missing values', t => {
@@ -113,7 +128,9 @@ test('CLI dry-run emits JSON without creating the profile or exposing inherited 
     encoding: 'utf8', env: { ...process.env, RSRS_RPC_TOKEN: 'private-test-token' },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).processes.length, 2);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.processes.length, 2);
+  assert.match(output.env.RSRS_INSTANCE_ID, /^dev-17169-[0-9a-f]{8}$/);
   assert.equal(result.stdout.includes('private-test-token'), false);
   assert.equal(existsSync(dataDir), false);
   const refused = spawnSync(process.execPath, [script, '--dry-run', '--port', '15169'], { encoding: 'utf8' });
