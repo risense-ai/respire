@@ -67,7 +67,7 @@ func decodeActionBody(body []byte) (actionInput, error) {
 	return input, err
 }
 
-func (d *desktop) handler(static http.Handler) http.Handler {
+func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -78,7 +78,7 @@ func (d *desktop) handler(static http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
+		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any

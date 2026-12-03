@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -21,8 +22,47 @@ func TestLanTokenRefusesReplacedProfile(t *testing.T) {
 	}
 }
 
+func TestLanTokenRefusesUnverifiedListener(t *testing.T) {
+	m := lanTestManager(t)
+	lanTestWrite(t, m, "runtime/token", "local-secret")
+	var authorizedRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			authorizedRequests.Add(1)
+		}
+		io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	m.Endpoint = server.URL
+	if _, err := m.ResetLanToken(context.Background()); err == nil {
+		t.Fatal("unverified listener was accepted")
+	}
+	if err := m.RevokeLanToken(context.Background()); err == nil {
+		t.Fatal("unverified listener was accepted for revocation")
+	}
+	if got := authorizedRequests.Load(); got != 0 {
+		t.Fatalf("unverified listener received %d authorized requests", got)
+	}
+}
+
+func TestLanTokenRefusesStoppedRuntime(t *testing.T) {
+	m := lanTestManager(t)
+	lanTestWrite(t, m, "runtime/token", "local-secret")
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	m.Endpoint = server.URL
+	server.Close()
+	if _, err := m.ResetLanToken(context.Background()); err == nil || err.Error() != "Runtime is not running" {
+		t.Fatalf("stopped Runtime: %v", err)
+	}
+	if err := m.RevokeLanToken(context.Background()); err == nil || err.Error() != "Runtime is not running" {
+		t.Fatalf("stopped Runtime revocation: %v", err)
+	}
+}
+
 func TestLanTokenManagementUsesOnlyLocalCredential(t *testing.T) {
 	m := lanTestManager(t)
+	// Production verification is covered by the unverified-listener and stopped-Runtime tests.
+	m.lanRuntimeVerifier = func(context.Context) error { return nil }
 	lanTestWrite(t, m, "runtime/token", "local-secret\n")
 	t.Setenv("RSRS_RPC_TOKEN", strings.Repeat("env-secret", 4))
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
@@ -63,6 +103,8 @@ func TestLanTokenManagementUsesOnlyLocalCredential(t *testing.T) {
 
 func TestLanTokenErrorsRedirectAndCancellation(t *testing.T) {
 	m := lanTestManager(t)
+	// Production verification is covered by the unverified-listener and stopped-Runtime tests.
+	m.lanRuntimeVerifier = func(context.Context) error { return nil }
 	lanTestWrite(t, m, "runtime/token", "local-secret")
 	for _, tc := range []struct {
 		status  int

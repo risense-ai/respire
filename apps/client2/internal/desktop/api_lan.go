@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,7 +9,13 @@ import (
 	"net/http"
 )
 
-func (d *desktop) lanActionRoute(w http.ResponseWriter, r *http.Request) bool {
+// lanTokenHooks lets bridge tests avoid starting a managed Runtime.
+type lanTokenHooks struct {
+	resetLanToken  func(context.Context) (string, error)
+	revokeLanToken func(context.Context) error
+}
+
+func (d *desktop) lanActionRoute(w http.ResponseWriter, r *http.Request, hooks ...lanTokenHooks) bool {
 	switch r.URL.Path {
 	case "/api/lan-set", "/api/lan-token-reset", "/api/lan-token-revoke":
 	default:
@@ -41,16 +48,28 @@ func (d *desktop) lanActionRoute(w http.ResponseWriter, r *http.Request) bool {
 		writeError(http.StatusBadRequest, err)
 		return true
 	}
+	var tokenHooks lanTokenHooks
+	if len(hooks) > 0 {
+		tokenHooks = hooks[0]
+	}
 	var result any
 	switch r.URL.Path {
 	case "/api/lan-set":
 		result, err = d.m.SetAllowLan(r.Context(), input.Enabled)
 	case "/api/lan-token-reset":
 		var token string
-		token, err = d.m.ResetLanToken(r.Context())
+		reset := tokenHooks.resetLanToken
+		if reset == nil {
+			reset = d.m.ResetLanToken
+		}
+		token, err = reset(r.Context())
 		result = map[string]any{"token": token, "lanTokenSource": "hash", "displayedOnce": true}
 	case "/api/lan-token-revoke":
-		err = d.m.RevokeLanToken(r.Context())
+		revoke := tokenHooks.revokeLanToken
+		if revoke == nil {
+			revoke = d.m.RevokeLanToken
+		}
+		err = revoke(r.Context())
 		result = map[string]any{"revoked": true, "lanTokenSource": "none"}
 	}
 	if err != nil {

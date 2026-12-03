@@ -1,16 +1,13 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"respire-client2/internal/host"
 )
 
 func TestLanBridgeRejectsUnsafeRequests(t *testing.T) {
@@ -53,51 +50,70 @@ func TestLanBridgeRejectsUnsafeRequests(t *testing.T) {
 }
 
 func TestLanBridgeTokenResponses(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "runtime"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "runtime", "token"), []byte("local-token"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	const token = "rsrs_lan_80619354653914835965254052656630"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer local-token" {
-			t.Error("missing local credential")
-		}
-		if r.Method == "DELETE" {
-			w.WriteHeader(204)
-		} else {
-			io.WriteString(w, `{"token":"`+token+`"}`)
-		}
-	}))
-	defer server.Close()
-	d := &desktop{m: &host.Manager{DataRoot: root, Endpoint: server.URL}}
 	for _, path := range []string{"/api/lan-token-reset", "/api/lan-token-revoke"} {
-		r := httptest.NewRequest("POST", path, strings.NewReader("{}"))
-		r.Header.Set("X-Respire-Client", "1")
-		r.Header.Set("Content-Type", "application/json; charset=utf-8")
-		w := httptest.NewRecorder()
-		d.handler(http.NotFoundHandler()).ServeHTTP(w, r)
-		var response struct {
-			OK     bool           `json:"ok"`
-			Result map[string]any `json:"result"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
-			t.Fatal(err)
-		}
-		if w.Code != 200 || !response.OK || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%d %s", w.Code, w.Body)
-		}
-		if path == "/api/lan-token-reset" {
-			if response.Result["token"] != token || response.Result["lanTokenSource"] != "hash" || response.Result["displayedOnce"] != true {
-				t.Fatal(response.Result)
-			}
-		} else if response.Result["revoked"] != true || response.Result["lanTokenSource"] != "none" {
-			t.Fatal(response.Result)
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"success", nil},
+			{"error", errors.New("Runtime is not running")},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				r := httptest.NewRequest("POST", path, strings.NewReader("{}"))
+				r.Header.Set("X-Respire-Client", "1")
+				r.Header.Set("Content-Type", "application/json; charset=utf-8")
+				var resetCalls, revokeCalls int
+				hooks := lanTokenHooks{
+					resetLanToken: func(ctx context.Context) (string, error) {
+						resetCalls++
+						if ctx != r.Context() {
+							t.Error("reset did not receive the request context")
+						}
+						return token, tc.err
+					},
+					revokeLanToken: func(ctx context.Context) error {
+						revokeCalls++
+						if ctx != r.Context() {
+							t.Error("revoke did not receive the request context")
+						}
+						return tc.err
+					},
+				}
+				d := &desktop{}
+				w := httptest.NewRecorder()
+				d.handler(http.NotFoundHandler(), hooks).ServeHTTP(w, r)
+				if path == "/api/lan-token-reset" && (resetCalls != 1 || revokeCalls != 0) || path == "/api/lan-token-revoke" && (resetCalls != 0 || revokeCalls != 1) {
+					t.Fatalf("unexpected token calls: reset=%d revoke=%d", resetCalls, revokeCalls)
+				}
+				var response struct {
+					OK     bool           `json:"ok"`
+					Result map[string]any `json:"result"`
+					Error  string         `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				if w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("unexpected cache policy: %s", w.Header().Get("Cache-Control"))
+				}
+				if tc.err != nil {
+					if w.Code != http.StatusInternalServerError || response.OK || response.Error != tc.err.Error() || response.Result != nil || strings.Contains(w.Body.String(), token) {
+						t.Fatalf("%d %s", w.Code, w.Body)
+					}
+					return
+				}
+				if w.Code != http.StatusOK || !response.OK || response.Error != "" {
+					t.Fatalf("%d %s", w.Code, w.Body)
+				}
+				if path == "/api/lan-token-reset" {
+					if response.Result["token"] != token || response.Result["lanTokenSource"] != "hash" || response.Result["displayedOnce"] != true {
+						t.Fatal(response.Result)
+					}
+				} else if response.Result["revoked"] != true || response.Result["lanTokenSource"] != "none" {
+					t.Fatal(response.Result)
+				}
+			})
 		}
 	}
 }

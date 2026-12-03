@@ -32,6 +32,41 @@ func (m *Manager) RevokeLanToken(ctx context.Context) error {
 	return err
 }
 
+func (m *Manager) verifyLanRuntime(ctx context.Context) error {
+	if m.lanRuntimeVerifier != nil {
+		return m.lanRuntimeVerifier(ctx)
+	}
+	return m.verifyInstalledLanRuntime(ctx)
+}
+
+func (m *Manager) verifyInstalledLanRuntime(ctx context.Context) error {
+	active, _, err := m.Health(ctx)
+	if IsUnavailable(err) {
+		return errors.New("Runtime is not running")
+	}
+	if err != nil {
+		return fmt.Errorf("Cannot verify the local Runtime health: %w", err)
+	}
+	if !samePath(active.InstallationRoot, m.DataRoot) ||
+		!runtimeInstanceID.MatchString(active.InstanceID) || !m.Owns(active.Exe) {
+		return errors.New("Cannot verify the local Runtime identity")
+	}
+	info, err := m.Installed()
+	if err != nil {
+		return fmt.Errorf("Cannot read the installed Runtime: %w", err)
+	}
+	if err := m.verifyInstalled(info); err != nil {
+		return err
+	}
+	if err := m.verifySelectedHealth(active, info); err != nil {
+		return err
+	}
+	if active.ImageSHA256 != info.SHA256 {
+		return errors.New("Runtime image digest does not match the installed Runtime")
+	}
+	return nil
+}
+
 func (m *Manager) manageLanToken(ctx context.Context, method, path string) ([]byte, error) {
 	release, err := m.holdProfile()
 	if err != nil {
@@ -40,6 +75,9 @@ func (m *Manager) manageLanToken(ctx context.Context, method, path string) ([]by
 	defer release()
 	_, port, err := m.runtimeAccountEndpoint()
 	if err != nil {
+		return nil, err
+	}
+	if err := m.verifyLanRuntime(ctx); err != nil {
 		return nil, err
 	}
 	raw, err := m.readLanCredential("token", 65536)
