@@ -4,13 +4,46 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestVerifyLanListenerPID(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := uint64(listener.Addr().(*net.TCPAddr).Port)
+	if err := verifyLanListenerPID(uint32(os.Getpid()), port); err != nil {
+		t.Fatalf("current process listener rejected: %v", err)
+	}
+	if err := verifyLanListenerPID(^uint32(0), port); err == nil {
+		t.Fatal("listener accepted for an unrelated process")
+	}
+	connection, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	server, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if err := verifyLanConnectionPID(uint32(os.Getpid()), connection); err != nil {
+		t.Fatalf("current process connection rejected: %v", err)
+	}
+	if err := verifyLanConnectionPID(^uint32(0), connection); err == nil {
+		t.Fatal("connection accepted for an unrelated process")
+	}
+}
 
 func TestLanTokenRefusesReplacedProfile(t *testing.T) {
 	m := lanTestManager(t)

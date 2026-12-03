@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,20 +34,9 @@ func (m *Manager) RevokeLanToken(ctx context.Context) error {
 	return err
 }
 
-func (m *Manager) verifyLanRuntime(ctx context.Context) error {
-	if m.lanRuntimeVerifier != nil {
-		return m.lanRuntimeVerifier(ctx)
-	}
-	return m.verifyInstalledLanRuntime(ctx)
-}
-
-func (m *Manager) verifyInstalledLanRuntime(ctx context.Context) error {
-	active, _, err := m.Health(ctx)
-	if IsUnavailable(err) {
-		return errors.New("Runtime is not running")
-	}
-	if err != nil {
-		return fmt.Errorf("Cannot verify the local Runtime health: %w", err)
+func (m *Manager) verifyInstalledLanRuntime(active HealthInfo) error {
+	if active.Server != "respire" || active.Protocol != 1 || active.PID == 0 {
+		return errors.New("Invalid local Runtime health")
 	}
 	if !samePath(active.InstallationRoot, m.DataRoot) ||
 		!runtimeInstanceID.MatchString(active.InstanceID) || !m.Owns(active.Exe) {
@@ -77,8 +68,62 @@ func (m *Manager) manageLanToken(ctx context.Context, method, path string) ([]by
 	if err != nil {
 		return nil, err
 	}
-	if err := m.verifyLanRuntime(ctx); err != nil {
-		return nil, err
+	var verifiedHealth atomic.Pointer[HealthInfo]
+	var connection atomic.Pointer[net.TCPConn]
+	dialer := &net.Dialer{}
+	transport := &http.Transport{Proxy: nil, MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if active := verifiedHealth.Load(); active != nil {
+				if err := verifyLanListenerPID(active.PID, port); err != nil {
+					return nil, err
+				}
+				if err := verifyHostProcess(*active); err != nil {
+					return nil, err
+				}
+			}
+			conn, err := dialer.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			if active := verifiedHealth.Load(); active != nil {
+				if err := verifyLanConnectionPID(active.PID, conn); err != nil {
+					conn.Close()
+					return nil, err
+				}
+			}
+			connection.Store(conn.(*net.TCPConn))
+			return conn, nil
+		}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	endpoint := "http://127.0.0.1:" + strconv.FormatUint(port, 10)
+	if m.lanRuntimeVerifier != nil {
+		if err := m.lanRuntimeVerifier(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		data, err := localRequest(ctx, client, endpoint, http.MethodGet, "/api/health", nil)
+		if IsUnavailable(err) {
+			return nil, errors.New("Runtime is not running")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("Cannot verify the local Runtime health: %w", err)
+		}
+		var active HealthInfo
+		if err := json.Unmarshal(data, &active); err != nil {
+			return nil, err
+		}
+		if err := m.verifyInstalledLanRuntime(active); err != nil {
+			return nil, err
+		}
+		if err := verifyLanListenerPID(active.PID, port); err != nil {
+			return nil, err
+		}
+		if err := verifyLanConnectionPID(active.PID, connection.Load()); err != nil {
+			return nil, err
+		}
+		verifiedHealth.Store(&active)
 	}
 	raw, err := m.readLanCredential("token", 65536)
 	if err != nil {
@@ -90,16 +135,12 @@ func (m *Manager) manageLanToken(ctx context.Context, method, path string) ([]by
 		return nil, errors.New("Invalid local Runtime management credential")
 	}
 	request, err := http.NewRequestWithContext(ctx, method,
-		"http://127.0.0.1:"+strconv.FormatUint(port, 10)+path, strings.NewReader("{}"))
+		endpoint+path, strings.NewReader("{}"))
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
-	transport := &http.Transport{Proxy: nil}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
 		if IsUnavailable(err) {
