@@ -42,7 +42,8 @@ fn check_no_netstat(directory: &Path) -> io::Result<()> {
                 .filter(|ch| !ch.is_whitespace())
                 .collect();
             assert!(
-                !production.contains("Command::new(\"netstat\")"),
+                !production.contains("Command::new(\"netstat\")")
+                    && !production.contains("Command::new(\"netstat.exe\")"),
                 "{} must not spawn netstat",
                 path.display()
             );
@@ -89,6 +90,88 @@ fn bind_runtime_host_policy_matches_lan_flag() -> anyhow::Result<()> {
         assert!(
             resolve_bind_addr(host, true, port).is_err(),
             "{host:?} must be rejected with LAN access"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn parse_flags_and_bind_runtime_enforce_shared_ipv4_policy() -> io::Result<()> {
+    fn strip_source(source: &str) -> io::Result<String> {
+        let mut source = source.replace("\r\n", "\n");
+        while let Some(start) = source.find("#[cfg(test)]\nmod ") {
+            let item = &source[start..];
+            let declaration_end = item
+                .find(['{', ';'])
+                .ok_or_else(|| io::Error::other("test module declaration missing"))?;
+            let end = if item.as_bytes()[declaration_end] == b';' {
+                start + declaration_end + 1
+            } else {
+                start
+                    + item
+                        .find("\n}")
+                        .ok_or_else(|| io::Error::other("top-level test module end missing"))?
+                    + 2
+            };
+            source.replace_range(start..end, "");
+        }
+        let source = source
+            .lines()
+            .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut source = source;
+        while let Some(start) = source.find("/*") {
+            let end = start
+                + source[start + 2..]
+                    .find("*/")
+                    .ok_or_else(|| io::Error::other("block comment end missing"))?
+                + 4;
+            source.replace_range(start..end, " ");
+        }
+        Ok(source)
+    }
+
+    fn function<'a>(source: &'a str, signature: &str) -> io::Result<&'a str> {
+        let start = source
+            .find(signature)
+            .ok_or_else(|| io::Error::other("required function missing"))?;
+        let end = source[start..]
+            .find("\n}")
+            .ok_or_else(|| io::Error::other("function end missing"))?;
+        Ok(&source[start..start + end + 2])
+    }
+
+    fn compact(source: &str) -> String {
+        source.chars().filter(|ch| !ch.is_whitespace()).collect()
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let main = strip_source(&fs::read_to_string(root.join("runtime/src/main.rs"))?)?;
+    let http = strip_source(&fs::read_to_string(
+        root.join("crates/commands/src/runtime_http.rs"),
+    )?)?;
+    let lan = strip_source(&fs::read_to_string(
+        root.join("crates/commands/src/runtime_http/lan_auth.rs"),
+    )?)?;
+    let parser = compact(function(&main, "fn parse_flags(")?);
+    let binder = compact(function(&http, "pub fn bind_runtime_with_lan(")?);
+    assert!(parser.contains("validate_host_policy(&flags.host,flags.allow_lan)?"));
+    assert!(binder.contains("resolve_bind_addr(host,allow_lan,"));
+    assert!(compact(&lan).contains("validate_host_policy(host,allow_lan)?"));
+    for body in [&parser, &binder] {
+        assert!(!body.contains("#[cfg"), "host policy must be unconditional");
+    }
+    assert!(lan.contains("Ipv4Addr::LOCALHOST"));
+    assert!(lan.contains("Ipv4Addr::UNSPECIFIED"));
+    for source in [&main, &http, &lan] {
+        assert!(
+            !source.contains("Ipv6Addr"),
+            "IPv6 bind policy is forbidden"
+        );
+        assert!(
+            !source.contains("SocketAddrV6"),
+            "IPv6 sockets are forbidden"
         );
     }
     Ok(())

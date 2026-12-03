@@ -133,74 +133,7 @@ try {
   errors.push("Zero-CJK failed: " + error.message);
 }
 
-// 8. Forbid netstat subprocesses in Runtime/CLI production Rust, verify Client2 plugin console suppression, and pin the #184 IPv4 bind policy.
-function stripRustCommentsAndInlineTests(source) {
-  const noComments = source.replace(/\/\/[^\r\n]*/g, "");
-  const out = [];
-  let i = 0;
-  while (i < noComments.length) {
-    const rest = noComments.slice(i);
-    const attrMatch = rest.match(/^#\[cfg\((?:all\()?\s*test\b[^\]]*\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{/);
-    if (attrMatch) {
-      let depth = 1;
-      i += attrMatch[0].length;
-      while (i < noComments.length && depth > 0) {
-        if (noComments[i] === "{") depth++;
-        else if (noComments[i] === "}") depth--;
-        i++;
-      }
-      continue;
-    }
-    out.push(noComments[i]);
-    i++;
-  }
-  return out.join("");
-}
-
-for (const appDir of ["runtime", "cli"]) {
-  for (const rsFile of walkFiles(path.join(root, "apps", appDir), (name) => name.endsWith(".rs"))) {
-    const rel = path.relative(root, rsFile).replace(/\\/g, "/");
-    if (/(?:^|\/)(?:tests|examples)\/|test[^/]*\.rs$/.test(rel)) continue;
-    const prodText = stripRustCommentsAndInlineTests(fs.readFileSync(rsFile, "utf8"));
-    if (/Command::new\(\s*"netstat(?:\.exe)?"\s*\)/s.test(prodText)) {
-      errors.push(`${rel} MUST NOT spawn netstat.exe; use respire_spawn::tcp_listener_pid_on`);
-    }
-  }
-}
-const runtimeTcpListenerPath = path.join(root, "apps", "runtime", "spawn", "src", "tcp_listener.rs");
-const cliTcpListenerPath = path.join(root, "apps", "cli", "spawn", "src", "tcp_listener.rs");
-if (!fs.existsSync(runtimeTcpListenerPath) || !fs.existsSync(cliTcpListenerPath) ||
-    !fs.readFileSync(runtimeTcpListenerPath).equals(fs.readFileSync(cliTcpListenerPath))) {
-  errors.push("apps/runtime/spawn/src/tcp_listener.rs and apps/cli/spawn/src/tcp_listener.rs MUST remain byte-identical");
-}
-const pluginsWinPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins_windows.go");
-const pluginsGoPath = path.join(root, "apps", "client2", "internal", "desktop", "plugins.go");
-const pluginsWinCode = fs.existsSync(pluginsWinPath) ? fs.readFileSync(pluginsWinPath, "utf8").replace(/\/\/[^\r\n]*/g, "") : "";
-const pluginsGoCode = fs.existsSync(pluginsGoPath) ? fs.readFileSync(pluginsGoPath, "utf8").replace(/\/\/[^\r\n]*/g, "") : "";
-if (!/CREATE_NO_WINDOW/.test(pluginsWinCode)) {
-  errors.push("apps/client2/internal/desktop/plugins_windows.go MUST set CREATE_NO_WINDOW");
-}
-if (!/configurePluginCommand\s*\(\s*cmd\s*\)/.test(pluginsGoCode)) {
-  errors.push("apps/client2/internal/desktop/plugins.go MUST call configurePluginCommand(cmd)");
-}
-const runtimeMainProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "runtime", "src", "main.rs"), "utf8"));
-const runtimeHttpProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "crates", "commands", "src", "runtime_http.rs"), "utf8"));
-const lanPolicyProd = stripRustCommentsAndInlineTests(fs.readFileSync(path.join(root, "apps", "runtime", "crates", "commands", "src", "runtime_http", "lan_auth.rs"), "utf8"));
-const flagParser = runtimeMainProd.match(/^fn parse_flags\([\s\S]*?^\}/m)?.[0] ?? "";
-const runtimeBinder = runtimeHttpProd.match(/^pub fn bind_runtime_with_lan\([\s\S]*?^\}/m)?.[0] ?? "";
-if (!/\bvalidate_host_policy\s*\(\s*&flags\.host\s*,\s*flags\.allow_lan\s*\)\s*\?/.test(flagParser) ||
-    !/\bresolve_bind_addr\s*\(\s*host\s*,\s*allow_lan\s*,/.test(runtimeBinder) ||
-    !/\bvalidate_host_policy\s*\(\s*host\s*,\s*allow_lan\s*\)\s*\?/.test(lanPolicyProd) ||
-    /#\s*\[\s*cfg(?:_attr)?\s*\(/.test(flagParser + runtimeBinder)) {
-  errors.push("apps/runtime parse_flags and bind_runtime_with_lan MUST share validate_host_policy via resolve_bind_addr for both bind modes (#184)");
-}
-if (!/\bIpv4Addr::LOCALHOST\b/.test(lanPolicyProd) ||
-    !/\bIpv4Addr::UNSPECIFIED\b/.test(lanPolicyProd) ||
-    /\b(?:Ipv6Addr|SocketAddrV6)\b/.test(runtimeMainProd + runtimeHttpProd + lanPolicyProd)) {
-  errors.push("apps/runtime parse_flags and bind_runtime_with_lan MUST enforce an IPv4-only bind policy (#184)");
-}
-
-// 9. Keep documentation links and subsystem source references current.
+// 8. Keep documentation links and subsystem source references current.
 errors.push(...checkDocs(root).errors);
 
 if (errors.length > 0) {

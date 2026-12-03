@@ -77,7 +77,8 @@ fn check_no_netstat(directory: &Path) -> io::Result<()> {
                 .filter(|ch| !ch.is_whitespace())
                 .collect();
             assert!(
-                !production.contains("Command::new(\"netstat\")"),
+                !production.contains("Command::new(\"netstat\")")
+                    && !production.contains("Command::new(\"netstat.exe\")"),
                 "{} must not spawn netstat",
                 path.display()
             );
@@ -101,11 +102,11 @@ fn cli_prod_rust_forbids_netstat_subprocess() -> io::Result<()> {
 #[test]
 fn tcp_listener_matches_runtime_copy() -> io::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cli = fs::read_to_string(root.join("../spawn/src/tcp_listener.rs"))?;
-    let runtime = fs::read_to_string(root.join("../../runtime/spawn/src/tcp_listener.rs"))?;
+    let cli = fs::read(root.join("../spawn/src/tcp_listener.rs"))?;
+    let runtime = fs::read(root.join("../../runtime/spawn/src/tcp_listener.rs"))?;
     assert_eq!(
-        cli.replace("\r\n", "\n"),
-        runtime.replace("\r\n", "\n"),
+        cli,
+        runtime,
         "CLI and Runtime TCP listener implementations must remain identical"
     );
     Ok(())

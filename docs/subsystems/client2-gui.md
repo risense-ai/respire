@@ -15,8 +15,9 @@ account, space, model, and storage authority.
 - [Prototype gallery](../../prototypes/pages/),
   [shared tokens](../../prototypes/tokens/tokens.css), and
   [Mock Runtime](../../prototypes/mock-api/) provide deterministic design verification.
-  The [feature inventory](../feature-inventory.json) pairs every view with its
-  prototype and production module.
+  [Prototype and budget tests](../../apps/client2/scripts/test-prototype-and-budget.mjs)
+  check view coverage; [Client2 guards](../../apps/client2/guards_test.go)
+  enforce the host's code boundaries. Run `make check` for repository checks.
 
 The migration baselines are
 `git show origin/main:openspec/specs/desktop-ui/spec.md` and

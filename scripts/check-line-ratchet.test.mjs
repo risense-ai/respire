@@ -6,6 +6,8 @@ import { basename, dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { checkLineRatchet, countSourceLines, parseBaseline } from "./check-line-ratchet.mjs";
 
+const TEST_SOURCE = /(?:^|\/)(?:tests|legacy_cli_tests)\/|(?:_test\.go|(?:^|\/)(?:tests|guard_tests|legacy_tests)\.rs|_tests?\.rs|\.(?:test|spec)\.(?:[cm]?js|ts))$/i;
+
 function utf8(lines, delimiter = "\n", last = true) {
   return Buffer.from(Array(lines).fill("// fixture").join(delimiter) + (last && lines ? delimiter : ""));
 }
@@ -114,4 +116,41 @@ test("dropping to 600 or removal of a legacy file requires dropping its ceiling"
     assert.match(checkLineRatchet(root, base, commit()).violations.join("\n"), /remove stale line exception/);
     baseline({});
     assert.deepEqual(checkLineRatchet(root, base, commit()).violations, []);
+  }));
+
+test("test sources are exempt while similarly named production sources fail closed", () => fixture(
+  ({ root, file, baseline, commit }) => {
+    baseline({});
+    const base = commit();
+    const tests = [
+      "apps/client2/foo_test.go",
+      "apps/runtime/src/foo_tests.rs",
+      "apps/cli/cli/tests/big.rs",
+      "apps/cli/legacy_cli_tests/big.rs",
+      "apps/runtime/src/guard_tests.rs",
+      "apps/runtime/src/legacy_tests.rs",
+      "apps/runtime/src/tests.rs",
+      "apps/runtime/src/foo_test.rs",
+      "scripts/example.test.mjs",
+      "scripts/example.spec.ts",
+    ];
+    for (const path of tests) {
+      assert.match(path, TEST_SOURCE);
+      file(path, utf8(650));
+      assert.throws(() => parseBaseline(Buffer.from(JSON.stringify({
+        schema: 1, ceilings: { [path]: 650 },
+      }, null, 2) + "\n")), /invalid baseline path\/count/);
+    }
+    const report = checkLineRatchet(root, base, commit());
+    assert.deepEqual(report.violations, []);
+    assert.equal(report.scanned, 0);
+    for (const path of ["apps/runtime/src/latest.rs", "apps/client2/contest.go"]) {
+      assert.doesNotMatch(path, TEST_SOURCE);
+      file(path, utf8(601));
+    }
+    const violations = checkLineRatchet(root, base, commit()).violations;
+    for (const path of ["apps/runtime/src/latest.rs", "apps/client2/contest.go"]) {
+      assert.ok(violations.includes(path + ": new or renamed file has 601 lines (limit 600)"));
+      assert.ok(violations.includes(path + ": record its exact 601-line ceiling (or split to 600)"));
+    }
   }));

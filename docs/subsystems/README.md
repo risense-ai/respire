@@ -14,10 +14,13 @@ The organization follows [Magpie's subsystem reference guide](https://github.com
 | Client2 GUI | [Desktop host, 16 views, model progress, and visual behavior](client2-gui.md) |
 | Contracts and SDKs | [OpenAPI, Core ABI, generated clients, and cross-component verification](contracts-and-sdks.md) |
 
-The [feature inventory](../feature-inventory.json) connects 22 product requirements
-to these references and proof paths. It also preserves the 16 desktop views,
-eight black-box scenarios, and route and command count floors. Proof paths identify
-where to verify a claim; their presence does not mean the checks have passed.
+The owning references connect product requirements to code-level guard tests.
+Use `make check` for repository checks and
+[route parity](../../apps/runtime/scripts/test-v1-route-parity.mjs) for HTTP coverage.
+The [Client2 guards](../../apps/client2/guards_test.go),
+[Runtime guards](../../apps/runtime/crates/commands/src/guard_tests.rs), and
+[CLI guards](../../apps/cli/cli/tests/guard_invariants.rs) enforce component boundaries.
+A linked test identifies where to verify a claim; its presence does not mean it passed.
 
 ## Maintain a reference
 
@@ -31,7 +34,7 @@ file links and exact symbol or test names over copied code and source line numbe
 Describe inputs, ownership, state, and observable results that a signature does
 not explain. Keep each Markdown file at or below 350 lines.
 
-When adding a requirement, update its heading and the inventory together. When
+When adding a requirement, update its heading and relevant code-level tests together. When
 moving code, repair the reference links and proof paths. Preserve the existing
 requirement IDs unless an explicitly reviewed product change retires them.
 Keep current behavior separate from proposals in Issues and PRs. If implementation
@@ -56,7 +59,7 @@ An author's description is a claim for review, not independent acceptance eviden
    components, including callers outside the diff.
 2. Compare the base and proposed implementations against the stated behavior,
    especially persistence, cancellation, identity changes, and error paths.
-3. Check requirement headings, inventory entries, contracts, and source links for
+3. Check requirement headings, code-level guard tests, contracts, and source links for
    consistency. A count floor alone cannot prove feature compatibility.
 4. Match each verification claim to its command, environment, and observed result.
    Record unavailable checks as `UNTESTED` with the reason. Distinguish mocks from
@@ -70,9 +73,25 @@ tests or runtime evidence. Use a separate read-only verifier for final review.
 Run from the repository root:
 
 ```powershell
-node scripts/check-feature-inventory.mjs
-node scripts/check-guardrails.mjs
+make check
+node apps/runtime/scripts/test-v1-route-parity.mjs
 ```
 
 For behavior changes, also run the owning page's component checks. Review the
 target diff and keep unrelated worktree changes intact.
+
+## Isolated development stack
+
+`make dev` builds and starts Runtime on loopback port 17169 with data under
+the system temporary directory's `respire-dev-stack` folder. `make dev-stack`
+also builds and starts Client2 after Runtime health responds. Rust and the
+native Runtime dependencies are required; Client2 also needs Go, its generated
+SDK, and the platform's desktop dependencies.
+
+Use `node scripts/dev-stack.mjs --dry-run` to inspect the plan without creating
+files or starting processes. Override isolation with `--port <n>` and
+`--data-dir <dir>`; port 15169, invalid ports, and directories overlapping
+`~/.rsrs` or the inherited `RSRS_DATA_DIR` are refused, including filesystem aliases.
+The launcher supplies isolated home/config directories and removes inherited
+`RSRS_*` settings before starting services. SIGINT or SIGTERM stops owned process
+trees; temporary profile data remains for inspection and reuse.
