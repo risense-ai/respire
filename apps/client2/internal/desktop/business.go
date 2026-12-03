@@ -353,7 +353,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			d.mu.Unlock()
 			report := map[string]any{
 				"generatedAt": time.Now().UTC(), "clientVersion": version, "platform": host.Platform(),
-				"endpoint": d.m.Endpoint, "root": d.m.Root, "preferences": d.m.Preferences(),
+				"endpoint": d.m.ActiveEndpoint(), "root": d.m.Root, "preferences": d.m.Preferences(),
 				"proxy":     d.m.ProxyInfo(),
 				"autostart": auto, "task": d.m.TaskSnapshot(), "connected": healthErr == nil,
 				"installed": info, "health": health, "healthError": errorText(healthErr),

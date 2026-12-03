@@ -91,9 +91,9 @@ func (m *Manager) StreamRuntimeOperation(ctx context.Context, id string, receive
 		return errors.New("Runtime does not advertise sse.operations.v1")
 	}
 	// A stream outlives the normal JSON request timeout; its context owns its lifetime.
-	httpClient := *m.localClient
+	httpClient := *m.runtimeHTTPClient()
 	httpClient.Timeout = 0
-	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(&httpClient))
+	client, err := runtimesdk.NewClient(m.ActiveEndpoint(), runtimesdk.WithHTTPClient(&httpClient))
 	if err != nil {
 		return err
 	}

@@ -59,6 +59,9 @@ func (m *Manager) verifyInstalledLanRuntime(active HealthInfo) error {
 }
 
 func (m *Manager) manageLanToken(ctx context.Context, method, path string) ([]byte, error) {
+	if m.IsRemoteMode() {
+		return nil, ErrRemoteModeHostActionDisabled
+	}
 	release, err := m.holdProfile()
 	if err != nil {
 		return nil, err

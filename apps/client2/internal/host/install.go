@@ -279,6 +279,9 @@ func (m *Manager) InstallCLI(ctx context.Context) error {
 }
 
 func (m *Manager) InstallRuntime(automatic bool, restart bool) error {
+	if m.IsRemoteMode() {
+		return ErrRemoteModeHostActionDisabled
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	lock, err := m.lockRuntime(ctx)

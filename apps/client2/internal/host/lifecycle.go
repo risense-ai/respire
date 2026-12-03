@@ -54,6 +54,9 @@ func (m *Manager) PrepareRuntimeForStartup(ctx context.Context) error {
 }
 
 func (m *Manager) start(ctx context.Context, switchRunning bool) error {
+	if m.IsRemoteMode() {
+		return ErrRemoteModeHostActionDisabled
+	}
 	healthCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	h, _, err := m.Health(healthCtx)
 	cancel()
@@ -129,6 +132,9 @@ func (m *Manager) unlockIfNeededUsing(ctx context.Context, health HealthInfo, un
 }
 
 func (m *Manager) Stop(ownedOnly bool) error {
+	if m.IsRemoteMode() {
+		return ErrRemoteModeHostActionDisabled
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	h, _, err := m.Health(ctx)

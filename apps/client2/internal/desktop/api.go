@@ -23,6 +23,9 @@ import (
 // this shape check — patchPreferences applies them — so the struct must
 // carry one JSON field per preferencePatchKeys entry.
 type actionInput struct {
+	Mode           string `json:"mode"`
+	RemoteURL      string `json:"remoteUrl"`
+	Token          string `json:"token"`
 	Enabled        bool   `json:"enabled"`
 	AutoRuntime    bool   `json:"autoRuntime"`
 	AutoUpdate     bool   `json:"autoUpdate"`
@@ -78,7 +81,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
+		if d.remoteActionRoute(w, r) || d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any
@@ -87,13 +90,19 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			h, body, healthErr := d.m.DashboardHealth(ctx)
 			cancel()
-			auto, autoErr := d.app.Autostart.IsEnabled()
-			info, readErr := d.m.Installed()
+			var auto bool
+			var autoErr, readErr error
+			var info host.InstalledRuntime
+			remote := d.m.IsRemoteMode()
+			if !remote {
+				auto, autoErr = d.app.Autostart.IsEnabled()
+				info, readErr = d.m.Installed()
+			}
 			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 				err = readErr
 			}
 			var external *host.ExternalRuntime
-			if errors.Is(readErr, os.ErrNotExist) {
+			if !remote && errors.Is(readErr, os.ErrNotExist) {
 				ctx, cancel = context.WithTimeout(r.Context(), 3*time.Second)
 				externalItem, externalErr := d.m.External(ctx)
 				cancel()
@@ -104,15 +113,20 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			d.mu.Lock()
 			latest, notes, source, clientErr, theme, updateCancel := d.clientVersion, d.clientNotes, d.clientSource, d.clientError, d.resolvedTheme, d.updateCancel
 			d.mu.Unlock()
+			remoteState := d.m.RemoteState(r.Context(), h, healthErr)
+			endpoint := d.m.ActiveEndpoint()
+			if remote {
+				endpoint = remoteState.RemoteURL
+			}
 			result = map[string]any{
-				"lan":     d.m.LanState(r.Context(), h, healthErr),
-				"version": version, "platform": host.Platform(), "endpoint": d.m.Endpoint, "root": d.m.Root,
+				"remote":  remoteState,
+				"version": version, "platform": host.Platform(), "endpoint": endpoint, "root": d.m.Root,
 				"defaultModel": host.DefaultModelID,
 				"theme":        theme,
 				"preferences":  d.m.Preferences(), "autostart": auto,
 				"proxy": d.m.ProxyInfo(),
-				"task":  d.m.TaskSnapshot(), "connected": healthErr == nil,
-				"managed":   healthErr == nil && d.m.Owns(h.Exe),
+				"task":  d.m.TaskSnapshot(), "connected": healthErr == nil && (!remote || remoteState.Connected),
+				"managed":   !remote && healthErr == nil && d.m.Owns(h.Exe),
 				"installed": info, "externalRuntime": external, "health": body,
 				"clientUpdate": map[string]any{
 					"state": d.app.Updater.State(), "latest": latest, "notes": notes,
@@ -121,17 +135,20 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			}
 			if healthErr != nil {
 				result.(map[string]any)["connectionError"] = healthErr.Error()
-				if host.IsUnavailable(healthErr) {
+				if !remote && host.IsUnavailable(healthErr) {
 					if hasToken, sessionErr := d.m.LocalSessionHasToken(); sessionErr == nil {
 						result.(map[string]any)["localSessionHasToken"] = hasToken
 					} else {
 						result.(map[string]any)["localSessionError"] = sessionErr.Error()
 					}
 				}
-			} else {
+			} else if !remote {
 				// Locally readable inference selection (engine, weight file);
 				// profile models override it client-side via model.catalog.
 				result.(map[string]any)["engine"] = d.m.EngineSnapshot(h.InstallationRoot, h.Exe)
+			}
+			if !remote {
+				result.(map[string]any)["lan"] = d.m.LanState(r.Context(), h, healthErr)
 			}
 			if autoErr != nil {
 				result.(map[string]any)["autostartError"] = autoErr.Error()
@@ -153,6 +170,9 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 				err = readErr
 			} else {
 				input, err = decodeActionBody(body)
+			}
+			if err == nil && d.m.IsRemoteMode() && remoteHostAction(r.URL.Path) {
+				err = host.ErrRemoteModeHostActionDisabled
 			}
 			if err == nil {
 				switch r.URL.Path {

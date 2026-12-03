@@ -22,6 +22,7 @@ for (const [suite, testRunner] of [
   ["models-page", true],
   ["settings-proxy", false],
   ["settings-lan", false],
+  ["settings-remote", false],
   ["prototype-and-budget", true],
 ]) {
   const file = suite === "prototype-and-budget" ? "scripts/test-prototype-and-budget.mjs" : `scripts/test-${suite}.cjs`;
@@ -51,6 +52,7 @@ try {
   env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = executable;
   run(process.execPath, ["scripts/test-models-e2e.mjs"]);
   run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-settings-remote-e2e.mjs"]);
   run(process.execPath, ["scripts/test-layout-stability-e2e.mjs"]);
   run(process.execPath, ["scripts/test-desktop-text-overflow-e2e.mjs"]);
 } finally {

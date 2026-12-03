@@ -62,6 +62,9 @@ func (m *Manager) Continue(id, transportID string, input json.RawMessage) (Opera
 	if job == nil || !job.host || job.State != "unconfirmed" || job.Transaction == nil {
 		return Operation{}, errors.New(i18n.Message94f2fc74853e692a)
 	}
+	if job.Endpoint != "" && job.Endpoint != m.Endpoint || m.runtimeMode == "remote" && job.Endpoint != m.Endpoint {
+		return Operation{}, errors.New("Operation belongs to a different Runtime endpoint")
+	}
 	if job.TransportID == transportID {
 		return Operation{}, errors.New(i18n.Messagefa3fefb5a3fc035f)
 	}
@@ -78,7 +81,8 @@ func (m *Manager) Continue(id, transportID string, input json.RawMessage) (Opera
 		*job = previous
 		return Operation{}, err
 	}
-	go m.runHostContinuation(previous, input)
+	ctx, cancel := m.runtimeSessionContextLocked()
+	go func() { defer cancel(); m.runHostContinuation(ctx, previous, input) }()
 	return *job, nil
 }
 
@@ -155,9 +159,7 @@ func continuationParams(job Operation, input json.RawMessage) (string, map[strin
 	return request.Method, params, nil
 }
 
-func (m *Manager) runHostContinuation(job Operation, input json.RawMessage) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func (m *Manager) runHostContinuation(ctx context.Context, job Operation, input json.RawMessage) {
 	raw, err := m.recoverHost(ctx, job)
 	confirmedInput := false
 	var unknown *unconfirmedError

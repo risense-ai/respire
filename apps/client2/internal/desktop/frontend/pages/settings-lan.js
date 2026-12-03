@@ -153,16 +153,21 @@ export function lanPanel(root, ctx) {
     }
   };
 
+  let remoteDisabled = false;
+
   function syncRevokeButton() {
     const source = currentLan.lanTokenSource || "none";
-    revokeBtn.disabled = source === "none" || source === "env";
+    toggle.disabled = remoteDisabled;
+    resetBtn.disabled = remoteDisabled;
+    revokeBtn.disabled = remoteDisabled || source === "none" || source === "env";
     revokeBtn.title = source === "env"
       ? t("Managed by environment variable; cannot revoke from settings.")
       : "";
   }
 
-  function update(lan = {}) {
+  function update(lan = {}, remote = {}) {
     currentLan = lan || {};
+    remoteDisabled = remote?.mode === "remote";
     toggle.checked = Boolean(currentLan.lanConfigured ?? currentLan.lanEnabled);
     statusEl.innerHTML = pairs(lanRows(currentLan, t));
     syncRevokeButton();

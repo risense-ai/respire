@@ -49,12 +49,15 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	}
 	client, supported, err := m.runtimeSDK(ctx, capability)
 	if err != nil {
-		if name == "space_list" && IsUnavailable(err) {
+		if name == "space_list" && !m.IsRemoteMode() && IsUnavailable(err) {
 			return nil, false, nil
 		}
 		return nil, supported, err
 	}
 	if !supported {
+		if m.IsRemoteMode() {
+			return nil, true, errors.New("Remote Runtime does not advertise the required capability")
+		}
 		if name == "memory_backup" || name == "memory_import" || strings.HasPrefix(args.Name, "v1:") {
 			return nil, true, fmt.Errorf("Runtime does not advertise %s", capability)
 		}
@@ -227,6 +230,14 @@ func (m *Manager) listSpacesV1(ctx context.Context, client *runtimesdk.Client) (
 	if err := json.Unmarshal(raw, &spaces); err != nil {
 		return nil, true, err
 	}
+	if m.IsRemoteMode() {
+		rows := make([]map[string]any, 0, len(spaces.Spaces))
+		for _, space := range spaces.Spaces {
+			rows = append(rows, map[string]any{"id": space.Id, "name": space.Name, "role": space.Role, "current": space.Active != nil && *space.Active})
+		}
+		result, err := desktopEnvelope("spaces", map[string]any{"spaces": rows})
+		return result, true, err
+	}
 	legacy, err := m.desktopProfileList(true)
 	if err != nil {
 		return nil, true, err
@@ -263,9 +274,9 @@ func (m *Manager) listSpacesV1(ctx context.Context, client *runtimesdk.Client) (
 }
 
 func (m *Manager) backupV1(ctx context.Context, client *runtimesdk.Client, path string, restore bool) (json.RawMessage, error) {
-	httpClient := *m.localClient
+	httpClient := *m.runtimeHTTPClient()
 	httpClient.Timeout = 0
-	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(&httpClient))
+	client, err := runtimesdk.NewClient(m.ActiveEndpoint(), runtimesdk.WithHTTPClient(&httpClient))
 	if err != nil {
 		return nil, err
 	}

@@ -155,6 +155,9 @@ func (m *Manager) checkLegacyM3Deletion(ctx context.Context, key modelVariant, w
 }
 
 func (m *Manager) DeleteModelVariant(ctx context.Context, model, variant string) (string, error) {
+	if m.IsRemoteMode() {
+		return "", ErrRemoteModeHostActionDisabled
+	}
 	definition, variant, files, err := selectedModelVariant(model, variant)
 	if err != nil {
 		return "", err

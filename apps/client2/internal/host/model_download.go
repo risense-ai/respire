@@ -136,6 +136,9 @@ func expandTilde(p string) (string, error) {
 // profile models download tokenizer.json plus
 // the chosen onnx variant from their pinned repository.
 func (m *Manager) DownloadModel(ctx context.Context, model, variant, mirror string) error {
+	if m.IsRemoteMode() {
+		return ErrRemoteModeHostActionDisabled
+	}
 	key, err := downloadVariant(model, variant)
 	if err != nil {
 		return err
@@ -151,6 +154,9 @@ func (m *Manager) DownloadModel(ctx context.Context, model, variant, mirror stri
 }
 
 func (m *Manager) StartModelDownload(model, variant, mirror string) (string, error) {
+	if m.IsRemoteMode() {
+		return "", ErrRemoteModeHostActionDisabled
+	}
 	if model == "" {
 		model = DefaultModelID
 	}

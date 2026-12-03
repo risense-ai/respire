@@ -15,27 +15,29 @@ import (
 )
 
 type HealthInfo struct {
-	LanEnabled       bool   `json:"lan_enabled"`
-	LanTokenSource   string `json:"lan_token_source"`
-	Server           string `json:"server"`
-	Version          string `json:"bin"`
-	Protocol         int    `json:"v"`
-	PID              uint32 `json:"pid"`
-	Exe              string `json:"exe"`
-	DataDir          string `json:"data_dir"`
-	ManagedID        string `json:"managed_id"`
-	InstallationRoot string `json:"installation_root"`
-	InstallationID   string `json:"installation_id"`
-	ImagePath        string `json:"image_path"`
-	ImageSHA256      string `json:"image_sha256"`
-	ProcessStartID   string `json:"process_start_id"`
-	RuntimeVersion   string `json:"runtime_version"`
-	StoreReady       bool   `json:"store_ready"`
-	StartupComplete  bool   `json:"startup_complete"`
-	CredentialState  string `json:"credential_state"`
-	AccountID        string `json:"account_id"`
-	InstanceID       string `json:"instance_id"`
-	Generation       uint64 `json:"generation"`
+	sessionGeneration uint64
+	endpoint          string
+	LanEnabled        bool   `json:"lan_enabled"`
+	LanTokenSource    string `json:"lan_token_source"`
+	Server            string `json:"server"`
+	Version           string `json:"bin"`
+	Protocol          int    `json:"v"`
+	PID               uint32 `json:"pid"`
+	Exe               string `json:"exe"`
+	DataDir           string `json:"data_dir"`
+	ManagedID         string `json:"managed_id"`
+	InstallationRoot  string `json:"installation_root"`
+	InstallationID    string `json:"installation_id"`
+	ImagePath         string `json:"image_path"`
+	ImageSHA256       string `json:"image_sha256"`
+	ProcessStartID    string `json:"process_start_id"`
+	RuntimeVersion    string `json:"runtime_version"`
+	StoreReady        bool   `json:"store_ready"`
+	StartupComplete   bool   `json:"startup_complete"`
+	CredentialState   string `json:"credential_state"`
+	AccountID         string `json:"account_id"`
+	InstanceID        string `json:"instance_id"`
+	Generation        uint64 `json:"generation"`
 }
 
 type runtimeScope struct {
@@ -81,17 +83,17 @@ func (m *Manager) legacyRPCRequest(ctx context.Context, request map[string]any) 
 			}
 		}
 	}
-	client := m.localClient
+	client := m.runtimeHTTPClient()
 	if request["method"] == "model.probe" {
 		probeClient := *client
 		probeClient.Timeout = ModelProbeTimeout
 		client = &probeClient
 	}
-	return localRequest(ctx, client, m.Endpoint, http.MethodPost, "/api/rpc", request)
+	return localRequest(ctx, client, m.ActiveEndpoint(), http.MethodPost, "/api/rpc", request)
 }
 
 func (m *Manager) localRequest(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
-	return localRequest(ctx, m.localClient, m.Endpoint, method, path, body)
+	return localRequest(ctx, m.runtimeHTTPClient(), m.ActiveEndpoint(), method, path, body)
 }
 
 func localRequest(ctx context.Context, client *http.Client, endpoint, method, path string, body any) (json.RawMessage, error) {
@@ -137,6 +139,9 @@ func readRuntimeJSON(res *http.Response) (json.RawMessage, error) {
 }
 
 func (m *Manager) Health(ctx context.Context) (HealthInfo, json.RawMessage, error) {
+	m.mu.Lock()
+	generation, endpoint := m.sessionGeneration, m.Endpoint
+	m.mu.Unlock()
 	b, err := m.localRequest(ctx, "GET", "/api/health", nil)
 	var h HealthInfo
 	if err != nil {
@@ -148,6 +153,13 @@ func (m *Manager) Health(ctx context.Context) (HealthInfo, json.RawMessage, erro
 	if h.Server != "respire" || h.Protocol != 1 || h.PID == 0 {
 		return h, nil, errors.New(i18n.Message5c273b33837ce224)
 	}
+	m.mu.Lock()
+	current := generation == m.sessionGeneration && endpoint == m.Endpoint
+	m.mu.Unlock()
+	if !current {
+		return HealthInfo{}, nil, errors.New("Runtime session changed during health request")
+	}
+	h.sessionGeneration, h.endpoint = generation, endpoint
 	return h, b, nil
 }
 

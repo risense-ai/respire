@@ -12,7 +12,7 @@ import (
 // DashboardHealth discovers the Runtime instance before reading the legacy
 // process and account fields still needed by the desktop dashboard.
 func (m *Manager) DashboardHealth(ctx context.Context) (HealthInfo, json.RawMessage, error) {
-	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(m.localClient))
+	client, err := runtimesdk.NewClient(m.ActiveEndpoint(), runtimesdk.WithHTTPClient(m.runtimeHTTPClient()))
 	if err != nil {
 		return HealthInfo{}, nil, err
 	}

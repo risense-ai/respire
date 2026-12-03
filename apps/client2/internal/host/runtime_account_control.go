@@ -67,7 +67,10 @@ type runtimeMaintenanceMarker struct {
 }
 
 func (m *Manager) runtimeAccountEndpoint() (string, uint64, error) {
-	address, err := url.Parse(m.Endpoint)
+	if m.IsRemoteMode() {
+		return "", 0, ErrRemoteModeHostActionDisabled
+	}
+	address, err := url.Parse(m.ActiveEndpoint())
 	if err != nil || address.Scheme != "http" || address.Hostname() != "127.0.0.1" ||
 		address.User != nil || address.Path != "" || address.RawQuery != "" || address.Fragment != "" {
 		return "", 0, errors.New("Runtime control requires the local loopback endpoint")

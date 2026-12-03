@@ -23,6 +23,7 @@ import { typographyPanel } from "../ui/typography.js";
 import { storagePanel } from "./storage.js";
 import { proxyRows } from "../ui/proxy.js";
 import { lanPanel } from "./settings-lan.js";
+import { remotePanel } from "./settings-remote.js";
 import { currentLanguage, t } from "../ui/i18n.js";
 import { recoveryMaterialDialog, continueAuthentication } from "./authentication.js";
 
@@ -306,11 +307,18 @@ export function settings(root, ctx) {
       [i18nMessages.m910887705c7a66d2, state.platform || "—"],
     ]);
     const proxy = state.proxy || {};
+    const remoteState = state.remote || {};
+    const isRemote = remoteState.mode === "remote";
     $("[data-proxy]", root).innerHTML = pairs(proxyRows(proxy));
-    lan.update(state.lan || {});
+    remote.update(remoteState);
+    lan.update(state.lan || {}, remoteState);
+    for (const el of all("[name=dir], [data-folder], [data-storage-submit]", root)) {
+      el.disabled = isRemote;
+    }
   }
   typographyPanel(root);
   storagePanel(root, ctx);
+  const remote = remotePanel(root, ctx);
   const lan = lanPanel(root, ctx);
   update();
   return {

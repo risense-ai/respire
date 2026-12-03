@@ -57,6 +57,10 @@ func (m *Manager) Recover(id string) (Operation, error) {
 		return Operation{}, errors.New(i18n.Message1365397b075962ba)
 	}
 	job := *original
+	if job.Endpoint != "" && job.Endpoint != m.Endpoint || m.runtimeMode == "remote" && job.Endpoint != m.Endpoint {
+		m.mu.Unlock()
+		return Operation{}, errors.New("Operation belongs to a different Runtime endpoint")
+	}
 	if job.State != "unconfirmed" && !job.materialPending() &&
 		!(job.Name == "keygen" && job.State == "done" && len(job.Envelope) == 0) {
 		m.mu.Unlock()
@@ -64,9 +68,9 @@ func (m *Manager) Recover(id string) (Operation, error) {
 	}
 	original.State = "running"
 	original.inputBlocked = true
+	ctx, cancel := m.runtimeSessionContextLocked()
 	m.mu.Unlock()
 	var err error
-	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Host result queries can drain and restore Runtime and verify native custody.
 	// Like account submissions, let the CLI own their lifecycle deadlines.

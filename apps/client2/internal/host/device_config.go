@@ -17,6 +17,34 @@ import (
 
 const deviceConfigLimit = 1 << 20
 
+func (m *Manager) updateDeviceConfig(ctx context.Context, values map[string]string) (deviceConfigEdit, error) {
+	var edit deviceConfigEdit
+	original, config, err := m.readDeviceConfig()
+	if err != nil {
+		return edit, err
+	}
+	for key, value := range values {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return edit, err
+		}
+		config.fields[key] = raw
+	}
+	candidate, err := json.MarshalIndent(config.fields, "", "  ")
+	if err != nil {
+		return edit, err
+	}
+	edit = deviceConfigEdit{path: filepath.Join(m.DataRoot, "client.json"), original: original, candidate: candidate}
+	published, err := edit.publish(ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil && published {
+		return edit, errors.Join(err, edit.restore(context.WithoutCancel(ctx)))
+	}
+	return edit, err
+}
+
 type deviceConfigIntent struct {
 	DataDir        *string `json:"data_dir"`
 	Addr           *string `json:"addr"`
@@ -45,6 +73,9 @@ const (
 )
 
 func (m *Manager) desktopDeviceConfig(ctx context.Context, intent deviceConfigIntent) (result json.RawMessage, err error) {
+	if m.IsRemoteMode() && intent.DataDir != nil {
+		return nil, ErrRemoteModeHostActionDisabled
+	}
 	if intent == (deviceConfigIntent{}) {
 		_, snapshot, err := m.readDeviceConfig()
 		if err != nil {
@@ -138,13 +169,23 @@ func (m *Manager) parseDeviceConfig(data []byte, newProfile bool) (deviceConfigS
 	if data != nil && (!utf8.Valid(data) || json.Unmarshal(data, &snapshot.fields) != nil || snapshot.fields == nil) {
 		return snapshot, errors.New(i18n.Messagefb6e4e63023de3a7)
 	}
-	for _, key := range []string{"lang", "data_dir", "addr", "api_base", "service_mode", "engine", "model"} {
+	for _, key := range []string{"lang", "data_dir", "addr", "api_base", "service_mode", "engine", "model", "runtime_mode", "remote_url"} {
 		if raw, ok := snapshot.fields[key]; ok {
 			var value *string
 			if json.Unmarshal(raw, &value) != nil || value == nil {
 				return snapshot, fmt.Errorf(i18n.Message8c79d6b7bdd0f598, key)
 			}
 			switch key {
+			case "runtime_mode":
+				if *value != "local" && *value != "remote" {
+					return snapshot, errors.New("runtime_mode must be local or remote")
+				}
+			case "remote_url":
+				if *value != "" {
+					if _, err := normalizeRemoteURL(*value); err != nil {
+						return snapshot, err
+					}
+				}
 			case "service_mode":
 				if *value != "normal" && *value != "readonly" && *value != "off" {
 					return snapshot, errors.New(i18n.Message5128b591c7847946)
@@ -366,6 +407,9 @@ func (e deviceConfigEdit) replace(ctx context.Context, expected, next []byte, re
 	defer os.Remove(temp.Name())
 	_, writeErr := temp.Write(next)
 	if err := errors.Join(writeErr, temp.Sync(), temp.Close()); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	if expected == nil {

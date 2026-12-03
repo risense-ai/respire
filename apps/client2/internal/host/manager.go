@@ -284,6 +284,16 @@ type Manager struct {
 	// requests. localClient deliberately bypasses it (loopback only).
 	proxy *proxyResolver
 
+	localEndpoint         string
+	runtimeMode           string
+	remoteURL             string
+	lastRemoteError       string
+	remoteConfigMu        sync.Mutex
+	remoteCredentialStore *hostCredentialStore
+	sessionGeneration     uint64
+	sessionContext        context.Context
+	sessionCancel         context.CancelFunc
+
 	lanRuntimeVerifier func(context.Context) error // Test hook; nil uses production verification.
 }
 
@@ -325,6 +335,10 @@ func New() (*Manager, error) {
 	}
 	m.profile = profile
 	m.Endpoint = "http://127.0.0.1:" + port
+	m.localEndpoint = m.Endpoint
+	if err := m.loadRemoteConfig(); err != nil {
+		return nil, err
+	}
 	m.startupControl = m.acquireStartup
 	m.localClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if err := m.loadOperations(); err != nil {

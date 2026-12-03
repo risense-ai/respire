@@ -78,7 +78,7 @@ func (m *Manager) startDetachedLAN(ctx context.Context, info InstalledRuntime, c
 	if !IsUnavailable(err) {
 		return HealthInfo{}, err
 	}
-	endpoint, err := url.Parse(m.Endpoint)
+	endpoint, err := url.Parse(m.ActiveEndpoint())
 	if err != nil {
 		return HealthInfo{}, err
 	}
@@ -134,6 +134,9 @@ func (m *Manager) launchRuntimeServing(ctx context.Context, cmd *exec.Cmd) (Heal
 }
 
 func (m *Manager) launchRuntimeServingComplete(ctx context.Context, cmd *exec.Cmd, complete func(HealthInfo) error) (result HealthInfo, resultErr error) {
+	if m.IsRemoteMode() {
+		return HealthInfo{}, ErrRemoteModeHostActionDisabled
+	}
 	if err := ctx.Err(); err != nil {
 		return HealthInfo{}, err
 	}
@@ -151,7 +154,14 @@ func (m *Manager) launchRuntimeServingComplete(ctx context.Context, cmd *exec.Cm
 	}
 	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Start(); err != nil {
+	m.remoteConfigMu.Lock()
+	if m.IsRemoteMode() {
+		m.remoteConfigMu.Unlock()
+		return HealthInfo{}, ErrRemoteModeHostActionDisabled
+	}
+	err = cmd.Start()
+	m.remoteConfigMu.Unlock()
+	if err != nil {
 		return HealthInfo{}, err
 	}
 	exited := make(chan error, 1)
@@ -185,6 +195,10 @@ func (m *Manager) launchRuntimeServingComplete(ctx context.Context, cmd *exec.Cm
 					return HealthInfo{}, err
 				}
 				m.mu.Lock()
+				if h.sessionGeneration != m.sessionGeneration || h.endpoint != m.Endpoint {
+					m.mu.Unlock()
+					return HealthInfo{}, errors.New("Runtime session changed during startup")
+				}
 				m.directRuntime = h
 				m.mu.Unlock()
 				return h, nil

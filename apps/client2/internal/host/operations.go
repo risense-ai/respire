@@ -15,6 +15,7 @@ import (
 )
 
 type Operation struct {
+	Endpoint        string            `json:"runtimeEndpoint,omitempty"`
 	RuntimeV1       bool              `json:"runtimeV1,omitempty"`
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
@@ -37,6 +38,7 @@ type Operation struct {
 }
 
 type operationRecord struct {
+	Endpoint      string            `json:"runtimeEndpoint,omitempty"`
 	RuntimeV1     bool              `json:"runtimeV1,omitempty"`
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
@@ -87,7 +89,7 @@ func (m *Manager) loadOperations() error {
 		if state == "running" {
 			state = "unconfirmed"
 		}
-		m.jobs[r.ID] = &Operation{RuntimeV1: r.RuntimeV1, ID: r.ID, Name: r.Name, Started: r.Started, State: state, host: r.Host, write: true, Scope: r.Scope, RuntimeID: r.RuntimeID, Transaction: r.Transaction, TransportID: r.TransportID, MaterialSaved: r.MaterialSaved, coreChange: r.CoreChange}
+		m.jobs[r.ID] = &Operation{Endpoint: r.Endpoint, RuntimeV1: r.RuntimeV1, ID: r.ID, Name: r.Name, Started: r.Started, State: state, host: r.Host, write: true, Scope: r.Scope, RuntimeID: r.RuntimeID, Transaction: r.Transaction, TransportID: r.TransportID, MaterialSaved: r.MaterialSaved, coreChange: r.CoreChange}
 	}
 	return nil
 }
@@ -101,7 +103,7 @@ func (m *Manager) persistOperationsLocked() error {
 	var records []operationRecord
 	for _, j := range m.jobs {
 		if j.write {
-			records = append(records, operationRecord{RuntimeV1: j.RuntimeV1, ID: j.ID, Name: j.Name, Started: j.Started, State: j.State, Host: j.host, Scope: j.Scope, RuntimeID: j.RuntimeID, Transaction: j.Transaction, TransportID: j.TransportID, MaterialSaved: j.MaterialSaved, CoreChange: j.coreChange})
+			records = append(records, operationRecord{Endpoint: j.Endpoint, RuntimeV1: j.RuntimeV1, ID: j.ID, Name: j.Name, Started: j.Started, State: j.State, Host: j.host, Scope: j.Scope, RuntimeID: j.RuntimeID, Transaction: j.Transaction, TransportID: j.TransportID, MaterialSaved: j.MaterialSaved, CoreChange: j.coreChange})
 		}
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Started.After(records[j].Started) })
@@ -184,6 +186,9 @@ func (m *Manager) Acknowledge(id string) error {
 }
 
 func (m *Manager) Submit(name, id string, raw json.RawMessage, confirmed bool, secret string) (Operation, error) {
+	if name == "data_dir_set" && m.IsRemoteMode() {
+		return Operation{}, ErrRemoteModeHostActionDisabled
+	}
 	if !operationID.MatchString(id) {
 		return Operation{}, errors.New(i18n.Message4c69a0952a285e6c)
 	}
@@ -263,6 +268,9 @@ func (m *Manager) Submit(name, id string, raw json.RawMessage, confirmed bool, s
 		delete(m.jobs, oldest.ID)
 	}
 	job := &Operation{ID: id, Name: name, State: "running", Started: time.Now().UTC(), host: spec.host, write: spec.write}
+	if m.runtimeMode == "remote" {
+		job.Endpoint = m.Endpoint
+	}
 	m.jobs[id] = job
 	if job.write {
 		if err = m.persistOperationsLocked(); err != nil {
@@ -272,14 +280,22 @@ func (m *Manager) Submit(name, id string, raw json.RawMessage, confirmed bool, s
 		}
 	}
 	copy := *job
+	ctx, cancel := m.runtimeSessionContextLocked()
 	m.mu.Unlock()
-	go m.runOperation(spec, argv, secret, id, name, append(json.RawMessage(nil), raw...))
+	go func() {
+		defer cancel()
+		m.runOperationInSession(ctx, spec, argv, secret, id, name, append(json.RawMessage(nil), raw...))
+	}()
 	return copy, nil
 }
 
 func (m *Manager) runOperation(spec commandSpec, args []string, secret, id, name string, raw json.RawMessage) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := m.runtimeSessionContext()
 	defer cancel()
+	m.runOperationInSession(ctx, spec, args, secret, id, name, raw)
+}
+
+func (m *Manager) runOperationInSession(ctx context.Context, spec commandSpec, args []string, secret, id, name string, raw json.RawMessage) {
 	// Account operations wait for human authorization without a wall-clock deadline.
 	if !strings.HasPrefix(spec.method, "auth.") {
 		timedCtx, timedCancel := context.WithTimeout(ctx, 30*time.Minute)
@@ -289,7 +305,11 @@ func (m *Manager) runOperation(spec commandSpec, args []string, secret, id, name
 	var envelope json.RawMessage
 	var keygenRecovery string
 	var err error
-	envelope, handled, err := m.executeV1Operation(ctx, name, id, raw)
+	var handled bool
+	err = ctx.Err()
+	if err == nil {
+		envelope, handled, err = m.executeV1Operation(ctx, name, id, raw)
+	}
 	if handled {
 		spec.host = false
 	}

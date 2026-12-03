@@ -127,6 +127,9 @@ func (m *Manager) LanState(ctx context.Context, health HealthInfo, healthErr err
 }
 
 func (m *Manager) servingCommand(image, host, port, launchID string) (*exec.Cmd, error) {
+	if m.IsRemoteMode() {
+		return nil, ErrRemoteModeHostActionDisabled
+	}
 	enabled, err := m.AllowLanConfigured()
 	if err != nil {
 		return nil, err
@@ -139,6 +142,9 @@ func (m *Manager) servingCommand(image, host, port, launchID string) (*exec.Cmd,
 }
 
 func (m *Manager) SetAllowLan(ctx context.Context, enabled bool) (state LanState, err error) {
+	if m.IsRemoteMode() {
+		return state, ErrRemoteModeHostActionDisabled
+	}
 	recovery, release, err := m.lockLanTakeover(ctx)
 	if err != nil {
 		return state, err

@@ -148,7 +148,11 @@ choice. Settings also expose a LAN Sharing panel (off by default, `client.json`
 `allow_lan`) backed by `GET /api/state` (`lan` snapshot) and `POST /api/lan-set`,
 `POST /api/lan-token-reset`, and `POST /api/lan-token-revoke`: generated LAN
 tokens are displayed once with Copy/Dismiss actions and never persisted in web
-storage. Live inference telemetry uses `GET /api/live-telemetry` at one-second
+storage. Settings also provide a Remote Runtime panel (`runtime_mode` and
+`remote_url` in `client.json`, with bearer tokens stored only in the OS keyring
+bound to the normalized endpoint) backed by `POST /api/remote-config` and
+`POST /api/remote-token-clear`, disabling host-local actions while Remote mode
+is active. Live inference telemetry uses `GET /api/live-telemetry` at one-second
 intervals. Quickpanel has fixed height and overlay notices, with no notice-induced
 body scrolling. Updates retain compact single-row actions and change Download
 to Restart & apply when staged. The setup preset remains Granite 311M R2
