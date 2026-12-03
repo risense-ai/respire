@@ -10,6 +10,12 @@ pub fn control_roots() -> Result<(PathBuf, PathBuf)> {
     Ok((root, profile))
 }
 
+pub fn allow_lan() -> Result<bool> {
+    let (_, _, config) = read_control_config()?;
+    Ok(config.as_ref().and_then(|value| value.get("allow_lan"))
+        .and_then(serde_json::Value::as_bool).unwrap_or(false))
+}
+
 /// Keep validated roots and the selected profile tied to one client.json read.
 pub(crate) fn read_control_config() -> Result<(PathBuf, PathBuf, Option<serde_json::Value>)> {
     let root = control_installation_root()?;
@@ -137,7 +143,7 @@ pub fn validate_client_config(value: &serde_json::Value, path: &Path) -> Result<
             );
         }
     }
-    for key in ["autosync", "cure_auto"] {
+    for key in ["autosync", "cure_auto", "allow_lan"] {
         if let Some(field) = value.get(key) {
             anyhow::ensure!(
                 field.is_boolean(),

@@ -102,7 +102,7 @@ fn runtime_role_arguments(executable: &Path, args: &[&str]) -> bool {
         let mut args = args.iter().copied().skip(1);
         while let Some(argument) = args.next() {
             match argument {
-                "--json" | "--supervised" | "serve" => {}
+                "--json" | "--supervised" | "--allow-lan" | "serve" => {}
                 "runtime" if args.next() == Some("start") => {}
                 "--host" if args.next().is_some_and(|value| !value.is_empty()) => {}
                 "--port"
@@ -126,6 +126,22 @@ fn runtime_role_arguments(executable: &Path, args: &[&str]) -> bool {
         return true;
     }
     combined_foreground_runtime_arguments(args)
+}
+
+#[test]
+fn standalone_runtime_role_accepts_allow_lan() {
+    let args = [
+        "rsrs-runtime",
+        "serve",
+        "--data-dir",
+        "/tmp/d",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "15169",
+        "--allow-lan",
+    ];
+    assert!(runtime_role_arguments(Path::new("rsrs-runtime"), &args));
 }
 
 #[cfg(any(test, target_os = "linux"))]

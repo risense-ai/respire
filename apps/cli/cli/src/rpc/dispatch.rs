@@ -111,7 +111,7 @@ pub fn runtime_brief() -> Option<(u32, String, String)> {
 
 mod profile;
 pub use profile::{change_profile, recover_interrupted_login, recover_legacy_login_before_account_control, stop_if_running};
-pub(crate) use profile::restart_runtime;
+pub(crate) use profile::{restart_runtime, restart_runtime_locked};
 #[cfg(test)]
 use profile::{change_host_assets, needs_legacy_login_recovery, LoginRecoveryCaller};
 
@@ -172,8 +172,9 @@ pub fn runtime_entry(flags: RuntimeFlags) -> Result<()> {
         "--data-dir".into(),
         respire_client_host::paths::main_data_dir().into_os_string(),
         "--host".into(),
-        flags.host.into(),
+        flags.host.clone().into(),
     ];
+    crate::autostart::append_lan_arg(&mut arguments, Some(flags.host.as_str()))?;
     if let Some(port) = flags.port {
         arguments.push("--port".into());
         arguments.push(port.to_string().into());

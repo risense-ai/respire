@@ -56,7 +56,14 @@ pub(crate) use lifecycle::{
     stop_managed_locked, verify_managed_boot, with_explicit_recovery,
 };
 
-pub use respire_commands::autostart::{AutostartCommand, RuntimeCommand};
+pub use respire_commands::autostart::{AutostartCommand, LanCommand, LanTokenCommand, RuntimeCommand};
+
+pub(crate) fn append_lan_arg(arguments: &mut Vec<std::ffi::OsString>, host: Option<&str>) -> Result<()> {
+    if respire_client_host::config::allow_lan()? && host.is_none_or(|host| host == "127.0.0.1") {
+        arguments.push("--allow-lan".into());
+    }
+    Ok(())
+}
 
 pub(crate) fn drain_managed_for_restart(
     health: &crate::net_rpc::Health,

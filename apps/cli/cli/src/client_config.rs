@@ -69,6 +69,64 @@ pub(crate) struct ConfigEdit {
     pub intent: ConfigChangeIntent,
 }
 
+pub(crate) struct AllowLanEdit {
+    original: ConfigSnapshot,
+    updated: Vec<u8>,
+    published: std::cell::Cell<bool>,
+}
+
+pub(crate) fn prepare_allow_lan(enabled: bool) -> Result<AllowLanEdit> {
+    let original = read_config()?;
+    let mut updated = original.value.clone();
+    updated["allow_lan"] = json!(enabled);
+    config::validate_client_config(&updated, &original.path)?;
+    Ok(AllowLanEdit { original, updated: serde_json::to_vec_pretty(&updated)?,
+        published: std::cell::Cell::new(false) })
+}
+
+impl AllowLanEdit {
+    pub(crate) fn previous_enabled(&self) -> bool {
+        self.original.value.get("allow_lan").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub(crate) fn publish(&self) -> Result<ConfigSnapshot> {
+        anyhow::ensure!(paths::client_config_path() == self.original.path,
+            "client config location changed since review");
+        let _lock = config_lock(&self.original.path)?;
+        let current = read_at(self.original.path.clone())?;
+        if current.bytes != self.original.bytes {
+            return Err(ConfigConflict {
+                expected: self.original.revision.clone(), actual: current.revision,
+            }.into());
+        }
+        let publication = replace_config(&self.original.path, Some(&self.updated));
+        let current = read_at(self.original.path.clone())
+            .context("cannot verify LAN config publication")?;
+        self.published.set(current.bytes.as_deref() == Some(self.updated.as_slice()));
+        publication?;
+        Ok(current)
+    }
+
+    pub(crate) fn rollback(&self) -> Result<()> {
+        anyhow::ensure!(paths::client_config_path() == self.original.path,
+            "client config location changed");
+        let _lock = config_lock(&self.original.path)?;
+        let current = read_at(self.original.path.clone())?;
+        if current.bytes == self.original.bytes {
+            self.published.set(false);
+            return Ok(());
+        }
+        if !self.published.get() || current.bytes.as_deref() != Some(self.updated.as_slice()) {
+            return Err(ConfigConflict {
+                expected: revision(Some(&self.updated)), actual: current.revision,
+            }.into());
+        }
+        replace_config(&self.original.path, self.original.bytes.as_deref())?;
+        self.published.set(false);
+        Ok(())
+    }
+}
+
 fn revision(bytes: Option<&[u8]>) -> Revision {
     Revision(bytes.map(|bytes| hex::encode(Sha256::digest(bytes))))
 }

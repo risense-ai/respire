@@ -144,3 +144,75 @@ fn malformed_config_and_failed_publication_leave_original_files_untouched() -> R
     assert!(!missing_parent.exists());
     Ok(())
 }
+
+#[test]
+fn allow_lan_defaults_validates_and_rolls_back_exact_bytes() -> Result<()> {
+    let _isolation = crate::host_ui::test_lock::Isolate::new()?;
+    let path = paths::client_config_path();
+    assert!(!config::allow_lan()?);
+    assert!(!path.exists());
+    let edit = prepare_allow_lan(true)?;
+    let competing = prepare_allow_lan(true)?;
+    assert!(!edit.previous_enabled());
+    edit.publish()?;
+    assert!(competing.publish().is_err());
+    assert!(competing.rollback().is_err());
+    assert!(config::allow_lan()?);
+    edit.rollback()?;
+    assert!(!path.exists());
+    let original = b"{ \"allow_lan\" : false, \"unknown\" : 42 }\r\n";
+    fs::write(&path, original)?;
+    let edit = prepare_allow_lan(true)?;
+    edit.publish()?;
+    edit.rollback()?;
+    assert_eq!(fs::read(&path)?, original);
+    let external = b"{\"allow_lan\":false,\"third_party\":true}";
+    fs::write(&path, external)?;
+    assert!(edit.publish().is_err());
+    assert_eq!(fs::read(&path)?, external);
+    fs::write(&path, original)?;
+    edit.publish()?;
+    fs::write(&path, external)?;
+    assert!(edit.rollback().is_err());
+    assert_eq!(fs::read(&path)?, external);
+    for invalid in ["null", "1", "\"true\"", "[]"] {
+        fs::write(&path, format!("{{\"allow_lan\":{invalid}}}"))?;
+        assert!(config::allow_lan().is_err());
+        assert!(prepare_allow_lan(true).is_err());
+    }
+    fs::write(&path, b"{\"allow_lan\":false}")?;
+    let mut arguments = vec!["serve".into()];
+    crate::autostart::append_lan_arg(&mut arguments, None)?;
+    assert_eq!(arguments, vec![std::ffi::OsString::from("serve")]);
+    prepare_allow_lan(true)?.publish()?;
+    for (host, expected) in [(None, true), (Some("127.0.0.1"), true),
+        (Some("::1"), false), (Some("0.0.0.0"), false), (Some("192.0.2.1"), false)] {
+        let mut arguments = Vec::new();
+        crate::autostart::append_lan_arg(&mut arguments, host)?;
+        assert_eq!(arguments.contains(&std::ffi::OsString::from("--allow-lan")), expected);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_lan_replacement_cannot_roll_back_a_later_writer() -> Result<()> {
+    let _isolation = crate::host_ui::test_lock::Isolate::new()?;
+    let path = paths::client_config_path();
+    fs::write(&path, b"{\"allow_lan\":false}")?;
+    let failed = prepare_allow_lan(true)?;
+    let original_permissions = fs::metadata(&path)?.permissions();
+    let mut readonly = original_permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly)?;
+    let publication = failed.publish();
+    fs::set_permissions(&path, original_permissions)?;
+    assert!(publication.is_err());
+    let winner = prepare_allow_lan(true)?;
+    winner.publish()?;
+    let published = fs::read(&path)?;
+    assert!(failed.rollback().is_err());
+    assert_eq!(fs::read(&path)?, published);
+    winner.rollback()?;
+    Ok(())
+}

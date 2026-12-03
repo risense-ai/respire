@@ -74,6 +74,7 @@ fn run_foreground(id: Option<&str>, root: Option<&Path>, supervised_child: bool)
         "--port".into(),
         crate::net_rpc::rpc_port().to_string().into(),
     ];
+    super::append_lan_arg(&mut arguments, None)?;
     if managed_id().is_some() {
         arguments.push("--supervised".into());
     }

@@ -141,12 +141,13 @@ pub(crate) fn supervise(data_dir: &Path) -> Result<()> {
             }
         };
         lifecycle::record_supervise_event(&config, "starting");
-        let arguments: Vec<std::ffi::OsString> = vec![
+        let mut arguments: Vec<std::ffi::OsString> = vec![
             std::ffi::OsString::from("serve"),
             std::ffi::OsString::from("--data-dir"),
             registered_root.clone().into_os_string(),
             std::ffi::OsString::from("--supervised"),
         ];
+        super::append_lan_arg(&mut arguments, None)?;
         let outcome = spawn_authorized_runtime(&binary, &arguments, Some(&config.id))
             .map(|(mut child, _instance_id)| wait_child(&mut child, &stopped));
         let uptime = started.elapsed();
@@ -198,6 +199,8 @@ fn supervise_windows_oneshot(
     if let Ok(Some(health)) = crate::rpc::probe_runtime() {
         if health.managed_id.as_deref() == Some(config.id.as_str()) {
             lifecycle::verify_owned_runtime(config, &health)?;
+            anyhow::ensure!(health.lan_enabled == respire_client_host::config::allow_lan()?,
+                "owned Runtime LAN setting differs from client.json; run 'rsrs runtime restart' to apply it");
             let owned_pid = health.pid;
             let ready = if crate::rpc::runtime_ready_for_host(&health, off_mode) {
                 health
@@ -243,12 +246,13 @@ fn supervise_windows_oneshot(
         }
     };
     lifecycle::record_supervise_event(config, "starting");
-    let arguments: Vec<std::ffi::OsString> = vec![
+    let mut arguments: Vec<std::ffi::OsString> = vec![
         std::ffi::OsString::from("serve"),
         std::ffi::OsString::from("--data-dir"),
         registered_root.to_path_buf().into_os_string(),
         std::ffi::OsString::from("--supervised"),
     ];
+    super::append_lan_arg(&mut arguments, None)?;
     let (mut child, runtime_pid, instance_id) =
         spawn_managed_detached_runtime(&binary, &arguments, &config.id)?;
     let result = (|| -> Result<()> {
