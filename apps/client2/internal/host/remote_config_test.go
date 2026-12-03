@@ -91,6 +91,122 @@ func TestRemoteURLNormalization(t *testing.T) {
 	}
 }
 
+func TestRemoteScopedIPv6Normalization(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://[fe80::1%25eth0]:10215":  "http://[fe80::1%25eth0]:10215",
+		"HTTP://[FE80::A%25Eth0]:10215/": "http://[fe80::a%25Eth0]:10215",
+	} {
+		got, err := normalizeRemoteURL(raw)
+		if err != nil || got != want {
+			t.Fatalf("%q: got %q, want %q: %v", raw, got, want, err)
+		}
+		parsed, err := url.Parse(got)
+		if err != nil || parsed.String() != want {
+			t.Fatalf("normalized origin cannot round-trip: %q: %v", got, err)
+		}
+	}
+}
+
+func TestRemoteScopedIPv6Transport(t *testing.T) {
+	m := remoteTestManager(t)
+	m.runtimeMode = "remote"
+	m.Endpoint = "http://[fe80::a%25Eth0]:10215"
+	token := "scoped-token"
+	if err := m.replaceRemoteToken(t.Context(), m.Endpoint, nil, &token); err != nil {
+		t.Fatal(err)
+	}
+	var sent bool
+	m.localClient.Transport = cliMetadataTransport(func(req *http.Request) (*http.Response, error) {
+		sent = true
+		if req.URL.Hostname() != "fe80::a%Eth0" || req.Header.Get("Authorization") != "Bearer "+token {
+			t.Errorf("invalid scoped request: host=%q authorization=%q", req.URL.Hostname(), req.Header.Get("Authorization"))
+		}
+		return httptest.NewRecorder().Result(), nil
+	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, m.Endpoint+"/v1/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := m.runtimeHTTPClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if !sent {
+		t.Fatal("scoped request did not reach the transport")
+	}
+}
+
+func TestRemoteSpaceCreateUsesSDKAndReadsCredentialOncePerRequest(t *testing.T) {
+	m := remoteTestManager(t)
+	var reads, requests atomic.Int32
+	read := m.remoteCredentialStore.read
+	m.remoteCredentialStore.read = func(backend, service, account string) (*string, error) {
+		reads.Add(1)
+		return read(backend, service, account)
+	}
+	var created, activated atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer remote-token" {
+			t.Error("remote SDK request is missing its credential")
+		}
+		switch r.URL.Path {
+		case "/api/health", "/v1/health":
+			remoteTestHealth(w, r)
+		case "/v1/spaces":
+			var body runtimesdk.CreateSpaceRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Method != http.MethodPost || body.Name != "new" {
+				t.Errorf("invalid space creation: %+v: %v", body, err)
+			}
+			created.Store(true)
+			w.Write([]byte(`{"id":"remote-space","name":"new","role":"owner"}`))
+		case "/v1/spaces/remote-space":
+			var body runtimesdk.UpdateSpaceRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Method != http.MethodPatch || body.Active == nil || !*body.Active {
+				t.Errorf("invalid space activation: %+v: %v", body, err)
+			}
+			activated.Store(true)
+			w.Write([]byte(`{"id":"remote-space","name":"new","role":"owner","active":true}`))
+		default:
+			t.Errorf("unexpected local custody request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	if _, err := m.ConfigureRemote(t.Context(), "remote", server.URL, "remote-token"); err != nil {
+		t.Fatal(err)
+	}
+	reads.Store(0)
+	requests.Store(0)
+	raw, handled, err := m.executeV1Operation(t.Context(), "space_create", "remote-create", json.RawMessage(`{"name":"new"}`))
+	if err != nil || !handled || !created.Load() || !activated.Load() || !json.Valid(raw) {
+		t.Fatalf("remote create: handled=%v created=%v activated=%v raw=%s err=%v", handled, created.Load(), activated.Load(), raw, err)
+	}
+	if reads.Load() != requests.Load() {
+		t.Fatalf("credential reads=%d, requests=%d", reads.Load(), requests.Load())
+	}
+}
+
+func TestRemoteV1RejectsLocalCustody(t *testing.T) {
+	m := remoteTestManager(t)
+	m.runtimeMode = "remote"
+	for _, tc := range []struct{ name, input string }{
+		{"space_use", `{"name":"local-space"}`},
+		{"space_remove", `{"name":"local-space"}`},
+		{"account_use", `{"name":"local-account"}`},
+		{"keys_export", `{"out":"keys.json"}`},
+		{"space_invite", `{}`},
+		{"memory_backup", `{"path":"legacy.db"}`},
+		{"memory_import", `{"path":"library.rsrs-backup"}`},
+	} {
+		_, handled, err := m.executeV1Operation(t.Context(), tc.name, "remote-custody", json.RawMessage(tc.input))
+		if !handled || !errors.Is(err, ErrRemoteModeHostActionDisabled) {
+			t.Errorf("%s: handled=%v err=%v", tc.name, handled, err)
+		}
+	}
+}
+
 func TestRemoteEndpointBindingAndPersistence(t *testing.T) {
 	m := remoteTestManager(t)
 	t.Setenv("RSRS_RPC_TOKEN", "local-env-token-must-not-be-used")
@@ -206,7 +322,7 @@ func TestRemoteSwitchCancelsSSEAndTasks(t *testing.T) {
 		}
 		remoteTestHealth(w, r)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	if _, err := m.ConfigureRemote(t.Context(), "remote", server.URL, "remote-token"); err != nil {
 		t.Fatal(err)
 	}

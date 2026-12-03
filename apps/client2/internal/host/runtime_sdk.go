@@ -44,7 +44,7 @@ func (m *Manager) runtimeSDK(ctx context.Context, capability string) (*runtimesd
 // Read existing installation credentials; discovery must never create credentials.
 func (m *Manager) authorizeRuntime(ctx context.Context, req *http.Request) error {
 	if m.IsRemoteMode() {
-		return m.authorizeRemote(ctx, req)
+		return nil
 	}
 	token := strings.TrimSpace(os.Getenv("RSRS_RPC_TOKEN"))
 	if token == "" {

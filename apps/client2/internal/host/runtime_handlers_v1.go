@@ -17,12 +17,16 @@ import (
 // Only contract-covered operations enter here. The frozen dispatcher retains
 // diary search, session import, memory tree/chain/share, grants and account custody.
 func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input json.RawMessage) (json.RawMessage, bool, error) {
+	remote := m.IsRemoteMode()
 	capability := "openapi.v1"
 	switch name {
 	case "sync", "space_list", "space_create", "space_use", "space_remove", "model_progress", "model_cancel":
 	case "memory_backup", "memory_import":
 		capability = "backups.v1"
 	default:
+		if spec, ok := operationSpec(name); remote && ok && (spec.host || strings.HasPrefix(spec.method, "desktop.")) {
+			return nil, true, ErrRemoteModeHostActionDisabled
+		}
 		return nil, false, nil
 	}
 	var args struct {
@@ -36,15 +40,24 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 		}
 	}
 	if (name == "memory_backup" || name == "memory_import") && filepath.Ext(args.Path) != ".rsrs-backup" {
+		if remote {
+			return nil, true, ErrRemoteModeHostActionDisabled
+		}
 		// JSON exports/imports and raw legacy DB backups have no V1 equivalent.
 		return nil, false, nil
 	}
 	if name == "memory_import" {
+		if remote {
+			return nil, true, ErrRemoteModeHostActionDisabled
+		}
 		// V1 only stages bytes. The native confirmation helper is not exposed
 		// by the current Runtime; never claim that uploading restores a library.
 		return nil, true, errors.New("Runtime backup restoration requires a native owner confirmation helper; archive restoration is unavailable in this build")
 	}
 	if (name == "space_use" || name == "space_remove") && !strings.HasPrefix(args.Name, "v1:") {
+		if remote {
+			return nil, true, ErrRemoteModeHostActionDisabled
+		}
 		return nil, false, nil
 	}
 	client, supported, err := m.runtimeSDK(ctx, capability)
@@ -63,7 +76,7 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 		}
 		return nil, false, nil
 	}
-	if name == "space_create" {
+	if name == "space_create" && !remote {
 		legacy, err := m.runtimeStatusLegacy(ctx)
 		if err != nil {
 			return nil, true, err

@@ -156,13 +156,21 @@ test("Remote Runtime mode connects via URL+token, disables local controls, handl
   await page.waitForFunction(() => document.querySelector("[data-remote-status]")?.innerText.includes("401"));
   assert.equal((await page.locator("[data-remote-status]").innerText()).includes("wrong-token"), false);
 
+  await page.locator("[data-remote-url]").fill("http://192.168.1.99:15169");
+  await page.locator("[data-remote-token]").focus();
+  await page.evaluate(() => document.querySelector("header button")?.click());
+  assert.equal(await page.locator("[data-remote-url]").inputValue(), "http://192.168.1.99:15169");
+
   await page.locator("[data-remote-token-clear]").click();
   await page.locator('dialog[open] button[type="submit"]').click();
   await page.waitForFunction(() => document.querySelector("[data-remote-status]")?.innerText.includes("Not configured"));
   assert.equal(await page.locator("[data-remote-token-clear]").isDisabled(), true);
+  assert.ok(fixture.calls.some((c) => c.path === "/api/remote-token-clear" && c.body.remoteUrl === "http://192.168.1.10:15169"));
 
   await page.locator('[data-remote-mode-opt="local"]').click();
   await page.waitForFunction(() => document.querySelector("[data-remote-status]")?.innerText.includes("Local Runtime"));
+  assert.equal(await page.locator('[data-remote-mode-opt="local"]').getAttribute("aria-checked"), "true");
+  assert.equal(await page.locator("[data-remote-form]").isVisible(), false);
   assert.equal(await page.locator("[data-lan-toggle]").isDisabled(), false);
   assert.ok(fixture.calls.some((c) => c.path === "/api/remote-config" && c.body.mode === "remote" && c.body.remoteUrl === "http://192.168.1.10:15169"));
 });

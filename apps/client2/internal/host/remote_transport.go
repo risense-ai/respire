@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -58,7 +59,8 @@ func (t runtimeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
 	stop := context.AfterFunc(t.session, cancel)
 	req = req.Clone(ctx)
-	if req.URL.Scheme+"://"+req.URL.Host != t.endpoint {
+	origin := url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}
+	if origin.String() != t.endpoint {
 		stop()
 		cancel()
 		return nil, errors.New("Runtime request endpoint mismatch")
@@ -112,7 +114,8 @@ func (m *Manager) runtimeHTTPClient() *http.Client {
 }
 
 func (m *Manager) authorizeRemote(ctx context.Context, req *http.Request) error {
-	endpoint := req.URL.Scheme + "://" + req.URL.Host
+	origin := url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}
+	endpoint := origin.String()
 	if endpoint != m.ActiveEndpoint() {
 		return errors.New("remote Runtime session changed")
 	}

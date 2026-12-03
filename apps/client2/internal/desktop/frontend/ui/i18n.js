@@ -105,7 +105,7 @@ export const EN_TO_ZH = new Map([
   ["Enter a Remote Runtime URL.", "请输入远程 Runtime URL。"],
   ["Remote Runtime is unreachable.", "无法连接远程 Runtime。"],
   ["Connected to Remote Runtime.", "已连接远程 Runtime。"],
-  ["Removing the saved remote token from the OS keyring disconnects Remote Runtime requests until a new token is entered.", "从系统凭据库移除已保存的远程令牌后，在重新输入令牌前将断开远程 Runtime 请求。"],
+  ["Clear saved remote token for", "清除已保存的远程令牌："],
   ["Clear", "清除"],
   ["Saved remote token cleared.", "已清除保存的远程令牌。"],
 ]);

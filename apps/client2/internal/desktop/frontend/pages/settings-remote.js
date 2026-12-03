@@ -17,6 +17,7 @@ export function remoteRows(remote = {}, tr = t) {
 export function remotePanel(root, ctx) {
   let currentRemote = { mode: "local" };
   let activeMode = "local";
+  let urlDirty = false;
   const section = document.createElement("section");
   section.className = "section-gap";
   section.dataset.remotePanel = "1";
@@ -54,6 +55,8 @@ export function remotePanel(root, ctx) {
     form.hidden = activeMode !== "remote";
   }
 
+  urlInput.oninput = () => { urlDirty = true; };
+
   for (const btn of all("[data-remote-mode-opt]", section)) {
     btn.onclick = () => {
       const next = btn.dataset.remoteModeOpt;
@@ -62,7 +65,9 @@ export function remotePanel(root, ctx) {
           const payload = { mode: "local" };
           if (currentRemote.remoteUrl) payload.remoteUrl = currentRemote.remoteUrl;
           await api("remote-config", payload);
+          urlDirty = false;
           tokenInput.value = "";
+          syncModeButtons("local");
           await ctx.refresh();
           notify(t("Switched to Local Runtime mode."));
         });
@@ -81,6 +86,7 @@ export function remotePanel(root, ctx) {
       const token = tokenInput.value.trim();
       if (token) payload.token = token;
       const result = await api("remote-config", payload);
+      urlDirty = false;
       tokenInput.value = "";
       await ctx.refresh();
       notify(result?.connected === false ? (result.lastError || t("Remote Runtime is unreachable.")) : t("Connected to Remote Runtime."), result?.connected === false);
@@ -90,10 +96,11 @@ export function remotePanel(root, ctx) {
   clearBtn.onclick = async () => {
     try {
       await action(clearBtn, async () => {
-        const remoteUrl = (urlInput.value || currentRemote.remoteUrl || "").trim();
-        if (!remoteUrl) { notify(t("Enter a Remote Runtime URL."), true); return; }
-        if (!(await confirm(t("Clear Saved Token"), t("Removing the saved remote token from the OS keyring disconnects Remote Runtime requests until a new token is entered."), t("Clear")))) return;
-        await api("remote-token-clear", { remoteUrl });
+        const savedUrl = (currentRemote.remoteUrl || "").trim();
+        if (!savedUrl) { notify(t("Enter a Remote Runtime URL."), true); return; }
+        if (!(await confirm(t("Clear Saved Token"), `${t("Clear saved remote token for")} ${savedUrl}?`, t("Clear")))) return;
+        await api("remote-token-clear", { remoteUrl: savedUrl });
+        urlDirty = false;
         tokenInput.value = "";
         await ctx.refresh();
         notify(t("Saved remote token cleared."));
@@ -104,14 +111,10 @@ export function remotePanel(root, ctx) {
   function update(remote = {}) {
     currentRemote = remote || { mode: "local" };
     const mode = currentRemote.mode === "remote" ? "remote" : "local";
-    if (document.activeElement !== urlInput && currentRemote.remoteUrl !== undefined) {
+    if (!urlDirty && currentRemote.remoteUrl !== undefined) {
       if (currentRemote.remoteUrl || mode === "remote") urlInput.value = currentRemote.remoteUrl || "";
     }
-    if (mode === "remote" || !form.hidden && currentRemote.mode === "remote") {
-      syncModeButtons("remote");
-    } else if (currentRemote.mode !== "remote" && activeMode !== "remote") {
-      syncModeButtons("local");
-    }
+    syncModeButtons(mode === "remote" || activeMode === "remote" ? "remote" : "local");
     clearBtn.disabled = !currentRemote.tokenConfigured;
     noticeEl.hidden = mode !== "remote";
     statusEl.innerHTML = pairs(remoteRows(currentRemote, t));

@@ -26,7 +26,12 @@ func normalizeRemoteURL(raw string) (string, error) {
 		(u.EscapedPath() != "" && u.EscapedPath() != "/") || strings.HasSuffix(u.Host, ":") {
 		return "", errors.New("remote URL must be an HTTP(S) origin without credentials, path, query or fragment")
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
+	host := strings.ToLower(u.Host)
+	if zone := strings.IndexByte(u.Host, '%'); zone >= 0 {
+		host = strings.ToLower(u.Host[:zone]) + u.Host[zone:]
+	}
+	origin := url.URL{Scheme: strings.ToLower(u.Scheme), Host: host}
+	return origin.String(), nil
 }
 
 func (m *Manager) IsRemoteMode() bool {
