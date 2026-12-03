@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn switch_tasks_render_item_counts_and_elapsed_seconds() {
+    let _guard = crate::i18n::lock_env();
     let indexing = model_task_text(&serde_json::json!({
         "phase": "switch-index", "item": "granite", "done": 12, "total": 48,
         "elapsed": 7, "elapsed_secs": 99
@@ -157,9 +158,7 @@ fn table_handles_cjk_and_control_characters() {
 }
 
 fn pin_english() -> (std::sync::MutexGuard<'static, ()>, Option<String>) {
-    let guard = crate::TEST_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let guard = crate::i18n::lock_env();
     let prev = crate::env::var("RSRS_LANG").ok();
     std::env::set_var("RSRS_LANG", "en");
     (guard, prev)

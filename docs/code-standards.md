@@ -26,6 +26,8 @@ These standards apply to human and agent contributions.
 - **Small files and UI.** Keep source files at or below 600 lines. Split by
   responsibility instead of raising the limit. Respect existing UI budgets;
   split crowded views instead of raising size, scrolling, or layout budgets.
+  Prefer new production source files at or below about 250 lines, with unit
+  tests in sibling `tests.rs` or `*.test.*` files.
 - **Costed hot paths.** Account for allocations, copies, hash passes, queries,
   disk reads, lock duration, polling, and thread use. Measure representative
   input sizes. Idle status must not trigger full scans or background rebuilds.
@@ -102,6 +104,8 @@ cleanup cases where the changed lifecycle requires them.
 Work on your own feature branch in `../.worktrees/<task>/respire`. Keep the main
 clone clean, inspect status before editing, and preserve unrelated work.
 Never reset, overwrite, or remove another author's files.
+When Rust agents run in parallel worktrees, isolate `CARGO_TARGET_DIR` per
+worktree to avoid build locks and competing artifacts.
 
 Use one goal per commit and a Conventional Commit subject. The commit body
 records the reason, behavior change, exact verification commands and outcomes,

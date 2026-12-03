@@ -9,6 +9,19 @@ use std::path::PathBuf;
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    println!("cargo:rerun-if-env-changed=RSRS_CONTRACT_FIXTURES");
+    if std::env::var_os("RSRS_CONTRACT_FIXTURES").is_none_or(|value| value.is_empty()) {
+        let fixtures = root.join("../../test-support/runtime-control");
+        assert!(
+            fixtures.is_dir(),
+            "missing contract fixtures: {}",
+            fixtures.display()
+        );
+        println!(
+            "cargo:rustc-env=RSRS_CONTRACT_FIXTURES={}",
+            fixtures.display()
+        );
+    }
     let manifest_path = ["../../cli/Cargo.toml", "../../host-frontend/cli/Cargo.toml"]
         .into_iter()
         .map(|relative| root.join(relative))
