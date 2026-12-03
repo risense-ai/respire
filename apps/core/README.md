@@ -29,7 +29,7 @@ Runtime links Core directly through Cargo. No private Core SDK tarball or
 cache helper remains in Core or the shared scripts directory. The public
 model-fixture preparation script is test infrastructure, not SDK acquisition.
 The [Core ABI contract](../../contracts/core-abi/README.md) is maintained in
-this repository. Govern interface changes through `openspec/`.
+this repository. Keep [core-and-models.md](../../docs/subsystems/core-and-models.md) in sync when interface behavior changes.
 
 Run verification from the monorepo root:
 

@@ -1,0 +1,169 @@
+# Client2 GUI
+
+Client2 is the Wails desktop shell, tray, OS proxy/keyring bridge, and Runtime
+client. The zero-build ES module frontend renders Runtime state; Runtime retains
+account, space, model, and storage authority.
+
+## Source of truth
+
+- [Host SDK adapter](../../apps/client2/internal/host/runtime_sdk.go) and
+  [desktop API](../../apps/client2/internal/desktop/api.go) connect UI actions to Runtime.
+- [Frontend](../../apps/client2/internal/desktop/frontend/),
+  [Models page](../../apps/client2/internal/desktop/frontend/pages/models.js), and
+  [Runtime operations](../../apps/client2/internal/desktop/frontend/ui/core.js)
+  own rendering and operation subscriptions.
+- [Prototype gallery](../../prototypes/pages/),
+  [shared tokens](../../prototypes/tokens/tokens.css), and
+  [Mock Runtime](../../prototypes/mock-api/) provide deterministic design verification.
+  The [feature inventory](../feature-inventory.json) pairs every view with its
+  prototype and production module.
+
+The migration baselines are
+`git show origin/main:openspec/specs/desktop-ui/spec.md` and
+`git show origin/main:openspec/specs/prototypes-and-e2e/spec.md`.
+
+## Runtime paths
+
+User actions pass through the desktop bridge and the generated Go SDK to Runtime.
+The host reads health capabilities, binds requests to the current serving identity,
+and reports typed failures. Frontend pages render the resulting state and dispose
+subscriptions when their page or profile changes.
+
+Long operations use Runtime operation IDs and SSE. A snapshot-only Runtime uses
+its supported snapshot path, while SSE transport failure is surfaced rather than
+silently starting polling (`Runtime SSE delivers progress and completion without state or snapshot polling`,
+`SSE transport failure is explicit and never starts a hidden poller`). See the
+[operation tests](../../apps/client2/scripts/test-runtime-operations.cjs).
+
+## Failure/compatibility rules
+
+<a id="req-ui-001"></a>
+### Requirement: [REQ-UI-001] Keep all 16 views and asset budgets
+
+Preserve `accounts`, `diary`, `grants`, `injection`, `models`, `organize`,
+`overview`, `quickpanel`, `recall`, `session-import`, `settings`, `space-members`,
+`stats`, `storage`, `wizard`, and `workspace`. Update each view's prototype and
+production module together. Keep the shared fluid root scale and existing
+JavaScript, CSS, HTML, and single-file byte budgets.
+
+The [prototype and budget check](../../apps/client2/scripts/test-prototype-and-budget.mjs)
+is part of [frontend CI](../../apps/client2/scripts/run-frontend-ci.mjs)
+(`Client2 frontend assets stay within deterministic size budgets`,
+`all 16 prototype pages match Client2 views, fluid tokens, and zero OpenAPI route gaps`).
+View presence and asset size do not prove every workflow works; account/space
+operations, sync, grants, import, organize, and model controls retain their own
+functional acceptance requirements.
+
+<a id="req-ui-002"></a>
+### Requirement: [REQ-UI-002] Stable desktop geometry
+
+Cards grow inside the outer page scroll. Do not introduce nested card or grid
+scrollbars. Preserve the sidebar resizer and intentional modal scrolling.
+Notices float outside layout flow so showing or dismissing them does not move
+cards or change outer scroll height. Prevent horizontal clipping at desktop
+widths 1180, 1024, and 800 pixels.
+
+Run both [layout stability](../../apps/client2/scripts/test-layout-stability-e2e.mjs)
+and [text overflow](../../apps/client2/scripts/test-desktop-text-overflow-e2e.mjs)
+checks. A static screenshot at one width cannot establish these invariants.
+
+<a id="req-ui-003"></a>
+### Requirement: [REQ-UI-003] Models selection and operation identity
+
+Render four family cards, wrapping variant cards, mirror selection with an
+inline custom URL, and a unified engine/action dock. Enable remains unavailable
+until the selected non-active candidate passes its probe. Preserve active/shared
+asset protection independently of the selected engine
+(`active weights stay protected when choosing another engine, and probe can re-test`).
+
+During switching, the live inference card retains the serving model. The task
+card and shadow progress show the target model, quantization variant, and engine.
+Resolve those three fields from one matching operation record; never fill gaps
+using a previous operation. Submission, progress, error, and settlement require
+matching nonempty operation IDs. A retry suppresses stale failure text until its
+own result arrives (`a running switch ignores target metadata and errors from a previous switch`,
+`switch settlement requires the submitted operation identity`).
+
+Read `phase`, `done`, and `total` directly from Runtime. `switch-diary` displays
+processed fragments with no fabricated denominator when total is absent; known
+totals include exact `0/0`. Terminal snapshots clear those structured fields.
+When fields are absent, retain the legacy generic percentage display. Do not
+parse `message` to infer progress. Bare download `verify` is not a switch phase
+(`SSE diary counts stay indeterminate until the final count and reset the stall timer`,
+`old Runtime message-only progress stays a percentage-only switch in new Client2`).
+
+Keep foreground activity and shadow-building badges distinct. Display
+`retrieval_index.error` once under Local Index, separately from the active task
+error. Routine `background: true` indexing never disables Probe, Enable, or Delete
+(`background indexing keeps Probe, Enable and Delete available in index and verify phases`).
+Overview's Shadow Indexing state takes precedence over index-failure status
+without hiding the error line. Snapshot JSON is available through copy only.
+See [Models tests](../../apps/client2/scripts/test-models-page.cjs) and
+[the model lifecycle](core-and-models.md).
+
+<a id="req-ui-004"></a>
+### Requirement: [REQ-UI-004] Keep the desktop host thin
+
+Use [the generated Go SDK](../../packages/runtime-sdk-go/) and supported Runtime
+transport. Do not add SQLite drivers, Go account/space/model state machines, or
+`cli.exec` argument tables. Preserve Runtime errors and distinguish terminal
+results from transport failures (`TestRuntimeSDKCapabilityNegotiation`,
+`TestRuntimeSDKRecoveryDistinguishesTerminalAndTransportFailures`).
+See [host SDK tests](../../apps/client2/internal/host/runtime_sdk_test.go).
+
+OS integration remains host work: windows, tray, proxy, keyring, and process
+launch. Runtime is still the authority after logout, profile switching, or restart.
+Never turn a missing or malformed identity into a default active account.
+
+<a id="req-ui-005"></a>
+### Requirement: [REQ-UI-005] Bilingual preview and Mock Runtime parity
+
+Keep prototype pages and mock responses synchronized with the actual frontend
+and OpenAPI contract. Verify `en` and `zh` using dedicated translation files or
+fixtures; source and reference prose remain English. Use
+[parity tests](../../prototypes/mock-api/parity.test.mjs) and
+[gallery tests](../../prototypes/mock-api/gallery.test.mjs) for deterministic states
+(`canonical parity is exactly 46 methods with no missing or extra templates`,
+`typed SSE covers completed, rollback failure, cancellation, and terminal replay`).
+
+UI PRs include bilingual screenshots or recordings from the tokenless sandbox.
+Mock gallery coverage, compiled WebUI with Mock Runtime, and native Wails with
+compiled Runtime are separate evidence. See the
+[compiled WebUI guide](../../test-cases/client2-e2e/compiled-webui/README.md) and
+[layout runner](../../test-cases/client2-e2e/run.mjs); neither static layout nor
+mock data proves native account or model behavior.
+
+<a id="req-ui-006"></a>
+### Requirement: [REQ-UI-006] Warm Paper and Amber behavior
+
+Keep the zero-build frontend: three sidebar groups, amber active indicators,
+elevated workspace card, 10px card/12px dialog radii, theme-matched backdrop,
+amber checkboxes/tab underlines, and segmented Theme/Layout/Language settings.
+Overview uses compact four-row recall stats with a full-table modal. Preserve
+CPU, GPU, and NPU selection rather than treating styling as a feature reduction.
+
+`closeBehavior` supports `ask`, `tray`, and `quit`; ask can remember the user's
+choice. Live inference telemetry uses `GET /api/live-telemetry` at one-second
+intervals. Quickpanel has fixed height and overlay notices, with no notice-induced
+body scrolling. Updates retain compact single-row actions and change Download
+to Restart & apply when staged. The setup preset remains Granite 311M R2
+(`quint8_avx2`). Host preference and bridge behavior has direct checks
+(`TestPatchPreferencesKeepsUnsentFields`,
+`TestDesktopBridgeRoutesLiveTelemetryWindowAndPanelSize`).
+
+## Local verification
+
+Run from the repository root. Browser checks require the Playwright and Chromium
+paths accepted by the frontend runner. Go checks require the generated SDK and
+the platform's desktop build dependencies.
+
+```powershell
+node --test apps/client2/scripts/test-prototype-and-budget.mjs
+node --test apps/client2/scripts/test-runtime-operations.cjs apps/client2/scripts/test-models-page.cjs
+node --test prototypes/mock-api/*.test.mjs
+node apps/client2/scripts/test-layout-stability-e2e.mjs
+node apps/client2/scripts/test-desktop-text-overflow-e2e.mjs
+node apps/client2/scripts/run-frontend-ci.mjs
+go -C apps/client2 test ./internal/host -run TestRuntimeSDK
+go -C apps/client2 test ./internal/desktop -run 'TestPatchPreferences|TestDesktopBridgeRoutes'
+```

@@ -2,7 +2,7 @@
 
 These fixtures use synthetic inputs only. No user library, real account,
 machine credential store, or production key is required. The governing
-[Canonical prototypes and E2E spec](../../openspec/specs/prototypes-and-e2e/spec.md)
+[subsystem documentation](../../docs/subsystems/README.md)
 includes more than fixture and codec validation.
 
 ## Released SQLite 1.x

@@ -6,8 +6,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const INVENTORY_REL = 'openspec/feature-inventory.json';
-const REQ_HEADING_RE = /^#{2,4}\s+Requirement:\s+\[(REQ-[A-Z]+-\d{3})\]/gm;
+const INVENTORY_REL = 'docs/feature-inventory.json';
+const REQ_HEADING_RE = /^#{1,6}\s+(?:Requirement:\s+)?\[(REQ-[A-Z]+-\d{3})\]/gm;
 const REQ_ID_RE = /^REQ-[A-Z]+-\d{3}$/;
 const HTTP_METHOD_RE = /^(?:get|post|put|patch|delete|head|options)$/i;
 
@@ -63,12 +63,12 @@ export function countOpenApiRoutes(yamlText) {
 }
 
 function collectSpecReqIds(root) {
-  const specsRoot = path.join(root, 'openspec', 'specs');
+  const specsRoot = path.join(root, 'docs', 'subsystems');
   const found = new Map();
   if (!existsSync(specsRoot)) return found;
   for (const entry of readdirSync(specsRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const rel = `openspec/specs/${entry.name}/spec.md`;
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const rel = `docs/subsystems/${entry.name}`;
     const full = path.join(root, rel);
     if (!existsSync(full)) continue;
     const text = readFileSync(full, 'utf8');
@@ -81,52 +81,7 @@ function collectSpecReqIds(root) {
   return found;
 }
 
-function collectRemovedRequirementText(root, changedSpecFiles = null) {
-  const chunks = [];
-  const readRemovedSections = (specFile) => {
-    if (!existsSync(specFile)) return;
-    const text = readFileSync(specFile, 'utf8');
-    const sections = text.split(/^#{2,3}\s+/m);
-    for (const section of sections) {
-      if (/^REMOVED\s+Requirements\b/i.test(section)) chunks.push(section);
-    }
-  };
-
-  if (Array.isArray(changedSpecFiles)) {
-    for (const rel of changedSpecFiles) {
-      if (/^openspec\/changes\/(?!archive\/)[^/]+\/specs\/[^/]+\/spec\.md$/.test(rel)) {
-        readRemovedSections(path.join(root, rel));
-      }
-    }
-    return chunks.join('\n');
-  }
-
-  const changesDir = path.join(root, 'openspec', 'changes');
-  if (existsSync(changesDir)) {
-    for (const entry of readdirSync(changesDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === 'archive') continue;
-      const specsDir = path.join(changesDir, entry.name, 'specs');
-      if (!existsSync(specsDir)) continue;
-      for (const domain of readdirSync(specsDir, { withFileTypes: true })) {
-        if (!domain.isDirectory()) continue;
-        readRemovedSections(path.join(specsDir, domain.name, 'spec.md'));
-      }
-    }
-  }
-  return chunks.join('\n');
-}
-
-function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function hasTokenMatch(text, token) {
-  if (!text || !token) return false;
-  const re = new RegExp(`(?:^|[^A-Za-z0-9_./-])${escapeRegex(token)}(?=$|[^A-Za-z0-9_./-])`);
-  return re.test(text);
-}
-
-export function checkFeatureInventory(root, { baseInventory = null, changedSpecFiles = null } = {}) {
+export function checkFeatureInventory(root, { baseInventory = null } = {}) {
   const errors = [];
   const invPath = path.join(root, INVENTORY_REL);
   if (!existsSync(invPath)) {
@@ -197,7 +152,7 @@ export function checkFeatureInventory(root, { baseInventory = null, changedSpecF
     }
   }
 
-  // 5. Bidirectional REQ-* parity across openspec/specs/*/spec.md and feature-inventory.json
+  // 5. Bidirectional REQ-* parity across docs/subsystems/*.md and feature-inventory.json
   const specReqIds = collectSpecReqIds(root);
   const invReqIds = new Set(Object.keys(inv.requirements));
   for (const [reqId, entry] of Object.entries(inv.requirements)) {
@@ -233,31 +188,26 @@ export function checkFeatureInventory(root, { baseInventory = null, changedSpecF
 
   // 6. Monotonic removal ratchet against base commit
   if (baseInventory && baseInventory.schema === 1) {
-    const removedDocs = collectRemovedRequirementText(root, changedSpecFiles);
-    const hasApprovedRemoval = (token) => hasTokenMatch(removedDocs, token);
-
     for (const prevReq of Object.keys(baseInventory.requirements || {})) {
-      if (!invReqIds.has(prevReq) && !hasApprovedRemoval(prevReq)) {
-        errors.push(`Feature loss blocked: requirement ${prevReq} was removed from ${INVENTORY_REL} without a matching ## REMOVED Requirements OpenSpec delta.`);
+      if (!invReqIds.has(prevReq)) {
+        errors.push(`Feature loss blocked: requirement ${prevReq} was removed from ${INVENTORY_REL}.`);
       }
     }
     for (const prevView of Object.keys(baseInventory.client2_views || {})) {
-      if (!Object.prototype.hasOwnProperty.call(inv.client2_views, prevView) && !hasApprovedRemoval(prevView)) {
-        errors.push(`Feature loss blocked: Client2 view '${prevView}' was removed from ${INVENTORY_REL} without a matching ## REMOVED Requirements OpenSpec delta.`);
+      if (!Object.prototype.hasOwnProperty.call(inv.client2_views, prevView)) {
+        errors.push(`Feature loss blocked: Client2 view '${prevView}' was removed from ${INVENTORY_REL}.`);
       }
     }
     for (const prevScenario of baseInventory.core_scenarios || []) {
-      if (!inv.core_scenarios.includes(prevScenario) && !hasApprovedRemoval(prevScenario)) {
-        errors.push(`Feature loss blocked: core scenario '${prevScenario}' was removed from ${INVENTORY_REL} without a matching ## REMOVED Requirements OpenSpec delta.`);
+      if (!inv.core_scenarios.includes(prevScenario)) {
+        errors.push(`Feature loss blocked: core scenario '${prevScenario}' was removed from ${INVENTORY_REL}.`);
       }
     }
-    if (Number(inv.min_openapi_routes || 0) < Number(baseInventory.min_openapi_routes || 0)
-      && !hasApprovedRemoval('min_openapi_routes')) {
-      errors.push(`Feature loss blocked: min_openapi_routes decreased from ${baseInventory.min_openapi_routes} to ${inv.min_openapi_routes} without a ## REMOVED Requirements OpenSpec delta.`);
+    if (Number(inv.min_openapi_routes || 0) < Number(baseInventory.min_openapi_routes || 0)) {
+      errors.push(`Feature loss blocked: min_openapi_routes decreased from ${baseInventory.min_openapi_routes} to ${inv.min_openapi_routes}.`);
     }
-    if (Number(inv.min_cli_top_commands || 0) < Number(baseInventory.min_cli_top_commands || 0)
-      && !hasApprovedRemoval('min_cli_top_commands')) {
-      errors.push(`Feature loss blocked: min_cli_top_commands decreased from ${baseInventory.min_cli_top_commands} to ${inv.min_cli_top_commands} without a ## REMOVED Requirements OpenSpec delta.`);
+    if (Number(inv.min_cli_top_commands || 0) < Number(baseInventory.min_cli_top_commands || 0)) {
+      errors.push(`Feature loss blocked: min_cli_top_commands decreased from ${baseInventory.min_cli_top_commands} to ${inv.min_cli_top_commands}.`);
     }
   }
 
@@ -315,13 +265,6 @@ export function loadBaseInventory(root, baseSha, { requireBaseFile = false } = {
   return parsed;
 }
 
-function listChangedChangeSpecs(root, baseSha) {
-  const raw = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', baseSha, '--', 'openspec/changes'], {
-    cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  return raw.split('\0').map((s) => s.replaceAll('\\', '/')).filter(Boolean);
-}
-
 function main(args) {
   const root = process.cwd();
   let baseSha = null;
@@ -341,8 +284,7 @@ function main(args) {
   }
 
   const baseInventory = baseSha ? loadBaseInventory(root, baseSha, { requireBaseFile }) : null;
-  const changedSpecFiles = baseInventory ? listChangedChangeSpecs(root, baseSha) : null;
-  const result = checkFeatureInventory(root, { baseInventory, changedSpecFiles });
+  const result = checkFeatureInventory(root, { baseInventory });
   if (!result.ok) {
     console.error('Feature inventory parity check failed:');
     for (const err of result.errors) console.error(`  - ${err}`);

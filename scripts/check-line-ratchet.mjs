@@ -13,6 +13,7 @@ const TREE_LIMIT = 16 * 1024 * 1024;
 const BLOB_LIMIT = 128 * 1024 * 1024;
 const OID = /^[0-9a-f]{40}$/;
 const SOURCE = /\.(?:rs|go|js|ts)$/i;
+const FROZEN_TEST_FIXTURE = /^apps\/cli\/test-support\/runtime-control\//;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 function git(root, args, { input, maxBuffer = TREE_LIMIT } = {}) {
@@ -32,7 +33,7 @@ export function countSourceLines(bytes) {
 }
 
 function validSourcePath(path) {
-  return SOURCE.test(path) && !/[\\\x00-\x1f\x7f]/.test(path)
+  return SOURCE.test(path) && !FROZEN_TEST_FIXTURE.test(path) && !/[\\\x00-\x1f\x7f]/.test(path)
     && path.split("/").every(part => part !== "" && part !== "." && part !== "..");
 }
 
@@ -46,6 +47,7 @@ function tracked(root, commit) {
     assert.ok(match, "invalid Git tree entry");
     const [, mode, kind, oid, path] = match;
     if (!SOURCE.test(path) && path !== MANIFEST) continue;
+    if (FROZEN_TEST_FIXTURE.test(path)) continue;
     assert.ok((validSourcePath(path) || path === MANIFEST) && kind === "blob"
       && (mode === "100644" || mode === "100755"), "tracked source or baseline is not a regular Git file: " + JSON.stringify(path));
     assert.ok(!entries.has(path), "duplicate tracked path");

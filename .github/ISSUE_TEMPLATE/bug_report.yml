@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a reproducible defect using sanitized evidence.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities, use the repository Security tab privately.
+        Do not include tokens, credentials, personal data, or private profiles.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Core
+        - Runtime
+        - CLI
+        - Client2
+        - Contracts or SDKs
+        - Tooling or documentation
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include component version or commit, OS, architecture, and relevant configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give minimal steps and sanitized inputs. Explain whether a temporary profile reproduces it.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior and impact
+      description: Include data loss, compatibility impact, or affected users if known.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and attempted checks
+      description: Include sanitized logs, commands, outputs, and any untested cases.

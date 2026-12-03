@@ -61,6 +61,22 @@ function fixture(callback) {
   }
 }
 
+test("frozen runtime-control fixtures are excluded while other test-support sources fail closed", () => fixture(
+  ({ root, file, baseline, commit }) => {
+    baseline({});
+    const base = commit();
+    const frozen = "apps/cli/test-support/runtime-control/oversize.rs";
+    file(frozen, utf8(601));
+    assert.deepEqual(checkLineRatchet(root, base, commit()).violations, []);
+    file("apps/cli/test-support/other/oversize.rs", utf8(601));
+    const messages = checkLineRatchet(root, base, commit()).violations.join("\n");
+    assert.match(messages, /apps\/cli\/test-support\/other\/oversize\.rs: new or renamed/);
+    assert.match(messages, /record its exact 601-line ceiling/);
+    assert.throws(() => parseBaseline(Buffer.from(JSON.stringify({
+      schema: 1, ceilings: { [frozen]: 601 },
+    }, null, 2) + "\n")), /invalid baseline path\/count/);
+  }));
+
 test("exact tracked Git blobs: permit shrink, require its new ceiling, allow at most 600 on a new path", () => fixture(
   ({ root, file, baseline, commit }) => {
     file("legacy.rs", utf8(610)); baseline({ "legacy.rs": 610 });

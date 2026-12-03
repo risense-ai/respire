@@ -24,7 +24,7 @@ function makeFixtureRepo(t) {
   write('prototypes/pages/models.html', '<html></html>\n');
   write('apps/client2/internal/desktop/frontend/pages/models.js', 'export {};\n');
   write('test-cases/scenarios/001-health.yaml', 'id: 001\n');
-  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Catalog\n');
+  write('docs/subsystems/model-lifecycle.md', '# Model\n### Requirement: [REQ-MODEL-001] Catalog\n');
   const inventory = {
     schema: 1,
     min_openapi_routes: 2,
@@ -41,13 +41,13 @@ function makeFixtureRepo(t) {
     core_scenarios: ['test-cases/scenarios/001-health.yaml'],
     requirements: {
       'REQ-MODEL-001': {
-        spec: 'openspec/specs/model-lifecycle/spec.md',
+        spec: 'docs/subsystems/model-lifecycle.md',
         surface: 'model-catalog',
         proofs: ['test-cases/scenarios/001-health.yaml'],
       },
     },
   };
-  write('openspec/feature-inventory.json', JSON.stringify(inventory, null, 2));
+  write('docs/feature-inventory.json', JSON.stringify(inventory, null, 2));
   return { root, write, inventory };
 }
 
@@ -61,23 +61,23 @@ test('current repository passes feature inventory parity check', () => {
 
 test('detects unregistered canonical REQ-* tags and missing proof files', (t) => {
   const { root, write } = makeFixtureRepo(t);
-  write('openspec/specs/model-lifecycle/spec.md', '# Model\n### Requirement: [REQ-MODEL-001] Catalog\n### Requirement: [REQ-MODEL-002] Unregistered\n');
+  write('docs/subsystems/model-lifecycle.md', '# Model\n### Requirement: [REQ-MODEL-001] Catalog\n### Requirement: [REQ-MODEL-002] Unregistered\n');
   const unregistered = checkFeatureInventory(root);
   assert.equal(unregistered.ok, false);
   assert.match(unregistered.errors[0], /REQ-MODEL-002.*not registered/);
 });
 
-test('ratchet blocks silent removal of requirements, views, scenarios, and route floor', (t) => {
+test('ratchet blocks silent removal of requirements, views, scenarios, and numeric floors', (t) => {
   const { root, write, inventory } = makeFixtureRepo(t);
   const baseInventory = structuredClone(inventory);
 
-  // Remove requirement and view without REMOVED Requirements OpenSpec delta
-  write('openspec/specs/model-lifecycle/spec.md', '# Model\n');
+  // Every baseline entry and numeric floor must remain present.
+  write('docs/subsystems/model-lifecycle.md', '# Model\n');
   delete inventory.requirements['REQ-MODEL-001'];
   delete inventory.client2_views.models;
   inventory.core_scenarios = [];
   inventory.min_openapi_routes = 1;
-  write('openspec/feature-inventory.json', JSON.stringify(inventory, null, 2));
+  write('docs/feature-inventory.json', JSON.stringify(inventory, null, 2));
 
   const blocked = checkFeatureInventory(root, { baseInventory });
   assert.equal(blocked.ok, false);
@@ -86,41 +86,27 @@ test('ratchet blocks silent removal of requirements, views, scenarios, and route
   assert.ok(blocked.errors.some((e) => /001-health\.yaml/.test(e)));
   assert.ok(blocked.errors.some((e) => /min_openapi_routes/.test(e)));
 
-  // Substring match (REQ-MODEL-0010, models-page) must NOT satisfy removal ratchet
-  write(
-    'openspec/changes/010-retire/specs/governance/spec.md',
-    '### REMOVED Requirements\n- REQ-MODEL-0010\n- models-page\n',
-  );
-  const partialBlocked = checkFeatureInventory(root, { baseInventory });
-  assert.equal(partialBlocked.ok, false);
-  assert.ok(partialBlocked.errors.some((e) => /REQ-MODEL-001/.test(e)));
-  assert.ok(partialBlocked.errors.some((e) => /Client2 view 'models'/.test(e)));
+  inventory.min_cli_top_commands = 2;
+  write('docs/feature-inventory.json', JSON.stringify(inventory, null, 2));
+  const lowerCliFloor = checkFeatureInventory(root, { baseInventory });
+  assert.ok(lowerCliFloor.errors.some((e) => /min_cli_top_commands/.test(e)));
+});
 
-  // Documenting explicit ### REMOVED Requirements with exact tokens unlocks the ratchet when changed in this diff
-  write(
-    'openspec/changes/010-retire/specs/governance/spec.md',
-    '### REMOVED Requirements\n- REQ-MODEL-001\n- models\n- test-cases/scenarios/001-health.yaml\n- min_openapi_routes\n',
-  );
-  // Stale untouched change file (not in changedSpecFiles) MUST NOT authorize removal
-  const staleBlocked = checkFeatureInventory(root, { baseInventory, changedSpecFiles: [] });
-  assert.equal(staleBlocked.ok, false);
-  assert.ok(staleBlocked.errors.some((e) => /REQ-MODEL-001/.test(e)));
-
-  const allowed = checkFeatureInventory(root, {
-    baseInventory,
-    changedSpecFiles: ['openspec/changes/010-retire/specs/governance/spec.md'],
-  });
-  assert.equal(allowed.ok, true, allowed.errors.join('\n'));
+test('subsystem headings register requirements without the legacy label', (t) => {
+  const { root, write } = makeFixtureRepo(t);
+  write('docs/subsystems/model-lifecycle.md', '# Model\n## [REQ-MODEL-001] Catalog\n');
+  const result = checkFeatureInventory(root);
+  assert.equal(result.ok, true, result.errors.join('\n'));
 });
 
 test('prose cross-references to [REQ-*] do not fail as duplicate definitions', (t) => {
   const { root, write } = makeFixtureRepo(t);
   write(
-    'openspec/specs/model-lifecycle/spec.md',
+    'docs/subsystems/model-lifecycle.md',
     '# Model\n### Requirement: [REQ-MODEL-001] Catalog\nSee also [REQ-MODEL-001] for details.\n',
   );
   write(
-    'openspec/specs/desktop-ui/spec.md',
+    'docs/subsystems/desktop-ui.md',
     '# UI\nCross-references [REQ-MODEL-001] without redefining it.\n',
   );
   const ok = checkFeatureInventory(root);
@@ -128,7 +114,7 @@ test('prose cross-references to [REQ-*] do not fail as duplicate definitions', (
 
   // Actual duplicate heading definition across two specs MUST still fail
   write(
-    'openspec/specs/desktop-ui/spec.md',
+    'docs/subsystems/desktop-ui.md',
     '# UI\n### Requirement: [REQ-MODEL-001] Duplicate heading\n',
   );
   const dup = checkFeatureInventory(root);
@@ -150,13 +136,45 @@ test('loadBaseInventory fails closed on unreachable SHA or malformed base JSON',
   git('init', '--quiet', '-b', 'main', '--object-format=sha1');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.invalid');
-  write('openspec/feature-inventory.json', '{not valid json');
-  git('add', 'openspec/feature-inventory.json');
+  write('README.md', '# Baseline without a documentation inventory\n');
+  git('add', 'README.md');
+  git('commit', '--quiet', '-m', 'chore: baseline without inventory');
+  const missingBase = git('rev-parse', 'HEAD');
+  assert.throws(() => loadBaseInventory(root, missingBase, { requireBaseFile: true }), /does not contain docs\/feature-inventory\.json/);
+  const missing = spawnSync(process.execPath, [inventoryScript, '--base', missingBase, '--require-base-file'], {
+    cwd: root, encoding: 'utf8',
+  });
+  assert.equal(missing.status, 1, missing.stdout);
+  assert.match(missing.stderr, /does not contain docs\/feature-inventory\.json/);
+  write('docs/feature-inventory.json', '{not valid json');
+  git('add', 'docs/feature-inventory.json');
   git('commit', '--quiet', '-m', 'chore: malformed base inventory');
   const badBase = git('rev-parse', 'HEAD');
-  assert.throws(() => loadBaseInventory(root, badBase), /Malformed openspec\/feature-inventory\.json/);
+  assert.throws(() => loadBaseInventory(root, badBase), /Malformed docs\/feature-inventory\.json/);
   const treeSha = git('rev-parse', 'HEAD^{tree}');
   assert.throws(() => loadBaseInventory(root, treeSha), /expected a commit/);
+});
+
+test('--base reads the documentation inventory and blocks a lower floor', (t) => {
+  const { root, write, inventory } = makeFixtureRepo(t);
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '-b', 'main', '--object-format=sha1');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('add', 'docs/feature-inventory.json');
+  git('commit', '--quiet', '-m', 'chore: baseline inventory');
+  const base = git('rev-parse', 'HEAD');
+  assert.deepEqual(loadBaseInventory(root, base), inventory);
+  const run = () => spawnSync(process.execPath, [inventoryScript, '--base', base, '--require-base-file'], {
+    cwd: root, encoding: 'utf8',
+  });
+  const unchanged = run();
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  inventory.min_openapi_routes = 1;
+  write('docs/feature-inventory.json', JSON.stringify(inventory));
+  const lowered = run();
+  assert.equal(lowered.status, 1, lowered.stdout);
+  assert.match(lowered.stderr, /min_openapi_routes decreased from 2 to 1/);
 });
 
 test('countOpenApiRoutes handles arbitrary indentation and non-v1 paths', () => {

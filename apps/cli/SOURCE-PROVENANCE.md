@@ -59,9 +59,10 @@ moved verbatim into `docs/i18n/`; their `include_str!` callers were updated.
 ## Test-only source materials
 
 Frozen legacy `contracts/runtime-control` fixtures and consumer assertions
-were extracted from this same commit into ignored `target/contracts` only.
-Tests require `RSRS_CONTRACT_FIXTURES` to name that directory explicitly.
-No duplicate contracts were added to the product source or canonical contracts.
+are vendored from this same commit in
+`apps/cli/test-support/runtime-control`. The CLI Cargo configuration sets
+`RSRS_CONTRACT_FIXTURES` to this directory by default; CI uses its absolute path.
+These files are test-only snapshots, not canonical or production contracts.
 
 HTTP regressions now share `test-support/loopback_http.rs`, compiled only by
 test targets. This synthetic fixture accepts empty TCP connectivity probes

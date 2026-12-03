@@ -53,11 +53,11 @@ reviews:
         1. Keep all user-visible text routed through `i18n` helpers (Chinese text belongs strictly in dedicated i18n bundles) and use `rem` sizing instead of fixed `px`.
         2. Never re-introduce 700ms `/api/state` or 60s `tree-cure` polling; consume SSE streams for async tasks.
 
-    - path: 'openspec/**/*.md'
+    - path: 'docs/subsystems/*.md'
       instructions: |
-        1. Keep non-archive files <= 400 lines, strictly in English.
-        2. Require `MUST`/`SHALL` requirements and `#### Scenario:` (`GIVEN`/`WHEN`/`THEN`) blocks in delta `spec.md` files.
-        3. Reference `§` sections or symbol names rather than brittle source line numbers.
+        1. Keep files concise and strictly in English.
+        2. Document source of truth, runtime paths, failure/compatibility rules, and inline test names.
+        3. Reference file paths or symbol names rather than brittle source line numbers.
 
     - path: '.github/workflows/**'
       instructions: |
