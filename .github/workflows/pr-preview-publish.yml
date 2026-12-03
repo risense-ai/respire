@@ -1,0 +1,48 @@
+name: Publish Client2 PR preview
+on:
+  workflow_run:
+    workflows: ["Client2 UI preview"]
+    types: [completed]
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'risense-ai/respire' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { actions: read }
+    outputs:
+      has_media: ${{ steps.inspect.outputs.has_media }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts/pr-preview
+      - id: inspect
+        name: Check for preview media artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/pr-preview/publish.py check
+  publish:
+    needs: check
+    if: needs.check.outputs.has_media == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: { group: ui-preview-branch-writer, cancel-in-progress: false }
+    permissions: { actions: read, contents: write, pull-requests: write, checks: write }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts/pr-preview
+      - name: Validate and publish preview artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/pr-preview/publish.py

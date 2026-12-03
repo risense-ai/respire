@@ -109,7 +109,7 @@ jobs:
           if match_path '^(contracts/|packages/|scripts/validate-runtime-fixtures\.mjs$)'; then
             contracts=true
           fi
-          if match_path '^(docs/|prototypes/|test-cases/|contracts/|\.agents/|Makefile$|scripts/((e2e|pr-preview)/|(check-docs|bump-version|release-notes|dev-stack)(\.test)?\.mjs$|setup\.mjs$)|(AGENTS|CLAUDE|CONTRIBUTING|LESSONS|README)\.md$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e)\.yml$))'; then
+          if match_path '^(docs/|prototypes/|test-cases/|contracts/|\.agents/|Makefile$|scripts/((e2e|pr-preview)/|(check-docs|bump-version|release-notes|dev-stack)(\.test)?\.mjs$|setup\.mjs$)|(AGENTS|CLAUDE|CONTRIBUTING|LESSONS|README)\.md$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e|ui-preview|pr-preview-publish)\.yml$))'; then
             resources=true
           fi
 
@@ -305,6 +305,7 @@ jobs:
         run: |
           node --test prototypes/mock-api/*.test.mjs
           node --test test-cases/runner.test.mjs
+          python3 -m unittest discover -s scripts/pr-preview -p test_publish.py
 
   core-ci:
     name: core-ci
