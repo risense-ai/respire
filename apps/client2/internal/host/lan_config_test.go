@@ -167,6 +167,29 @@ func TestLanStateAndStoppedTransaction(t *testing.T) {
 	}
 }
 
+func TestLanStateFallsBackWhenHealthTokenSourceIsEmpty(t *testing.T) {
+	lanTestNoEnv(t)
+	for _, tc := range []struct {
+		name, record, source string
+	}{
+		{"missing", "", "none"},
+		{"hash", "v1:sha256:" + strings.Repeat("a", 32) + ":" + strings.Repeat("b", 64), "hash"},
+		{"invalid", "corrupt", "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := lanTestManager(t)
+			if tc.record != "" {
+				lanTestWrite(t, m, "runtime/lan_token.hash", tc.record)
+			}
+			health := HealthInfo{InstallationRoot: m.DataRoot, LanEnabled: true}
+			state := m.LanState(context.Background(), health, nil)
+			if state.LanTokenSource != tc.source || !state.RuntimeRunning || !state.LanEnabled {
+				t.Fatalf("healthy Runtime with empty token source: %+v", state)
+			}
+		})
+	}
+}
+
 func TestLanRestartFailureRestoresExactBytes(t *testing.T) {
 	m := lanTestManager(t)
 	original := []byte("{\n\t\"allow_lan\": false, \"keep\": 2\n}\n")

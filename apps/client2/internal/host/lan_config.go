@@ -115,7 +115,8 @@ func (m *Manager) LanState(ctx context.Context, health HealthInfo, healthErr err
 	state := LanState{LanConfigured: configured, LanEnabled: configured}
 	if healthErr == nil && samePath(health.InstallationRoot, m.DataRoot) {
 		state.LanEnabled, state.LanTokenSource, state.RuntimeRunning = health.LanEnabled, health.LanTokenSource, true
-	} else {
+	}
+	if state.LanTokenSource == "" {
 		source, err := m.LocalLanTokenSource()
 		if err != nil {
 			source = "invalid"

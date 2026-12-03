@@ -126,37 +126,46 @@ export function lanPanel(root, ctx) {
       await ctx.refresh();
     });
 
-  revokeBtn.onclick = () =>
-    action(revokeBtn, async () => {
-      const source = currentLan.lanTokenSource || "none";
-      if (source === "env") {
-        notify(t("Managed by environment variable; cannot revoke from settings."), true);
-        return;
-      }
-      if (
-        !(await confirm(
-          t("Revoke LAN Token"),
-          t("Revoking removes the stored LAN token hash and immediately blocks LAN clients using it."),
-          t("Revoke"),
-        ))
-      ) {
-        return;
-      }
-      await api("lan-token-revoke", {});
-      clearOnceToken();
-      await ctx.refresh();
-      notify(t("LAN token revoked."));
-    });
+  revokeBtn.onclick = async () => {
+    try {
+      await action(revokeBtn, async () => {
+        const source = currentLan.lanTokenSource || "none";
+        if (source === "env") {
+          notify(t("Managed by environment variable; cannot revoke from settings."), true);
+          return;
+        }
+        if (
+          !(await confirm(
+            t("Revoke LAN Token"),
+            t("Revoking removes the stored LAN token hash and immediately blocks LAN clients using it."),
+            t("Revoke"),
+          ))
+        ) {
+          return;
+        }
+        await api("lan-token-revoke", {});
+        clearOnceToken();
+        await ctx.refresh();
+        notify(t("LAN token revoked."));
+      });
+    } finally {
+      syncRevokeButton();
+    }
+  };
 
-  function update(lan = {}) {
-    currentLan = lan || {};
-    toggle.checked = Boolean(currentLan.lanConfigured ?? currentLan.lanEnabled);
-    statusEl.innerHTML = pairs(lanRows(currentLan, t));
+  function syncRevokeButton() {
     const source = currentLan.lanTokenSource || "none";
     revokeBtn.disabled = source === "none" || source === "env";
     revokeBtn.title = source === "env"
       ? t("Managed by environment variable; cannot revoke from settings.")
       : "";
+  }
+
+  function update(lan = {}) {
+    currentLan = lan || {};
+    toggle.checked = Boolean(currentLan.lanConfigured ?? currentLan.lanEnabled);
+    statusEl.innerHTML = pairs(lanRows(currentLan, t));
+    syncRevokeButton();
   }
 
   applyTranslations(section);

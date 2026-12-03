@@ -100,6 +100,8 @@ Run the relevant component tests and exercise the changed behavior.
 - Use a feature branch in `../.worktrees/<task>/respire`; keep the main clone clean.
 - Keep each commit focused on one goal, with verification in its body.
 - Run `make check`, relevant tests, and `git diff --check` before requesting review.
+- Every UI feature or interaction change must add or update a dedicated Playwright E2E test in `apps/client2/scripts/run-frontend-ci.mjs` and attach bilingual (`en` and `zh`) screenshots before requesting merge.
+- Every cross-component or Runtime-facing feature must run a real-binary end-to-end test in an isolated profile (never touching the live user data directory) and report exact observed output before requesting merge.
 - Use a fresh read-only reviewer for final verification; do not self-approve.
 - Record recurring defects in LESSONS.md and promote repeated patterns into guard tests.
 - Preserve [LICENSE](LICENSE), [commercial terms](COMMERCIAL-LICENSE.md), and third-party notices.
