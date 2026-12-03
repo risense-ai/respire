@@ -21,6 +21,7 @@ for (const [suite, testRunner] of [
   ["runtime-operations", true],
   ["models-page", true],
   ["settings-proxy", false],
+  ["settings-lan", false],
   ["prototype-and-budget", true],
 ]) {
   const file = suite === "prototype-and-budget" ? "scripts/test-prototype-and-budget.mjs" : `scripts/test-${suite}.cjs`;
@@ -49,6 +50,7 @@ try {
   if (!executable) throw new Error("Set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH to a Chromium browser");
   env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = executable;
   run(process.execPath, ["scripts/test-models-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);
   run(process.execPath, ["scripts/test-layout-stability-e2e.mjs"]);
   run(process.execPath, ["scripts/test-desktop-text-overflow-e2e.mjs"]);
 } finally {

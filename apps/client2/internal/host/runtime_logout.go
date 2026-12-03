@@ -351,7 +351,10 @@ func (m *Manager) runtimeLogout(ctx context.Context, id string, full, query bool
 			if err := save(); err != nil {
 				return nil, err
 			}
-			cmd := runtimeServingCommand(launch.image, m.DataRoot, "127.0.0.1", strconv.FormatUint(port, 10), original.LaunchID)
+			cmd, err := m.servingCommand(launch.image, "127.0.0.1", strconv.FormatUint(port, 10), original.LaunchID)
+			if err != nil {
+				return nil, err
+			}
 			startup, cancel := context.WithTimeout(ctx, 90*time.Second)
 			health, err = m.launchRuntimeServing(startup, cmd)
 			cancel()

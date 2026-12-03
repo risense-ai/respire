@@ -283,6 +283,8 @@ type Manager struct {
 	// proxy resolves environment and system proxy settings for outbound
 	// requests. localClient deliberately bypasses it (loopback only).
 	proxy *proxyResolver
+
+	lanRuntimeVerifier func(context.Context) error // Test hook; nil uses production verification.
 }
 
 func New() (*Manager, error) {

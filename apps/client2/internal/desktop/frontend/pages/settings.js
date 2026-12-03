@@ -22,6 +22,7 @@ import { heading } from "./overview.js";
 import { typographyPanel } from "../ui/typography.js";
 import { storagePanel } from "./storage.js";
 import { proxyRows } from "../ui/proxy.js";
+import { lanPanel } from "./settings-lan.js";
 import { currentLanguage, t } from "../ui/i18n.js";
 import { recoveryMaterialDialog, continueAuthentication } from "./authentication.js";
 
@@ -306,9 +307,11 @@ export function settings(root, ctx) {
     ]);
     const proxy = state.proxy || {};
     $("[data-proxy]", root).innerHTML = pairs(proxyRows(proxy));
+    lan.update(state.lan || {});
   }
   typographyPanel(root);
   storagePanel(root, ctx);
+  const lan = lanPanel(root, ctx);
   update();
   return {
     update,
