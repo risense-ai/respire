@@ -34,7 +34,7 @@ def api(method, path, payload=None, raw=False):
 
 
 def selected(pr, head):
-    return (pr['state']=='open' and pr['head']['repo']['full_name']==REPO and
+    return (pr['state']=='open' and (pr['head']['repo'] or {}).get('full_name')==REPO and
             pr['head']['sha']==head and pr['base']['ref']=='main')
 
 
@@ -89,23 +89,92 @@ def inspect(raw):
     return result
 
 
-def main():
-    number=int(os.environ['PR_NUMBER'])
-    head=os.environ['PR_HEAD']
-    if os.environ['GITHUB_REPOSITORY']!=REPO or not re.fullmatch('[0-9a-f]{40}',head):
-        raise ValueError('invalid source identity')
-    run=int(os.environ['GITHUB_RUN_ID'])
-    attempt=int(os.environ['GITHUB_RUN_ATTEMPT'])
-    aid=int(os.environ['MEDIA_ID'])
-    artifact=api('GET',f'actions/artifacts/{aid}')
-    if artifact['workflow_run']['id']!=run or artifact['expired'] or artifact['name']!=f'ui-{run}-{attempt}-{number}-{head}' or artifact['size_in_bytes']>LIMIT:
+def verify_run(run, run_id, attempt):
+    if not (
+        run.get('id') == run_id
+        and run.get('run_attempt') == attempt
+        and (run.get('repository') or {}).get('full_name') == REPO
+        and run.get('event') == 'pull_request'
+        and run.get('status') == 'completed'
+        and run.get('conclusion') == 'success'
+        and run.get('path') == '.github/workflows/ui-preview.yml'
+        and (run.get('head_repository') or {}).get('full_name') == REPO
+        and re.fullmatch(r'[0-9a-f]{40}', run.get('head_sha') or '')
+    ):
+        raise ValueError('invalid source run')
+
+
+def list_run_artifacts(run_id):
+    artifacts = []
+    for page in range(1, 11):
+        result = api('GET', f'actions/runs/{run_id}/artifacts?per_page=100&page={page}')
+        items = result['artifacts']
+        artifacts.extend(items)
+        if len(items) < 100 or len(artifacts) >= result['total_count']:
+            break
+    return artifacts
+
+
+def select_media_artifact(artifacts, run, run_id, attempt):
+    matches = []
+    for artifact in artifacts:
+        match = re.fullmatch(
+            rf'ui-{run_id}-{attempt}-([1-9][0-9]*)-([0-9a-f]{{40}})', artifact['name'])
+        if match:
+            matches.append((artifact, int(match[1]), match[2]))
+    if not matches:
+        return None
+    if len(matches) > 1:
+        raise ValueError('ambiguous preview artifacts')
+    artifact, number, head = matches[0]
+    if (
+        head != run['head_sha']
+        or artifact.get('expired')
+        or (artifact.get('workflow_run') or {}).get('id') != run_id
+        or artifact.get('size_in_bytes', LIMIT + 1) > LIMIT
+        or (run.get('pull_requests')
+            and not any(pr.get('number') == number for pr in run['pull_requests']))
+    ):
         raise ValueError('artifact binding mismatch')
-    raw=api('GET',f'actions/artifacts/{aid}/zip',raw=True)
-    if 'sha256:'+hashlib.sha256(raw).hexdigest()!=artifact['digest']:
-        raise ValueError('archive digest mismatch')
-    media=inspect(raw)
-    if not selected(api('GET',f'pulls/{number}'),head):
+    return artifact, number, head
+
+
+def verify_pr(pr, head):
+    repo = (pr.get('head') or {}).get('repo')
+    if not repo or repo.get('full_name') != REPO:
+        raise ValueError('fork PR rejected')
+    if not selected(pr, head):
         raise ValueError('stale preview')
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) > 1 or (args and args[0] != 'check'):
+        raise ValueError('expected no arguments or check')
+    run_id = int(os.environ['SOURCE_RUN_ID'])
+    attempt = int(os.environ['SOURCE_RUN_ATTEMPT'])
+    if os.environ['GITHUB_REPOSITORY'] != REPO or run_id <= 0 or attempt <= 0:
+        raise ValueError('invalid source identity')
+    run = api('GET', f'actions/runs/{run_id}')
+    verify_run(run, run_id, attempt)
+    selection = select_media_artifact(list_run_artifacts(run_id), run, run_id, attempt)
+    if args == ['check']:
+        result = 'has_media=' + ('true' if selection is not None else 'false')
+        if os.environ.get('GITHUB_OUTPUT'):
+            with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                output.write(result + '\n')
+        print(result)
+        return
+    if selection is None:
+        print('Skipping preview publication: no UI media artifact for this run.')
+        return
+    artifact, number, head = selection
+    aid = artifact['id']
+    raw = api('GET', f'actions/artifacts/{aid}/zip', raw=True)
+    if 'sha256:' + hashlib.sha256(raw).hexdigest() != artifact.get('digest'):
+        raise ValueError('archive digest mismatch')
+    media = inspect(raw)
+    verify_pr(api('GET', f'pulls/{number}'), head)
     refs=api('GET','git/matching-refs/heads/ui-previews')
     previous=next((r['object']['sha'] for r in refs if r['ref']=='refs/heads/ui-previews'),None)
     tree={}
@@ -119,6 +188,7 @@ def main():
     tree['tree']=entries
     tree_id=api('POST','git/trees',tree)['sha']
     commit=api('POST','git/commits',{'message':f'UI preview for #{number} at {head}','tree':tree_id,'parents':[previous] if previous else []})['sha']
+    verify_pr(api('GET', f'pulls/{number}'), head)
     if previous:
         api('PATCH','git/refs/heads/ui-previews',{'sha':commit,'force':False})
     else:
@@ -127,7 +197,7 @@ def main():
     links = '\n\n'.join(f'[{locale} PNG]({url}{locale}.png?raw=true) · [{locale} MP4]({url}{locale}.mp4)' for locale in ('en','zh'))
     publish_fixture_body(number, head, url)
     api('POST','check-runs',{'name':'Client2 preview','head_sha':head,
-        'external_id':f'{run}/{attempt}/{aid}', 'status':'completed','conclusion':'success',
+        'external_id':f'{run_id}/{attempt}/{aid}', 'status':'completed','conclusion':'success',
         'output':{'title':f'Preview of {head}', 'summary':links}})
 
 
