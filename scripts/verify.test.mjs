@@ -37,8 +37,9 @@ test('changed paths select components once, with shared check scripts and docs',
   ['check', 'core', 'runtime', 'cli', 'client2', 'ui']);
   assert.deepEqual(scopesForPaths(['apps\\cli\\cli\\build.rs', 'apps/core-other/a.rs']), ['check', 'cli']);
   const plan = buildPlan(parseArgs(['--changed']), ['apps/cli/Cargo.toml']);
-  assert.equal(plan.length, 4);
-  assert.deepEqual(plan[3], { command: 'cargo', args: ['test', '--locked', '--workspace'], cwd: 'apps/cli' });
+  assert.equal(plan.length, 5);
+  assert.deepEqual(plan[3], { command: 'cargo', args: ['test', '--locked', '--manifest-path', 'packages/runtime-sdk-rs/Cargo.toml'] });
+  assert.deepEqual(plan[4], { command: 'cargo', args: ['test', '--locked', '--workspace'], cwd: 'apps/cli' });
 });
 
 test('shared SDK and contract paths select their consuming components', () => {
@@ -77,20 +78,23 @@ test('changed paths include untracked source files and exclude ignored files', (
 
 test('component plans preserve Makefile commands and platform tags without make', () => {
   const plan = buildPlan(parseArgs(['--scope', 'all', '--base', 'abc']), [], 'linux');
-  assert.equal(plan.length, 10);
+  assert.equal(plan.length, 12);
   assert.deepEqual(plan[3].args, ['scripts/check-line-ratchet.mjs', '--base', 'abc']);
   assert.deepEqual(plan[4].args, ['test', '--locked', '--manifest-path', 'apps/core/Cargo.toml']);
   assert.deepEqual(plan[5].args, ['test', '--locked', '--manifest-path', 'apps/runtime/Cargo.toml', '--workspace', '--lib', '--tests', '--bins']);
-  assert.deepEqual(plan[7].args, ['-C', 'packages/runtime-sdk-go', 'generate', './...']);
-  assert.ok(plan[8].args.includes('production,gtk3'));
-  assert.deepEqual(plan[9].args, ['apps/client2/scripts/run-frontend-ci.mjs']);
+  assert.deepEqual(plan[6].args, ['test', '--locked', '--manifest-path', 'packages/runtime-sdk-rs/Cargo.toml']);
+  assert.deepEqual(plan[8].args, ['-C', 'packages/runtime-sdk-go', 'generate', './...']);
+  assert.deepEqual(plan[9].args, ['-C', 'packages/runtime-sdk-go', 'test', './...']);
+  assert.ok(plan[10].args.includes('production,gtk3'));
+  assert.deepEqual(plan[11].args, ['apps/client2/scripts/run-frontend-ci.mjs']);
   for (const platform of ['win32', 'darwin']) {
     const desktop = buildPlan(parseArgs(['--scope', 'client2']), [], platform);
     assert.ok(desktop.at(-1).args.includes('production'));
     assert.ok(desktop.every(step => step.command !== 'make'));
   }
   for (const scope of ['check', 'core', 'runtime', 'cli', 'ui']) {
-    assert.equal(buildPlan(parseArgs(['--scope', scope])).length, scope === 'check' ? 3 : 4);
+    const expected = scope === 'check' ? 3 : scope === 'cli' ? 5 : 4;
+    assert.equal(buildPlan(parseArgs(['--scope', scope])).length, expected);
   }
 });
 
@@ -101,5 +105,5 @@ test('dry run prints the plan without recursively executing checks', () => {
   assert.match(result.stdout, /check-guardrails\.mjs/);
   assert.match(result.stdout, /pr-merge-ready\.test\.mjs/);
   assert.match(result.stdout, /cargo/);
-  assert.equal(result.stdout.trim().split('\n').length, 9);
+  assert.equal(result.stdout.trim().split('\n').length, 11);
 });

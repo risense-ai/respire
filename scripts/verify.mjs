@@ -64,9 +64,13 @@ export function buildPlan(options, paths = [], platform = process.platform) {
     if (scope === 'core') plan.push({ command: 'cargo', args: ['test', '--locked', '--manifest-path', 'apps/core/Cargo.toml'] });
     if (scope === 'runtime') plan.push({ command: 'cargo', args: ['test', '--locked', '--manifest-path',
       'apps/runtime/Cargo.toml', '--workspace', '--lib', '--tests', '--bins'] });
-    if (scope === 'cli') plan.push({ command: 'cargo', args: ['test', '--locked', '--workspace'], cwd: 'apps/cli' });
+    if (scope === 'cli') plan.push(
+      { command: 'cargo', args: ['test', '--locked', '--manifest-path', 'packages/runtime-sdk-rs/Cargo.toml'] },
+      { command: 'cargo', args: ['test', '--locked', '--workspace'], cwd: 'apps/cli' },
+    );
     if (scope === 'client2') plan.push(
       { command: 'go', args: ['-C', 'packages/runtime-sdk-go', 'generate', './...'] },
+      { command: 'go', args: ['-C', 'packages/runtime-sdk-go', 'test', './...'] },
       { command: 'go', args: ['-C', 'apps/client2', 'test', '-tags', platform === 'linux' ? 'production,gtk3' : 'production', './...'] },
     );
     if (scope === 'ui') plan.push({ command: process.execPath, args: ['apps/client2/scripts/run-frontend-ci.mjs'] });
