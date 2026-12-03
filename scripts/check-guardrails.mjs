@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { checkZeroCjk } from "./check-zero-cjk.mjs";
+import { checkDocs } from "./check-docs.mjs";
 
 const root = process.cwd();
 const errors = [];
@@ -198,6 +199,9 @@ if (!/\bIpv4Addr::LOCALHOST\b/.test(lanPolicyProd) ||
     /\b(?:Ipv6Addr|SocketAddrV6)\b/.test(runtimeMainProd + runtimeHttpProd + lanPolicyProd)) {
   errors.push("apps/runtime parse_flags and bind_runtime_with_lan MUST enforce an IPv4-only bind policy (#184)");
 }
+
+// 9. Keep documentation links and subsystem source references current.
+errors.push(...checkDocs(root).errors);
 
 if (errors.length > 0) {
   console.error("Respire guardrail checks failed:");

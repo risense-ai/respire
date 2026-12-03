@@ -97,10 +97,10 @@ jobs:
           if match_path '^apps/runtime/'; then runtime=true; fi
           if match_path '^apps/cli/'; then cli=true; fi
           if match_path '^apps/client2/'; then client2=true; fi
-          if match_path '^(contracts/|packages/|\.github/workflows/ci\.yml$|scripts/check-guardrails\.mjs$|process/scripts/validate-runtime-fixtures\.mjs$)'; then
+          if match_path '^(contracts/|packages/|\.github/workflows/ci\.yml$|scripts/check-guardrails\.mjs$|scripts/validate-runtime-fixtures\.mjs$)'; then
             contracts=true
           fi
-          if match_path '^(openspec/|prototypes/|test-cases/|process/|contracts/|\.githooks/|scripts/((e2e|pr-preview)/|(check-sync-alignment|check-spec-gate|spec-gate-hook|check-feature-inventory|sync-surfaces)(\.test)?\.mjs$)|(AGENTS|LESSONS|README)\.md$|\.github/(agents\.yml$|ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e|verify|lessons-audit)\.yml$))'; then
+          if match_path '^(docs/|prototypes/|test-cases/|contracts/|\.agents/|Makefile$|scripts/((e2e|pr-preview)/|(check-docs|check-feature-inventory)(\.test)?\.mjs$|setup\.mjs$)|(AGENTS|CLAUDE|CONTRIBUTING|LESSONS|README)\.md$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e)\.yml$))'; then
             resources=true
           fi
 
@@ -130,11 +130,10 @@ jobs:
       - name: Run architecture & Zero-CJK guardrails
         run: |
           node --test scripts/check-zero-cjk.test.mjs
-          node --test scripts/check-sync-alignment.test.mjs
-          node --test scripts/check-spec-gate.test.mjs
-          node --test scripts/spec-gate-hook.test.mjs
           node --test scripts/check-feature-inventory.test.mjs
           node scripts/check-guardrails.mjs
+          node scripts/check-docs.mjs
+          node --test scripts/check-docs.test.mjs
 
       - name: Check feature inventory parity ratchet
         shell: bash
@@ -146,17 +145,6 @@ jobs:
           else
             node scripts/check-feature-inventory.mjs
           fi
-
-      - name: Check pull request sync alignment and Mode A spec gate
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          node -e 'require("node:fs").writeFileSync(process.argv[1], (process.env.PR_BODY || ""), "utf8")' "$RUNNER_TEMP/pr-body.txt"
-          node scripts/check-spec-gate.mjs --ci-range --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" --pr-body-file "$RUNNER_TEMP/pr-body.txt"
 
       - name: Verify tracked source line count ratchet
         shell: bash
@@ -226,7 +214,7 @@ jobs:
           spec=contracts/runtime-api/openapi.yaml
           oasdiff validate "$spec" --allow-external-refs=false --fail-on INFO
           oasdiff flatten "$spec" --allow-external-refs=false --format json > "$RUNNER_TEMP/flattened.json"
-          node process/scripts/validate-runtime-fixtures.mjs "$RUNNER_TEMP/flattened.json"
+          node scripts/validate-runtime-fixtures.mjs "$RUNNER_TEMP/flattened.json"
           base_sha="$BASE_SHA"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$base_sha" ]]; then
             base_sha="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
@@ -268,8 +256,8 @@ jobs:
           npm run check
           npm test
 
-  openspec-resources-ci:
-    name: openspec-resources-ci
+  docs-and-fixtures-ci:
+    name: docs-and-fixtures-ci
     needs: detect-changes
     if: needs.detect-changes.outputs.resources == 'true' || needs.detect-changes.outputs.contracts == 'true'
     runs-on: ubuntu-latest
@@ -285,12 +273,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Validate OpenSpec and test process and fixtures
+      - name: Validate documentation and test fixtures
         run: |
-          node process/scripts/validate-openspec.mjs
-          node --test process/scripts/*.test.mjs
+          node scripts/check-docs.mjs
+          node --test scripts/check-docs.test.mjs
           node --test prototypes/mock-api/*.test.mjs
-          node test-cases/runner.test.mjs
+          node --test test-cases/runner.test.mjs
 
   core-ci:
     name: core-ci
@@ -512,22 +500,11 @@ jobs:
         working-directory: apps/cli
     env:
       RUST_TEST_THREADS: "1"
-      RSRS_CONTRACT_FIXTURES: ${{ github.workspace }}/cli-frozen-fixtures/contracts/runtime-control
+      RSRS_CONTRACT_FIXTURES: ${{ github.workspace }}/apps/cli/test-support/runtime-control
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          persist-credentials: false
-
-      # Match the frozen consumer fixtures in apps/cli/SOURCE-PROVENANCE.md.
-      - name: Checkout frozen CLI contract fixtures
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: risense-ai/respire-cli
-          ref: 3a28019305839f0265a918c74178d3905b461bd0
-          path: cli-frozen-fixtures
-          sparse-checkout: /contracts/runtime-control/
-          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Install pinned Rust
@@ -642,7 +619,7 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    needs: [detect-changes, guardrails, contract-check, openspec-resources-ci, core-ci, runtime-ci, cli-ci, client2-ci]
+    needs: [detect-changes, guardrails, contract-check, docs-and-fixtures-ci, core-ci, runtime-ci, cli-ci, client2-ci]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -653,7 +630,7 @@ jobs:
           DETECT: ${{ needs.detect-changes.result }}
           GUARDRAILS: ${{ needs.guardrails.result }}
           CONTRACTS: ${{ needs.contract-check.result }}
-          RESOURCES: ${{ needs.openspec-resources-ci.result }}
+          RESOURCES: ${{ needs.docs-and-fixtures-ci.result }}
           CORE: ${{ needs.core-ci.result }}
           RUNTIME: ${{ needs.runtime-ci.result }}
           CLI: ${{ needs.cli-ci.result }}

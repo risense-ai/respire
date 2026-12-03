@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Quick toolchain check when resuming an existing workspace or container.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for cmd in node cargo go; do
+  command -v "$cmd" >/dev/null || { echo "$cmd missing: run .agents/setup or node scripts/setup.mjs" >&2; exit 1; }
+done
+node -v
+cargo --version
+go version

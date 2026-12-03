@@ -1,40 +1,45 @@
-## Summary
+## Problem and result
 
-- **Linked Issue / Change**: `Fixes <owner/repo>#...` (Change: `00X-...`)
-- **Milestone Attached**: `MX: ...` (PR MUST share the Issue's Milestone)
-- **Affected Component(s)**: `core` / `runtime` / `cli` / `client2` / `contracts` / `resources`
+Explain the concrete problem and the behavior after this change.
+Link the related Issue; use `Fixes owner/repo#number` only when it is completed.
 
-## Before / After Behavior
+## Scope
 
-- **Before**:
-- **After**:
+- Affected components and callers:
+- Contract, generated SDK, fixture, and documentation updates:
+- Sibling paths inspected:
+- Explicit exclusions:
 
-## Contract, Guardrail & Scope Checklist
+## Verification
 
-- [ ] Strictly English-only outside dedicated UI i18n files (Zero-CJK CI clean)
-- [ ] No forbidden dependencies, no cross-`apps/*` imports, no new file `> 600` lines
-- [ ] Strictly scoped to the linked Change or bugfix card (all sibling branches audited, reads fail closed)
+List exact commands, platform, and observed results. Mark missing checks
+`UNTESTED` with a reason. Distinguish mock checks from native integration.
 
-## Monorepo No-Drift & Mode A Resource-First Checklist
+| Check | Command or action | Result |
+| --- | --- | --- |
+| Relevant checks and tests | | |
+| Regression with fix reverted | | |
+| Regression with fix restored | | |
+| Changed user path and failure cases | | |
 
-Include all applicable updates in this PR and commit Resource changes BEFORE product code under `apps/`. Mark inapplicable items with a reason.
+## Review checklist
 
-- [ ] Resource updates (`openspec/`, `contracts/`, `prototypes/`) were committed BEFORE any commit modifying `apps/` product code (Mode A).
-- [ ] `openspec/` specs and `openspec/feature-inventory.json` cover changes to behavior, contracts, the catalog, the UI, or the CLI with zero silent feature removals.
-- [ ] `contracts/` reflects contract changes, including `contracts/runtime-api/openapi.yaml` and regenerated `packages/runtime-sdk-*` for Runtime API changes.
-- [ ] `prototypes/` reflects Client2 UI changes alongside `openspec/` (or `prototypes/UI_PREVIEW_SPEC.md`) and the PR UI preview matches.
-- [ ] `test-cases/` covers changed behavior. Bugfixes include a fail-first regression test with failure and pass evidence.
-- [ ] `LESSONS.md` records non-trivial or recurring internal bugfixes.
+- [ ] The diff solves one goal and covers the whole affected path.
+- [ ] Failed reads remain unknown and fail closed; user settings are preserved.
+- [ ] App boundaries, storage/Vault compatibility, and public interfaces are preserved.
+- [ ] Source files stay within 600 lines and existing UI budgets are respected.
+- [ ] Non-test Rust contains no unwrap or expect calls.
+- [ ] Repository prose is English; localized strings stay in i18n resources.
+- [ ] Tests use isolated profiles, no live services, and clean up owned resources.
+- [ ] Security-sensitive paths and external execution have been inspected.
+- [ ] Relevant docs and recurring lessons are updated.
+- [ ] An independent reviewer checked this head; co-authors are credited accurately.
 
-<!-- For a pure internal bugfix (<= 5 modified product files, zero added/deleted product files) that leaves specs, contracts, and UI unchanged, add a line to the PR description.
-Start the line with `No-Drift:` and follow it with `internal-bugfix (REQ-XXX-000: <reason>)` citing an existing REQ-*, L-*, or openspec/specs/<domain>/spec.md anchor on the same line.
-Replace the placeholder with a real anchor and reason of at least five characters and omit the backticks.
--->
+Mark inapplicable items with a reason.
 
-## Verification Evidence
+## Risks and release checks
 
-Paste exact commands executed and observed outputs (mark unrun environments honestly as `UNTESTED`):
+Describe compatibility risks, untested platforms, and artifact installation,
+upgrade, or recovery checks needed before release.
 
-```text
-<command & output>
-```
+Reviewed commit SHA:

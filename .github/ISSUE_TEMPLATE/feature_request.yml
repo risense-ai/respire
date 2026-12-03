@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose one concrete improvement and its acceptance cases.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Explain the user need before proposing implementation details.
+        Keep credentials and private data out of the request.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and affected users
+      description: Describe a concrete task that is difficult or impossible today.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Proposed behavior
+      description: Describe the smallest useful change and an example.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance cases
+      description: List observable success, failure, and compatibility cases.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and affected components
+      description: Note API, storage, UI, security, or migration impact and explicit exclusions.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Include existing features or workarounds and why they are insufficient.

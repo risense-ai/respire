@@ -1,6 +1,6 @@
 # Black-box acceptance
 
-This suite implements the offline part of CARD-018 and provides entry points for
+This suite implements offline acceptance scenarios and provides entry points for
 compiled acceptance. Each result names its target. A skipped check contributes
 no acceptance evidence.
 
@@ -14,14 +14,13 @@ Without `--verify`, prerequisite discovery retains its optional skip behavior.
 
 ## Offline commands
 
-Run from the Resources root with Node.js 22 or later.
+Run from the repository root with Node.js 22 or later.
 
 ~~~sh
 node test-cases/runner.mjs --mock
 node --test test-cases/runner.test.mjs prototypes/mock-api/parity.test.mjs prototypes/mock-api/behavior.test.mjs prototypes/mock-api/gallery.test.mjs
 node --test test-cases/modern-ready.test.mjs
 node --test '--test-name-pattern=16 exact|all five|HTTP adapter|direct operation' prototypes/mock-api/server.test.mjs
-node process/scripts/validate-openspec.mjs
 git diff --check
 ~~~
 
@@ -45,8 +44,8 @@ read the files without embedding Node.js code. Each step has one action:
   Dollar-brace references use captured values or declared fixture inputs.
   Values interpolated into URLs are individually percent-encoded.
 
-The mock runner advances CARD-017 operation state when a scenario reads a frame.
-The Node tests also exercise CARD-017's in-process HTTP adapter, independent SSE
+The mock runner advances the mock operation state when a scenario reads a frame.
+The Node tests also exercise the mock service's in-process HTTP adapter, independent SSE
 framing, the request-driven cancellation fixture, large MCP message serialization,
 and a normal OS temp directory with spaces and a UTF-8 name. These checks
 require no TCP connection or installed Respire.
@@ -129,7 +128,7 @@ On 2026-11-25, the focused readiness regression first failed with
 - `node test-cases/runner.mjs --mock --verify`:
   `passed=6 skipped=2 failures=0 preflight=false`; compiled legacy cases are
   optional in mock mode and supply no native acceptance evidence.
-- `node process/scripts/validate-openspec.mjs` and `git diff --check`: passed.
+- `git diff --check`: passed. The historical documentation validation also passed.
 - `node --test test-cases/plugin-rpc/windows-junction.test.mjs`: failed before
   Runtime launch with `Owned synthetic junction creation failed; code=EPERM`.
 
@@ -198,10 +197,10 @@ failures, including under `--verify`.
 
 ### Restricted-host observation (2026-11-25)
 
-Only an empty, disposable synthetic fixture was used with these exact candidates:
+Only an empty, disposable synthetic fixture was used with these candidates (build directory labels omitted):
 
 - `Temp/respire-card018-monorepo-candidates-20261124/rsrs-runtime.exe`
-- `Temp/respire-coordinator-20261124-1208/card-007.target/debug/rsrs.exe`
+- `rsrs.exe` from the historical coordinator build
 
 The Runtime child exited with code `2` and the allowlisted fragment
 `os error 10013`; `runtime/endpoint.json` was absent (`ENOENT`). The HTTP probe
@@ -216,7 +215,7 @@ junction to establish current-artifact endpoint publication and identity, then
 with a disposable junction. If that run establishes a legitimate ancestor
 canonicalization failure, its diagnostics belong in a separate Runtime change;
 this suite must not bypass the safety check. These observations do not complete
-CARD-018 or provide compiled acceptance evidence.
+the acceptance requirements or provide compiled acceptance evidence.
 
 After adding the explicit synthetic-ready mode, the two exact candidates above
 were retried with the smoke command and `--synthetic-ready --verify`. Both cases
@@ -355,7 +354,7 @@ this restricted host, before the new junction assertions could run.
 This restricted-host run used candidate directory
 `Temp/respire-card018-monorepo-candidates-1652`, Runtime SHA-256
 `8CA6D8CCBFAAF5508345DC5C33ECE5A741B3F35991B1CB82D18246EDD1554200`,
-and the CLI in `Temp/respire-coordinator-20261124-1208/card-007.target/debug`.
+and the CLI from the historical coordinator build.
 CLI smoke failed before readiness with child exit 2 and `os error 10013`
 (`passed=0 skipped=0 failures=3`, including the verification guard).
 All four transport cases failed before launch with junction `EPERM`.
@@ -473,7 +472,7 @@ keeps browser profiles, transform cache, and test output under a per-run temp
 directory and removes it after the run. Use a host that permits browser access
 to IPv4 loopback.
 
-The default **Mock Render** serves CARD-017 on private loopback. The gallery
+The default **Mock Render** serves the prototype gallery on private loopback. The gallery
 ships in English. The test supplies localized headings and navigation labels
 from the isolated fixture for layout measurement and checks the unmodified
 English headings first. Each locale covers 16 screens and the Models SSE
@@ -532,9 +531,9 @@ The job verified its file manifest and firewall rules before launch, required
 independent scoped readback, and verified owned-process and firewall cleanup.
 This native evidence does not replace the separate 32 compiled WebUI layouts.
 
-## CARD-018 acceptance evidence
+## Historical acceptance evidence
 
-This record preserves the evidence reviewed for CARD-018 and separates follow-up checks that have not passed. The [archived task list](../openspec/changes/archive/2026-11-27-005-prototypes-and-e2e-acceptance/tasks.md), [frozen design](DESIGN.md), [SQLite and legacy transport addendum](https://github.com/risense-ai/respire-resources/issues/6#issuecomment-7113520462), and [Vault and feature parity addendum](https://github.com/risense-ai/respire-resources/issues/6#issuecomment-7113638815) define the unchanged acceptance criteria.
+This record preserves the evidence reviewed for the acceptance suite and separates follow-up checks that have not passed. The [subsystem documentation](../docs/subsystems/README.md), [frozen design](DESIGN.md), [SQLite and legacy transport addendum](https://github.com/risense-ai/respire-resources/issues/6#issuecomment-7113520462), and [Vault and feature parity addendum](https://github.com/risense-ai/respire-resources/issues/6#issuecomment-7113638815) define the unchanged acceptance criteria.
 
 | Task and scenario | Executed evidence | Coverage and follow-up |
 | --- | --- | --- |
@@ -558,7 +557,7 @@ The design also requires checked-in representative Golden files, including a com
 The Change 005 Windows large-payload scenario maps to
 [windows.mjs](plugin-rpc/windows.mjs). Its legacy compatibility scenario is
 partially covered by the [smoke suite](cli-e2e/smoke.mjs). The prototype review
-and automated PR preview scenarios belong to CARD-017 and CARD-019.
+and automated PR preview scenarios belong to the prototype and preview workflows.
 
 ### Windows native IDE injection
 

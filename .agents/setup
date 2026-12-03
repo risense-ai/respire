@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Idempotent environment bootstrap for Respire coding agents and contributors.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+node scripts/setup.mjs
