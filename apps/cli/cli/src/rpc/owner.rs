@@ -135,16 +135,14 @@ pub(crate) fn runtime_acceptable(health: &crate::net_rpc::Health) -> Result<bool
     {
         return Ok(false);
     }
+    let (_, profile, allow_lan) = respire_client_host::config::control_roots_and_allow_lan()?;
     Ok(!health.data_dir.is_empty()
-        && crate::mcp::same_path(
-            std::path::Path::new(&health.data_dir),
-            &respire_client_host::config::control_roots()?.1,
-        )
+        && crate::mcp::same_path(std::path::Path::new(&health.data_dir), &profile)
         && crate::autostart::may_reuse_runtime(health)?
         && health.v == PROTOCOL_V
         && crate::mcp::exe_matches_dest(&health.exe, &expected)
         && !health.inference_stalled()
-        && health.lan_enabled == respire_client_host::config::allow_lan()?)
+        && health.lan_enabled == allow_lan)
 }
 
 pub(crate) fn ensure_daemon_locked() -> Result<()> {

@@ -10,10 +10,15 @@ pub fn control_roots() -> Result<(PathBuf, PathBuf)> {
     Ok((root, profile))
 }
 
+pub fn control_roots_and_allow_lan() -> Result<(PathBuf, PathBuf, bool)> {
+    let (root, profile, config) = read_control_config()?;
+    let allow_lan = config.as_ref().and_then(|value| value.get("allow_lan"))
+        .and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Ok((root, profile, allow_lan))
+}
+
 pub fn allow_lan() -> Result<bool> {
-    let (_, _, config) = read_control_config()?;
-    Ok(config.as_ref().and_then(|value| value.get("allow_lan"))
-        .and_then(serde_json::Value::as_bool).unwrap_or(false))
+    Ok(control_roots_and_allow_lan()?.2)
 }
 
 /// Keep validated roots and the selected profile tied to one client.json read.
