@@ -25,7 +25,6 @@ func (m *Manager) holdProfile() (func(), error) {
 	return m.profile.reopen()
 }
 
-
 func (p profileAdmission) close() {
 	if p.closeIdentity != nil {
 		p.closeIdentity()

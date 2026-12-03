@@ -87,7 +87,7 @@ func (d *desktop) canRestartClient() bool {
 }
 
 // clientRestartBlocked explains why an in-place client update cannot restart
-// right now; '' means allowed. The unwritable-directory case (per-machine
+// right now; ” means allowed. The unwritable-directory case (per-machine
 // installs under Program Files) defers to the setup.exe upgrade path.
 func (d *desktop) clientRestartBlocked() error {
 	if !exeDirWritable() {

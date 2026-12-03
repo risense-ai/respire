@@ -21,7 +21,7 @@ reviews:
     - path: '**/*'
       instructions: |
         1. Strictly enforce English-only docs, comments, identifiers, and strings across the repository; flag any CJK characters outside dedicated UI i18n locale/fixture paths as blocking defects.
-        2. Enforce single-file maintainability caps (<= 600 lines for code files, <= 400 lines for OpenSpec docs).
+        2. Enforce single-file maintainability caps (<= 600 lines for production code files, <= 350 lines for subsystem docs).
 
     - path: 'apps/core/**/*.rs'
       instructions: |

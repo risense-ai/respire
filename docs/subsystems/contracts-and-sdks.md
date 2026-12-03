@@ -21,8 +21,11 @@ between components.
 The migration baselines are
 `git show origin/main:openspec/specs/runtime-api/spec.md` and
 `git show origin/main:openspec/specs/prototypes-and-e2e/spec.md`.
-Product requirements live in the owning subsystem pages and
-[feature inventory](../feature-inventory.json), not duplicated here.
+Product requirements live in the owning subsystem pages. Code-level checks include
+[route parity](../../apps/runtime/scripts/test-v1-route-parity.mjs),
+[Client2 guards](../../apps/client2/guards_test.go),
+[Runtime guards](../../apps/runtime/crates/commands/src/guard_tests.rs), and
+[CLI guards](../../apps/cli/cli/tests/guard_invariants.rs).
 
 ## Runtime paths
 
@@ -64,7 +67,7 @@ artifacts or claiming that transition is complete. Test the error boundary with
 
 ### E2E and UI preview
 
-The inventory preserves eight scenario files for health/capabilities, download
+The [acceptance scenarios](../../test-cases/README.md) cover health/capabilities, download
 cancel, model switch, rollback, space isolation, legacy CLI, legacy RPC, and
 model probe/delete. Use [the runner](../../test-cases/runner.mjs) against isolated
 profiles and the intended compiled binaries, following its documented setup.
@@ -80,8 +83,8 @@ migration, model inference, or Windows process behavior.
 
 ## Failure/compatibility rules
 
-- Reject contract/route drift. Keep the inventory floor at 46 OpenAPI routes and
-  80 CLI commands; those lower bounds are not authorization or behavior tests.
+- Reject contract/route drift through route-parity tests and component guards;
+  route presence alone does not prove authorization or behavior.
 - Preserve capability-driven discovery and supported legacy transport. Do not
   gate behavior on Runtime version strings or hide an auth failure with legacy fallback.
 - Keep absent values absent and terminal progress free of stale phase/counts.
@@ -90,8 +93,8 @@ migration, model inference, or Windows process behavior.
   updates must not loosen the [LAN red lines](runtime-http-and-lan.md#failurecompatibility-rules).
 - Keep app build manifests independent. There is no root Cargo workspace joining
   Core, Runtime, and CLI. Use each component's manifest for builds and tests.
-- Keep [all 16 views](client2-gui.md#req-ui-001) and the
-  [22 requirement mappings](../feature-inventory.json). Schema tests, count checks,
+- Keep [all 16 views](client2-gui.md#req-ui-001) and the requirements in their
+  owning subsystem references. Schema tests, component guards,
   UI preview, and real E2E each support only the claims they actually exercise.
 
 ## Local verification
@@ -104,7 +107,7 @@ The route-parity script needs the TypeScript SDK dependency tree (including
 
 ```powershell
 node apps/runtime/scripts/test-v1-route-parity.mjs
-node scripts/check-feature-inventory.mjs
+make check
 cargo +1.95.0 test --locked --manifest-path packages/runtime-sdk-rs/Cargo.toml
 go -C packages/runtime-sdk-go generate ./...
 go -C packages/runtime-sdk-go test ./...

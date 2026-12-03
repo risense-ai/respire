@@ -148,6 +148,7 @@ prerequisites described in [HTTP verification](runtime-http-and-lan.md#local-ver
 
 ```powershell
 node scripts/check-core-dependencies.mjs
+make check
 node apps/runtime/scripts/test-v1-route-parity.mjs
 cargo test --locked --manifest-path apps/core/Cargo.toml -p respire_core_ffi inference_error_keeps_the_underlying_cause_in_the_abi_response
 cargo test --locked --manifest-path apps/runtime/Cargo.toml -p respire_commands authenticated_probe_and_delete_enforce_contract_and_fail_closed
@@ -157,6 +158,7 @@ cargo test --locked --manifest-path apps/runtime/Cargo.toml -p respire_commands 
 cargo test --locked --manifest-path apps/runtime/Cargo.toml -p respire_commands model_progress_foreground_activity_resets_the_background_wait_timeout
 ```
 
-For compiled download, switch, rollback, and delete acceptance, use the eight
-scenario paths in the [feature inventory](../feature-inventory.json) with the
-[E2E harness instructions](../../test-cases/README.md).
+For compiled download, switch, rollback, and delete acceptance, follow the
+[E2E harness instructions](../../test-cases/README.md). The
+[Runtime guards](../../apps/runtime/crates/commands/src/guard_tests.rs) enforce
+code boundaries; passing them does not prove real inference or hardware behavior.

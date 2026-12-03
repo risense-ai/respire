@@ -16,7 +16,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-
 // The ordinary path keeps its existing missing-suffix semantics. Only a raw,
 // explicitly selected, absolute local path can request junction admission.
 func admitProfile(root, configured string) (profileAdmission, func(), error) {
@@ -132,7 +131,7 @@ func (p *profilePins) pinClientDirectory(path string) error {
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return err
 	}
-	if info.FileAttributes & (windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != windows.FILE_ATTRIBUTE_DIRECTORY {
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != windows.FILE_ATTRIBUTE_DIRECTORY {
 		return errProfileScope
 	}
 	return verifyProfileDirectory(h, true)

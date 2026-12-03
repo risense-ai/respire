@@ -63,19 +63,19 @@ type startupReleased struct {
 }
 
 type runtimeStartup struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	workCtx   context.Context
-	stopWork  context.CancelFunc
-	cmd       *exec.Cmd
-	input     io.WriteCloser
-	output    io.ReadCloser
-	held      startupHeld
-	done      bool
-	mu        sync.Mutex
-	finishing bool
-	exited    chan struct{}
-	waitErr   error
+	ctx            context.Context
+	cancel         context.CancelFunc
+	workCtx        context.Context
+	stopWork       context.CancelFunc
+	cmd            *exec.Cmd
+	input          io.WriteCloser
+	output         io.ReadCloser
+	held           startupHeld
+	done           bool
+	mu             sync.Mutex
+	finishing      bool
+	exited         chan struct{}
+	waitErr        error
 	releaseProfile func()
 }
 
