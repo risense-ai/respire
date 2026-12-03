@@ -60,9 +60,11 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            ~/Library/Caches/ort.pyke.io
+            ~/.cache/ort.pyke.io
             apps/runtime/target
             apps/cli/target
-          key: e2e-${{ matrix.target }}-${{ hashFiles('apps/runtime/Cargo.lock', 'apps/cli/Cargo.lock') }}
+          key: e2e-v2-${{ matrix.target }}-${{ hashFiles('apps/runtime/Cargo.lock', 'apps/cli/Cargo.lock') }}
       - name: Build and exercise native executables
         shell: bash
         env:
