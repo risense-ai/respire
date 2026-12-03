@@ -100,7 +100,7 @@ jobs:
           if match_path '^(contracts/|packages/|\.github/workflows/ci\.yml$|scripts/check-guardrails\.mjs$|scripts/validate-runtime-fixtures\.mjs$)'; then
             contracts=true
           fi
-          if match_path '^(docs/|prototypes/|test-cases/|contracts/|\.agents/|Makefile$|scripts/((e2e|pr-preview)/|(check-docs|check-feature-inventory)(\.test)?\.mjs$|setup\.mjs$)|(AGENTS|CLAUDE|CONTRIBUTING|LESSONS|README)\.md$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e)\.yml$))'; then
+          if match_path '^(docs/|prototypes/|test-cases/|contracts/|\.agents/|Makefile$|scripts/((e2e|pr-preview)/|(check-docs|check-feature-inventory|bump-version)(\.test)?\.mjs$|setup\.mjs$)|(AGENTS|CLAUDE|CONTRIBUTING|LESSONS|README)\.md$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(ci|e2e)\.yml$))'; then
             resources=true
           fi
 
@@ -134,6 +134,7 @@ jobs:
           node scripts/check-guardrails.mjs
           node scripts/check-docs.mjs
           node --test scripts/check-docs.test.mjs
+          node --test scripts/bump-version.test.mjs
 
       - name: Check feature inventory parity ratchet
         shell: bash
@@ -277,6 +278,7 @@ jobs:
         run: |
           node scripts/check-docs.mjs
           node --test scripts/check-docs.test.mjs
+          node --test scripts/bump-version.test.mjs
           node --test prototypes/mock-api/*.test.mjs
           node --test test-cases/runner.test.mjs
 

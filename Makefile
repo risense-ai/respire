@@ -19,7 +19,7 @@ check:
 	node scripts/check-guardrails.mjs
 	node scripts/check-docs.mjs
 	node scripts/check-feature-inventory.mjs
-	node --test scripts/check-docs.test.mjs scripts/check-feature-inventory.test.mjs
+	node --test scripts/check-docs.test.mjs scripts/check-feature-inventory.test.mjs scripts/bump-version.test.mjs
 
 test-core:
 	cargo test --locked --manifest-path apps/core/Cargo.toml
