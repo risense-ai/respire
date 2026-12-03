@@ -14,6 +14,9 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+mod lan_token;
+pub use lan_token::{has_persistent_lan_token, local_lan_token_source, reset_lan_token, revoke_lan_token};
+
 mod api;
 pub use api::command_roundtrip;
 pub use api::{openapi_client, openapi_health, openapi_optional};
@@ -44,6 +47,10 @@ pub struct Health {
     pub rpc: Value,
     #[serde(default)]
     pub store_ready: bool,
+    #[serde(default)]
+    pub lan_enabled: bool,
+    #[serde(default)]
+    pub lan_token_source: Option<String>,
     #[serde(default)]
     pub snapshot_restore_id: Option<String>,
     #[serde(default)]

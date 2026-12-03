@@ -17,6 +17,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod lan;
 mod snapshot_control;
 pub(crate) use snapshot_control::{snapshot_recover_control, snapshot_restore_control};
 mod paused_cleanup;

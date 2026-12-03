@@ -15,6 +15,11 @@ pub enum RuntimeChannel {
 
 #[derive(Debug, Subcommand)]
 pub enum RuntimeCommand {
+    /// Configure local LAN serving and its one-time token.
+    Lan {
+        #[command(subcommand)]
+        command: LanCommand,
+    },
     /// Serve in the foreground; service managers supervise this process.
     Run {
         #[arg(long, hide = true)]
@@ -136,6 +141,29 @@ pub enum RuntimeCommand {
         #[arg(long, value_name = "DIR")]
         data_dir: PathBuf,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LanCommand {
+    /// Allow LAN serving after a token has been configured.
+    Enable,
+    /// Bind local launches to loopback only.
+    Disable,
+    /// Inspect LAN settings without starting Runtime.
+    Status,
+    /// Reset or revoke the stored LAN token.
+    Token {
+        #[command(subcommand)]
+        command: LanTokenCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LanTokenCommand {
+    /// Generate a replacement token and display it once.
+    Reset,
+    /// Revoke the stored token.
+    Revoke,
 }
 
 fn parse_auth_operation_id(value: &str) -> Result<String, String> {

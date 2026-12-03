@@ -142,6 +142,47 @@ internal marker applies. Already-windowless launch serves in place. Native
 (`resolves_bound_loopback_listener_pid`,
 `prefers_loopback_over_wildcard_and_ignores_other_interfaces`).
 
+## Local LAN serving
+
+`client.json` accepts the boolean `allow_lan` (default `false`). Local Runtime
+launch paths, including shared account launches, add `--allow-lan` when enabled; an explicitly selected host
+other than `127.0.0.1` keeps its own binding. No configuration file is created
+by reading the setting or inspecting status.
+
+Use `rsrs runtime lan token reset` with a running local Runtime to generate a
+token. Copy it immediately: the command displays it once and does not persist
+plaintext. Management always authenticates with local `runtime/token`, even
+when `RSRS_RPC_TOKEN` is set. Requests use literal loopback HTTP without browser
+headers or redirects. Environment-managed tokens cannot be reset or revoked;
+unset `RSRS_RPC_TOKEN` first. It is never saved in the autostart environment.
+
+`rsrs runtime lan enable` requires an environment token or stored token hash
+before changing configuration. The offline check rejects weak environment tokens
+and malformed, oversized, or redirected hash files using Runtime's
+`v1:sha256:<salt hex>:<digest hex>` format. A stopped managed Runtime requires
+a persistent hash because supervision strips `RSRS_RPC_TOKEN`.
+`rsrs runtime lan disable` restores loopback serving. A running Runtime belonging to this installation is smoothly restarted
+when its LAN state differs. If publication, restart, or verification fails,
+the command restores the exact previous configuration, including file absence,
+and restarts an owned Runtime again if needed to restore its previous LAN state.
+The takeover lock covers probing, publication, restart, verification, and rollback;
+concurrent edits are preserved and reported as conflicts. Rollback failures are
+reported alongside the original failure.
+
+`rsrs runtime lan status` is read-only and never starts Runtime. It reports
+`lan_enabled`, `lan_configured`, `lan_token_source` (`env`, `hash`, `none`,
+`invalid`, or `unknown`), and `runtime_running`. `rsrs runtime status` adds the first three
+fields at the top level and live LAN fields inside `runtime`. An unreachable
+or foreign Runtime has unknown live state; a stopped Runtime reports disabled
+and inspects the local token source without following symlinks or reparse points.
+A valid environment token takes precedence over the stored hash. Invalid local
+token state reports `invalid` without suppressing stopped or configured state.
+The legacy `runtime --status` output is unchanged.
+
+`rsrs runtime lan token revoke` revokes the stored token. If LAN is still
+configured, disable LAN or reset a new token before admitting new LAN requests.
+See [Runtime HTTP and LAN](runtime-http-and-lan.md) for server admission rules.
+
 ## Local verification
 
 Run from the repository root. Native Windows and Linux custody checks must run

@@ -15,6 +15,14 @@ pub fn stop_if_running() -> Result<()> {
 pub(crate) fn restart_runtime(timeout: Duration) -> Result<Value> {
     crate::runtime_policy::require_host("runtime restart")?;
     let takeover = crate::runtime_policy::takeover_lock()?;
+    restart_runtime_locked(&takeover, timeout)
+}
+
+pub(crate) fn restart_runtime_locked(
+    _takeover: &respire_client_host::lock::LibraryLock,
+    timeout: Duration,
+) -> Result<Value> {
+    crate::runtime_policy::require_host("runtime restart")?;
     // An unavailable health response is not permission to discover or kill a PID.
     let health = probe_runtime().context(
         "runtime restart blocked: owner health is unavailable; no process was forced to exit",
@@ -29,7 +37,7 @@ pub(crate) fn restart_runtime(timeout: Duration) -> Result<Value> {
     } else {
         Some(crate::autostart::restart_maintenance_locked()?)
     };
-    respire_host_control::lifecycle_io::migrate_legacy_session_under_takeover(&takeover)?;
+    respire_host_control::lifecycle_io::migrate_legacy_session_under_takeover(_takeover)?;
     crate::autostart::restart_stage("restart_probe");
     let stopped_pid = health.as_ref().map(|value| value.pid);
     match health.as_ref() {

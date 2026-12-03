@@ -105,8 +105,8 @@ pub fn spawn_serving(launch: &LaunchContext, runtime: &VerifiedRuntime) -> Resul
     let path = directory.join(format!("launch-{nonce}.json"));
     let bytes = serde_json::to_vec(&grant)?;
     let digest = hash(&bytes);
+    let arguments = serving_arguments(&grant)?;
     publish_launch_grant(&path, &bytes)?;
-    let arguments = serving_arguments(&grant);
     let token = format!("launch-v1:{nonce}");
     match respire_spawn::spawn_binary_with_boot_token(&runtime.image_path, &arguments, Some(&token))
     {
@@ -126,7 +126,7 @@ pub fn spawn_serving(launch: &LaunchContext, runtime: &VerifiedRuntime) -> Resul
     }
 }
 
-fn serving_arguments(grant: &HostControlLaunchGrant) -> Vec<std::ffi::OsString> {
+fn serving_arguments(grant: &HostControlLaunchGrant) -> Result<Vec<std::ffi::OsString>> {
     let mut arguments = vec![
         "serve".into(),
         "--data-dir".into(),
@@ -139,7 +139,10 @@ fn serving_arguments(grant: &HostControlLaunchGrant) -> Vec<std::ffi::OsString> 
     if grant.managed_id.is_some() {
         arguments.push("--supervised".into());
     }
-    arguments
+    if respire_client_host::config::allow_lan()? {
+        arguments.push("--allow-lan".into());
+    }
+    Ok(arguments)
 }
 
 /// New-name-only variant of CLI autostart::private_write. No registration or
@@ -381,6 +384,15 @@ mod tests {
 
     #[test]
     fn serving_arguments_cannot_carry_arbitrary_options_or_credentials() -> Result<()> {
+        const CHILD: &str = "RESPIRE_TEST_SERVING_ARGUMENTS";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "launch::tests::serving_arguments_cannot_carry_arbitrary_options_or_credentials", "--nocapture"])
+                .env(CHILD, "1").env("RSRS_DATA_DIR", root.path()).status()?;
+            anyhow::ensure!(status.success(), "serving arguments child test failed");
+            return Ok(());
+        }
         let mut grant: HostControlLaunchGrant = serde_json::from_value(serde_json::json!({
             "schema_version": 1, "protocol_version": crate::PROTOCOL_V,
             "nonce": "synthetic", "instance_id": "synthetic", "installation_root": "/synthetic/root",
@@ -402,11 +414,22 @@ mod tests {
         .into_iter()
         .map(Into::into)
         .collect();
-        assert_eq!(serving_arguments(&grant), expected);
+        assert_eq!(serving_arguments(&grant)?, expected);
+        let config = respire_client_host::paths::client_config_path();
+        std::fs::write(&config, br#"{"allow_lan":true}"#)?;
+        let mut lan = expected.clone();
+        lan.push("--allow-lan".into());
+        assert_eq!(serving_arguments(&grant)?, lan);
         grant.managed_id = Some("synthetic-registration".into());
         let mut supervised = expected;
         supervised.push("--supervised".into());
-        assert_eq!(serving_arguments(&grant), supervised);
+        let mut supervised_lan = supervised.clone();
+        supervised_lan.push("--allow-lan".into());
+        assert_eq!(serving_arguments(&grant)?, supervised_lan);
+        std::fs::write(&config, br#"{"allow_lan":false}"#)?;
+        assert_eq!(serving_arguments(&grant)?, supervised);
+        std::fs::write(&config, b"invalid")?;
+        assert!(serving_arguments(&grant).is_err());
         Ok(())
     }
 

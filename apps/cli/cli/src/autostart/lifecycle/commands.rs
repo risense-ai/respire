@@ -1,6 +1,10 @@
 fn status() -> Result<Value> {
     let mut value = disabled_status()?;
     let root = respire_client_host::paths::main_data_dir();
+    let configured_lan = respire_client_host::config::allow_lan()?;
+    value["lan_configured"] = json!(configured_lan);
+    value["lan_enabled"] = Value::Null;
+    value["lan_token_source"] = json!("unknown");
     if let Some(config) = read_registration(&root)? {
         owned(&config)?;
         let actual = manager::inspect(&config)?;
@@ -17,9 +21,16 @@ fn status() -> Result<Value> {
                 value["runtime"] = json!({"running":null,"state":if health.installation_root.is_empty() {"legacy_identity_unavailable"} else {"another_installation"},"version":health.bin});
                 return Ok(value);
             }
-            value["runtime"] = json!({"running":true,"pid":health.pid,"version":health.bin,"data_dir":health.data_dir,"store_ready":health.store_ready,"inference":health.inference,"credential_state":if health.credential_state.is_empty() {"unknown"} else {health.credential_state.as_str()},"network_state":"not_probed"});
+            let token_source = health.lan_token_source.as_deref().unwrap_or("none");
+            value["lan_enabled"] = json!(health.lan_enabled);
+            value["lan_token_source"] = json!(token_source);
+            value["runtime"] = json!({"lan_enabled":health.lan_enabled,"lan_token_source":token_source,"running":true,"pid":health.pid,"version":health.bin,"data_dir":health.data_dir,"store_ready":health.store_ready,"inference":health.inference,"credential_state":if health.credential_state.is_empty() {"unknown"} else {health.credential_state.as_str()},"network_state":"not_probed"});
         }
-        Ok(None) => value["runtime"] = json!({"running":false}),
+        Ok(None) => {
+            value["runtime"] = json!({"running":false});
+            value["lan_enabled"] = json!(false);
+            value["lan_token_source"] = json!(crate::net_rpc::local_lan_token_source(&root).unwrap_or("invalid"));
+        }
         Err(_) => value["runtime"] = json!({"running":null,"state":"unreachable_or_unverified"}),
     }
     Ok(value)
@@ -61,6 +72,7 @@ fn sweep_env_custody_best_effort(takeover: &respire_client_host::lock::LibraryLo
 
 pub(crate) fn execute(command: &RuntimeCommand) -> Result<()> {
     match command {
+        RuntimeCommand::Lan { command } => return lan::execute(command),
         RuntimeCommand::Operation { operation_id, follow } => {
             return super::operation::inspect(operation_id, *follow);
         }
