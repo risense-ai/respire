@@ -37,6 +37,13 @@ export function scopesForPaths(paths) {
       if (name.startsWith(`apps/${scope}/`)) affected.add(scope);
     }
     if (name.startsWith('apps/client2/')) affected.add('ui');
+    if (name.startsWith('packages/runtime-sdk-go/')) affected.add('client2');
+    if (name.startsWith('contracts/runtime-api/')) {
+      for (const scope of ['runtime', 'cli', 'client2']) affected.add(scope);
+    }
+    if (name.startsWith('contracts/core-abi/')) {
+      for (const scope of ['core', 'runtime']) affected.add(scope);
+    }
   }
   return scopes.filter(scope => affected.has(scope));
 }
@@ -65,16 +72,21 @@ export function buildPlan(options, paths = [], platform = process.platform) {
   return plan;
 }
 
+export function changedPaths(base, cwd = root) {
+  const paths = new Set();
+  for (const args of [['diff', '--name-only', '-z', base, '--'],
+    ['ls-files', '--others', '--exclude-standard', '-z', '--']]) {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(result.stderr || `git ${args[0]} failed`);
+    for (const path of result.stdout.split('\0').filter(Boolean)) paths.add(path);
+  }
+  return [...paths];
+}
+
 function run() {
   const options = parseArgs(process.argv.slice(2));
-  let paths = [];
-  if (options.changed) {
-    const result = spawnSync('git', ['diff', '--name-only', '-z', options.changed, '--'],
-      { cwd: root, encoding: 'utf8', windowsHide: true });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(result.stderr || 'git diff failed');
-    paths = result.stdout.split('\0').filter(Boolean);
-  }
+  const paths = options.changed ? changedPaths(options.changed) : [];
   for (const step of buildPlan(options, paths)) {
     console.log(`${step.cwd ? `(in ${step.cwd}) ` : ''}${[step.command, ...step.args].map(value => JSON.stringify(value)).join(' ')}`);
     if (options.dryRun) continue;

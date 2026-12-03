@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildPlan, parseArgs, scopesForPaths } from './verify.mjs';
+import { buildPlan, changedPaths, parseArgs, scopesForPaths } from './verify.mjs';
 
 test('default plan matches repository checks and includes both workflow test suites', () => {
   const options = parseArgs([]);
@@ -36,6 +39,38 @@ test('changed paths select components once, with shared check scripts and docs',
   const plan = buildPlan(parseArgs(['--changed']), ['apps/cli/Cargo.toml']);
   assert.equal(plan.length, 4);
   assert.deepEqual(plan[3], { command: 'cargo', args: ['test', '--locked', '--workspace'], cwd: 'apps/cli' });
+});
+
+test('shared SDK and contract paths select their consuming components', () => {
+  assert.deepEqual(scopesForPaths(['packages/runtime-sdk-go/client.go']), ['check', 'client2']);
+  assert.deepEqual(scopesForPaths(['contracts/runtime-api/openapi.yaml']), ['check', 'runtime', 'cli', 'client2']);
+  assert.deepEqual(scopesForPaths(['contracts/core-abi/README.md']), ['check', 'core', 'runtime']);
+});
+
+test('changed paths include untracked source files and exclude ignored files', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'respire-verify-'));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  try {
+    git('init');
+    writeFileSync(join(cwd, '.gitignore'), 'ignored.js\n');
+    git('add', '.gitignore');
+    git('-c', 'user.name=Verify Test', '-c', 'user.email=verify@example.invalid',
+      '-c', 'commit.gpgsign=false', 'commit', '-m', 'Initialize fixture');
+    writeFileSync(join(cwd, '.gitignore'), 'ignored.js\nother.js\n');
+    mkdirSync(join(cwd, 'apps/cli'), { recursive: true });
+    writeFileSync(join(cwd, 'apps/cli/new.rs'), '// Untracked source\n');
+    writeFileSync(join(cwd, 'ignored.js'), '// Ignored source\n');
+    const paths = changedPaths('HEAD', cwd);
+    assert.deepEqual(paths.sort(), ['.gitignore', 'apps/cli/new.rs']);
+    assert.deepEqual(scopesForPaths(paths), ['check', 'cli']);
+    assert.throws(() => changedPaths('missing-base', cwd), /./);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test('component plans preserve Makefile commands and platform tags without make', () => {
