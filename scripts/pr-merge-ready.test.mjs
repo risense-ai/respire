@@ -7,7 +7,7 @@ import { classifyUnresolvedThreads, evaluateMergeReadiness, parseAuditVerdict } 
 const head = 'a'.repeat(40);
 const old = 'b'.repeat(40);
 const pass = sha => `<!-- respire-verdict: PASS head=${sha} -->`;
-const comment = (body, login = 'asura-reviewer') => ({ body, user: { login } });
+const comment = (body, login = 'asura-reviewer[bot]') => ({ body, user: { login } });
 const thread = (id, sha, login = 'asura-reviewer', isResolved = false) => ({
   id, isResolved, comments: { nodes: [{ author: { login }, body: `<!-- pr-audit-inline:${sha}:finding -->` }] },
 });
@@ -62,7 +62,7 @@ test('missing, failed, pending, skipped, or ambiguous gates block readiness', ()
 });
 
 test('latest bot comment must pass the current HEAD, and human PASS cannot authorize', () => {
-  for (const comments of [[], [comment(pass(head), 'maintainer')], [comment(pass(old))],
+  for (const comments of [[], [comment(pass(head), 'maintainer')], [comment(pass(head), 'asura-reviewer')], [comment(pass(old))],
     [comment(pass(head)), comment('Still reviewing')],
     [comment(pass(head)), comment(`<!-- respire-verdict: FAIL head=${head} -->`)]]) {
     assert.equal(evaluateMergeReadiness(state({ comments })).ready, false);

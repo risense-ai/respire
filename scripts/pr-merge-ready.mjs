@@ -2,7 +2,8 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const reviewer = 'asura-reviewer';
+const graphqlReviewer = 'asura-reviewer';
+const restReviewer = 'asura-reviewer[bot]';
 const shaPattern = /^[0-9a-f]{40}$/;
 
 export function parseAuditVerdict(body) {
@@ -22,7 +23,7 @@ export function classifyUnresolvedThreads(threads, head) {
     const first = thread.comments?.nodes?.[0];
     if (!first || typeof first.body !== 'string' || !first.author?.login) throw new Error('Unreadable first thread comment');
     const markers = [...first.body.matchAll(/<!-- pr-audit-inline:([0-9a-f]{7,40}):[^\r\n]*? -->/g)];
-    if (first.author.login !== reviewer || markers.length !== 1) result.human.push(thread.id);
+    if (first.author.login !== graphqlReviewer || markers.length !== 1) result.human.push(thread.id);
     else result[head.startsWith(markers[0][1]) ? 'current' : 'stale'].push(thread.id);
   }
   return result;
@@ -39,7 +40,7 @@ export function evaluateMergeReadiness({ head, checks, comments, threads }) {
     typeof comment?.body !== 'string' || typeof comment.user?.login !== 'string' || !comment.user.login)) {
     throw new Error('Unreadable PR comments');
   }
-  const audits = comments.filter(comment => comment?.user?.login === reviewer);
+  const audits = comments.filter(comment => comment?.user?.login === restReviewer);
   const latest = audits.at(-1);
   const verdict = parseAuditVerdict(latest?.body);
   if (verdict?.verdict !== 'PASS' || verdict.head !== head) reasons.push('Latest asura-reviewer PASS does not match HEAD');
