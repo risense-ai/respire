@@ -15,6 +15,8 @@ import (
 )
 
 type HealthInfo struct {
+	LanEnabled       bool   `json:"lan_enabled"`
+	LanTokenSource   string `json:"lan_token_source"`
 	Server           string `json:"server"`
 	Version          string `json:"bin"`
 	Protocol         int    `json:"v"`

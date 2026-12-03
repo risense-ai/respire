@@ -380,7 +380,10 @@ func (m *Manager) changeDeviceConfig(ctx context.Context, intent deviceConfigInt
 		if err != nil {
 			return nil, err
 		}
-		cmd := runtimeServingCommand(launch.image, m.DataRoot, "127.0.0.1", strconv.FormatUint(launch.port, 10), launch.binding.LaunchID)
+		cmd, err := m.servingCommand(launch.image, "127.0.0.1", strconv.FormatUint(launch.port, 10), launch.binding.LaunchID)
+		if err != nil {
+			return nil, err
+		}
 		launchID = launch.binding.LaunchID
 		startup, cancel := context.WithTimeout(ctx, 90*time.Second)
 		active, launchErr := m.launchRuntimeServing(startup, cmd)

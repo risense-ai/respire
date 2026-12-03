@@ -21,6 +21,7 @@ for (const [suite, testRunner] of [
   ["runtime-operations", true],
   ["models-page", true],
   ["settings-proxy", false],
+  ["settings-lan", false],
   ["prototype-and-budget", true],
 ]) {
   const file = suite === "prototype-and-budget" ? "scripts/test-prototype-and-budget.mjs" : `scripts/test-${suite}.cjs`;

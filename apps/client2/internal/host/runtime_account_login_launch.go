@@ -23,7 +23,10 @@ func (m *Manager) startAndCompleteRuntimeLogin(ctx context.Context, imagePath, i
 	if err != nil {
 		return unknown(err)
 	}
-	cmd := runtimeServingCommand(grant.image, m.DataRoot, "127.0.0.1", strconv.FormatUint(grant.port, 10), grant.binding.LaunchID)
+	cmd, err := m.servingCommand(grant.image, "127.0.0.1", strconv.FormatUint(grant.port, 10), grant.binding.LaunchID)
+	if err != nil {
+		return unknown(err)
+	}
 	health, err := m.launchRuntimeServing(ctx, cmd)
 	if err != nil {
 		return unknown(err)

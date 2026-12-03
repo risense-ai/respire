@@ -78,7 +78,7 @@ func (d *desktop) handler(static http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.modelActionRoute(w, r) || d.businessRoute(w, r) {
+		if d.lanActionRoute(w, r) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any
@@ -105,6 +105,7 @@ func (d *desktop) handler(static http.Handler) http.Handler {
 			latest, notes, source, clientErr, theme, updateCancel := d.clientVersion, d.clientNotes, d.clientSource, d.clientError, d.resolvedTheme, d.updateCancel
 			d.mu.Unlock()
 			result = map[string]any{
+				"lan":     d.m.LanState(r.Context(), h, healthErr),
 				"version": version, "platform": host.Platform(), "endpoint": d.m.Endpoint, "root": d.m.Root,
 				"defaultModel": host.DefaultModelID,
 				"theme":        theme,

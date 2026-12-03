@@ -103,6 +103,10 @@ func (m *Manager) verifySelectedHealth(h HealthInfo, info InstalledRuntime) erro
 }
 
 func (m *Manager) unlockIfNeeded(health HealthInfo) error {
+	return m.unlockIfNeededUsing(context.Background(), health, m.unlockAccountRuntime)
+}
+
+func (m *Manager) unlockIfNeededUsing(ctx context.Context, health HealthInfo, unlock func(context.Context, HealthInfo) error) error {
 	if health.StoreReady || health.CredentialState != "required" {
 		return nil
 	}
@@ -119,9 +123,9 @@ func (m *Manager) unlockIfNeeded(health HealthInfo) error {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return m.unlockAccountRuntime(ctx, health)
+	return unlock(ctx, health)
 }
 
 func (m *Manager) Stop(ownedOnly bool) error {

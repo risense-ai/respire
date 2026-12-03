@@ -51,6 +51,10 @@ func (m *Manager) startDetachedLocked(ctx context.Context, info InstalledRuntime
 }
 
 func (m *Manager) startDetachedComplete(ctx context.Context, info InstalledRuntime, complete func(HealthInfo) error) (HealthInfo, error) {
+	return m.startDetachedLAN(ctx, info, complete, nil)
+}
+
+func (m *Manager) startDetachedLAN(ctx context.Context, info InstalledRuntime, complete func(HealthInfo) error, mode *bool) (HealthInfo, error) {
 	release, err := m.holdProfile()
 	if err != nil {
 		return HealthInfo{}, err
@@ -101,7 +105,16 @@ func (m *Manager) startDetachedComplete(ctx context.Context, info InstalledRunti
 		return HealthInfo{}, err
 	}
 	executable := filepath.Join(m.runtimeDir(info.Version), runtimeBinary())
-	cmd := runtimeServingCommand(executable, m.DataRoot, endpoint.Hostname(), endpoint.Port(), "")
+	cmd, err := m.servingCommand(executable, endpoint.Hostname(), endpoint.Port(), "")
+	if err != nil {
+		return HealthInfo{}, err
+	}
+	if mode != nil {
+		cmd = runtimeServingCommand(executable, m.DataRoot, endpoint.Hostname(), endpoint.Port(), "")
+		if *mode {
+			cmd.Args = append(cmd.Args, "--allow-lan")
+		}
+	}
 	return m.launchRuntimeServingComplete(ctx, cmd, func(health HealthInfo) error {
 		if health.ImageSHA256 != info.SHA256 {
 			return errors.New(i18n.Message35bb3c888073700d)

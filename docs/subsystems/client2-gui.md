@@ -144,7 +144,11 @@ Overview uses compact four-row recall stats with a full-table modal. Preserve
 CPU, GPU, and NPU selection rather than treating styling as a feature reduction.
 
 `closeBehavior` supports `ask`, `tray`, and `quit`; ask can remember the user's
-choice. Live inference telemetry uses `GET /api/live-telemetry` at one-second
+choice. Settings also expose a LAN Sharing panel (off by default, `client.json`
+`allow_lan`) backed by `GET /api/state` (`lan` snapshot) and `POST /api/lan-set`,
+`POST /api/lan-token-reset`, and `POST /api/lan-token-revoke`: generated LAN
+tokens are displayed once with Copy/Dismiss actions and never persisted in web
+storage. Live inference telemetry uses `GET /api/live-telemetry` at one-second
 intervals. Quickpanel has fixed height and overlay notices, with no notice-induced
 body scrolling. Updates retain compact single-row actions and change Download
 to Restart & apply when staged. The setup preset remains Granite 311M R2

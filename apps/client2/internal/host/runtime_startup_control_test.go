@@ -34,6 +34,11 @@ func startupControlFixture() int {
 		os.Getenv("RSRS_RPC_PORT") != os.Getenv("RESPIRE_TEST_STARTUP_PORT") {
 		return 4
 	}
+	cleanup, err := lockLanStartupFixture(request.InstallationRoot)
+	if err != nil {
+		return 19
+	}
+	defer cleanup()
 	birth, err := hostControlBirth(context.Background())
 	if err != nil {
 		return 5
@@ -145,6 +150,9 @@ func startupServingFixture() int {
 		Exe: image, ImagePath: image, ImageSHA256: hash, ProcessStartID: runtimeBirthID(birth),
 		InstallationRoot: root, InstallationID: controlDigest([]byte(root)), DataDir: profile,
 		AccountID: account, InstanceID: "ca779cd5-a879-4f15-a43c-65eb2dbd87ed", Generation: 1, StartupComplete: os.Getenv("RESPIRE_TEST_STARTUP_PENDING") != "1"}
+	if os.Getenv("RESPIRE_TEST_LAN") != "" {
+		return lanServingFixture(health)
+	}
 	if err := writeJSON(filepath.Join(root, "fixture-health.json"), health); err != nil {
 		return 7
 	}

@@ -285,7 +285,10 @@ func (m *Manager) finishDesktopRuntimeRecovery(ctx context.Context, image, diges
 	if err != nil {
 		return nil, err
 	}
-	cmd := runtimeServingCommand(launch.image, m.DataRoot, "127.0.0.1", strconv.FormatUint(launch.port, 10), launch.binding.LaunchID)
+	cmd, err := m.servingCommand(launch.image, "127.0.0.1", strconv.FormatUint(launch.port, 10), launch.binding.LaunchID)
+	if err != nil {
+		return nil, err
+	}
 	health, err := m.launchRuntimeServing(ctx, cmd)
 	if err != nil {
 		return nil, err

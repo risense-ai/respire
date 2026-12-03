@@ -166,7 +166,7 @@ func (m *Manager) parseDeviceConfig(data []byte, newProfile bool) (deviceConfigS
 			}
 		}
 	}
-	for _, key := range []string{"autosync", "cure_auto"} {
+	for _, key := range []string{"autosync", "cure_auto", "allow_lan"} {
 		if raw, ok := snapshot.fields[key]; ok {
 			var value *bool
 			if json.Unmarshal(raw, &value) != nil || value == nil {
