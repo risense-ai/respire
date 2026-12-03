@@ -43,6 +43,8 @@ test('changed paths select components once, with shared check scripts and docs',
 
 test('shared SDK and contract paths select their consuming components', () => {
   assert.deepEqual(scopesForPaths(['packages/runtime-sdk-go/client.go']), ['check', 'client2']);
+  assert.deepEqual(scopesForPaths(['packages/runtime-sdk-rs/src/lib.rs']), ['check', 'cli']);
+  assert.deepEqual(scopesForPaths(['packages/runtime-sdk-ts/src/index.ts']), ['check', 'ui']);
   assert.deepEqual(scopesForPaths(['contracts/runtime-api/openapi.yaml']), ['check', 'runtime', 'cli', 'client2']);
   assert.deepEqual(scopesForPaths(['contracts/core-abi/README.md']), ['check', 'core', 'runtime']);
 });

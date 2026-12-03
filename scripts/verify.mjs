@@ -38,6 +38,8 @@ export function scopesForPaths(paths) {
     }
     if (name.startsWith('apps/client2/')) affected.add('ui');
     if (name.startsWith('packages/runtime-sdk-go/')) affected.add('client2');
+    if (name.startsWith('packages/runtime-sdk-rs/')) affected.add('cli');
+    if (name.startsWith('packages/runtime-sdk-ts/')) affected.add('ui');
     if (name.startsWith('contracts/runtime-api/')) {
       for (const scope of ['runtime', 'cli', 'client2']) affected.add(scope);
     }
