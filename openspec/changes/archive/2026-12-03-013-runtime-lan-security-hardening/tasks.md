@@ -18,4 +18,4 @@
 - [x] Harden `persist_token` in `apps/runtime/crates/commands/src/net_rpc.rs` and `apps/cli/crates/commands/src/rpc.rs` with `runtime/` and `runtime/token` symlink/reparse-point rejection and atomic `0600` temp-file replacement.
 - [x] Add unit and integration regression tests covering all four hardening items (including adversarial boundary checks).
 - [x] Run `cargo test` in `apps/runtime` and `apps/cli`, plus `validate-openspec.mjs`, `check-guardrails.mjs`, `check-feature-inventory.mjs`, and `check-sync-alignment.mjs`.
-- [ ] Open PR referencing `Fixes risense-ai/respire#189` and obtain an independent read-only Verifier `PASS` before merging.
+- [x] Open PR referencing `Fixes risense-ai/respire#189` and obtain an independent read-only Verifier `PASS` before merging (completed in #190, `5661534`).
