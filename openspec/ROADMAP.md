@@ -1,10 +1,10 @@
-# Respire Transformation Master Roadmap (OpenSpec 001–010)
+# Respire Transformation Master Roadmap (OpenSpec 001–013)
 
 Read the [execution guide](AGENT_EXECUTION_GUIDE.md) and [feature lifecycle](FEATURE_LIFECYCLE.md), then run `node process/scripts/respire-process.mjs next` from the monorepo root.
 
 ---
 
-## 1. Stage Dependency DAG (`001` -> `010`)
+## 1. Stage Dependency DAG (`001` -> `013`)
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,11 @@ flowchart LR
     C07 --> C08["008 Governance & Contract Hardening"]
     C08 --> C09["009 Mode A Spec-First Gate & Feature Inventory Parity"]
     C07 --> C10["010 Client2 Warm Paper & Amber Polish"]
-    C04 --> C10B["010 Headless Linux Credentials (env / RSRS_SUPER_FILE / keyutils)"]
+    C09 --> C10B["010 Headless Linux Credentials (env / RSRS_SUPER_FILE / keyutils)"]
+    C09 --> C11A["011 Diary SSE Progress & Resume"]
+    C09 --> C11B["011 Windows Windowless Runtime & Autostart"]
+    C09 --> C12["012 Runtime Opt-In LAN Access & Token Auth"]
+    C12 --> C13["013 Runtime LAN Security Hardening"]
 ```
 
 - **Repository**: `risense-ai/respire` owns the product, OpenSpec, contracts, prototypes, acceptance tests, and process tooling. The `risense-ai/respire-resources` archive preserves M1–M6 governance history and the [original Change 007 proposal](https://github.com/risense-ai/respire-resources/pull/56). Active cards live in `risense-ai/respire` and use [Project #1](https://github.com/orgs/risense-ai/projects/1). Legacy `risense-ai/respire-core` remains private.
@@ -37,9 +41,13 @@ flowchart LR
 | [006-multi-agent-automation-workflow](changes/archive/2026-11-28-006-multi-agent-automation-workflow/proposal.md) | `M6` | Six-role separation, `respire-process` CLI, Bot Evidence registration, nightly `LESSONS.md` audits | `archived`; see the [canonical agent workflow spec](specs/agent-workflow/spec.md) |
 | [007-client2-models-and-layout-stability](changes/archive/2026-11-29-007-client2-models-and-layout-stability/proposal.md) | `M7` | Client2 desktop stability, curated model catalog and variant lifecycle, Models and Overview cards | `archived`; see the [canonical Runtime API](specs/runtime-api/spec.md) and [prototypes specs](specs/prototypes-and-e2e/spec.md) |
 | [008-governance-and-contract-hardening](changes/archive/2026-11-29-008-governance-and-contract-hardening/proposal.md) | `—` | HTTP v1 `46/46` route parity, SHA-pinned workflows, two-phase Evidence gate, frontend budgets & No-Drift expansion | `archived`; see [governance](specs/governance/spec.md), [Runtime API](specs/runtime-api/spec.md), and [prototypes specs](specs/prototypes-and-e2e/spec.md) |
-| [009-spec-first-resource-gate](changes/009-spec-first-resource-gate/proposal.md) | `—` | Mode A Resource-First commit ordering, pre-write & Git hook gates, full-surface No-Drift, bounded bugfix waivers & feature inventory ratchet | `in_progress`; see [governance](specs/governance/spec.md) and [feature-inventory.json](feature-inventory.json) |
+| [009-spec-first-resource-gate](changes/archive/2026-12-03-009-spec-first-resource-gate/proposal.md) | `—` | Mode A Resource-First commit ordering, pre-write & Git hook gates, full-surface No-Drift, bounded bugfix waivers & feature inventory ratchet | `archived`; see [governance](specs/governance/spec.md) and [feature-inventory.json](feature-inventory.json) |
 | [010-client2-warm-paper](changes/archive/2026-12-01-010-client2-warm-paper/proposal.md) | `M7` | Warm Paper & Amber polish, close confirmation (`closeBehavior`), 1s live telemetry, and overlay quickpanel tips | `archived`; see the [canonical desktop UI spec](specs/desktop-ui/spec.md) (`#175`) |
 | [010-headless-linux-credentials](changes/archive/2026-12-01-010-headless-linux-credentials/proposal.md) | `—` | Linux-only `--no-keyring`/`env` transaction custody, `keyutils` fallback, `RSRS_SUPER_FILE`, and provider env fallback | `archived`; see [CLI/MCP](specs/cli-and-mcp/spec.md) and [storage/vault specs](specs/storage-and-vault/spec.md) (`#173`) |
+| [011-diary-sse-progress-and-resume](changes/archive/2026-12-03-011-diary-sse-progress-and-resume/proposal.md) | `—` | Structured `OperationStatus` phase/count progress, 100 ms diary SSE throttling, and idempotent candidate resume | `archived`; see [Runtime API](specs/runtime-api/spec.md) and [desktop UI specs](specs/desktop-ui/spec.md) (`#168`, `#181`) |
+| [011-windows-windowless-runtime-and-autostart](changes/archive/2026-12-03-011-windows-windowless-runtime-and-autostart/proposal.md) | `—` | Windows `CREATE_NO_WINDOW` runtime self-detach, native `GetExtendedTcpTable` lookup (no `netstat.exe`), and one-shot autostart | `archived`; see [CLI/MCP](specs/cli-and-mcp/spec.md) and [architecture guardrails](specs/architecture-guardrails/spec.md) (`#179`, `#180`) |
+| [012-runtime-lan-token-auth](changes/archive/2026-12-03-012-runtime-lan-token-auth/proposal.md) | `—` | Opt-in `--allow-lan` (`0.0.0.0`) IPv4 bind policy, salted-hash LAN token lifecycle, and Model 1 route/Origin pinning | `archived`; see [architecture guardrails](specs/architecture-guardrails/spec.md) (`#184`, `#188`) |
+| [013-runtime-lan-security-hardening](changes/archive/2026-12-03-013-runtime-lan-security-hardening/proposal.md) | `—` | Restrict `cli.exec`/`model.configure`/host login/`proxy_url` to loopback, allow loopback `RSRS_RPC_TOKEN` coexistence, and symlink-harden `persist_token` | `archived`; see [architecture guardrails](specs/architecture-guardrails/spec.md) (`#189`, `#190`) |
 
 ---
 
