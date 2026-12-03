@@ -1,7 +1,13 @@
-param([string]$Version = '2.0.0-dev.36', [ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64')
+param([string]$Version = '', [ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64')
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Use a semantic version without a v prefix' }
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not $Version) {
+    $source = Get-Content -LiteralPath (Join-Path $repoRoot 'main.go') -Raw
+    $matches = [regex]::Matches($source, '(?m)^var version = "([^"]+)"\r?$')
+    if ($matches.Count -ne 1) { throw 'Expected one version declaration in main.go' }
+    $Version = $matches[0].Groups[1].Value
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Use a semantic version without a v prefix' }
 Push-Location $repoRoot
 try {
     $env:CGO_ENABLED = '0'

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version="${1:-2.0.0-dev.36}"
+version="${1:-}"
+if [ -z "$version" ]; then
+    version="$(sed -nE 's/^var version = "([^"]+)"\r?$/\1/p' main.go)"
+    [ -n "$version" ] || { echo 'Missing version declaration in main.go' >&2; exit 1; }
+fi
 arch="${2:-$(go env GOARCH)}"
 case "$arch" in amd64|arm64) ;; *) echo 'Supported desktop architectures: amd64, arm64' >&2; exit 1;; esac
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid semantic version' >&2; exit 1; }

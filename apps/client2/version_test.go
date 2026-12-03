@@ -4,54 +4,56 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
-var (
-	ps1VersionRe              = regexp.MustCompile(`\$Version\s*=\s*'([^']+)'`)
-	shVersionRe               = regexp.MustCompile(`version="\$\{1:-([^}]+)\}"`)
-	releaseCandidateVersionRe = regexp.MustCompile(`CANDIDATE_VERSION:[^\r\n']*'([^']+)'`)
-)
-
 func TestClient2DefaultVersionConsistency(t *testing.T) {
-	if version == "" {
-		t.Fatal("version must not be empty")
-	}
-	ps1, err := os.ReadFile(filepath.Join("scripts", "build.ps1"))
+	semver := regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.(0|[1-9][0-9]*))?$`)
+	source, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps1Match := ps1VersionRe.FindSubmatch(ps1)
-	if len(ps1Match) < 2 || string(ps1Match[1]) != version {
-		got := ""
-		if len(ps1Match) >= 2 {
-			got = string(ps1Match[1])
+	declarations := regexp.MustCompile(`(?m)^var version = "([^"]+)"\r?$`).FindAllSubmatch(source, -1)
+	if len(declarations) != 1 || !semver.Match(declarations[0][1]) {
+		t.Fatal("main.go must declare exactly one valid stable or dev semantic version")
+	}
+	if string(declarations[0][1]) != version {
+		t.Fatal("compiled version differs from main.go")
+	}
+	for _, name := range []string{"build.ps1", "build.sh"} {
+		body, err := os.ReadFile(filepath.Join("scripts", name))
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Fatalf("build.ps1 default version %q != main.go version %q", got, version)
-	}
-	sh, err := os.ReadFile(filepath.Join("scripts", "build.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	shMatch := shVersionRe.FindSubmatch(sh)
-	if len(shMatch) < 2 || string(shMatch[1]) != version {
-		got := ""
-		if len(shMatch) >= 2 {
-			got = string(shMatch[1])
+		if strings.Contains(string(body), "2.0.0-") {
+			t.Errorf("%s contains a hardcoded version", name)
 		}
-		t.Fatalf("build.sh default version %q != main.go version %q", got, version)
+		if !strings.Contains(string(body), "main.go") {
+			t.Errorf("%s must derive its default version from main.go", name)
+		}
 	}
-	releaseYml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	body, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidateMatches := releaseCandidateVersionRe.FindAllSubmatch(releaseYml, -1)
-	if len(candidateMatches) < 4 {
-		t.Fatalf("expected at least 4 CANDIDATE_VERSION fallbacks in release.yml, got %d", len(candidateMatches))
+	workflow := string(body)
+	if strings.Contains(workflow, "2.0.0-dev.") {
+		t.Error("release.yml contains a hardcoded dev version fallback")
 	}
-	for i, match := range candidateMatches {
-		if len(match) < 2 || string(match[1]) != version {
-			t.Fatalf("release.yml CANDIDATE_VERSION fallback #%d %q != main.go version %q", i+1, string(match[1]), version)
+	for _, path := range []string{"apps/runtime/runtime/Cargo.toml", "apps/client2/main.go"} {
+		if !strings.Contains(workflow, path) {
+			t.Errorf("release.yml must resolve versions from %s", path)
+		}
+	}
+	for expression, count := range map[string]int{
+		"RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}": 2,
+		"CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version }}": 4,
+		"RUNTIME_COMPONENT_TAG=runtime-v":                          2,
+		"CANDIDATE_VERSION=":                                       4,
+	} {
+		if got := strings.Count(workflow, expression); got != count {
+			t.Errorf("release.yml: expected %d occurrences of %q, got %d", count, expression, got)
 		}
 	}
 }
