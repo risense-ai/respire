@@ -1,5 +1,3 @@
-//go:build windows
-
 package desktop
 
 import (
@@ -73,5 +71,27 @@ func TestRepairedAutostartCommand(t *testing.T) {
 	}
 	if _, ok := repairedAutostartCommand(`"`+existing+`" --tray`, exe); ok {
 		t.Fatal("existing executable must not be rewritten")
+	}
+}
+
+func TestIsRespireExecutable(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{`C:\Program Files\Respire\Respire.exe`, true},
+		{`C:\Program Files\Respire\respire-beta.exe`, true},
+		{`C:\Program Files\Other\Respire.exe`, true},
+		{`C:\Program Files\Respire\other.exe`, false},
+		{`C:\Program Files\Respire\Respire`, false},
+		{`C:\Program Files\Respire\Respire.exe.bak`, false},
+		{`/opt/respire/respire.exe`, true},
+		{`respire.exe`, true},
+		{``, false},
+	}
+	for _, test := range cases {
+		if got := isRespireExecutable(test.path); got != test.want {
+			t.Fatalf("isRespireExecutable(%q) = %v, want %v", test.path, got, test.want)
+		}
 	}
 }
