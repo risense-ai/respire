@@ -70,7 +70,10 @@ not a release workflow, native test attestation, or authorization to publish.
   `apps/client2/scripts/build.ps1 -Version <version> -Arch <arch>` and
   `build-installer.ps1` on both native Windows targets; run `build.sh` on
   native Linux/macOS architectures and `build-dmg.sh` only for macOS Arm64
-  after reviewing local dependencies. Install prerequisites outside the
+  after reviewing local dependencies. macOS builds with Apple Developer
+  credentials configured additionally sign with Developer ID and notarize;
+  pull-request dry runs stay ad-hoc and never import those secrets.
+  Install prerequisites outside the
   assembly adapter; do not rely on opportunistic cross-architecture Rosetta
   installation. Verify the six app assets, both Windows installers and the DMG.
   Produce combined SHA256SUMS, notices, release notes and
