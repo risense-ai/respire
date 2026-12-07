@@ -693,13 +693,11 @@ jobs:
           node scripts/release-notes.mjs notes "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
           published_tags=$(gh api --paginate --slurp "repos/risense-ai/respire/releases" | jq -c '[.[][] | select(.draft == false) | .tag_name]')
           latest_flag=$(node scripts/release-notes.mjs is-latest "$RELEASE_TAG" "$published_tags")
-          cd "$RUNNER_TEMP/release-assets"
           test "$(gh api "repos/risense-ai/respire/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/release-assets"
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
-          if ! gh release view "$RELEASE_TAG" --repo risense-ai/respire >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
-          fi
+          gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
   publish-cli:
     concurrency: { group: "release-publish-${{ github.repository }}-cli", cancel-in-progress: false }
     needs: [tag-plan, npm-dry-run]
@@ -740,15 +738,12 @@ jobs:
           node scripts/release-notes.mjs notes "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
           published_tags=$(gh api --paginate --slurp "repos/risense-ai/respire/releases" | jq -c '[.[][] | select(.draft == false) | .tag_name]')
           latest_flag=$(node scripts/release-notes.mjs is-latest "$RELEASE_TAG" "$published_tags")
-          cd "$RUNNER_TEMP/release-assets"
           test "$(gh api "repos/risense-ai/respire/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
+          node scripts/publish-cli-npm.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
+          cd "$RUNNER_TEMP/release-assets"
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
-          if ! gh release view "$RELEASE_TAG" --repo risense-ai/respire >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
-          fi
-          cd "$GITHUB_WORKSPACE"
-          node scripts/publish-cli-npm.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
+          gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
   publish-client2:
     concurrency: { group: "release-publish-${{ github.repository }}-client2", cancel-in-progress: false }
     needs: [tag-plan, desktop-assembly]
@@ -779,10 +774,8 @@ jobs:
           node scripts/release-notes.mjs notes "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
           published_tags=$(gh api --paginate --slurp "repos/risense-ai/respire/releases" | jq -c '[.[][] | select(.draft == false) | .tag_name]')
           latest_flag=$(node scripts/release-notes.mjs is-latest "$RELEASE_TAG" "$published_tags")
-          cd "$RUNNER_TEMP/release-assets"
           test "$(gh api "repos/risense-ai/respire/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/release-assets"
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
-          if ! gh release view "$RELEASE_TAG" --repo risense-ai/respire >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
-          fi
+          gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
