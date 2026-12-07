@@ -131,7 +131,7 @@ pass 'partial credentials fail closed'
 # 3. Complete credentials: import, resolve the Developer ID identity, export
 #    the notarization environment, then clean everything up.
 b64() { base64 < "$1" | tr -d '\n'; }
-mkdir -p "$work/Xcode/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources"
+mkdir -p "$work/Xcode/Contents/Developer" "$work/Xcode/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources"
 : > "$work/Xcode/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA-G2.cer"
 export DEVELOPER_DIR="$work/Xcode/Contents/Developer"
 APPLE_CERTIFICATE_P12="$(b64 "$work/certificate.p12")" \

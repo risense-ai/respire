@@ -173,13 +173,17 @@ macos_credentials_present() {
 # toolchain; without the intermediate the imported identity is reported as
 # CSSMERR_TP_NOT_TRUSTED and cannot sign anything.
 macos_import_developer_id_intermediate() {
-    local keychain="$1" developer_dir candidate
+    local keychain="$1" developer_dir xcode_root candidate
     developer_dir="${DEVELOPER_DIR:-}"
     if [[ -z "$developer_dir" ]] && command -v xcode-select >/dev/null 2>&1; then
         developer_dir=$(xcode-select -p 2>/dev/null || true)
     fi
+    # Strip the trailing Contents/Developer instead of joining with "..": the
+    # path must resolve even when the fixture toolchain has no Developer
+    # directory, and on Linux a missing component makes ".." unresolvable.
+    xcode_root="${developer_dir%/Contents/Developer}"
     for candidate in \
-        "$developer_dir/../SharedFrameworks/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA-G2.cer" \
+        "$xcode_root/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA-G2.cer" \
         /Applications/Xcode.app/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/Resources/DeveloperIDCA-G2.cer; do
         if [[ -f "$candidate" ]]; then
             security import "$candidate" -k "$keychain" -f x509 >/dev/null 2>&1 || macos_die \
