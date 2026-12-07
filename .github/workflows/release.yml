@@ -697,7 +697,9 @@ jobs:
           test "$(gh api "repos/risense-ai/respire/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          if ! gh release view "$RELEASE_TAG" --repo risense-ai/respire >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          fi
   publish-cli:
     concurrency: { group: "release-publish-${{ github.repository }}-cli", cancel-in-progress: false }
     needs: [tag-plan, npm-dry-run]
@@ -742,7 +744,9 @@ jobs:
           test "$(gh api "repos/risense-ai/respire/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          if ! gh release view "$RELEASE_TAG" --repo risense-ai/respire >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          fi
           cd "$GITHUB_WORKSPACE"
           node scripts/publish-cli-npm.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
   publish-client2:
@@ -779,4 +783,6 @@ jobs:
           test "$(gh api "repos/risense-ai/respire/commits/refs/tags/$RELEASE_TAG" --jq .sha)" = "$GITHUB_SHA"
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          if ! gh release view "$RELEASE_TAG" --repo risense-ai/respire >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          fi
