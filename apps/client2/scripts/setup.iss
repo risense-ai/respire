@@ -57,6 +57,7 @@ Name: "zh"; MessagesFile: "locales\zh-CN\ChineseSimplified.isl"
 
 [CustomMessages]
 en.AddPathTask=Add the rsrs command-line tool to your PATH (recommended)
+en.AutostartTask=Launch Respire automatically when you sign in to Windows (recommended)
 
 en.WebView2ManualNote=Microsoft Edge WebView2 Runtime could not be installed automatically. Please install it from the official page (developer.microsoft.com/microsoft-edge/webview2) before starting Respire.
 
@@ -67,6 +68,10 @@ Source: "..\dist\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversio
 
 [Tasks]
 Name: "addpath"; Description: "{cm:AddPathTask}"
+Name: "autostart"; Description: "{cm:AutostartTask}"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "respire"; ValueData: """{app}\Respire.exe"" --tray"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{autoprograms}\Respire"; Filename: "{app}\Respire.exe"; Check: not WizardNoIcons
@@ -251,6 +256,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
     AddUserPath;
+    if WizardIsTaskSelected('autostart') then
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'respire');
     if WebView2Failed then begin
       WizardForm.FinishedLabel.Caption := ExpandConstant('{cm:WebView2ManualNote}');
       WizardForm.FinishedLabel.Height := ScaleY(60);

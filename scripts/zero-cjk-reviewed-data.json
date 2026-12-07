@@ -117,8 +117,8 @@
     },
     {
       "path": "apps/client2/scripts/locales/zh-CN/ChineseSimplified.isl",
-      "lines": 289,
-      "sha256": "5a08c03eb3abb4a67c06bed740915782642234bef8919d7adde62dcd058ac80b",
+      "lines": 290,
+      "sha256": "0e65025fde2cafa4a45ba6abd1fbbd8a478c701749db2d4f91179cc5a906a56d",
       "reason": "Localized installer and release data"
     },
     {

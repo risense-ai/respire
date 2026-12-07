@@ -417,4 +417,5 @@ AutoStartProgram=自动启动 %1
 AddonHostProgramNotFound=您选择的文件夹中无法找到 %1。%n%n您确定要继续吗？
 
 AddPathTask=将 rsrs 命令行工具加入用户 PATH（推荐）
+AutostartTask=登录 Windows 时自动启动 Respire（推荐）
 WebView2ManualNote=未能自动安装 Microsoft Edge WebView2 Runtime。请先访问官方页面（developer.microsoft.com/microsoft-edge/webview2）手动安装，再启动 Respire。

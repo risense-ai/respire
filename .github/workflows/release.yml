@@ -702,7 +702,7 @@ jobs:
     concurrency: { group: "release-publish-${{ github.repository }}-cli", cancel-in-progress: false }
     needs: [tag-plan, npm-dry-run]
     if: ${{ !cancelled() && needs.tag-plan.result == 'success' && needs.npm-dry-run.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'cli' && needs.tag-plan.outputs.tag == github.ref_name }}
-    permissions: {contents: write}
+    permissions: {contents: write, id-token: write}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -713,6 +713,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
+      - name: Require npm 11.5.1 for OIDC trusted publishing
+        run: |
+          set -euo pipefail
+          installed="$(npm --version)"
+          if [[ "$(printf '%s\n' 11.5.1 "$installed" | sort -V | head -n1)" != 11.5.1 ]]; then
+            npm install -g npm@11
+            installed="$(npm --version)"
+          fi
+          printf '%s\n' 11.5.1 "$installed" | sort -V -C
+          echo "npm $installed"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
@@ -733,6 +743,8 @@ jobs:
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          cd "$GITHUB_WORKSPACE"
+          node scripts/publish-cli-npm.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
   publish-client2:
     concurrency: { group: "release-publish-${{ github.repository }}-client2", cancel-in-progress: false }
     needs: [tag-plan, desktop-assembly]
