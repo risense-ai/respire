@@ -673,6 +673,10 @@ jobs:
         working-directory: apps/client2
         run: node scripts/run-frontend-ci.mjs
 
+      - name: Self-test the macOS signing helper
+        working-directory: apps/client2
+        run: bash scripts/test-macos-signing.sh
+
   ci-gate:
     name: ci-gate
     needs: [detect-changes, guardrails, contract-check, docs-and-fixtures-ci, core-ci, runtime-ci, cli-ci, client2-ci]

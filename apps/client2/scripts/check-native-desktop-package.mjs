@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync} from 'node:fs';
 import {isAbsolute, join, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -45,6 +45,24 @@ if (os === 'darwin') {
 const work = mkdtempSync(join(temp, 'respire-desktop-check-'));
 const profile = join(work, 'profile');
 const checkEnv = {...env, RSRS_DATA_DIR: profile};
+// Developer ID builds must also satisfy Gatekeeper with stapled tickets. The
+// ad-hoc output of a pull-request dry run has no Apple credentials, so only
+// developer-id signatures are held to the stronger check.
+const signingInfo = (path) => {
+  const result = spawnSync('/usr/bin/codesign', ['-d', '--verbose=2', path], {encoding: 'utf8'});
+  return `${result.stdout}${result.stderr}`;
+};
+const assertDeveloperId = (path, type = 'execute') => {
+  if (!signingInfo(path).includes('Authority=Developer ID Application:')) return false;
+  if (type === 'execute') {
+    command('/usr/sbin/spctl', ['--assess', '--type', 'execute', '--verbose=2', path]);
+  } else {
+    command('/usr/sbin/spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature',
+      '--verbose=2', path]);
+  }
+  command('/usr/bin/xcrun', ['stapler', 'validate', path]);
+  return true;
+};
 const binary = (path) => {
   assert(lstatSync(path).isFile(), 'Expected a regular executable');
   if (os === 'windows') {
@@ -98,17 +116,23 @@ try {
     command('/usr/bin/ditto', ['-x', '-k', packagePath, unpack]);
     const app = join(unpack, 'Respire.app');
     command('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
+    const developerId = assertDeveloperId(app);
     binary(join(app, 'Contents', 'MacOS', 'respire'));
     if (arch === 'arm64') {
       const mount = join(work, 'mount');
       const copied = join(work, 'Respire.app');
+      const dmg = join(root, 'respire-darwin-arm64.dmg');
+      // A signed ZIP must ship with a signed, notarized image; an ad-hoc dry
+      // run has no ticket at all, so the stronger check only applies when the
+      // same job actually signed the app.
+      if (developerId) assertDeveloperId(dmg, 'open');
       mkdirSync(mount);
-      command('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount,
-        join(root, 'respire-darwin-arm64.dmg')]);
+      command('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg]);
       mounted = true;
       try {
         command('/usr/bin/ditto', [join(mount, 'Respire.app'), copied]);
         command('/usr/bin/codesign', ['--verify', '--deep', '--strict', copied]);
+        if (developerId) assertDeveloperId(copied);
         binary(join(copied, 'Contents', 'MacOS', 'respire'));
       } finally {
         command('/usr/bin/hdiutil', ['detach', mount]);
