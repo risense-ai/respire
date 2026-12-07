@@ -42,6 +42,63 @@ The JavaScript tests execute production frontend code with synthetic DOM and
 backend fixtures. They do not validate a real browser or native Wails window.
 Native Runtime integration tests require separately supplied fixture artifacts.
 
+## macOS signing and notarization
+
+`scripts/macos-signing.sh` owns Developer ID signing and notarization for the
+macOS artifacts. `build.sh` signs `Respire.app` with the hardened runtime,
+notarizes and staples the bundle before zipping it; `build-dmg.sh` signs and
+notarizes the DMG after its final bytes exist, staples it, and verifies the
+shipped app's team inside the mounted image. Without an identity both scripts
+keep the historical ad-hoc signature, so local builds need no Apple account.
+
+The tag release workflow imports a temporary keychain on the macOS runners and
+removes it at the end of the job. Configure these repository secrets:
+
+| Secret | Purpose |
+| --- | --- |
+| `APPLE_CERTIFICATE_P12` | Base64-encoded `Developer ID Application` certificate with its private key. |
+| `APPLE_CERTIFICATE_PASSWORD` | Password of that `.p12` file. |
+| `APPLE_API_KEY_P8` | Base64-encoded App Store Connect team API key (`.p8`). |
+| `APPLE_API_KEY_ID` | Key ID of that API key. |
+| `APPLE_API_ISSUER_ID` | Issuer ID of the App Store Connect team. |
+
+Create the certificate as `Developer ID Application` (not `Apple Distribution`,
+which only serves App Store distribution) in the developer portal or Xcode,
+then export it with its private key from the Keychain Access "My Certificates"
+category. The helper imports Xcode's `DeveloperIDCA-G2.cer` intermediate into
+the temporary keychain first, because the G2 intermediate is not part of the
+base macOS trust store; a `.p12` that carries the intermediate as well is still
+fine. Verify locally with:
+
+```sh
+openssl pkcs12 -in certificate.p12 -nokeys -passin pass:'<password>' | grep 'subject='
+```
+
+The workflow resolves the identity from the imported keychain instead of a
+hard-coded certificate name, so certificate rotation needs no code change.
+Pull-request dry runs never import the secrets; they only build ad-hoc
+packages. A manual dispatch from `main` does import them, which exercises the
+whole signing path before a tag exists. When the identity imports but
+notarization credentials are missing, the macOS build fails instead of
+publishing a signed but unnotarized artifact. With no Apple secrets at all the
+job warns and keeps the ad-hoc output, so releases are not blocked before the
+secrets exist.
+
+For a local signed build, export the resolved identity and key path by hand,
+because `prepare` only persists them through `GITHUB_ENV`:
+
+```sh
+security import certificate.p12 -k "$(security default-keychain -d user | tr -d ' "')" -P '<p12 password>' -T /usr/bin/codesign
+export CODESIGN_IDENTITY='Developer ID Application: <team name> (<TEAMID>)'
+export APPLE_API_KEY_PATH="$PWD/AuthKey_<KEYID>.p8" APPLE_API_KEY_ID='<KEYID>'
+export APPLE_API_ISSUER_ID='<issuer uuid>'
+bash scripts/build.sh && bash scripts/build-dmg.sh
+```
+
+`bash scripts/test-macos-signing.sh` runs the helper against fixture Apple
+tools, so the import, failure and cleanup paths are covered without a
+certificate or a network call.
+
 ## Licensing
 
 First-party source uses the root Respire Noncommercial License 1.0, copied

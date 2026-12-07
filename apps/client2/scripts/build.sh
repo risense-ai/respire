@@ -56,9 +56,23 @@ PLIST
         echo 'Use a fresh build directory: bundled CLI/Runtime payload is no longer supported' >&2
         exit 1
     fi
-    # Seal the desktop application after all resources have been staged.
-    codesign --force --deep --sign - "$bundle"
-    codesign --verify --deep --strict "$bundle"
+    # Seal the desktop application after all resources have been staged:
+    # Developer ID with the hardened runtime when credentials are configured,
+    # otherwise the historical ad-hoc signature. Partial credential
+    # configuration is an error instead of a silent ad-hoc downgrade.
+    # shellcheck source=scripts/macos-signing.sh
+    source scripts/macos-signing.sh
+    macos_require_complete_configuration
+    sign_macos_bundle "$bundle"
+    if macos_signing_available; then
+        notarize_macos_bundle "$bundle"
+        codesign --verify --deep --strict "$bundle"
+        if ! codesign -d --verbose=2 "$bundle" 2>&1 | grep -q 'flags=.*runtime'; then
+            echo 'the Developer ID signature is missing the hardened runtime flag' >&2
+            exit 1
+        fi
+        verify_macos_gatekeeper "$bundle"
+    fi
     artifact="respire-darwin-$arch.zip"
     ditto -c -k --sequesterRsrc --keepParent "$bundle" "dist/$artifact"
     (cd dist && shasum -a 256 "$artifact") > dist/SHA256SUMS

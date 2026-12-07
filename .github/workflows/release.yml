@@ -346,7 +346,7 @@ jobs:
           - {platform: linux, arch: amd64, node_arch: x64, runner: ubuntu-22.04}
           - {platform: linux, arch: arm64, node_arch: arm64, runner: ubuntu-22.04-arm}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.platform == 'darwin' && 60 || 30 }}
     env:
       CANDIDATE_VERSION: ${{ needs.tag-plan.outputs.version }}
       CLIENT2_PLATFORM: ${{ matrix.platform }}
@@ -403,6 +403,16 @@ jobs:
       - name: Generate canonical Runtime Go SDK
         working-directory: packages/runtime-sdk-go
         run: go generate ./...
+      - name: Prepare Apple Developer signing credentials
+        if: matrix.platform == 'darwin' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: bash apps/client2/scripts/macos-signing.sh prepare
       - name: Build Windows executable and installer
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -422,6 +432,10 @@ jobs:
           if [[ "$CLIENT2_PLATFORM-$CLIENT2_ARCH" == darwin-arm64 ]]; then
             bash scripts/build-dmg.sh
           fi
+      - name: Remove Apple Developer signing credentials
+        if: always() && matrix.platform == 'darwin'
+        shell: bash
+        run: bash apps/client2/scripts/macos-signing.sh cleanup
       - name: Keep native package bytes for this run and attempt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
