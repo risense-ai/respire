@@ -93,7 +93,7 @@ fn runtime_role_arguments(executable: &Path, args: &[&str]) -> bool {
         let mut args = args.iter().copied().skip(1);
         while let Some(argument) = args.next() {
             match argument {
-                "--json" | "--supervised" | "serve" => {}
+                "--json" | "--supervised" | "--allow-lan" | "--foreground" | "serve" => {}
                 "runtime" if args.next() == Some("start") => {}
                 "--host" if args.next().is_some_and(|value| !value.is_empty()) => {}
                 "--port"
@@ -242,3 +242,23 @@ pub fn ensure_token_file() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/net_rpc/tests.rs")); }
+
+#[cfg(test)]
+mod allowlist_tests {
+    use super::runtime_role_arguments;
+    use std::path::Path;
+
+    #[test]
+    fn standalone_runtime_role_accepts_allow_lan_and_foreground_and_rejects_version() {
+        for (args, expected) in [
+            (&["rsrs-runtime", "serve", "--allow-lan"][..], true),
+            (&["rsrs-runtime", "serve", "--host", "127.0.0.1", "--port", "15169", "--allow-lan"][..], true),
+            (&["rsrs-runtime", "serve", "--foreground"][..], true),
+            (&["rsrs-runtime", "serve", "--supervised", "--allow-lan", "--foreground"][..], true),
+            (&["rsrs-runtime", "--version"][..], false),
+            (&["rsrs-runtime", "--runtime-internal", "--runtime-background-internal", "--port", "15169", "--allow-lan"][..], false),
+        ] {
+            assert_eq!(runtime_role_arguments(Path::new("/tmp/rsrs-runtime"), args), expected, "{args:?}");
+        }
+    }
+}

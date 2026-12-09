@@ -296,6 +296,8 @@ fn runtime_role(command: &[u16], executable: &Path) -> io::Result<bool> {
         while index < arguments.count {
             if arguments.is(index, "--json")
                 || arguments.is(index, "--supervised")
+                || arguments.is(index, "--allow-lan")
+                || arguments.is(index, "--foreground")
                 || arguments.is(index, "serve")
             {
                 index += 1;
@@ -483,6 +485,12 @@ mod tests {
         }
         for (command, executable, expected) in [
             (r#""C:\space path\rsrs-runtime.exe" serve --port 12345"#, "rsrs-runtime.exe", true),
+            (r#"rsrs-runtime serve --allow-lan"#, "rsrs-runtime.exe", true),
+            (r#"rsrs-runtime serve --host 127.0.0.1 --port 15169 --allow-lan"#, "rsrs-runtime.exe", true),
+            (r#"rsrs-runtime serve --foreground"#, "rsrs-runtime.exe", true),
+            (r#"rsrs-runtime serve --supervised --allow-lan --foreground"#, "rsrs-runtime.exe", true),
+            (r#"rsrs-runtime --version"#, "rsrs-runtime.exe", false),
+            (r#"rsrs-runtime --runtime-internal --runtime-background-internal --port 15169 --allow-lan"#, "rsrs-runtime.exe", false),
             (r#"rsrs-runtime --json runtime start"#, "RSRS-RUNTIME.EXE", true),
             (r#"rsrs-runtime"#, "rsrs-runtime.exe", true),
             (r#"rsrs-runtime --port 12345 serve"#, "rsrs-runtime.exe", true),
