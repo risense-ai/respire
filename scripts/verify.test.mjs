@@ -16,7 +16,8 @@ test('default plan matches repository checks and includes both workflow test sui
     ['scripts/check-guardrails.mjs'], ['scripts/check-docs.mjs'],
   ]);
   assert.deepEqual(plan[2].args, ['--test', 'scripts/check-docs.test.mjs', 'scripts/bump-version.test.mjs',
-    'scripts/release-notes.test.mjs', 'scripts/dev-stack.test.mjs', 'scripts/verify.test.mjs', 'scripts/pr-merge-ready.test.mjs']);
+    'scripts/release-notes.test.mjs', 'scripts/dev-stack.test.mjs', 'scripts/publish-cli-npm.test.mjs',
+    'scripts/verify.test.mjs', 'scripts/pr-merge-ready.test.mjs']);
 });
 
 test('flags parse values and reject unknown, missing, or conflicting options', () => {

@@ -24,16 +24,13 @@ func TestStableChannelMissingOnlyOn404(t *testing.T) {
 	}
 }
 
-func TestDefaultRuntimeChannelIsDev(t *testing.T) {
-	// The stable runtime train is gated on G1 acceptance; until a full
-	// release exists, /releases/latest 404s and a stable default would
-	// block every fresh install. Revert this default when stable opens.
+func TestDefaultRuntimeChannelIsStable(t *testing.T) {
 	prefs := defaultPreferences()
 	if err := prefs.validate(); err != nil {
 		t.Fatalf("defaults must validate: %v", err)
 	}
-	if prefs.RuntimeChannel != "dev" {
-		t.Fatalf("fresh installs must default to dev while stable is empty, got %q", prefs.RuntimeChannel)
+	if prefs.RuntimeChannel != "stable" {
+		t.Fatalf("fresh installs must default to stable, got %q", prefs.RuntimeChannel)
 	}
 }
 

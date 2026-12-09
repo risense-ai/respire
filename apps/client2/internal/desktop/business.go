@@ -343,7 +343,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			health, _, healthErr := d.m.Health(ctx)
 			cancel()
-			auto, _ := d.app.Autostart.IsEnabled()
+			auto, _ := d.isAutostartEnabled()
 			info, _ := d.m.Installed()
 			d.mu.Lock()
 			update := map[string]any{

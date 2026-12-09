@@ -55,7 +55,7 @@ const packages = [];
 for (const name of names) {
   const directory = join(root, 'npm/dist', name);
   const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
-  if (pkg.name !== name || pkg.version !== manifest.cliVersion || !pkg.repository?.url.endsWith('/risense-ai/respire-cli.git')) {
+  if (pkg.name !== name || pkg.version !== manifest.cliVersion || !pkg.repository?.url.endsWith('/risense-ai/respire.git')) {
     throw new Error(`npm identity/version/repository mismatch: ${name}`);
   }
   if (name === manifest.npmScope) {

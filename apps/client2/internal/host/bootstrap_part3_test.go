@@ -77,6 +77,7 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 	t.Run("without payload the online path still installs", func(t *testing.T) {
 		t.Setenv(bootstrapEnvOverride, filepath.Join(t.TempDir(), "absent"))
 		m := newInstallTestManager(t)
+		m.prefs.RuntimeChannel = "dev"
 		target, err := runtimeTarget()
 		if err != nil {
 			t.Fatal(err)
@@ -309,6 +310,7 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 		}
 		t.Run("startup missing CLI downloads only host", func(t *testing.T) {
 			fresh := newInstallTestManager(t)
+			fresh.prefs.RuntimeChannel = "dev"
 			fresh.HTTPClient = m.HTTPClient
 			t.Setenv("RESPIRE_TEST_RECOVERY_CLI", "1")
 			t.Setenv("RESPIRE_TEST_RECOVERY_CALLS", filepath.Join(t.TempDir(), "calls"))
@@ -501,6 +503,7 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 				t.Fatal(err)
 			}
 			rejected := newInstallTestManager(t)
+			rejected.prefs.RuntimeChannel = "dev"
 			rejected.HTTPClient = m.HTTPClient
 			if err = rejected.installOnlineCLI(context.Background()); err == nil {
 				t.Fatalf("invalid CLI %s must reject the CLI", failure)

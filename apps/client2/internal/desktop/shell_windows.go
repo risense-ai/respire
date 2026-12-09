@@ -26,6 +26,9 @@ func ensureShellIdentity() {
 	if err := setProcessAppUserModelID("ai.risense.respire.client2"); err != nil {
 		log.Printf("shell identity: AUMID: %v", err)
 	}
+	if err := healStaleAutostart(exe); err != nil {
+		log.Printf("shell identity: autostart: %v", err)
+	}
 	if err := ensureStartShortcut(exe); err != nil {
 		log.Printf("shell identity: start shortcut: %v", err)
 	}

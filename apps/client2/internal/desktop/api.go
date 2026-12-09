@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
 	"respire-client2/internal/host"
 )
 
@@ -87,7 +86,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			h, body, healthErr := d.m.DashboardHealth(ctx)
 			cancel()
-			auto, autoErr := d.app.Autostart.IsEnabled()
+			auto, autoErr := d.isAutostartEnabled()
 			info, readErr := d.m.Installed()
 			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 				err = readErr
@@ -209,11 +208,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 					}
 					result = i18n.Message6a7e6ef3502f0e73
 				case "/api/autostart":
-					if input.Enabled {
-						err = d.app.Autostart.EnableWithOptions(application.AutostartOptions{Arguments: []string{"--tray"}})
-					} else {
-						err = d.app.Autostart.Disable()
-					}
+					err = d.setAutostartEnabled(input.Enabled)
 					result = input.Enabled
 				case "/api/preferences":
 					// Patch the stored preferences with only the keys present

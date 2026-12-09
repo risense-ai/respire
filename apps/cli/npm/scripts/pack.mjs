@@ -161,7 +161,7 @@ for (const [triple, t] of process.argv.includes('--launcher-only') ? [] : Object
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
     name: t.pkg, version,
     description: 'rsrs CLI platform binary',
-    repository: { type: 'git', url: 'git+https://github.com/risense-ai/respire-cli.git' },
+    repository: { type: 'git', url: 'git+https://github.com/risense-ai/respire.git' },
     license: 'SEE LICENSE IN LICENSE', os: t.os, cpu: t.cpu, ...(t.libc ? {libc: t.libc} : {}), files: ['bin', 'LICENSE', 'COMMERCIAL-LICENSE.md'],
     exports: { [`./bin/${binFile}`]: `./bin/${binFile}` },
   }, null, 2) + '\n');
@@ -192,7 +192,7 @@ writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify({
   name: SCOPE, version,
   description: 'rsrs CLI — encrypted cross-device AI memory',
   license: 'SEE LICENSE IN LICENSE',
-  repository: { type: 'git', url: 'git+https://github.com/risense-ai/respire-cli.git' },
+  repository: { type: 'git', url: 'git+https://github.com/risense-ai/respire.git' },
   bin: { 'rsrs': './bin/cli.js' },
   files: ['bin', 'README.md', 'LICENSE', 'COMMERCIAL-LICENSE.md'],
   engines: { node: '>=16' },
