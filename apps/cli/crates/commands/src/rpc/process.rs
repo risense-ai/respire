@@ -102,7 +102,7 @@ fn runtime_role_arguments(executable: &Path, args: &[&str]) -> bool {
         let mut args = args.iter().copied().skip(1);
         while let Some(argument) = args.next() {
             match argument {
-                "--json" | "--supervised" | "--allow-lan" | "serve" => {}
+                "--json" | "--supervised" | "--allow-lan" | "--foreground" | "serve" => {}
                 "runtime" if args.next() == Some("start") => {}
                 "--host" if args.next().is_some_and(|value| !value.is_empty()) => {}
                 "--port"
@@ -142,6 +142,35 @@ fn standalone_runtime_role_accepts_allow_lan() {
         "--allow-lan",
     ];
     assert!(runtime_role_arguments(Path::new("rsrs-runtime"), &args));
+    assert!(runtime_role_arguments(
+        Path::new("rsrs-runtime"),
+        &["rsrs-runtime", "serve", "--foreground"],
+    ));
+    assert!(runtime_role_arguments(
+        Path::new("rsrs-runtime"),
+        &[
+            "rsrs-runtime",
+            "serve",
+            "--supervised",
+            "--allow-lan",
+            "--foreground",
+        ],
+    ));
+    assert!(!runtime_role_arguments(
+        Path::new("rsrs-runtime"),
+        &["rsrs-runtime", "--version"],
+    ));
+    assert!(!runtime_role_arguments(
+        Path::new("rsrs-runtime"),
+        &[
+            "rsrs-runtime",
+            "--runtime-internal",
+            "--runtime-background-internal",
+            "--port",
+            "15169",
+            "--allow-lan",
+        ],
+    ));
 }
 
 #[cfg(any(test, target_os = "linux"))]
