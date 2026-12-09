@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkZeroCjk } from "./check-zero-cjk.mjs";
 import { checkDocs } from "./check-docs.mjs";
+import { checkRuntimeIdentityFlags } from "./check-runtime-identity-flags.mjs";
 
 const root = process.cwd();
 const errors = [];
@@ -135,6 +136,9 @@ try {
 
 // 8. Keep documentation links and subsystem source references current.
 errors.push(...checkDocs(root).errors);
+
+// 9. Keep standalone rsrs-runtime process identity allowlists aligned with main.rs.
+errors.push(...checkRuntimeIdentityFlags(root).errors);
 
 if (errors.length > 0) {
   console.error("Respire guardrail checks failed:");

@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const scopes = ['check', 'core', 'runtime', 'cli', 'client2', 'ui'];
-const testFiles = ['check-docs', 'bump-version', 'release-notes', 'dev-stack', 'publish-cli-npm', 'verify', 'pr-merge-ready'];
+const testFiles = ['check-docs', 'check-runtime-identity-flags', 'bump-version', 'release-notes', 'dev-stack', 'publish-cli-npm', 'verify', 'pr-merge-ready'];
 
 export function parseArgs(args) {
   const options = { scope: 'check', base: null, changed: null, dryRun: false };

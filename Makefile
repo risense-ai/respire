@@ -18,7 +18,7 @@ setup:
 check:
 	node scripts/check-guardrails.mjs
 	node scripts/check-docs.mjs
-	node --test scripts/check-docs.test.mjs scripts/bump-version.test.mjs scripts/release-notes.test.mjs scripts/dev-stack.test.mjs scripts/verify.test.mjs scripts/pr-merge-ready.test.mjs
+	node --test scripts/check-docs.test.mjs scripts/check-runtime-identity-flags.test.mjs scripts/bump-version.test.mjs scripts/release-notes.test.mjs scripts/dev-stack.test.mjs scripts/verify.test.mjs scripts/pr-merge-ready.test.mjs
 
 test-core:
 	cargo test --locked --manifest-path apps/core/Cargo.toml
