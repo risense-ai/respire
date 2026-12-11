@@ -167,7 +167,7 @@ async fn merge(
             entry.tags = input.tags;
             let patch = input.fields.metadata_patch()?;
             input.fields.apply(&mut entry)?;
-            memory_merge::commit(
+            let mut item = memory_merge::commit(
                 &keys,
                 store,
                 &mut entry,
@@ -175,22 +175,21 @@ async fn merge(
                 input.parent_id.as_deref().unwrap_or_default(),
                 false,
                 patch.as_ref(),
-                |entry| {
+                |entry, record_revision| {
                     memory_fields::validate_links(ctx, store, entry)?;
                     anyhow::ensure!(
                         super::admit_device_write(ctx, admission),
                         "memory commit was not admitted"
                     );
-                    let item = memory_fields::item(entry)?;
+                    let item = memory_fields::item_with_revision(entry, record_revision);
                     intent.save(store, &item)?;
-                    Ok(())
+                    Ok(item)
                 },
             )
             .map_err(super::write_failure)?;
             if !local {
                 super::notify();
             }
-            let mut item = memory_fields::item(&entry)?;
             item["operation_id"] = json!(intent.id);
             Ok(item)
         })

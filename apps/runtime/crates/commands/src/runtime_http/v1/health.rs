@@ -1,5 +1,5 @@
 //! Discovery uses the same identity and profile as the serving Runtime.
-use super::super::{owner_control, transport, Problem, V1Result, V1State};
+use super::{owner_control, transport, Problem, V1Result, V1State};
 use axum::{extract::ConnectInfo, http::StatusCode, response::Response, Extension};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -20,20 +20,14 @@ pub(super) async fn get(
         };
         let mut value = json!({"pid": std::process::id(),
             "generation":crate::rpc_worker::wire_generation(),
-            "store_ready":crate::rpc_serve::store_ready(), "data_dir":profile});
-        let mut capabilities = Vec::new();
-        if status == "ready" {
-            if owner_control::dispatch_live()
-                && transport::has_live_scope_for(peer.ip().is_loopback(), state.allow_lan)
-            {
-                capabilities.extend([
-                    "openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
-                    "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
-                    "agent_config.v1", "models.progress.v1",
-                ]);
-            }
-            if owner_control::capable() { capabilities.push("auth.handshake.v1"); }
-        }
+            "store_ready":crate::rpc_serve::store_ready(), "data_dir":&profile});
+        let ready = status == "ready";
+        let capabilities = capabilities(
+            status,
+            ready && owner_control::capable(),
+            ready && owner_control::dispatch_live()
+                && transport::has_live_scope_for(peer.ip().is_loopback(), state.allow_lan),
+        );
         value["status"] = json!(status);
         value["instance_id"] = json!(instance);
         value["capabilities"] = json!(capabilities);
@@ -53,10 +47,6 @@ pub(super) async fn get(
             },
         };
         value["account_id"] = json!(account);
-        value["session"] = json!({
-            "has_token": session.get("token").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
-            "user": session.get("user").and_then(|v| v.as_str()),
-        });
         value["local_total"] = if status == "ready" && value["store_ready"] == true {
             let path = respire_app::service::database_path(&respire_app::service::data_dir()).map_err(|_| transport::unavailable())?;
             let store = respire_app::transport::local::LocalStore::open_read_only(&path).map_err(|_| transport::unavailable())?;
@@ -65,4 +55,22 @@ pub(super) async fn get(
         Ok(value)
     }).await?;
     transport::json_response(StatusCode::OK, value)
+}
+
+pub(super) fn capabilities(status: &str, scoped_auth: bool, dispatch_live: bool) -> Vec<&'static str> {
+    if status != "ready" {
+        return Vec::new();
+    }
+    let mut flags = Vec::new();
+    if dispatch_live {
+        flags.extend([
+            "openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
+            "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
+            "agent_config.v1", "models.progress.v1",
+        ]);
+    }
+    if scoped_auth {
+        flags.push("auth.handshake.v1");
+    }
+    flags
 }

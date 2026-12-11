@@ -65,7 +65,12 @@ async fn handle(
             let hits = rank(ctx, store, &query, device_local).map_err(super::writes::write_failure)?;
             let items = hits.iter().map(|(score, entry)| {
                 let memory = super::writes::memory_fields::item(entry)?;
-                Ok(json!({"evidence":memory["evidence"],"memory":memory,"score":score}))
+                let mut hit = json!({"score":score});
+                if let Some(evidence) = memory.get("evidence") {
+                    hit["evidence"] = evidence.clone();
+                }
+                hit["memory"] = memory;
+                Ok(hit)
             }).collect::<V1Result<Vec<_>>>()?;
             let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
             let related = if input.related.unwrap_or(true) {

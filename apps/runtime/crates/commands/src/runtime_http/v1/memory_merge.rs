@@ -16,8 +16,8 @@ pub(super) fn commit(
     explicit_parent: &str,
     inherit_importance: bool,
     metadata: Option<&respire_app::service::MetadataPatch>,
-    publish_receipt: impl FnOnce(&MemoryEntry) -> Result<()>,
-) -> Result<(Vec<String>, Option<String>)> {
+    publish_receipt: impl FnOnce(&MemoryEntry, Option<&str>) -> Result<serde_json::Value>,
+) -> Result<serde_json::Value> {
     store.write_transaction(|| {
         let all = store.all(true)?;
         let by_id: HashMap<&str, &StoredMemory> =
@@ -151,12 +151,12 @@ pub(super) fn commit(
         }
         anyhow::ensure!(successors.len() <= 1, "merge would combine competing active replacements");
         entry.superseded_by = successors.into_iter().next().unwrap_or_default();
-        let record_revision = if entry.metadata.memory_contract == 1 {
-            let validated: serde_json::Value = respire_app::core_sdk::execute("memory_metadata_validate", serde_json::json!({"entry":entry}))?;
-            let revision = validated["record_revision"].as_str().ok_or_else(|| anyhow!("Core omitted record_revision"))?;
-            respire_app::memory::model::metadata::validate_revision(revision)?;
-            Some(revision.to_owned())
-        } else { None };
+        let validated: serde_json::Value = respire_app::core_sdk::execute(
+            "memory_metadata_validate", serde_json::json!({"entry":entry}),
+        )?;
+        let record_revision = validated["record_revision"].as_str()
+            .ok_or_else(|| anyhow!("Core omitted record_revision"))?;
+        respire_app::memory::model::metadata::validate_revision(record_revision)?;
         let replacement = MemoryEngine::seal_for_indexing(keys, entry, &entry.user)?;
         for (row, parent) in moves {
             let moved =
@@ -189,8 +189,7 @@ pub(super) fn commit(
             }
         }
         crate::runtime_http::v1::writes::memory_fields::relations::update(keys, store, entry, None)?;
-        publish_receipt(entry)?;
-        Ok((resolved, record_revision))
+        publish_receipt(entry, Some(record_revision))
     })
 }
 

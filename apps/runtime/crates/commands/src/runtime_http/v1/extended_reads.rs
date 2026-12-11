@@ -185,6 +185,7 @@ fn chain(
     ancestors.reverse();
     let mut descendants = Vec::new();
     let mut frontier = HashSet::from([entry.id.clone()]);
+    let mut visited = HashSet::from([entry.id.clone()]);
     let rows = store.all(false).map_err(writes::write_failure)?;
     for _ in 0..depth {
         let mut next = HashSet::new();
@@ -192,9 +193,13 @@ fn chain(
             .iter()
             .filter(|r| frontier.contains(&r.local_parent_id))
         {
-            if !next.insert(row.id.clone()) {
-                return Err(invalid());
+            if !visited.insert(row.id.clone()) {
+                return Err(memory_intent::conflict(
+                    "tree_cycle",
+                    "Memory descendants contain a cycle",
+                ));
             }
+            next.insert(row.id.clone());
             descendants.push(writes::memory_fields::item(
                 &ctx.library
                     .open_memory(row)

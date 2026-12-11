@@ -118,10 +118,7 @@ fn compatibility_alias_uses_same_deferred_and_admission_path() -> anyhow::Result
                 health["workspace_mode"].as_str(),
                 Some("normal" | "readonly" | "off")
             ));
-            assert!(health["session"]["has_token"].is_boolean());
-            assert!(health["session"]
-                .get("user")
-                .is_some_and(|user| user.is_null() || user.is_string()));
+            assert!(health.get("session").is_none());
             assert!(health
                 .get("account_id")
                 .is_some_and(|account| account.is_null() || account.is_string()));

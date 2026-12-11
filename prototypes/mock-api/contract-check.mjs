@@ -61,11 +61,13 @@ for (const pathMatch of source.matchAll(/^  (\/v1\/[^:]+):\r?\n([\s\S]*?)(?=^  \
     for (const r of responseText.matchAll(/^        ("\d+"|default):\r?\n([\s\S]*?)(?=^        (?:"\d+"|default):|(?![\s\S]))/gm)) {
       const status = r[1].replaceAll('"',"");
       const media = /^            ([\w+.-]+\/[\w+.-]+):/m.exec(r[2])?.[1];
-      const ref = /\$ref: "#\/components\/(schemas|responses)\/([^"\n]+)"/.exec(r[2]);
-      responses[status] = ref?.[1] === "responses" ? {media:"application/problem+json",schema:{$ref:"#/components/schemas/ProblemDetails"}} :
-        {media,schema:ref ? {$ref:"#/components/schemas/"+ref[2]} : media ? {type:"string",format:"binary"} : undefined};
+      const problem = /^          \$ref: "#\/components\/responses\/([^"\n]+)"/m.test(r[2]);
+      const schemaText = r[2].split("          content:\n")[1]?.split("              schema:\n")[1];
+      const schema = schemaText ? mapping(schemaText.trimEnd().split("\n"),0,16).value : undefined;
+      assert.ok(problem || !media || schema,"Missing response schema: " + pathMatch[1]);
+      responses[status] = problem ? {media:"application/problem+json",schema:{$ref:"#/components/schemas/ProblemDetails"}} : {media,schema};
     }
-    const request = op[2].split("      responses:")[0].split("      requestBody:")[1];
+    const request = op[2].split("      requestBody:\n")[1]?.split(/\n      \S/)[0];
     const requestRef = request && /\$ref: "#\/components\/schemas\/([^"\n]+)"/.exec(request)?.[1];
     methods.set(op[1].toUpperCase()+" "+pathMatch[1],{responses,requestSchema:requestRef ? {$ref:"#/components/schemas/"+requestRef} : undefined,scope:/x-respire-required-scope: "([^"]+)"/.exec(op[2])?.[1]});
   }

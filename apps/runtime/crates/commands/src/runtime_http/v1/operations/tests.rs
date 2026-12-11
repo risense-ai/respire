@@ -142,9 +142,9 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         .build()?
         .block_on(async {
             let app = crate::runtime_http::router(BOUND);
-            if matches!(test, space_members_tests::INVITE_TEST | main_create_tests::CREATE_TEST) {
+            if matches!(test, space_members_tests::INVITE_TEST | main_create_tests::CREATE_TEST | main_create_tests::PATCH_TEST) {
                 crate::rpc_serve::mark_http_fixture_ready();
-                return match test { main_create_tests::CREATE_TEST => main_create_tests::check_main_create_abandonment(&app).await, _ => space_members_tests::loopback().await };
+                return main_create_tests::check(&app, test).await;
             }
             if test == SPACE_TEST {
                 crate::rpc_serve::mark_http_fixture_ready();

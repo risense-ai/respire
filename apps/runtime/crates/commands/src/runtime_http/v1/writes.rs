@@ -181,19 +181,6 @@ async fn create(
             if let Some(receipt) = intent.replay(store)? {
                 return memory_business::replay(ctx, admission, receipt);
             }
-            if let Some(parent) = input
-                .parent_id
-                .as_deref()
-                .filter(|parent| !parent.is_empty())
-            {
-                if store
-                    .active_memory_exact(parent)
-                    .map_err(|_| transport::unavailable())?
-                    .is_none()
-                {
-                    return Err(missing_memory());
-                }
-            }
             let title = input
                 .title
                 .filter(|title| !title.trim().is_empty())
@@ -269,6 +256,15 @@ async fn update(
             }
             let previous = store.active_memory_exact(&id).map_err(write_failure)?.ok_or_else(missing_memory)?;
             let mut current = ctx.library.open_memory(&previous).map_err(write_failure)?;
+            if input.title.is_none()
+                && input.content.is_none()
+                && input.tags.is_none()
+                && input.parent_id.is_none()
+                && input.category.is_none()
+                && input.fields.is_empty()
+            {
+                return memory_fields::item(&current);
+            }
             if let Some(title) = &input.title {
                 current.title = title.clone();
             }

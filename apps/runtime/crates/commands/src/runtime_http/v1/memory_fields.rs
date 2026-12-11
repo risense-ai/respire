@@ -207,18 +207,23 @@ pub(in crate::runtime_http::v1) fn validate_links(
 }
 
 pub(in crate::runtime_http::v1) fn item(entry: &MemoryEntry) -> V1Result<Value> {
-    let mut value = reads::item(entry.clone());
     let validated: Value =
         respire_app::core_sdk::execute("memory_metadata_validate", json!({"entry": entry}))
             .map_err(super::write_failure)?;
-    match validated.get("record_revision") {
-        Some(Value::String(revision)) => {
-            value["evidence"] = json!({"record_revision": revision});
-        }
-        None | Some(Value::Null) if entry.metadata.memory_contract == 0 => {}
+    let revision = match validated.get("record_revision") {
+        Some(Value::String(revision)) => Some(revision.as_str()),
+        None | Some(Value::Null) if entry.metadata.memory_contract == 0 => None,
         _ => return Err(transport::unavailable()),
+    };
+    Ok(item_with_revision(entry, revision))
+}
+
+pub(super) fn item_with_revision(entry: &MemoryEntry, revision: Option<&str>) -> Value {
+    let mut value = reads::item(entry.clone());
+    if let Some(revision) = revision {
+        value["evidence"] = json!({"record_revision": revision});
     }
-    Ok(value)
+    value
 }
 
 /// Called inside the receipt's transaction; checked storage writes start their own

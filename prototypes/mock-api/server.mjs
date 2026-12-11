@@ -3,10 +3,11 @@ import {setMaxListeners} from "node:events";
 import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import "./fixture.js";
+import {extendFixture} from "./fixture-business.mjs";
 
 const {create, scenarios, problem} = globalThis.RespireFixture;
 export function server({interval = 700} = {}) {
-  const fixtures = new Map(scenarios.map(name => [name, create(name,{now:()=>performance.now()/1000})]));
+  const fixtures = new Map(scenarios.map(name => [name, create(name,{now:()=>performance.now()/1000,extend:extendFixture})]));
   const jobs = new Map();
   const timers = new Set();
   function watch(name, id) {

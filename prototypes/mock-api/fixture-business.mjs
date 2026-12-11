@@ -1,0 +1,193 @@
+// HTTP-only extensions share the file preview's actual in-memory fixture state.
+export function extendFixture(state) {
+  const {problem,integer,stamp,config,deleted,queries,queryDetails,reviews,receipts,ops,canAccessOperation} = state;
+  let feedbackRevision = 0;
+  const journalVersions = new Map();
+  return function route({key,method,path,url,body,space,items,diary,itemById,text,validateMemory,ok,record,create,update}) {
+    const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
+    const receipt = /^\/v1\/memories\/receipts\/([^/]+)$/.exec(path);
+    if (method === "GET" && receipt) {
+      const saved = receipts.get(space+"/"+receipt[1]);
+      if (!saved || saved.space !== space) problem(404,"receipt_not_found","No committed write in this space.");
+      return ok(structuredClone(saved.receipt));
+    }
+    if (key === "GET /v1/memories/resolve") {
+      const prefix = url.searchParams.get("prefix");
+      text(prefix,"prefix");
+      const matches = items.filter(item=>item.id.startsWith(prefix));
+      if (!matches.length) problem(404,"memory_not_found","No memory matches the prefix.");
+      if (matches.length !== 1) problem(409,"ambiguous_prefix","Prefix matches multiple memories.");
+      return ok({id:matches[0].id});
+    }
+    if (key === "POST /v1/memories/candidates") {
+      text(body.content,"content");
+      const words = new Set(body.content.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+      const scored = items.map(entry=>({entry,score:[...words].filter(word=>
+        (entry.title+" "+entry.content).toLowerCase().includes(word)).length / words.size})).filter(hit=>hit.score > 0);
+      scored.sort((a,b)=>b.score-a.score || a.entry.id.localeCompare(b.entry.id));
+      return ok({merge:scored,parent:scored.filter(hit=>hit.entry.parent_id === null)});
+    }
+    if (key === "POST /v1/memories/merge") {
+      text(body.content,"content");
+      if (!Array.isArray(body.ids) || !body.ids.length || new Set(body.ids).size !== body.ids.length || body.ids.some(id=>typeof id !== "string"))
+        problem(400,"invalid_ids","Select distinct exact memory IDs.");
+      const sources = body.ids.map(itemById);
+      validateMemory(body);
+      const selected = new Set(body.ids);
+      const survivingParent = start => {
+        let parent = start;
+        const visited = new Set();
+        while (parent && selected.has(parent)) {
+          if (visited.has(parent)) problem(409,"tree_cycle","Merge ancestry contains a cycle.");
+          visited.add(parent);
+          parent = itemById(parent).parent_id;
+        }
+        return parent ?? null;
+      };
+      const finalParent = body.parent_id || survivingParent(sources[0].parent_id);
+      const moves = items.filter(item=>!selected.has(item.id) && selected.has(item.parent_id)).map(item=>[item,survivingParent(item.parent_id)]);
+      const projected = new Map(moves.map(([item,parent])=>[item.id,parent]));
+      for (const start of [finalParent,...moves.map(([item])=>item.id)]) {
+        const visited = new Set();
+        let parent = start;
+        while (parent) {
+          if (selected.has(parent) || visited.has(parent)) problem(409,"tree_cycle","The merged parent would create a cycle.");
+          visited.add(parent);
+          parent = projected.has(parent) ? projected.get(parent) : itemById(parent).parent_id;
+        }
+      }
+      const result = create({...body,parent_id:finalParent,title:body.title ?? sources[0].title,category:body.category ?? sources[0].category});
+      for (const [item,parent] of moves) {
+        item.parent_id = parent;
+        record(item,"reparent");
+      }
+      for (const source of sources) { deleted.add(source.id); record(source,"merge"); }
+      return result;
+    }
+    const retitle = /^\/v1\/memories\/([^/]+)\/retitle$/.exec(path);
+    if (method === "POST" && retitle) {
+      if (Object.keys(body).some(field=>!["title","operation_id","idempotency_key","expected_scope","space_id"].includes(field)))
+        problem(400,"invalid_retitle","Retitle accepts only the title and write intent.");
+      text(body.title,"title");
+      const input = {title:body.title};
+      for (const field of ["operation_id","idempotency_key","expected_scope"]) if (field in body) input[field] = body[field];
+      return update(retitle[1],input);
+    }
+    const chain = /^\/v1\/memories\/([^/]+)\/chain$/.exec(path);
+    if (method === "GET" && chain) {
+      const depth = number("depth",3,1,3), entry = itemById(chain[1]);
+      const ancestors = [], descendants = [], visited = new Set([entry.id]);
+      let parent = entry.parent_id;
+      while (parent) {
+        if (visited.has(parent)) problem(409,"tree_cycle","Memory ancestry contains a cycle.");
+        visited.add(parent);
+        const item = itemById(parent);
+        ancestors.unshift(item);
+        parent = item.parent_id;
+      }
+      let frontier = [entry.id];
+      const seen = new Set(frontier);
+      for (let level = 0; level < depth; level++) {
+        const children = items.filter(item=>frontier.includes(item.parent_id));
+        for (const child of children) {
+          if (seen.has(child.id)) problem(409,"tree_cycle","Memory descendants contain a cycle.");
+          seen.add(child.id);
+        }
+        descendants.push(...children);
+        frontier = children.map(item=>item.id);
+      }
+      return ok({ancestors,entry,descendants});
+    }
+    if (key === "GET /v1/tree") {
+      const depth = number("depth",3,0,Number.MAX_SAFE_INTEGER);
+      const from = url.searchParams.get("from");
+      function node(item,remaining,visited = new Set()) {
+        if (visited.has(item.id)) problem(409,"tree_cycle","Memory tree contains a cycle.");
+        const next = new Set([...visited,item.id]);
+        return {id:item.id,title:item.title,kind:item.category,
+          children:remaining ? items.filter(child=>child.parent_id === item.id).map(child=>node(child,remaining-1,next)) : []};
+      }
+      return ok({nodes:(from ? [itemById(from)] : items.filter(item=>!item.parent_id)).map(item=>node(item,depth))});
+    }
+    if (key === "GET /v1/taxonomy") return ok({categories:[...new Set(items.map(item=>item.category))].sort().map(title=>
+      ({title,ai:false,gist:items.filter(item=>item.category === title).length+" fixture memories"}))});
+    if (key === "GET /v1/prompt") return ok({instructions:`Use the fixture workspace ${space} (${items.length} active memories). Recall relevant notes and cite their IDs.`});
+    if (key === "GET /v1/agent-config") return ok({source:"fixture",...config});
+    if (key === "GET /v1/reviews/due") {
+      const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
+      if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) problem(400,"invalid_parameter","Invalid review time.");
+      const due = items.filter(item=>(project === null || item.project === project) && item.valid_until && Date.parse(item.valid_until) <= Date.parse(at))
+        .map(item=>({id:item.id,revision:reviews.get(item.id)?.[0]?.record_revision ?? "fixture-0",due_reasons:["expired"],reason_codes:["valid_until"]}));
+      return ok({due,now:at,memory_revision:items.reduce((count,item)=>count+(reviews.get(item.id)?.length ?? 0),0),authority_errors:[]});
+    }
+    if (key === "GET /v1/organize/resort-status") return ok({count:items.reduce((count,item)=>count+(reviews.get(item.id)?.length ?? 0),0),threshold:100});
+    if (key === "GET /v1/organize/audit") {
+      const orphans = [], cycles = [], byTitle = new Map();
+      for (const item of items) {
+        if (item.parent_id && !items.some(parent=>parent.id === item.parent_id)) orphans.push(item.id);
+        const ids = byTitle.get(item.title.trim()) ?? [];
+        ids.push(item.id); byTitle.set(item.title.trim(),ids);
+        const visited = new Set();
+        let cursor = item;
+        while (cursor) {
+          if (visited.has(cursor.id)) { cycles.push(item.id); break; }
+          visited.add(cursor.id);
+          cursor = items.find(parent=>parent.id === cursor.parent_id);
+        }
+      }
+      return ok({orphans,cycles,invalid_importance:items.filter(item=>item.importance && !["important","normal","trivial"].includes(item.importance)).map(item=>item.id),
+        duplicate_titles:[...byTitle].filter(([title,ids])=>title && ids.length > 1).map(([title,ids])=>({title,ids}))});
+    }
+    if (key === "GET /v1/models/progress") {
+      const op = [...ops.values()].find(op=>["model_download","model_switch"].includes(op.kind) && op.state === "running" && canAccessOperation(op));
+      return ok(op ? {active:true,id:op.operation_id,phase:op.phase ?? op.kind,item:op.target.model_id,done:op.done ?? op.progress_percent,
+        total:op.total ?? (op.phase ? null : 100),cancelled:false,cancellable:true,background:false} : {active:false});
+    }
+    if (["GET /v1/diary/search","GET /v1/diary/fragment"].includes(key)) {
+      const max_chars = number("max_chars",4000,512,12000), search = path.endsWith("/search");
+      let entries;
+      if (search) {
+        const query = url.searchParams.get("query");
+        text(query,"query");
+        if ([...query].length > 500 || !["hybrid","lexical"].includes(url.searchParams.get("mode") ?? "hybrid")) problem(400,"invalid_parameter","Invalid diary search.");
+        entries = diary.filter(entry=>entry.content.toLowerCase().includes(query.toLowerCase())).slice(0,number("limit",5,1,20));
+      } else {
+        number("neighbors",1,0,1);
+        const source = url.searchParams.get("source_id"), fragment = url.searchParams.get("fragment_id");
+        text(source,"source_id"); text(fragment,"fragment_id");
+        entries = diary.filter(entry=>entry.id === source && fragment === entry.id+":0");
+        if (!entries.length) problem(404,"fragment_not_found","No diary fragment in this space.");
+      }
+      let remaining = max_chars;
+      const fragments = entries.map(entry=>{
+        const versionKey = space+"/"+entry.id, previous = journalVersions.get(versionKey);
+        const version = previous?.content === entry.content ? previous.version : (previous?.version ?? 0)+1;
+        journalVersions.set(versionKey,{content:entry.content,version});
+        const scalars = [...entry.content], clipped = scalars.slice(0,remaining);
+        remaining -= clipped.length;
+        return {source_kind:"diary",evidence_state:"current",source_id:entry.id,fragment_id:entry.id+":0",source_version:"fixture-"+version,
+          date:entry.date,title:entry.date,project:"",start:0,end:clipped.length,text:clipped.join(""),score:1,truncated:clipped.length < scalars.length};
+      });
+      return ok({items:fragments,semantic_ready:false,pending_fragments:0,truncated:fragments.some(fragment=>fragment.truncated),max_chars,offset_unit:"unicode_scalar"});
+    }
+    if (key === "POST /v1/query-log/mark") {
+      if (Object.keys(body).some(field=>!["request_id","ids","good","source","space_id"].includes(field)) ||
+          typeof body.request_id !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(body.request_id) ||
+          typeof body.good !== "boolean" || !["human","model","task_outcome"].includes(body.source) || !Array.isArray(body.ids) || !body.ids.length)
+        problem(400,"invalid_feedback","Supply a query request and candidate verdicts.");
+      const detail = queryDetails.get(body.request_id);
+      if (!detail || detail.space !== space || body.ids.some(id=>!detail.ids.includes(id))) problem(400,"invalid_feedback","Mark only candidates of this query in this space.");
+      let revision = 0;
+      for (const id of new Set(body.ids)) {
+        const old = detail.feedback.get(id);
+        const next = old?.good === body.good && old?.source === body.source ? old.revision : ++feedbackRevision;
+        detail.feedback.set(id,{good:body.good,source:body.source,revision:next});
+        revision = Math.max(revision,next);
+      }
+      const entry = queries.get(space).find(entry=>entry.id === detail.entryId);
+      entry.good_count = [...detail.feedback.values()].filter(mark=>mark.good).length;
+      entry.bad_count = detail.feedback.size-entry.good_count;
+      return ok({request_id:body.request_id,revision});
+    }
+  };
+}

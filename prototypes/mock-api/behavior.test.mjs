@@ -3,6 +3,7 @@ import test from "node:test";
 import "./fixture.js";
 import {harness,local,proofHeaders} from "./http-harness.mjs";
 import {validate,schemas} from "./contract-check.mjs";
+import {extendFixture} from "./fixture-business.mjs";
 
 const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
 const failure = status => e=>e.problem?.status === status;
@@ -20,13 +21,16 @@ function finish(f,op) {
 test("all five scenarios replay CRUD, split, reviews, query aggregates and backup bytes",()=>{
   for (const name of globalThis.RespireFixture.scenarios) {
     function replay() {
-      const f = globalThis.RespireFixture.create(name);
+      const f = globalThis.RespireFixture.create(name,{extend:extendFixture});
       const call = (method,path,body) => f.request(method,path,body).data;
       if (name === "empty") call("POST","/v1/host/transactions/login",{mode:"offline_keygen"});
       const auth = owner(f);
       const read = path=>f.request("GET",path,{},auth).data;
       const before = read("/v1/stats");
       const note = call("POST","/v1/memories",{content:"one two three four",title:"Fixture",tags:["synthetic"]});
+      const receipt = call("GET","/v1/memories/receipts/"+note.operation_id);
+      validate(receipt,schemas.MemoryWriteReceipt);
+      assert.equal(receipt.memory_id,note.id);
       call("PATCH","/v1/memories/"+note.id,{title:"Changed",tags:[]});
       assert.equal(call("GET","/v1/memories/"+note.id).title,"Changed");
       assert.throws(()=>call("PATCH","/v1/memories/"+note.id,{content:12}),failure(400));
@@ -52,11 +56,149 @@ test("all five scenarios replay CRUD, split, reviews, query aggregates and backu
       finish(f,call("POST","/v1/backups/import",archive));
       assert.equal(call("GET","/v1/memories/"+note.id).content,"one two");
       assert.throws(()=>call("POST","/v1/backups/import",new TextEncoder().encode("other data")),failure(400));
-      return {auth,frames,history,log,archive};
+      return {auth,frames,history,log,archive,receipt};
     }
     assert.deepEqual(replay(),replay());
   }
 });
+
+for (const transport of ["direct fixture","HTTP adapter"]) {
+  async function session() {
+    const http = transport === "HTTP adapter" ? harness(60000) : null;
+    const fixture = http ? null : globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
+    async function call(method,path,body,status = 200,headers = local) {
+      if (http) {
+        const response = await http.call(method,path+(path.includes("?") ? "&" : "?")+"scenario=multi-account",body,headers);
+        assert.equal(response.status,status,response.text);
+        return response.status === 204 ? undefined : response.json();
+      }
+      try {
+        const response = fixture.request(method,path,body,headers);
+        assert.equal(response.status,status);
+        return structuredClone(response.data);
+      } catch (error) {
+        if (!error.problem) throw error;
+        assert.equal(error.problem.status,status,error.message);
+        return error.problem;
+      }
+    }
+    const space = await call("POST","/v1/spaces",{name:"Business fixture"},201);
+    await call("PATCH","/v1/spaces/"+space.id,{active:true});
+    return {call,close:()=>http?.close(),space};
+  }
+  test(`${transport} derives receipts, merge, chain, tree, taxonomy, due reviews and audit from writes`,async()=>{
+    const {call,close,space} = await session();
+    try {
+      const root = await call("POST","/v1/memories",{title:"Root",content:"Fixture root",category:"context"},201);
+      const first = await call("POST","/v1/memories",{title:"First",content:"Shared research",parent_id:root.id},201);
+      const second = await call("POST","/v1/memories",{title:"Second",content:"Shared observations",parent_id:root.id},201);
+      const child = await call("POST","/v1/memories",{title:"Child",content:"Research detail",parent_id:first.id},201);
+      assert.equal((await call("GET","/v1/memories/resolve?prefix="+child.id)).id,child.id);
+      await call("GET","/v1/memories/resolve?prefix=draft-",undefined,409);
+      const candidates = await call("POST","/v1/memories/candidates",{content:"Shared"});
+      validate(candidates,schemas.MemoryCandidatesResponse);
+      assert.deepEqual(candidates.merge.map(hit=>hit.entry.id).sort(),[first.id,second.id].sort());
+      assert.equal((await call("GET","/v1/memories")).items.length,4);
+      const chain = await call("GET","/v1/memories/"+child.id+"/chain");
+      assert.deepEqual(chain.ancestors.map(item=>item.id),[root.id,first.id]);
+      assert.deepEqual((await call("GET","/v1/tree?from="+root.id+"&depth=0")).nodes[0].children,[]);
+      await call("POST","/v1/memories/"+first.id+"/retitle",{title:"Rejected",content:"Must not replace content"},400);
+      assert.equal((await call("GET","/v1/memories/"+first.id)).title,"First");
+      const renamed = await call("POST","/v1/memories/"+first.id+"/retitle",{title:"Renamed",operation_id:"retitle-1"});
+      assert.equal((await call("GET","/v1/memories/"+first.id)).title,"Renamed");
+      assert.equal(renamed.content,first.content);
+      const receipt = await call("GET","/v1/memories/receipts/retitle-1");
+      assert.equal(receipt.memory_id,first.id);
+      await call("POST","/v1/memories/"+first.id+"/retitle",{title:"Rejected",operation_id:"retitle-1"},409);
+      await call("POST","/v1/memories/"+first.id+"/retitle",{title:"Rejected",idempotency_key:"unsupported"},400);
+      assert.equal((await call("GET","/v1/memories/"+first.id)).title,"Renamed");
+      await call("POST","/v1/memories/merge",{ids:[first.id,"missing"],content:"Rejected"},404);
+      assert.equal((await call("GET","/v1/memories")).items.length,4);
+      const unchanged = await call("GET","/v1/memories/"+first.id);
+      assert.deepEqual(await call("PATCH","/v1/memories/"+first.id,{operation_id:"empty-patch"}),unchanged);
+      await call("GET","/v1/memories/receipts/empty-patch",undefined,404);
+      for (const metadata of [{memory_contract:0},{summary:"Unsupported"},{source_refs:[]}])
+        await call("POST","/v1/memories",{content:"Rejected metadata",...metadata},400);
+      const moved = await call("PATCH","/v1/memories/"+child.id,{parent_id:second.id});
+      assert.equal(moved.parent_id,second.id);
+      const merged = await call("POST","/v1/memories/merge",{ids:[first.id,second.id],content:"Combined research"},201);
+      assert.equal(merged.parent_id,root.id);
+      validate(merged,schemas.MemoryItem);
+      await call("GET","/v1/memories/"+first.id,undefined,404);
+      assert.equal((await call("GET","/v1/memories/"+child.id)).parent_id,root.id);
+      assert.equal((await call("GET","/v1/memories/receipts/"+merged.operation_id)).memory_id,merged.id);
+      const tree = await call("GET","/v1/tree?from="+root.id);
+      assert.equal(tree.nodes[0].children[0].id,merged.id);
+      assert.deepEqual(tree.nodes[0].children[0].children,[]);
+      assert.ok(tree.nodes[0].children.some(item=>item.id === child.id));
+      assert.ok((await call("GET","/v1/taxonomy")).categories.some(category=>category.title === "context"));
+      assert.match((await call("GET","/v1/prompt")).instructions,new RegExp(space.id));
+      await call("PATCH","/v1/host/config",{language:"en",diary_mode:"manual"});
+      assert.equal((await call("GET","/v1/agent-config")).diary_mode,"manual");
+      const due = await call("POST","/v1/memories",{title:"Root",content:"Review expired evidence",project:"research",valid_until:"2026-01-01T00:00:00Z"},201);
+      assert.deepEqual((await call("GET","/v1/reviews/due?project=research")).due.map(item=>item.id),[due.id]);
+      assert.deepEqual((await call("GET","/v1/reviews/due?project=other")).due,[]);
+      assert.deepEqual((await call("GET","/v1/organize/audit")).duplicate_titles,[{title:"Root",ids:[due.id,root.id]}]);
+      assert.ok((await call("GET","/v1/organize/resort-status")).count > 0);
+      await call("DELETE","/v1/memories/"+root.id,undefined,204);
+      assert.deepEqual((await call("GET","/v1/organize/audit")).orphans.sort(),[merged.id,child.id].sort());
+      await call("GET","/v1/memories/receipts/retitle-1?space_id=archive",undefined,404);
+      assert.deepEqual(await call("GET","/v1/memories/receipts/retitle-1"),receipt);
+      const branch = await call("POST","/v1/memories",{content:"Projected merge root"},201);
+      const a = await call("POST","/v1/memories",{content:"Selected ancestor",parent_id:branch.id},201);
+      const b = await call("POST","/v1/memories",{content:"Surviving ancestor",parent_id:a.id},201);
+      const c = await call("POST","/v1/memories",{content:"Selected descendant",parent_id:b.id},201);
+      const leaf = await call("POST","/v1/memories",{content:"Surviving child",parent_id:c.id},201);
+      const replacement = await call("POST","/v1/memories/merge",{ids:[c.id,a.id],content:"Projected replacement"},201);
+      assert.equal(replacement.parent_id,b.id);
+      assert.equal((await call("GET","/v1/memories/"+b.id)).parent_id,branch.id);
+      assert.equal((await call("GET","/v1/memories/"+leaf.id)).parent_id,b.id);
+    } finally { close(); }
+  });
+  test(`${transport} binds diary fragments, query feedback and model progress to fixture state`,async()=>{
+    const {call,close} = await session();
+    try {
+      const content = "Research "+String.fromCodePoint(0x1f642).repeat(600);
+      const entry = await call("POST","/v1/diary",{date:"2026-11-23",content});
+      const search = await call("GET","/v1/diary/search?query=Research&mode=lexical&max_chars=512");
+      validate(search,schemas.DiaryFragmentResponse);
+      assert.equal(search.semantic_ready,false);
+      assert.equal(search.truncated,true);
+      assert.equal([...search.items[0].text].length,512);
+      assert.equal(search.items[0].end,512);
+      assert.equal(search.items[0].source_id,entry.id);
+      const url = "/v1/diary/fragment?source_id="+entry.id+"&fragment_id="+encodeURIComponent(search.items[0].fragment_id);
+      const loaded = await call("GET",url);
+      assert.equal(loaded.items[0].text,content);
+      await call("GET",url+"&space_id=archive",undefined,404);
+      await call("POST","/v1/diary",{date:entry.date,content:"Research revised"});
+      const revised = (await call("GET",url)).items[0];
+      assert.equal(revised.text,"Research revised");
+      assert.notEqual(revised.source_version,loaded.items[0].source_version);
+      const note = await call("POST","/v1/memories",{content:"Research feedback"},201);
+      const recall = await call("POST","/v1/memories/recall",{query:"Research"});
+      assert.deepEqual(recall.hits.map(hit=>hit.memory.id),[note.id]);
+      const mark = {request_id:recall.request_id,ids:[note.id],good:true,source:"human"};
+      const first = await call("POST","/v1/query-log/mark",mark);
+      validate(first,schemas.QueryLogMarkResponse);
+      assert.deepEqual(await call("POST","/v1/query-log/mark",mark),first);
+      assert.ok((await call("POST","/v1/query-log/mark",{...mark,good:false})).revision > first.revision);
+      await call("POST","/v1/query-log/mark",{...mark,ids:["not-a-candidate"]},400);
+      await call("POST","/v1/query-log/mark",{...mark,space_id:"archive"},400);
+      const challenge = await call("POST","/preview/owner-challenge",{});
+      const lease = await call("POST","/v1/auth/handshake",{scopes},200,{...local,...proofHeaders(challenge.challenge)});
+      const log = await call("GET","/v1/query-log",undefined,200,{authorization:"Bearer "+lease.access_token});
+      assert.equal(log.items[0].good_count,0); assert.equal(log.stats.bad_total,1);
+      assert.equal(log.items[0].adopted_count,0);
+      assert.deepEqual(await call("GET","/v1/models/progress"),{active:false});
+      const operation = await call("POST","/v1/models/downloads",{model_id:"granite-97m-r2"},202);
+      assert.equal((await call("GET","/v1/models/progress")).id,operation.operation_id);
+      assert.equal((await call("GET","/v1/operations/"+operation.operation_id)).progress_percent,0);
+      await call("DELETE","/v1/operations/"+operation.operation_id,undefined,202);
+      assert.deepEqual(await call("GET","/v1/models/progress"),{active:false});
+    } finally { close(); }
+  });
+}
 test("spaces isolate notes, members, plans and grants; active switches revoke owner leases",()=>{
   const f = globalThis.RespireFixture.create("multi-account");
   const call = (method,path,body)=>f.request(method,path,body).data;
@@ -228,7 +370,7 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
     assert.deepEqual(await call("GET",spaces),{spaces:[]});
     assert.deepEqual(await call("GET",memories),{items:[],next_cursor:null});
     assert.deepEqual(await call("GET",diary),{entries:[]});
-    assert.deepEqual(await call("POST",memories+"/recall",{query:content}),{hits:[]});
+    assert.deepEqual(await call("POST",memories+"/recall",{query:content}),{hits:[],request_id:null});
     for (const [method,path,body] of [
       ["GET",record],["GET",record+query],["GET",memories+query],["GET",memories+"?space_id=studio"],
       ["POST",memories,{space_id:privateSpace.id,content}], ["PATCH",record,{content:"guest edit"}],
