@@ -187,6 +187,13 @@ class ClientTests(unittest.TestCase):
         self.error("scope_unavailable", lambda: self.client().write({"content": "data"}))
         self.assertTrue(all(c["method"] == "GET" for c in self.calls))
 
+    def test_non_object_expected_scopes_reject_writes_before_submission(self):
+        client = self.client(url=self.url).connect()
+        for scope in (None, [], [IDENTITY], "", "invalid", 0, 1, False, True):
+            with self.subTest(scope=scope):
+                self.error("scope_unavailable", lambda: client.write({"content": "ordinary", "expected_scope": scope}))
+                self.assertEqual(len(self.calls), 1)
+
     def test_optional_scope_fields(self):
         scope = dict(IDENTITY, space_id="test-space", data_dir="/test/profile")
         self.health.update(scope)
