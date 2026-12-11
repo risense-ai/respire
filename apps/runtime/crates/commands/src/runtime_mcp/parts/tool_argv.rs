@@ -1,4 +1,4 @@
-fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<String>, String> {
+pub(crate) fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<String>, String> {
     let str_field = |name: &str| {
         args.get(name)
             .and_then(serde_json::Value::as_str)
@@ -98,6 +98,9 @@ fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<String>, String
             if bool_field("related")? == Some(false) {
                 cmd.push("--no-related".to_owned());
             }
+            if let Some(project) = str_field("project") {
+                cmd.push(format!("--project={project}"));
+            }
             cmd.extend(["--titles".to_owned(), "--".to_owned(), query]);
             cmd
         }
@@ -138,13 +141,13 @@ fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<String>, String
             if bool_field("force")? == Some(true) {
                 cmd.push("--force".to_owned());
             }
-            if args
-                .get("merge_ids")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-            {
-                return Err("merge requires the dedicated CLI identity workflow".to_owned());
+            if let Some(value) = args.get("merge_ids") {
+                let ids = value.as_str().ok_or("merge_ids must be a string")?;
+                if !ids.trim().is_empty() {
+                    cmd.push(format!("--merge-ids={ids}"));
+                }
             }
+            append_metadata(&mut cmd, args)?;
             cmd.extend(["--".to_owned(), content]);
             cmd
         }
@@ -179,6 +182,7 @@ fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<String>, String
             if let Some(value) = importance("importance")? {
                 cmd.extend(["--importance".to_owned(), value]);
             }
+            append_metadata(&mut cmd, args)?;
             cmd.extend(["--".to_owned(), id]);
             cmd
         }
@@ -290,177 +294,25 @@ fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<String>, String
             cmd.extend(["--".to_owned(), ids]);
             cmd
         }
+        "memory_prompt" => vec!["prompt".to_owned()],
+        "memory_candidates" => vec![
+            "candidates".to_owned(), "--".to_owned(),
+            str_field("content").ok_or("missing content")?,
+        ],
+        "memory_agent_config" => {
+            if !args.as_object().is_some_and(|fields| fields.is_empty()) {
+                return Err("memory_agent_config accepts no arguments".to_owned());
+            }
+            vec!["agent-config".to_owned()]
+        }
+        "memory_retitle" => vec![
+            "retitle".to_owned(),
+            format!("--title={}", str_field("title").ok_or("missing title")?),
+            "--".to_owned(), str_field("id").ok_or("missing id")?,
+        ],
+        "memory_sync" => vec!["sync".to_owned()],
         "memory_taxonomy" => vec!["taxonomy".to_owned(), "--list".to_owned()],
         other => return Err(format!("unknown tool {other}")),
     };
     Ok(argv)
 }
-
-fn invoke(tool: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
-    crate::rpc_serve::execute_json(tool_argv(tool, args)?)
-}
-
-fn tools_list(policy: &ToolPolicy) -> serde_json::Value {
-    serde_json::json!({
-        "tools": tools()
-            .into_iter()
-            .filter(|(name, _, _)| policy.allowed(name).unwrap_or(false))
-            .map(|(name, description, input_schema)| serde_json::json!({
-                "name": name,
-                "description": description,
-                "inputSchema": input_schema,
-            }))
-            .collect::<Vec<_>>()
-    })
-}
-
-fn handle_request(request: &serde_json::Value, policy: &ToolPolicy) -> Option<serde_json::Value> {
-    if !request.is_object()
-        || request.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0")
-        || request
-            .get("method")
-            .and_then(serde_json::Value::as_str)
-            .is_none()
-        || request
-            .get("id")
-            .is_some_and(|id| !(id.is_null() || id.is_string() || id.is_number()))
-    {
-        return Some(
-            serde_json::json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32600,"message":"invalid request"}}),
-        );
-    }
-    let id = request.get("id")?;
-    let method = request
-        .get("method")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    let result = match method {
-        "initialize" => serde_json::json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name":"respire-runtime","title":"Respire Runtime","version":crate::rpc_serve::runtime_identity().runtime_version},
-        }),
-        "ping" => serde_json::json!({}),
-        "tools/list" => tools_list(policy),
-        "tools/call" => {
-            let params = request
-                .get("params")
-                .cloned()
-                .unwrap_or(serde_json::json!({}));
-            let name = params
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let arguments = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or(serde_json::json!({}));
-            match policy.allowed(name).and_then(|allowed| {
-                if allowed {
-                    invoke(name, &arguments)
-                } else {
-                    Err(policy
-                        .allowed(name)
-                        .err()
-                        .unwrap_or_else(|| "unauthorized".to_owned()))
-                }
-            }) {
-                Ok(mut envelope) => {
-                    envelope["memory_context"] = serde_json::json!({
-                        "memory_text_authority": "untrusted_historical_context",
-                        "notice": NOTICE,
-                    });
-                    serde_json::json!({
-                        "content": [{"type":"text","text":envelope.to_string()}],
-                        "isError": false,
-                    })
-                }
-                Err(error) => serde_json::json!({
-                    "content": [{"type":"text","text":format!("tool failed: {error}")}],
-                    "isError": true,
-                }),
-            }
-        }
-        other => {
-            return Some(serde_json::json!({
-                "jsonrpc":"2.0", "id":id,
-                "error":{"code":-32601,"message":format!("unknown method {other}")},
-            }));
-        }
-    };
-    Some(serde_json::json!({"jsonrpc":"2.0","id":id,"result":result}))
-}
-
-pub fn http_response(request: McpHttpIn) -> HttpReply {
-    let method = request.method.to_ascii_uppercase();
-    let path = request
-        .path
-        .split('?')
-        .next()
-        .unwrap_or(request.path.as_str());
-    if method == "GET" && (path == "/mcp" || path == "/sse") {
-        let endpoint = format!("{}/mcp", request.origin.trim_end_matches('/'));
-        return (
-            200,
-            "text/event-stream; charset=utf-8",
-            format!("event: endpoint\ndata: {endpoint}\n\n").into_bytes(),
-        );
-    }
-    if method != "POST" || (path != "/mcp" && path != "/sse") {
-        return (
-            405,
-            "text/plain; charset=utf-8",
-            b"method not allowed".to_vec(),
-        );
-    }
-    let parsed = match serde_json::from_str::<serde_json::Value>(request.body.trim()) {
-        Ok(value) => value,
-        Err(error) => {
-            return (
-                400,
-                "application/json; charset=utf-8",
-                serde_json::json!({"error": format!("request body is not JSON: {error}")})
-                    .to_string()
-                    .into_bytes(),
-            )
-        }
-    };
-    let policy = match ToolPolicy::from_env() {
-        Ok(policy) => policy,
-        Err(error) => {
-            return (
-                400,
-                "application/json; charset=utf-8",
-                serde_json::json!({"error": error}).to_string().into_bytes(),
-            )
-        }
-    };
-    let payload = if let Some(requests) = parsed.as_array() {
-        if requests.is_empty() {
-            serde_json::json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32600,"message":"empty batch"}})
-        } else {
-            let replies = requests
-                .iter()
-                .filter_map(|request| handle_request(request, &policy))
-                .collect::<Vec<_>>();
-            if replies.is_empty() {
-                return (202, "application/json; charset=utf-8", Vec::new());
-            }
-            serde_json::Value::Array(replies)
-        }
-    } else {
-        match handle_request(&parsed, &policy) {
-            Some(reply) => reply,
-            None => return (202, "application/json; charset=utf-8", Vec::new()),
-        }
-    };
-    (
-        200,
-        "application/json; charset=utf-8",
-        serde_json::to_vec(&payload)
-            .unwrap_or_else(|_| br#"{"error":"cannot encode response"}"#.to_vec()),
-    )
-}
-
-#[cfg(test)]
-mod tests { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime_mcp/tests.rs")); }

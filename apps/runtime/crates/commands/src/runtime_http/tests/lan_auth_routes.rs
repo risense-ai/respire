@@ -188,6 +188,59 @@ fn remote_host_operations_are_forbidden() -> Result<()> {
 }
 
 #[test]
+fn mcp_request_carries_lan_scope_and_policy() -> Result<()> {
+    isolated(module_path!(), "mcp_request_carries_lan_scope_and_policy", || {
+        fn inspect(request: crate::host_hooks::McpHttpIn) -> crate::host_hooks::HttpReply {
+            let value = json!({
+                "lan_fp":request.lan_fp,
+                "scope":request.expected_scope,
+                "status_allowed":request.policy.allowed("memory_status"),
+                "remember_allowed":request.policy.allowed("memory_remember"),
+            });
+            (200, "application/json", value.to_string().into_bytes())
+        }
+        assert!(crate::host_hooks::install(crate::host_hooks::HostHooks {
+            mcp_http_response: Some(inspect), ..Default::default()
+        }));
+        std::env::set_var(TOKEN_ENV, ENV_TOKEN);
+        std::env::remove_var("RSRS_MCP_ALLOW");
+        std::env::remove_var("RSRS_MCP_DENY");
+        std::env::set_var("RSRS_MCP_ALLOW_TOOLS", "memory_status");
+        std::env::set_var("RSRS_MCP_DENY_TOOLS", "memory_remember");
+        run_http(async {
+            let app = app(LAN, true);
+            let auth = format!("Bearer {ENV_TOKEN}");
+            let scope = json!({"account_id":"account", "instance_id":"instance", "generation":7});
+            let encoded = scope.to_string();
+            let headers = [("authorization", auth.as_str()), ("x-respire-expected-scope", encoded.as_str())];
+            let response = send(&app, ("POST", "/mcp"), LAN, &headers, Body::from("{}")).await?;
+            let value = payload(response, 200).await?;
+            assert_eq!(value["scope"], scope);
+            assert_eq!(value["lan_fp"], json!(verify_lan_token(ENV_TOKEN)));
+            assert_eq!(value["status_allowed"], json!({"Ok":true}));
+            assert!(value["remember_allowed"].get("Err").is_some());
+            for invalid in ["", "null", "{}", "not-json"] {
+                let headers = [("authorization", auth.as_str()), ("x-respire-expected-scope", invalid)];
+                let response = send(&app, ("POST", "/mcp"), LAN, &headers, Body::from("{}")).await?;
+                assert_eq!(response.status(), 400, "{invalid}");
+            }
+            let duplicate = [headers[0], headers[1], headers[1]];
+            assert_eq!(send(&app, ("POST", "/mcp"), LAN, &duplicate, Body::from("{}")).await?.status(), 400);
+            let local = send(&app, ("POST", "/mcp"), LOOPBACK, &[], Body::from("{}")).await?;
+            let value = payload(local, 200).await?;
+            assert!(value["lan_fp"].is_null());
+            assert!(value["scope"].is_null());
+            std::env::set_var("RSRS_MCP_ALLOW", "memory_list");
+            let response = send(&app, ("POST", "/mcp"), LAN, &headers, Body::from("{}")).await?;
+            assert_eq!(payload(response, 200).await?["status_allowed"], json!({"Ok":false}));
+            std::env::set_var("RSRS_MCP_ALLOW", "invalid_tool");
+            assert_eq!(send(&app, ("POST", "/mcp"), LAN, &headers, Body::from("{}")).await?.status(), 400);
+            Ok(())
+        })
+    })
+}
+
+#[test]
 fn loopback_unlock_accepts_file_and_environment_bearers() -> Result<()> {
     isolated(module_path!(), "loopback_unlock_accepts_file_and_environment_bearers", || {
         run_http(async {

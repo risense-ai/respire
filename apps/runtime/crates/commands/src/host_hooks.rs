@@ -14,13 +14,16 @@ pub struct MethodOutcome {
     pub envelope: Option<ResultEnvelope>,
 }
 
-/// Normalised MCP HTTP bridge request (mirror of the host `mcp::HttpIn`).
+/// MCP HTTP request with the authority and policy captured by the transport.
 pub struct McpHttpIn {
     pub method: String,
     pub path: String,
     pub origin: String,
     pub accept: String,
     pub body: String,
+    pub lan_fp: Option<[u8; 32]>,
+    pub expected_scope: Option<respire_protocol::RuntimeRequestScope>,
+    pub policy: crate::runtime_mcp::ToolPolicy,
 }
 
 /// Loopback HTTP handler result shared by the runtime transport.

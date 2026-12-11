@@ -73,7 +73,7 @@ fn header_value(req: &HttpRequest, name: &str) -> String {
         .to_owned()
 }
 
-fn mcp_http(req: &mut HttpRequest, path: &str, origin: String) -> (u16, &'static str, Vec<u8>) {
+fn mcp_http(req: &mut HttpRequest, path: &str, origin: String, lan_fp: Option<[u8; 32]>) -> (u16, &'static str, Vec<u8>) {
     let method_name = match req.method {
         tiny_http::Method::Get => "GET",
         tiny_http::Method::Post => "POST",
@@ -119,16 +119,31 @@ fn mcp_http(req: &mut HttpRequest, path: &str, origin: String) -> (u16, &'static
             );
         }
     }
+    let expected_scope = match single_header(&req.headers, "x-respire-expected-scope") {
+        Ok(Some(value)) => match serde_json::from_str(value) {
+            Ok(scope) => Some(scope),
+            Err(_) => return (400, "application/json", br#"{"error":"invalid expected scope"}"#.to_vec()),
+        },
+        Ok(None) => None,
+        Err(()) => return (400, "application/json", br#"{"error":"ambiguous expected scope"}"#.to_vec()),
+    };
+    let policy = match crate::runtime_mcp::ToolPolicy::from_env() {
+        Ok(policy) => policy,
+        Err(error) => return (400, "application/json", json!({"error":error}).to_string().into_bytes()),
+    };
     crate::host_hooks::mcp_http_response(crate::host_hooks::McpHttpIn {
         method: method_name.to_owned(),
         path: path.to_owned(),
         origin,
         accept: header_value(req, "Accept"),
         body,
+        lan_fp,
+        expected_scope,
+        policy,
     })
 }
 
-fn handle_request(req: &mut HttpRequest, path: &str) -> Response {
+fn handle_request(req: &mut HttpRequest, path: &str, lan_fp: Option<[u8; 32]>) -> Response {
     if path == "/api/runtime/unlock" && req.method == tiny_http::Method::Post {
         let reply = |status, bytes| response(status, "application/json", bytes);
         let file_token = crate::net_rpc::read_local_token_file().ok().flatten();
@@ -233,7 +248,7 @@ fn handle_request(req: &mut HttpRequest, path: &str) -> Response {
         );
     }
     if path == "/mcp" || path == "/sse" {
-        let (status, content_type, body) = mcp_http(req, path, format!("http://{}", req.local));
+        let (status, content_type, body) = mcp_http(req, path, format!("http://{}", req.local), lan_fp);
         return response(status, content_type, body);
     }
     http_error(404, "unknown runtime endpoint")
@@ -462,7 +477,7 @@ async fn serve_request(
             return lan_token_api::manage_lan_token(&req.headers, &bytes, reset);
         }
         req.body = std::io::Cursor::new(bytes.to_vec());
-        handle_request(&mut req, parts.uri.path())
+        handle_request(&mut req, parts.uri.path(), lan_fp)
     })
     .await
     {

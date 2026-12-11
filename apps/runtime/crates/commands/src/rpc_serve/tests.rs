@@ -510,7 +510,7 @@ fn idempotent_admission_replays_or_reports_unknown() -> Result<()> {
     }
     let internal = mcp_request(vec!["status".to_owned()], current.clone());
     assert_eq!(internal.scope.as_ref(), Some(&current));
-    assert_eq!(internal.method, "cli.exec");
+    assert_eq!(internal.method, "mcp.call");
     let internal_identity = match operation_identity(&internal) {
         Ok(identity) => identity,
         Err(error) => panic!("internal MCP identity failed: {error:?}"),

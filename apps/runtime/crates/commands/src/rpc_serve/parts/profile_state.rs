@@ -484,6 +484,10 @@ fn flight_loop() {
                     Err(anyhow::anyhow!(QUEUE_EXPIRED))
                 } else {
                     validate_job_scope(&job.scope).map_err(anyhow::Error::msg)
+                        .and_then(|_| {
+                            job.mcp.as_ref().map_or(Ok(()), |authority| authority.verify())
+                                .map_err(anyhow::Error::msg)
+                        })
                         .and_then(|_| check_sync_context(generation))
                         .and_then(|_| crate::engine::build_local())
                         .and_then(|store| store.outgoing_boundary())
@@ -506,7 +510,7 @@ fn flight_loop() {
                 continue;
             }
             SYNC_CONTEXT.with(|context| context.set(Some((generation, boundary))));
-            let result = capture_scoped_locked(&job.scope, job.args);
+            let result = capture_authorized_locked(&job.scope, job.args, job.mcp.as_ref());
             if result.as_ref().is_ok_and(|captured| captured.exit == 0) {
                 let mut state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
                 state.blocked_generation = None;

@@ -25,7 +25,7 @@ fn requires_scope(method: &str) -> bool {
 
 fn model_switch_blocks(request: &RpcRequest) -> bool {
     match request.method.as_str() {
-        "cli.exec" => model_switch_blocks_args(&request.args),
+        "cli.exec" | "mcp.call" => model_switch_blocks_args(&request.args),
         "model.switch" | "model.resume" | "model.configure" | "model.prepare" | "index.prepare" => model_switch_running(),
         _ => false,
     }
@@ -78,7 +78,7 @@ fn read_request_identity(
     request: &RpcRequest,
 ) -> Result<std::sync::RwLockReadGuard<'static, ()>, (String, String)> {
     if matches!(request.method.as_str(), "runtime.result" | "model.control")
-        || (request.method == "cli.exec" && command_name(&request.args) == Some("recall"))
+        || (matches!(request.method.as_str(), "cli.exec" | "mcp.call") && command_name(&request.args) == Some("recall"))
         || model_switch_blocks(request)
     {
         return SCOPE_EXECUTION.try_read().map_err(|_| (
@@ -98,7 +98,7 @@ fn validate_request_scope(request: &RpcRequest) -> Result<(), (String, String)> 
     let _scope_held = read_request_identity(request)?;
     let gate = shared_exclusive();
     let skips_gate = matches!(request.method.as_str(), "runtime.result" | "model.control" | "model.probe")
-        || (request.method == "cli.exec" && is_status(&request.args));
+        || (matches!(request.method.as_str(), "cli.exec" | "mcp.call") && is_status(&request.args));
     let held = if skips_gate {
         None
     } else {
@@ -183,7 +183,14 @@ fn validate_job_scope(scope: &RuntimeRequestScope) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn capture_scoped(scope: &RuntimeRequestScope, args: Vec<String>) -> CommandResult {
+    capture_authorized(scope, args, None)
+}
+
+fn capture_authorized(
+    scope: &RuntimeRequestScope, args: Vec<String>, mcp: Option<&McpAuthority>,
+) -> CommandResult {
     let _scope_held = SCOPE_EXECUTION.read().map_err(|_| "scope_mismatch: identity fence poisoned".to_owned())?;
     if is_readonly_doctor(&args) {
         validate_job_scope(scope)?;
@@ -192,7 +199,7 @@ fn capture_scoped(scope: &RuntimeRequestScope, args: Vec<String>) -> CommandResu
         let _held = gate.acquire(true);
         validate_job_scope(scope)?;
     }
-    capture_scoped_locked(scope, args)
+    capture_authorized_locked(scope, args, mcp)
 }
 
 // Called with the scope and exclusive execution fences held, before any command effects.
@@ -260,11 +267,25 @@ pub(crate) fn active_execution_retained(generation: usize) -> Result<bool> {
     Ok(!STOP_FORCE_TRIGGERED.load(Ordering::Acquire))
 }
 
+#[cfg(test)]
 fn capture_scoped_locked(scope: &RuntimeRequestScope, args: Vec<String>) -> CommandResult {
+    capture_authorized_locked(scope, args, None)
+}
+
+fn capture_authorized_locked(
+    scope: &RuntimeRequestScope, args: Vec<String>, mcp: Option<&McpAuthority>,
+) -> CommandResult {
     validate_job_scope(scope)?;
+    if let Some(authority) = mcp {
+        authority.verify()?;
+    }
     let generation = scope_generation(scope)?;
     let _active = ActiveExecutionContext::enter(scope, generation);
-    Ok(crate::host_hooks::capture_run(args))
+    if mcp.is_some() {
+        Ok(crate::runtime_executor::capture_run(args))
+    } else {
+        Ok(crate::host_hooks::capture_run(args))
+    }
 }
 
 fn scope_generation(scope: &RuntimeRequestScope) -> Result<usize, String> {
@@ -354,8 +375,21 @@ fn admit_with_lan(
     operation: &OperationIdentity,
     lan_fp: Option<[u8; 32]>,
 ) -> Result<Option<Admission>, (String, String)> {
+    admit_authorized(request, operation, lan_fp, None)
+}
+
+fn admit_authorized(
+    request: &RpcRequest,
+    operation: &OperationIdentity,
+    lan_fp: Option<[u8; 32]>,
+    mcp: Option<(&str, &crate::runtime_mcp::ToolPolicy)>,
+) -> Result<Option<Admission>, (String, String)> {
     let _scope_held = read_request_identity(request)?;
     let gate = shared_exclusive();
+    #[cfg(test)]
+    if mcp.is_some() {
+        runtime_mcp_dispatch_tests::before_gate(&request.id);
+    }
     // Legacy progress must observe the command while it holds the execution gate.
     let skips_gate = matches!(request.method.as_str(), "model.control" | "cli.progress")
         || (request.method == "cli.exec" && is_status(&request.args));
@@ -374,6 +408,13 @@ fn admit_with_lan(
     if !skips_gate && held.is_none() {
         validate_scope(request.scope.as_ref(), &current)?;
         return Err(model_switch_busy());
+    }
+    if let Some((tool, policy)) = mcp {
+        validate_scope(request.scope.as_ref(), &current)?;
+        policy.authorize_call(tool, &request.args).map_err(|error| ("tool_denied".into(), error))?;
+        if !store_ready() && !is_status(&request.args) {
+            return Err(("runtime_locked".into(), "Supply private key material before accessing the library".into()));
+        }
     }
     admit_locked(request, operation, &current, &mut admitted).map(Some)
 }
