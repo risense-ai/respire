@@ -1,0 +1,68 @@
+//! Discovery uses the same identity and profile as the serving Runtime.
+use super::super::{owner_control, transport, Problem, V1Result, V1State};
+use axum::{extract::ConnectInfo, http::StatusCode, response::Response, Extension};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+pub(super) async fn get(
+    Extension(state): Extension<V1State>,
+    ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
+) -> V1Result<Response> {
+    let value = owner_control::bounded_blocking(move || {
+        let Some((status, instance)) = crate::rpc_serve::v1_health_identity() else {
+            return Err(transport::unavailable());
+        };
+        let configured = respire_app::service::data_dir();
+        let profile = match configured.canonicalize() {
+            Ok(profile) => profile,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && status != "ready" => configured,
+            Err(_) => return Err(transport::unavailable()),
+        };
+        let mut value = json!({"pid": std::process::id(),
+            "generation":crate::rpc_worker::wire_generation(),
+            "store_ready":crate::rpc_serve::store_ready(), "data_dir":profile});
+        let mut capabilities = Vec::new();
+        if status == "ready" {
+            if owner_control::dispatch_live()
+                && transport::has_live_scope_for(peer.ip().is_loopback(), state.allow_lan)
+            {
+                capabilities.extend([
+                    "openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
+                    "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
+                    "agent_config.v1", "models.progress.v1",
+                ]);
+            }
+            if owner_control::capable() { capabilities.push("auth.handshake.v1"); }
+        }
+        value["status"] = json!(status);
+        value["instance_id"] = json!(instance);
+        value["capabilities"] = json!(capabilities);
+        value["workspace_mode"] = json!(respire_app::service::workspace_mode());
+        let session = match std::fs::read(profile.join("session.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Problem::new(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable", "Session unavailable"))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(_) => return Err(Problem::new(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable", "Session unavailable")),
+        };
+        let user = session.get("user").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+        let account = match user {
+            Some(user) => Some(hex::encode(Sha256::digest(user.as_bytes()))),
+            None => match profile.canonicalize() {
+                Ok(path) => Some(hex::encode(Sha256::digest(path.display().to_string().as_bytes()))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return Err(transport::unavailable()),
+            },
+        };
+        value["account_id"] = json!(account);
+        value["session"] = json!({
+            "has_token": session.get("token").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+            "user": session.get("user").and_then(|v| v.as_str()),
+        });
+        value["local_total"] = if status == "ready" && value["store_ready"] == true {
+            let path = respire_app::service::database_path(&respire_app::service::data_dir()).map_err(|_| transport::unavailable())?;
+            let store = respire_app::transport::local::LocalStore::open_read_only(&path).map_err(|_| transport::unavailable())?;
+            json!(store.catalog_counts().map_err(|_| transport::unavailable())?.0)
+        } else { serde_json::Value::Null };
+        Ok(value)
+    }).await?;
+    transport::json_response(StatusCode::OK, value)
+}

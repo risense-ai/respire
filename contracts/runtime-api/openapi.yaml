@@ -7,14 +7,12 @@ info:
     Canonical OpenAPI 3.1 contract for Respire Runtime (see docs/subsystems/runtime-http-and-lan.md).
     All clients and plugins MUST negotiate features via /v1/health capabilities rather than comparing version strings.
     Health discovery does not require credentials. Send the discovered Runtime-local Bearer token for protected operations.
-    Existing operation security annotations remain unchanged for compatibility; new backup operations declare localBearer.
+    Protected operations require the Runtime-local Bearer unless an operation explicitly declares an owner credential.
     The legacy JSON-RPC authentication and wire format are outside this contract and are unchanged.
 servers:
   - url: http://127.0.0.1:{port}
     description: Local Loopback Runtime Server
-    variables:
-      port:
-        default: "3930"
+    variables: {port: {default: "15169"}}
 tags:
   - name: health
     description: Health check, capability negotiation, and lightweight status
@@ -36,2029 +34,217 @@ tags:
     description: Capability-gated backup archive export and restoration
   - name: host
     description: Account, authentication transactions, and device config
-
 paths:
   /v1/health:
-    get:
-      operationId: getHealth
-      tags: [health]
-      summary: Query runtime health, identity, and supported capabilities
-      responses:
-        "200":
-          description: Runtime health and capability flags
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthResponse"
-        "503":
-          description: Runtime unavailable or initializing
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getHealth, tags: [health], summary: "Query runtime health, identity, and supported capabilities", responses: {"200": {description: Runtime health and capability flags, content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}, "503": {description: Runtime unavailable or initializing, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, security: []}
   /v1/status/light:
-    get:
-      operationId: getLightStatus
-      tags: [health]
-      summary: SQL-aggregated lightweight counts and timestamps (never loads full store)
-      parameters:
-        - name: space_id
-          in: query
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Lightweight aggregated status
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LightStatusResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getLightStatus, tags: [health], summary: SQL-aggregated lightweight counts and timestamps (never loads full store), parameters: [{name: space_id, in: query, schema: {type: string}}], responses: {"200": {description: Lightweight aggregated status, content: {application/json: {schema: {$ref: "#/components/schemas/LightStatusResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/memories:
-    get:
-      operationId: listMemories
-      tags: [memories]
-      summary: List or paginate memories in active space
-      parameters:
-        - name: space_id
-          in: query
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-        - name: cursor
-          in: query
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Memory page
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MemoryListResponse"
-        "400":
-          description: Invalid query parameters
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    post:
-      operationId: createMemory
-      tags: [memories]
-      summary: Store a memory entry via JSON body (zero CLI length limits)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateMemoryRequest"
-      responses:
-        "201":
-          description: Memory created or updated
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MemoryItem"
-        "400":
-          description: Validation error
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: listMemories, tags: [memories], summary: List or paginate memories in active space, parameters: [{name: space_id, in: query, schema: {type: string}}, {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}, {name: cursor, in: query, schema: {type: string}}, {name: type, in: query, schema: {$ref: "#/components/schemas/MemoryKind"}}, {name: project, in: query, schema: {type: string}}, {name: related, in: query, schema: {type: string, description: Complete ID of an associated memory.}}], responses: {"200": {description: Memory page, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryListResponse"}}}}, "400": {description: Invalid query parameters, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    post: {operationId: createMemory, tags: [memories], summary: Store a memory entry via JSON body (zero CLI length limits), requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateMemoryRequest"}}}}, responses: {"201": {description: Memory created or updated, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryItem"}}}}, "400": {description: Validation error, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/memories/{memoryId}:
-    parameters:
-      - name: memoryId
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      operationId: getMemory
-      tags: [memories]
-      summary: Get a memory by ID
-      responses:
-        "200":
-          description: Memory detail
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MemoryItem"
-        "404":
-          description: Memory not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    patch:
-      operationId: updateMemory
-      tags: [memories]
-      summary: Update a memory entry
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateMemoryRequest"
-      responses:
-        "200":
-          description: Updated memory
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MemoryItem"
-        "404":
-          description: Memory not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    delete:
-      operationId: deleteMemory
-      tags: [memories]
-      summary: Soft-delete a memory entry
-      responses:
-        "204":
-          description: Memory deleted
-        "404":
-          description: Memory not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    parameters: [{name: memoryId, in: path, required: true, schema: {type: string}}]
+    get: {operationId: getMemory, tags: [memories], summary: Get a memory by ID, responses: {"200": {description: Memory detail, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryItem"}}}}, "404": {description: Memory not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    patch: {operationId: updateMemory, tags: [memories], summary: Update a memory entry, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/UpdateMemoryRequest"}}}}, responses: {"200": {description: Updated memory, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryItem"}}}}, "404": {description: Memory not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    delete: {operationId: deleteMemory, tags: [memories], summary: Soft-delete a memory entry, responses: {"204": {description: Memory deleted}, "404": {description: Memory not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/memories/recall:
-    post:
-      operationId: recallMemories
-      tags: [memories]
-      summary: Run hybrid memory recall
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RecallRequest"
-      responses:
-        "200":
-          description: Ranked recall hits
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RecallResponse"
-        "400":
-          description: Invalid recall request
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: recallMemories, tags: [memories], summary: Run hybrid memory recall, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RecallRequest"}}}}, responses: {"200": {description: Ranked recall hits, content: {application/json: {schema: {$ref: "#/components/schemas/RecallResponse"}}}}, "400": {description: Invalid recall request, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/diary:
-    get:
-      operationId: listDiaryEntries
-      tags: [diary]
-      summary: List diary entries by date range
-      parameters:
-        - name: space_id
-          in: query
-          schema:
-            type: string
-        - name: date
-          in: query
-          schema:
-            type: string
-            format: date
-      responses:
-        "200":
-          description: Diary entries
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DiaryListResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    post:
-      operationId: upsertDiaryEntry
-      tags: [diary]
-      summary: Create or append a diary entry
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpsertDiaryRequest"
-      responses:
-        "200":
-          description: Saved diary entry
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DiaryEntry"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: listDiaryEntries, tags: [diary], summary: List diary entries by date range, parameters: [{name: space_id, in: query, schema: {type: string}}, {name: date, in: query, schema: {type: string, format: date}}], responses: {"200": {description: Diary entries, content: {application/json: {schema: {$ref: "#/components/schemas/DiaryListResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    post: {operationId: upsertDiaryEntry, tags: [diary], summary: Create or append a diary entry, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/UpsertDiaryRequest"}}}}, responses: {"200": {description: Saved diary entry, content: {application/json: {schema: {$ref: "#/components/schemas/DiaryEntry"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/organize/deepen/plan:
-    post:
-      operationId: planOrganizeDeepen
-      tags: [organize]
-      summary: Compute tree deepen clustering plan via Core ABI
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/OrganizeDeepenPlanRequest"
-      responses:
-        "200":
-          description: Proposed tree deepen plan
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizeDeepenPlanResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: planOrganizeDeepen, tags: [organize], summary: Compute tree deepen clustering plan via Core ABI, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrganizeDeepenPlanRequest"}}}}, responses: {"200": {description: Proposed tree deepen plan, content: {application/json: {schema: {$ref: "#/components/schemas/OrganizeDeepenPlanResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/organize/deepen/apply:
-    post:
-      operationId: applyOrganizeDeepen
-      tags: [organize]
-      summary: Apply a confirmed tree deepen plan and enqueue sync
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/OrganizeDeepenApplyRequest"
-      responses:
-        "202":
-          description: Deepen apply operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationAccepted"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: applyOrganizeDeepen, tags: [organize], summary: Apply a confirmed tree deepen plan and enqueue sync, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrganizeDeepenApplyRequest"}}}}, responses: {"202": {description: Deepen apply operation accepted, content: {application/json: {schema: {$ref: "#/components/schemas/OperationAccepted"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/organize/split:
-    post:
-      operationId: splitOrganizeNode
-      tags: [organize]
-      summary: Split an oversized memory tree node
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/OrganizeSplitRequest"
-      responses:
-        "202":
-          description: Split operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationAccepted"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: splitOrganizeNode, tags: [organize], summary: Split an oversized memory tree node, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrganizeSplitRequest"}}}}, responses: {"202": {description: Split operation accepted, content: {application/json: {schema: {$ref: "#/components/schemas/OperationAccepted"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/organize/suggestions:
-    get:
-      operationId: getOrganizeSuggestions
-      tags: [organize]
-      summary: Fetch on-demand tree cure / organize suggestions (never polled blindly)
-      parameters:
-        - name: space_id
-          in: query
-          schema:
-            type: string
-        - name: top
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-      responses:
-        "200":
-          description: Organization suggestions
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OrganizeSuggestionsResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getOrganizeSuggestions, tags: [organize], summary: Fetch on-demand tree cure / organize suggestions (never polled blindly), parameters: [{name: space_id, in: query, schema: {type: string}}, {name: top, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}], responses: {"200": {description: Organization suggestions, content: {application/json: {schema: {$ref: "#/components/schemas/OrganizeSuggestionsResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/models/catalog:
-    get:
-      operationId: getModelCatalog
-      tags: [models]
-      summary: Get authoritative model catalog and hardware engine availability matrix
-      responses:
-        "200":
-          description: Model catalog and engine availability
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ModelCatalogResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getModelCatalog, tags: [models], summary: Get authoritative model catalog and hardware engine availability matrix, responses: {"200": {description: Model catalog and engine availability, content: {application/json: {schema: {$ref: "#/components/schemas/ModelCatalogResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/models/active-assets:
-    get:
-      operationId: getActiveModelAssets
-      tags: [models]
-      summary: Inspect currently loaded model ID and locked filesystem paths (read-only)
-      responses:
-        "200":
-          description: Active model asset paths
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActiveModelAssetsResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getActiveModelAssets, tags: [models], summary: Inspect currently loaded model ID and locked filesystem paths (read-only), responses: {"200": {description: Active model asset paths, content: {application/json: {schema: {$ref: "#/components/schemas/ActiveModelAssetsResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/models/switch:
-    post:
-      operationId: switchModel
-      tags: [models]
-      summary: Start non-blocking model switch / index rebuild operation
-      description: Non-active ONNX candidates must first pass `POST /v1/models/probe` (otherwise returns `409` with code `probe_required`).
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SwitchModelRequest"
-      responses:
-        "202":
-          description: Switch operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationAccepted"
-        "400":
-          description: Invalid model or unavailable engine
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        "409":
-          description: Candidate probe required (`probe_required`) or another model switch is in progress
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: switchModel, tags: [models], summary: Start non-blocking model switch / index rebuild operation, description: Non-active ONNX candidates must first pass `POST /v1/models/probe` (otherwise returns `409` with code `probe_required`)., requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/SwitchModelRequest"}}}}, responses: {"202": {description: Switch operation accepted, content: {application/json: {schema: {$ref: "#/components/schemas/OperationAccepted"}}}}, "400": {description: Invalid model or unavailable engine, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, "409": {description: Candidate probe required (`probe_required`) or another model switch is in progress, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/models/downloads:
-    post:
-      operationId: startModelDownload
-      tags: [models]
-      summary: Start Runtime-managed streaming model download without stopping Runtime
-      description: Download the selected variant using the requested mirror or the configured mirror.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/DownloadModelRequest"
-      responses:
-        "202":
-          description: Download operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationAccepted"
-        "409":
-          description: Conflicting operation in progress
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: startModelDownload, tags: [models], summary: Start Runtime-managed streaming model download without stopping Runtime, description: Download the selected variant using the requested mirror or the configured mirror., requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/DownloadModelRequest"}}}}, responses: {"202": {description: Download operation accepted, content: {application/json: {schema: {$ref: "#/components/schemas/OperationAccepted"}}}}, "409": {description: Conflicting operation in progress, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/models/probe:
-    post:
-      operationId: probeModel
-      tags: [models]
-      summary: Probe installed candidate weights
-      description: Load a candidate and run sample inference without changing the serving model or index.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ModelProbeRequest"
-      responses:
-        "200":
-          description: Candidate load and inference probe result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ModelProbeResponse"
-        "400":
-          description: Invalid model, variant, or engine
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        "404":
-          description: Candidate weights not installed
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: probeModel, tags: [models], summary: Probe installed candidate weights, description: Load a candidate and run sample inference without changing the serving model or index., requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ModelProbeRequest"}}}}, responses: {"200": {description: Candidate load and inference probe result, content: {application/json: {schema: {$ref: "#/components/schemas/ModelProbeResponse"}}}}, "400": {description: "Invalid model, variant, or engine", content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, "404": {description: Candidate weights not installed, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/models/delete:
-    post:
-      operationId: deleteModelWeight
-      tags: [models]
-      summary: Delete downloaded non-active weights
-      description: Remove an installed variant while protecting serving weights and weights targeted by running downloads or switches.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/DeleteModelWeightRequest"
-      responses:
-        "200":
-          description: Non-active model weights removed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeleteModelWeightResponse"
-        "400":
-          description: Invalid model or variant
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        "404":
-          description: Model weights not installed
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        "409":
-          description: Active or in-flight model weights cannot be deleted
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: deleteModelWeight, tags: [models], summary: Delete downloaded non-active weights, description: Remove an installed variant while protecting serving weights and weights targeted by running downloads or switches., requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/DeleteModelWeightRequest"}}}}, responses: {"200": {description: Non-active model weights removed, content: {application/json: {schema: {$ref: "#/components/schemas/DeleteModelWeightResponse"}}}}, "400": {description: Invalid model or variant, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, "404": {description: Model weights not installed, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, "409": {description: Active or in-flight model weights cannot be deleted, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/operations/{operationId}:
-    parameters:
-      - name: operationId
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      operationId: getOperation
-      tags: [operations]
-      summary: Get current snapshot of an asynchronous operation
-      responses:
-        "200":
-          description: Operation status snapshot
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationStatus"
-        "404":
-          description: Operation not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    delete:
-      operationId: cancelOperation
-      tags: [operations]
-      summary: Request cooperative cancellation of a running operation
-      responses:
-        "202":
-          description: Cancellation acknowledged
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationStatus"
-        "404":
-          description: Operation not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    parameters: [{name: operationId, in: path, required: true, schema: {type: string}}]
+    get: {operationId: getOperation, tags: [operations], summary: Get current snapshot of an asynchronous operation, responses: {"200": {description: Operation status snapshot, content: {application/json: {schema: {$ref: "#/components/schemas/OperationStatus"}}}}, "404": {description: Operation not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    delete: {operationId: cancelOperation, tags: [operations], summary: Request cooperative cancellation of a running operation, responses: {"202": {description: Cancellation acknowledged, content: {application/json: {schema: {$ref: "#/components/schemas/OperationStatus"}}}}, "404": {description: Operation not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/operations/{operationId}/events:
-    parameters:
-      - name: operationId
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      operationId: streamOperationEvents
-      tags: [operations]
-      summary: Stream progress and completion events over Server-Sent Events (SSE)
-      responses:
-        "200":
-          description: SSE stream emitting progress, completed, failed, or cancelled events
-          content:
-            text/event-stream:
-              schema:
-                $ref: "#/components/schemas/OperationEvent"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    parameters: [{name: operationId, in: path, required: true, schema: {type: string}}]
+    get: {operationId: streamOperationEvents, tags: [operations], summary: Stream progress and completion events over Server-Sent Events (SSE), responses: {"200": {description: "SSE stream emitting progress, completed, failed, or cancelled events", content: {text/event-stream: {schema: {$ref: "#/components/schemas/OperationEvent"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/spaces:
-    get:
-      operationId: listSpaces
-      tags: [spaces]
-      summary: List available memory spaces
-      responses:
-        "200":
-          description: Space list
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SpaceListResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    post:
-      operationId: createSpace
-      tags: [spaces]
-      summary: Create a new memory space
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateSpaceRequest"
-      responses:
-        "201":
-          description: Created space
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SpaceItem"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: listSpaces, tags: [spaces], summary: List available memory spaces, responses: {"200": {description: Space list, content: {application/json: {schema: {$ref: "#/components/schemas/SpaceListResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    post: {operationId: createSpace, tags: [spaces], summary: Create a new memory space, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateSpaceRequest"}}}}, responses: {"201": {description: Created space, content: {application/json: {schema: {$ref: "#/components/schemas/SpaceItem"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/spaces/{spaceId}:
-    parameters:
-      - name: spaceId
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      operationId: getSpace
-      tags: [spaces]
-      summary: Get space details
-      responses:
-        "200":
-          description: Space details
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SpaceItem"
-        "404":
-          description: Space not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    patch:
-      operationId: updateSpace
-      tags: [spaces]
-      summary: Update space metadata or active state
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateSpaceRequest"
-      responses:
-        "200":
-          description: Updated space
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SpaceItem"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    delete:
-      operationId: deleteSpace
-      tags: [spaces]
-      summary: Delete a space
-      responses:
-        "204":
-          description: Space deleted
-        "404":
-          description: Space not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    parameters: [{name: spaceId, in: path, required: true, schema: {type: string}}]
+    get: {operationId: getSpace, tags: [spaces], summary: Get space details, responses: {"200": {description: Space details, content: {application/json: {schema: {$ref: "#/components/schemas/SpaceItem"}}}}, "404": {description: Space not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    patch: {operationId: updateSpace, tags: [spaces], summary: Update space metadata or active state, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/UpdateSpaceRequest"}}}}, responses: {"200": {description: Updated space, content: {application/json: {schema: {$ref: "#/components/schemas/SpaceItem"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    delete: {operationId: deleteSpace, tags: [spaces], summary: Delete a space, responses: {"204": {description: Space deleted}, "404": {description: Space not found, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/spaces/{spaceId}/members:
-    parameters:
-      - name: spaceId
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      operationId: listSpaceMembers
-      tags: [spaces]
-      summary: List members and grants for a shared space
-      responses:
-        "200":
-          description: Space members
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SpaceMemberListResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    post:
-      operationId: inviteSpaceMember
-      tags: [spaces]
-      summary: Add or invite a member to a space
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/InviteSpaceMemberRequest"
-      responses:
-        "201":
-          description: Member added or invited
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SpaceMember"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    parameters: [{name: spaceId, in: path, required: true, schema: {type: string}}]
+    get: {operationId: listSpaceMembers, tags: [spaces], summary: List members and grants for a shared space, responses: {"200": {description: Space members, content: {application/json: {schema: {$ref: "#/components/schemas/SpaceMemberListResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    post: {operationId: inviteSpaceMember, tags: [spaces], summary: Add or invite a member to a space, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/InviteSpaceMemberRequest"}}}}, responses: {"201": {description: Member added or invited, content: {application/json: {schema: {$ref: "#/components/schemas/SpaceMember"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/sync/status:
-    get:
-      operationId: getSyncStatus
-      tags: [sync]
-      summary: Query synchronization state and pending outbox count
-      responses:
-        "200":
-          description: Sync status
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SyncStatusResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getSyncStatus, tags: [sync], summary: Query synchronization state and pending outbox count, responses: {"200": {description: Sync status, content: {application/json: {schema: {$ref: "#/components/schemas/SyncStatusResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/sync/trigger:
-    post:
-      operationId: triggerSync
-      tags: [sync]
-      summary: Enqueue an asynchronous sync cycle
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TriggerSyncRequest"
-      responses:
-        "202":
-          description: Sync operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationAccepted"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: triggerSync, tags: [sync], summary: Enqueue an asynchronous sync cycle, requestBody: {required: false, content: {application/json: {schema: {$ref: "#/components/schemas/TriggerSyncRequest"}}}}, responses: {"202": {description: Sync operation accepted, content: {application/json: {schema: {$ref: "#/components/schemas/OperationAccepted"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/host/account:
-    get:
-      operationId: getHostAccount
-      tags: [host]
-      summary: Get current account, device binding, and auth transaction state
-      responses:
-        "200":
-          description: Account status
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HostAccountResponse"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getHostAccount, tags: [host], summary: "Get current account, device binding, and auth transaction state", responses: {"200": {description: Account status, content: {application/json: {schema: {$ref: "#/components/schemas/HostAccountResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/host/transactions/login:
-    post:
-      operationId: executeLoginTransaction
-      tags: [host]
-      summary: Execute Runtime-owned account login / recovery transaction
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/LoginTransactionRequest"
-      responses:
-        "200":
-          description: Transaction step or completion result
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HostTransactionResult"
-        "400":
-          description: Invalid login payload
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: executeLoginTransaction, tags: [host], summary: Execute Runtime-owned account login / recovery transaction, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/LoginTransactionRequest"}}}}, responses: {"200": {description: Transaction step or completion result, content: {application/json: {schema: {$ref: "#/components/schemas/HostTransactionResult"}}}}, "400": {description: Invalid login payload, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/host/transactions/logout:
-    post:
-      operationId: executeLogoutTransaction
-      tags: [host]
-      summary: Execute Runtime-owned logout transaction without leaving orphaned host state
-      responses:
-        "200":
-          description: Logout completed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HostTransactionResult"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: executeLogoutTransaction, tags: [host], summary: Execute Runtime-owned logout transaction without leaving orphaned host state, responses: {"200": {description: Logout completed, content: {application/json: {schema: {$ref: "#/components/schemas/HostTransactionResult"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/host/config:
-    get:
-      operationId: getHostConfig
-      tags: [host]
-      summary: Get Runtime-authoritative host/agent/model-mirror configuration
-      responses:
-        "200":
-          description: Current configuration
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HostConfig"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
-    patch:
-      operationId: patchHostConfig
-      tags: [host]
-      summary: Atomically update configuration without stopping Runtime
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PatchHostConfigRequest"
-      responses:
-        "200":
-          description: Updated configuration
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HostConfig"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getHostConfig, tags: [host], summary: Get Runtime-authoritative host/agent/model-mirror configuration, responses: {"200": {description: Current configuration, content: {application/json: {schema: {$ref: "#/components/schemas/HostConfig"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+    patch: {operationId: patchHostConfig, tags: [host], summary: Atomically update configuration without stopping Runtime, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/PatchHostConfigRequest"}}}}, responses: {"200": {description: Updated configuration, content: {application/json: {schema: {$ref: "#/components/schemas/HostConfig"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/backups/export:
-    get:
-      operationId: exportBackup
-      tags: [backup]
-      summary: Stream a backup archive for the selected space
-      description: Available only when health advertises backups.v1. Never accepts a Runtime filesystem path.
-      security:
-        - localBearer: []
-      parameters:
-        - name: space_id
-          in: query
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Opaque backup archive. Clients must not assume its internal format.
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: exportBackup, tags: [backup], summary: Stream a backup archive for the selected space, description: Available only when health advertises backups.v1. Never accepts a Runtime filesystem path., security: [{localBearer: []}], parameters: [{name: space_id, in: query, schema: {type: string}}], responses: {"200": {description: Opaque backup archive. Clients must not assume its internal format., content: {application/octet-stream: {schema: {type: string, format: binary}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/backups/import:
-    post:
-      operationId: importBackup
-      tags: [backup]
-      summary: Upload a backup archive for asynchronous restoration
-      description: Available only when health advertises backups.v1. Send archive bytes, not a local path.
-      security:
-        - localBearer: []
-      parameters:
-        - name: space_id
-          in: query
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-      responses:
-        "202":
-          description: Archive accepted for validation and restoration
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OperationAccepted"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: importBackup, tags: [backup], summary: Upload a backup archive for asynchronous restoration, description: "Available only when health advertises backups.v1. Send archive bytes, not a local path.", security: [{localBearer: []}], parameters: [{name: space_id, in: query, schema: {type: string}}], requestBody: {required: true, content: {application/octet-stream: {schema: {type: string, format: binary}}}}, responses: {"202": {description: Archive accepted for validation and restoration, content: {application/json: {schema: {$ref: "#/components/schemas/OperationAccepted"}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/grants:
-    get:
-      operationId: listAccessGrants
-      tags: [memories]
-      summary: List access grant metadata for the active library
-      description: Requires an authenticated Runtime-local request bound to the active library. Grant tokens and token hashes are never returned.
-      security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "grants:read"
-      responses:
-        "200":
-          description: Access grant metadata
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AccessGrantListResponse"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: listAccessGrants, tags: [memories], summary: List access grant metadata for the active library, description: Requires an authenticated Runtime-local request bound to the active library. Grant tokens and token hashes are never returned., security: [{scopedOwnerBearer: []}], x-respire-required-scope: grants:read, responses: {"200": {description: Access grant metadata, content: {application/json: {schema: {$ref: "#/components/schemas/AccessGrantListResponse"}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/grants/{grantId}:
-    delete:
-      operationId: revokeAccessGrant
-      tags: [memories]
-      summary: Revoke an access grant in the active library
-      description: Revocation retains the historical metadata and does not delete shared memories. Only full grant IDs are accepted. An already inactive or unknown grant is not distinguishable.
-      security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "grants:revoke"
-      parameters:
-        - name: grantId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "204":
-          description: Grant is no longer active in the authenticated library
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    delete: {operationId: revokeAccessGrant, tags: [memories], summary: Revoke an access grant in the active library, description: Revocation retains the historical metadata and does not delete shared memories. Only full grant IDs are accepted. An already inactive or unknown grant is not distinguishable., security: [{scopedOwnerBearer: []}], x-respire-required-scope: grants:revoke, parameters: [{name: grantId, in: path, required: true, schema: {type: string, format: uuid}}], responses: {"204": {description: Grant is no longer active in the authenticated library}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/stats:
-    get:
-      operationId: getLibraryStats
-      tags: [health]
-      summary: Read aggregate counts for the active library
-      description: Returns counts and the latest update timestamp without account paths or raw records.
-      security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "stats:read"
-      responses:
-        "200":
-          description: Active library statistics
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LibraryStatsResponse"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getLibraryStats, tags: [health], summary: Read aggregate counts for the active library, description: Returns counts and the latest update timestamp without account paths or raw records., security: [{scopedOwnerBearer: []}], x-respire-required-scope: stats:read, responses: {"200": {description: Active library statistics, content: {application/json: {schema: {$ref: "#/components/schemas/LibraryStatsResponse"}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/query-log:
-    get:
-      operationId: getQueryLog
-      tags: [memories]
-      summary: Read a bounded page of query-log metadata
-      description: Returns recent metadata and library aggregates, never raw query text, request IDs, or filesystem paths. Counts are not calculated only from the returned page.
-      security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "query-log:read"
-      parameters:
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-      responses:
-        "200":
-          description: Query-log metadata and activity aggregates
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QueryLogResponse"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: getQueryLog, tags: [memories], summary: Read a bounded page of query-log metadata, description: "Returns recent metadata and library aggregates, never raw query text, request IDs, or filesystem paths. Counts are not calculated only from the returned page.", security: [{scopedOwnerBearer: []}], x-respire-required-scope: query-log:read, parameters: [{name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}], responses: {"200": {description: Query-log metadata and activity aggregates, content: {application/json: {schema: {$ref: "#/components/schemas/QueryLogResponse"}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/memories/{memoryId}/reviews:
-    get:
-      operationId: listMemoryReviews
-      tags: [memories]
-      summary: Read bounded review history for a memory in the active library
-      description: Read-only history does not grant review approval or expose its private authorization material.
-      security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "reviews:read"
-      parameters:
-        - name: memoryId
-          in: path
-          required: true
-          schema:
-            type: string
-            minLength: 1
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-      responses:
-        "200":
-          description: Memory review history, newest first
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MemoryReviewListResponse"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: listMemoryReviews, tags: [memories], summary: Read bounded review history for a memory in the active library, description: Read-only history does not grant review approval or expose its private authorization material., security: [{scopedOwnerBearer: []}], x-respire-required-scope: reviews:read, parameters: [{name: memoryId, in: path, required: true, schema: {type: string, minLength: 1}}, {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}], responses: {"200": {description: "Memory review history, newest first", content: {application/json: {schema: {$ref: "#/components/schemas/MemoryReviewListResponse"}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/sync/conflicts:
-    get:
-      operationId: listSyncConflicts
-      tags: [sync]
-      summary: Read bounded conflict metadata for the active library
-      description: Returns at most 200 records in descending conflict revision order. Current head revisions are reported only when available, not invented for reclaimed or historical payloads.
-      security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "sync-conflicts:read"
-      parameters:
-        - name: memory_id
-          in: query
-          schema:
-            type: string
-            minLength: 1
-        - name: include_processed
-          in: query
-          schema:
-            type: boolean
-            default: false
-      responses:
-        "200":
-          description: Synchronization conflict metadata
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/SyncConflictListResponse"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    get: {operationId: listSyncConflicts, tags: [sync], summary: Read bounded conflict metadata for the active library, description: "Returns at most 200 records in descending conflict revision order. Current head revisions are reported only when available, not invented for reclaimed or historical payloads.", security: [{scopedOwnerBearer: []}], x-respire-required-scope: sync-conflicts:read, parameters: [{name: memory_id, in: query, schema: {type: string, minLength: 1}}, {name: include_processed, in: query, schema: {type: boolean, default: false}}], responses: {"200": {description: Synchronization conflict metadata, content: {application/json: {schema: {$ref: "#/components/schemas/SyncConflictListResponse"}}}}, "401": {$ref: "#/components/responses/LocalBearerUnauthorized"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
   /v1/auth/handshake:
-    post:
-      operationId: exchangePrivateOwnerProof
-      tags: [host]
-      summary: Issue an account-bound scoped local access token
-      description: |
-        Available only when discovery advertises auth.handshake.v1. Accept only a loopback socket peer
-        and the same Host and Origin validation as the legacy RPC listener. Host, Origin, and loopback
-        alone do not confer ownership.
-        The owner is the OS user running the Runtime, independent of how a local client was built or installed.
-        An owner derives one proof from the current Runtime credential in an OS-owner-only runtime location.
-        The local credential must never be sent over HTTP. Exchange the derived proof only in a single
-        X-Respire-Handshake-Proof header. It is valid for no more than 30 seconds and atomically consumed
-        on exchange. Replayed, stale, mismatched, multiple, or invalid proofs never return a token. Do not
-        accept the discovery bearer, another bearer, a cookie, a query parameter, or a request-body field as proof.
-
-        Use runtime/.owner-credentials-<instance_id>/secret under the active Runtime data root, with the
-        instance identifier from Runtime discovery. On Unix, the owner-only directory and file use modes
-        0700 and 0600; on Windows, access is restricted to the owning user by its DACL. No path or secret
-        is returned by the HTTP discovery API.
-
-        For the local credential record, the first 32 bytes are a fresh secret key and the next 16 bytes
-        are the opaque epoch for the current Runtime authorization state. The proof is the ASCII prefix rhp1_
-        followed by lowercase hexadecimal encoding of the concatenation of the 16-byte epoch, an unsigned
-        8-byte big-endian Unix timestamp in milliseconds, a fresh 16-byte cryptographically random nonce,
-        a one-byte scope mask, and a 32-byte HMAC-SHA-256 tag. The tag authenticates the ASCII domain
-        respire-local-owner-proof-v1 followed by one NUL byte and then the preceding 41 bytes before the tag.
-        Scope mask bits 0 through 5 are grants:read, grants:revoke, stats:read, query-log:read, reviews:read,
-        and sync-conflicts:read respectively. The mask must be nonzero and no other bits are accepted.
-        Reject future timestamps. Do not evict unexpired proof replay records to accept newer proofs.
-        The Runtime derives the account, profile, instance, and generation from authoritative live state.
-        A proof is bound to that exact state and exactly the approved scope set. The exchange grants all
-        and only those requested scopes or fails. No account or profile can be selected by the caller.
-        The lease is opaque, short-lived, and memory-only. Account or profile switch, logout, vault lock,
-        or Runtime restart revoke it before access to changed state. There is no refresh token. The lease
-        grants no super-password, key export, rotation, registration, or other private key authority.
-        Do not log or retain proof or token material. No error body identifies a proof or exposes secrets.
-      security:
-        - privateLocalOwnerProof: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/OwnerHandshakeRequest"
-      responses:
-        "200":
-          description: Opaque scoped token returned to the verified native owner
-          headers:
-            Cache-Control:
-              required: true
-              description: Prevent storage of credential material by clients or intermediaries.
-              schema:
-                type: string
-                enum: [no-store]
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OwnerHandshakeResponse"
-        "401":
-          description: Owner proof absent, rejected, or no longer usable. No proof-state details are returned.
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetails"
-        "403":
-          $ref: "#/components/responses/RuntimeProblem"
-        default:
-          $ref: "#/components/responses/RuntimeProblem"
-
+    post: {operationId: exchangePrivateOwnerProof, tags: [host], summary: Issue an account-bound scoped local access token, description: "Available only when discovery advertises auth.handshake.v1. Accept only a loopback socket peer\nand the same Host and Origin validation as the legacy RPC listener. Host, Origin, and loopback\nalone do not confer ownership.\nThe owner is the OS user running the Runtime, independent of how a local client was built or installed.\nAn owner derives one proof from the current Runtime credential in an OS-owner-only runtime location.\nThe local credential must never be sent over HTTP. Exchange the derived proof only in a single\nX-Respire-Handshake-Proof header. It is valid for no more than 30 seconds and atomically consumed\non exchange. Replayed, stale, mismatched, multiple, or invalid proofs never return a token. Do not\naccept the discovery bearer, another bearer, a cookie, a query parameter, or a request-body field as proof.\n\nUse runtime/.owner-credentials-<instance_id>/secret under the active Runtime data root, with the\ninstance identifier from Runtime discovery. On Unix, the owner-only directory and file use modes\n0700 and 0600; on Windows, access is restricted to the owning user by its DACL. No path or secret\nis returned by the HTTP discovery API.\n\nFor the local credential record, the first 32 bytes are a fresh secret key and the next 16 bytes\nare the opaque epoch for the current Runtime authorization state. The proof is the ASCII prefix rhp1_\nfollowed by lowercase hexadecimal encoding of the concatenation of the 16-byte epoch, an unsigned\n8-byte big-endian Unix timestamp in milliseconds, a fresh 16-byte cryptographically random nonce,\na one-byte scope mask, and a 32-byte HMAC-SHA-256 tag. The tag authenticates the ASCII domain\nrespire-local-owner-proof-v1 followed by one NUL byte and then the preceding 41 bytes before the tag.\nScope mask bits 0 through 5 are grants:read, grants:revoke, stats:read, query-log:read, reviews:read,\nand sync-conflicts:read respectively. The mask must be nonzero and no other bits are accepted.\nReject future timestamps. Do not evict unexpired proof replay records to accept newer proofs.\nThe Runtime derives the account, profile, instance, and generation from authoritative live state.\nA proof is bound to that exact state and exactly the approved scope set. The exchange grants all\nand only those requested scopes or fails. No account or profile can be selected by the caller.\nThe lease is opaque, short-lived, and memory-only. Account or profile switch, logout, vault lock,\nor Runtime restart revoke it before access to changed state. There is no refresh token. The lease\ngrants no super-password, key export, rotation, registration, or other private key authority.\nDo not log or retain proof or token material. No error body identifies a proof or exposes secrets.\n", security: [{privateLocalOwnerProof: []}], requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OwnerHandshakeRequest"}}}}, responses: {"200": {description: Opaque scoped token returned to the verified native owner, headers: {Cache-Control: {required: true, description: Prevent storage of credential material by clients or intermediaries., schema: {type: string, enum: [no-store]}}}, content: {application/json: {schema: {$ref: "#/components/schemas/OwnerHandshakeResponse"}}}}, "401": {description: "Owner proof absent, rejected, or no longer usable. No proof-state details are returned.", content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}, "403": {$ref: "#/components/responses/RuntimeProblem"}, default: {$ref: "#/components/responses/RuntimeProblem"}}}
+  /v1/memories/resolve:
+    get: {operationId: resolveMemoryPrefix, tags: [memories], summary: resolve Memory Prefix, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, required: [id], properties: {id: {type: string}}}}}}, "409": {$ref: "#/components/responses/RuntimeProblem"}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: prefix, in: query, schema: {type: string}, required: true}, {name: space_id, in: query, schema: {type: string}}]}
+  /v1/memories/receipts/{operationId}:
+    get: {operationId: getMemoryWriteReceipt, tags: [memories], summary: get Memory Write Receipt, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryWriteReceipt"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}, {name: operationId, in: path, required: true, schema: {type: string}}]}
+  /v1/memories/candidates:
+    post: {operationId: getMemoryCandidates, tags: [memories], summary: get Memory Candidates, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryCandidatesResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryCandidatesRequest"}}}}}
+  /v1/memories/merge:
+    post: {operationId: mergeMemories, tags: [memories], summary: merge Memories, security: [{localBearer: []}], responses: {"201": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryItem"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/MergeMemoriesRequest"}}}}}
+  /v1/memories/{memoryId}/chain:
+    get: {operationId: getMemoryChain, tags: [memories], summary: get Memory Chain, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryChain"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}, {name: depth, in: query, schema: {type: integer, minimum: 1, maximum: 3, default: 3}}, {name: memoryId, in: path, required: true, schema: {type: string}}]}
+  /v1/memories/{memoryId}/retitle:
+    post: {operationId: retitleMemory, tags: [memories], summary: retitle Memory, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/MemoryItem"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: memoryId, in: path, required: true, schema: {type: string}}], requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RetitleMemoryRequest"}}}}}
+  /v1/tree:
+    get: {operationId: getMemoryTree, tags: [memories], summary: get Memory Tree, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, required: [nodes], properties: {nodes: {type: array, items: {$ref: "#/components/schemas/MemoryTreeNode"}}}}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}, {name: from, in: query, schema: {type: string}}, {name: depth, in: query, schema: {type: integer, minimum: 0, default: 3}}]}
+  /v1/taxonomy:
+    get: {operationId: getTaxonomy, tags: [memories], summary: get Taxonomy, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, required: [categories], properties: {categories: {type: array, items: {$ref: "#/components/schemas/TaxonomyCategory"}}}}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}]}
+  /v1/prompt:
+    get: {operationId: getAgentPrompt, tags: [health], summary: get Agent Prompt, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/AgentPrompt"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}]}
+  /v1/agent-config:
+    get: {operationId: getAgentConfig, tags: [host], summary: get Agent Config, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, additionalProperties: true}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}]}
+  /v1/reviews/due:
+    get: {operationId: getDueReviews, tags: [memories], summary: get Due Reviews, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, additionalProperties: true}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}, {name: project, in: query, schema: {type: string}}, {name: at, in: query, schema: {type: string, format: date-time}}]}
+  /v1/organize/resort-status:
+    get: {operationId: getResortStatus, tags: [organize], summary: get Resort Status, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/ResortStatus"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}]}
+  /v1/organize/audit:
+    get: {operationId: getOrganizeAudit, tags: [organize], summary: get Organize Audit, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, additionalProperties: true}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}]}
+  /v1/models/progress:
+    get: {operationId: getModelProgress, tags: [models], summary: get Model Progress, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {type: object, additionalProperties: true}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: space_id, in: query, schema: {type: string}}]}
+  /v1/diary/search:
+    get: {operationId: searchDiaryFragments, tags: [diary], summary: search Diary Fragments, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/DiaryFragmentResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: query, in: query, schema: {type: string, minLength: 1, maxLength: 500}, required: true}, {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 20, default: 5}}, {name: max_chars, in: query, schema: {type: integer, minimum: 512, maximum: 12000, default: 4000}}, {name: mode, in: query, schema: {type: string, enum: [hybrid, lexical], default: hybrid}}, {name: space_id, in: query, schema: {type: string}}]}
+  /v1/diary/fragment:
+    get: {operationId: getDiaryFragment, tags: [diary], summary: get Diary Fragment, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/DiaryFragmentResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, parameters: [{name: source_id, in: query, schema: {type: string}, required: true}, {name: fragment_id, in: query, schema: {type: string}, required: true}, {name: neighbors, in: query, schema: {type: integer, minimum: 0, maximum: 1, default: 1}}, {name: max_chars, in: query, schema: {type: integer, minimum: 512, maximum: 12000, default: 4000}}, {name: space_id, in: query, schema: {type: string}}]}
+  /v1/query-log/mark:
+    post: {operationId: markQueryLog, tags: [memories], summary: mark Query Log, security: [{localBearer: []}], responses: {"200": {description: Successful operation, content: {application/json: {schema: {$ref: "#/components/schemas/QueryLogMarkResponse"}}}}, default: {$ref: "#/components/responses/RuntimeProblem"}}, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/QueryLogMarkRequest"}}}}}
 components:
   securitySchemes:
-    localBearer:
-      type: http
-      scheme: bearer
-      description: Opaque Runtime-local access token obtained through local discovery. Not an account or upstream token.
-    privateLocalOwnerProof:
-      type: apiKey
-      in: header
-      name: X-Respire-Handshake-Proof
-      description: Handshake-only single-use proof derived from the protected Runtime credential by the same OS user. It is not available from HTTP discovery, is not a bearer, and must never be populated automatically by an ordinary HTTP client.
-    scopedOwnerBearer:
-      type: http
-      scheme: bearer
-      description: Short-lived, in-memory account- and profile-bound access token issued by the owner handshake. Not interchangeable with the discovery bearer. Each protected operation declares its required scope.
-
+    localBearer: {type: http, scheme: bearer, description: Opaque Runtime-local access token obtained through local discovery. Not an account or upstream token.}
+    privateLocalOwnerProof: {type: apiKey, in: header, name: X-Respire-Handshake-Proof, description: "Handshake-only single-use proof derived from the protected Runtime credential by the same OS user. It is not available from HTTP discovery, is not a bearer, and must never be populated automatically by an ordinary HTTP client."}
+    scopedOwnerBearer: {type: http, scheme: bearer, description: "Short-lived, in-memory account- and profile-bound access token issued by the owner handshake. Not interchangeable with the discovery bearer. Each protected operation declares its required scope."}
   responses:
-    RuntimeProblem:
-      description: Unsuccessful Runtime request
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/ProblemDetails"
-    LocalBearerUnauthorized:
-      description: Missing or invalid Runtime-local access token
-      headers:
-        WWW-Authenticate:
-          description: Bearer authentication challenge
-          schema:
-            type: string
-          example: Bearer
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/ProblemDetails"
+    RuntimeProblem: {description: Unsuccessful Runtime request, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}
+    LocalBearerUnauthorized: {description: Missing or invalid Runtime-local access token, headers: {WWW-Authenticate: {description: Bearer authentication challenge, schema: {type: string}, example: Bearer}}, content: {application/problem+json: {schema: {$ref: "#/components/schemas/ProblemDetails"}}}}
   schemas:
-    ProblemDetails:
-      description: RFC 9457 problem document. Consumers must handle unfamiliar code values.
-      type: object
-      required: [type, title, status, detail, code]
-      properties:
-        type:
-          type: string
-          format: uri-reference
-        title:
-          type: string
-        status:
-          type: integer
-        detail:
-          type: string
-        code:
-          type: string
-          description: |
-            Stable machine-readable error code; not a closed set.
-            Model download failures after exhausting permitted fallback sources use
-            model_mirror_fallback_exhausted. Do not expose source credentials or signed URLs.
-        instance:
-          type: string
-        retryable:
-          type: boolean
-          default: false
-
-    HealthResponse:
-      type: object
-      required: [status, instance_id, capabilities]
-      properties:
-        status:
-          type: string
-          enum: [ready, starting, degraded]
-        instance_id:
-          type: string
-        pid:
-          type: integer
-        active_space_id:
-          type: string
-        capabilities:
-          type: array
-          items:
-            type: string
-          description: Feature flags such as openapi.v1, sse.operations.v1, model.catalog.v2, model.active_assets, model.managed_download, host.transactions.v1
-
-    LightStatusResponse:
-      type: object
-      required: [space_id, memory_count, diary_count, indexed_count]
-      properties:
-        space_id:
-          type: string
-        memory_count:
-          type: integer
-        diary_count:
-          type: integer
-        indexed_count:
-          type: integer
-        last_updated_at:
-          type: [string, "null"]
-          format: date-time
-
-    CreateMemoryRequest:
-      type: object
-      required: [content]
-      properties:
-        space_id:
-          type: string
-        title:
-          type: string
-        content:
-          type: string
-        parent_id:
-          type: [string, "null"]
-        category:
-          type: string
-        tags:
-          type: array
-          items:
-            type: string
-
-    UpdateMemoryRequest:
-      type: object
-      properties:
-        title:
-          type: string
-        content:
-          type: string
-        tags:
-          type: array
-          items:
-            type: string
-
-    MemoryItem:
-      type: object
-      required: [id, content, created_at, updated_at]
-      properties:
-        id:
-          type: string
-        space_id:
-          type: string
-        title:
-          type: string
-        content:
-          type: string
-        parent_id:
-          type: [string, "null"]
-        category:
-          type: string
-        tags:
-          type: array
-          items:
-            type: string
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-
-    MemoryListResponse:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/MemoryItem"
-        next_cursor:
-          type: [string, "null"]
-
-    RecallRequest:
-      type: object
-      required: [query]
-      properties:
-        query:
-          type: string
-        space_id:
-          type: string
-        top_k:
-          type: integer
-          minimum: 1
-          maximum: 100
-          default: 10
-
-    RecallHit:
-      type: object
-      required: [memory, score]
-      properties:
-        memory:
-          $ref: "#/components/schemas/MemoryItem"
-        score:
-          type: number
-
-    RecallResponse:
-      type: object
-      required: [hits]
-      properties:
-        hits:
-          type: array
-          items:
-            $ref: "#/components/schemas/RecallHit"
-
-    DiaryEntry:
-      type: object
-      required: [id, date, content, updated_at]
-      properties:
-        id:
-          type: string
-        date:
-          type: string
-          format: date
-        content:
-          type: string
-        updated_at:
-          type: string
-          format: date-time
-
-    DiaryListResponse:
-      type: object
-      required: [entries]
-      properties:
-        entries:
-          type: array
-          items:
-            $ref: "#/components/schemas/DiaryEntry"
-
-    UpsertDiaryRequest:
-      type: object
-      required: [date, content]
-      properties:
-        space_id:
-          type: string
-        date:
-          type: string
-          format: date
-        content:
-          type: string
-
-    OrganizeDeepenPlanRequest:
-      type: object
-      properties:
-        space_id:
-          type: string
-        parent_id:
-          type: [string, "null"]
-        auto:
-          type: boolean
-          default: false
-
-    OrganizeDeepenMove:
-      type: object
-      required: [memory_id, new_parent_id]
-      properties:
-        memory_id:
-          type: string
-        new_parent_id:
-          type: string
-        reason:
-          type: string
-
-    OrganizeDeepenPlanResponse:
-      type: object
-      required: [plan_id, moves]
-      properties:
-        plan_id:
-          type: string
-        moves:
-          type: array
-          items:
-            $ref: "#/components/schemas/OrganizeDeepenMove"
-
-    OrganizeDeepenApplyRequest:
-      type: object
-      required: [plan_id]
-      properties:
-        plan_id:
-          type: string
-
-    OrganizeSplitRequest:
-      type: object
-      required: [memory_id]
-      properties:
-        memory_id:
-          type: string
-        space_id:
-          type: string
-
-    OrganizeSuggestion:
-      type: object
-      required: [kind, target_id, summary]
-      properties:
-        kind:
-          type: string
-          enum: [deepen, split, merge, stale]
-        target_id:
-          type: string
-        summary:
-          type: string
-
-    OrganizeSuggestionsResponse:
-      type: object
-      required: [suggestions]
-      properties:
-        suggestions:
-          type: array
-          items:
-            $ref: "#/components/schemas/OrganizeSuggestion"
-
-    EngineAvailability:
-      type: object
-      required: [engine, available]
-      properties:
-        engine:
-          type: string
-          enum: [cpu, gpu, npu, mlx]
-        available:
-          type: boolean
-        reason:
-          type: [string, "null"]
-
-    ModelCatalogEntry:
-      type: object
-      required: [id, display_name, engines]
-      properties:
-        id:
-          type: string
-        display_name:
-          type: string
-        legacy:
-          type: boolean
-        dimensions:
-          type: integer
-        max_tokens:
-          type: integer
-        default_variant:
-          type: string
-        variants:
-          type: array
-          items:
-            $ref: "#/components/schemas/ModelVariantInfo"
-        engines:
-          type: array
-          items:
-            $ref: "#/components/schemas/EngineAvailability"
-
-    ModelCatalogResponse:
-      type: object
-      required: [active_model_id, models]
-      properties:
-        active_model_id:
-          type: string
-        active_variant:
-          type: string
-        active_engine:
-          type: string
-        models:
-          type: array
-          items:
-            $ref: "#/components/schemas/ModelCatalogEntry"
-
-    ActiveModelAssetsResponse:
-      type: object
-      required: [active_model_id, active_paths]
-      properties:
-        active_model_id:
-          type: string
-        active_paths:
-          type: array
-          items:
-            type: string
-        locked:
-          type: boolean
-
-    SwitchModelRequest:
-      type: object
-      required: [model_id]
-      properties:
-        model_id:
-          type: string
-        engine:
-          type: string
-        variant:
-          type: string
-
-    DownloadModelRequest:
-      type: object
-      required: [model_id]
-      properties:
-        model_id:
-          type: string
-        engine:
-          type: string
-        mirror:
-          type: string
-        variant:
-          type: string
-
-    ModelVariantInfo:
-      type: object
-      required: [id, file_name]
-      properties:
-        id:
-          type: string
-        file_name:
-          type: string
-        size_bytes:
-          type: integer
-        companion_files:
-          type: array
-          items:
-            type: string
-        total_size_bytes:
-          type: integer
-          description: Combined size in bytes of the primary and companion files.
-        recommended:
-          type: boolean
-        verified:
-          type: boolean
-        installed:
-          type: boolean
-        active:
-          type: boolean
-
-    ModelProbeRequest:
-      type: object
-      required: [model_id]
-      properties:
-        model_id:
-          type: string
-        engine:
-          type: string
-        variant:
-          type: string
-
-    ModelProbeResponse:
-      type: object
-      required: [ok, model_id, engine, diagnostic_log]
-      properties:
-        ok:
-          type: boolean
-        model_id:
-          type: string
-        variant:
-          type: string
-        engine:
-          type: string
-        provider:
-          type: string
-        load_ms:
-          type: number
-        inference_ms:
-          type: number
-        dimensions:
-          type: integer
-        norm:
-          type: number
-        diagnostic_log:
-          type: string
-        error:
-          oneOf:
-            - $ref: "#/components/schemas/ProblemDetails"
-            - type: "null"
-
-    DeleteModelWeightRequest:
-      type: object
-      required: [model_id]
-      properties:
-        model_id:
-          type: string
-        variant:
-          type: string
-
-    DeleteModelWeightResponse:
-      type: object
-      required: [model_id, deleted_paths]
-      properties:
-        model_id:
-          type: string
-        variant:
-          type: string
-        deleted_paths:
-          type: array
-          items:
-            type: string
-        freed_bytes:
-          type: integer
-
-    OperationAccepted:
-      type: object
-      required: [operation_id, status]
-      properties:
-        operation_id:
-          type: string
-        status:
-          type: string
-          enum: [pending, running]
-
-    OperationStatus:
-      type: object
-      required: [operation_id, kind, state]
-      properties:
-        operation_id:
-          type: string
-        kind:
-          type: string
-        state:
-          type: string
-          enum: [pending, running, completed, failed, cancelled]
-        progress_percent:
-          type: number
-          minimum: 0
-          maximum: 100
-        phase:
-          type: string
-        done:
-          type: integer
-          minimum: 0
-        total:
-          type: integer
-          minimum: 0
-        message:
-          type: string
-        error:
-          oneOf:
-            - $ref: "#/components/schemas/ProblemDetails"
-            - type: "null"
-
-    OperationEvent:
-      type: object
-      required: [event, data]
-      properties:
-        event:
-          type: string
-          enum: [progress, completed, failed, cancelled]
-        data:
-          $ref: "#/components/schemas/OperationStatus"
-
-    SpaceItem:
-      type: object
-      required: [id, name, role]
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        role:
-          type: string
-          enum: [owner, editor, viewer]
-        active:
-          type: boolean
-
-    SpaceListResponse:
-      type: object
-      required: [spaces]
-      properties:
-        spaces:
-          type: array
-          items:
-            $ref: "#/components/schemas/SpaceItem"
-
-    CreateSpaceRequest:
-      type: object
-      required: [name]
-      properties:
-        name:
-          type: string
-
-    UpdateSpaceRequest:
-      type: object
-      properties:
-        name:
-          type: string
-        active:
-          type: boolean
-
-    SpaceMember:
-      type: object
-      required: [member_id, role, status]
-      properties:
-        member_id:
-          type: string
-        display_name:
-          type: string
-        role:
-          type: string
-          enum: [owner, editor, viewer]
-        status:
-          type: string
-          enum: [active, pending]
-
-    SpaceMemberListResponse:
-      type: object
-      required: [members]
-      properties:
-        members:
-          type: array
-          items:
-            $ref: "#/components/schemas/SpaceMember"
-
-    InviteSpaceMemberRequest:
-      type: object
-      required: [identifier, role]
-      properties:
-        identifier:
-          type: string
-        role:
-          type: string
-          enum: [editor, viewer]
-
-    SyncStatusResponse:
-      type: object
-      required: [state, pending_outbox]
-      properties:
-        state:
-          type: string
-          enum: [idle, syncing, error, offline]
-        pending_outbox:
-          type: integer
-        last_synced_at:
-          type: [string, "null"]
-          format: date-time
-
-    TriggerSyncRequest:
-      type: object
-      properties:
-        space_id:
-          type: string
-
-    HostAccountResponse:
-      type: object
-      required: [signed_in, transaction_state]
-      properties:
-        signed_in:
-          type: boolean
-        account_id:
-          type: [string, "null"]
-        device_id:
-          type: [string, "null"]
-        transaction_state:
-          type: string
-          enum: [none, login_pending, recovery_pending]
-
-    LoginTransactionRequest:
-      type: object
-      required: [mode]
-      properties:
-        mode:
-          type: string
-          enum: [browser_oauth, offline_keygen, recovery]
-        passphrase_present:
-          type: boolean
-
-    HostTransactionResult:
-      type: object
-      required: [status]
-      properties:
-        status:
-          type: string
-          enum: [completed, pending_browser, pending_confirmation]
-        authorize_url:
-          type: [string, "null"]
-        message:
-          type: string
-
-    HostConfig:
-      type: object
-      required: [language, model_mirror, diary_mode]
-      properties:
-        language:
-          type: string
-        model_mirror:
-          type: string
-        diary_mode:
-          type: string
-        proxy_url:
-          type: [string, "null"]
-
-    PatchHostConfigRequest:
-      type: object
-      properties:
-        language:
-          type: string
-        model_mirror:
-          type: string
-        diary_mode:
-          type: string
-        proxy_url:
-          type: [string, "null"]
-
-    AccessGrantListResponse:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/AccessGrantItem"
-
-    AccessGrantItem:
-      type: object
-      additionalProperties: false
-      required: [id, label, root_id, created_at, revoked]
-      properties:
-        id:
-          type: string
-          format: uuid
-        label:
-          type: string
-        root_id:
-          type: string
-          format: uuid
-        created_at:
-          type: string
-          format: date-time
-        revoked:
-          type: boolean
-
-    LibraryStatsResponse:
-      type: object
-      additionalProperties: false
-      required: [local_total, local_alive, remote_configured]
-      properties:
-        local_total:
-          type: integer
-          minimum: 0
-        local_alive:
-          type: integer
-          minimum: 0
-        remote_configured:
-          type: boolean
-        max_updated_at:
-          type: string
-          format: date-time
-
-    QueryLogResponse:
-      type: object
-      additionalProperties: false
-      required: [items, stats]
-      properties:
-        items:
-          type: array
-          maxItems: 200
-          items:
-            $ref: "#/components/schemas/QueryLogItem"
-        stats:
-          $ref: "#/components/schemas/QueryLogAggregates"
-
-    QueryLogItem:
-      type: object
-      additionalProperties: false
-      required: [id, recorded_at, candidate_count, adopted_count, good_count, bad_count]
-      properties:
-        id:
-          type: string
-          pattern: "^[0-9]{1,19}$"
-          description: Decimal SQLite row identifier, serialized without floating-point conversion.
-        recorded_at:
-          type: string
-          format: date-time
-        candidate_count:
-          type: integer
-          minimum: 0
-        adopted_count:
-          type: integer
-          minimum: 0
-        good_count:
-          type: integer
-          minimum: 0
-        bad_count:
-          type: integer
-          minimum: 0
-
-    QueryLogAggregates:
-      type: object
-      additionalProperties: false
-      required: [total, with_adopted, empty_candidates, good_total, bad_total]
-      properties:
-        total:
-          type: integer
-          minimum: 0
-        with_adopted:
-          type: integer
-          minimum: 0
-        empty_candidates:
-          type: integer
-          minimum: 0
-        good_total:
-          type: integer
-          minimum: 0
-        bad_total:
-          type: integer
-          minimum: 0
-
-    MemoryReviewListResponse:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          maxItems: 200
-          items:
-            $ref: "#/components/schemas/MemoryReviewItem"
-
-    MemoryReviewItem:
-      type: object
-      additionalProperties: false
-      required: [sequence, record_revision, action, happened_at]
-      properties:
-        sequence:
-          type: string
-          pattern: "^[0-9]{1,19}$"
-          description: Decimal SQLite sequence, serialized without floating-point conversion.
-        record_revision:
-          type: string
-        action:
-          type: string
-        happened_at:
-          type: string
-          format: date-time
-
-    SyncConflictListResponse:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          maxItems: 200
-          items:
-            $ref: "#/components/schemas/SyncConflictItem"
-
-    SyncConflictItem:
-      type: object
-      additionalProperties: false
-      required: [epoch, revision, memory_id, state]
-      properties:
-        epoch:
-          type: string
-        revision:
-          $ref: "#/components/schemas/SyncConflictRevision"
-        memory_id:
-          type: string
-        state:
-          type: string
-          enum: [historical_epoch, processed, resolving, pending]
-        current_head_revision:
-          $ref: "#/components/schemas/SyncConflictRevision"
-        resolution:
-          type: string
-          description: Action reported from this conflict's stored receipt.
-        queued_action:
-          type: string
-          description: Action reported from this conflict's stored receipt.
-
-    SyncConflictRevision:
-      type: string
-      pattern: "^[1-9][0-9]{0,18}$"
-      description: Positive signed 64-bit revision in decimal without floating-point conversion.
-
-    OwnerHandshakeRequest:
-      type: object
-      additionalProperties: false
-      required: [scopes]
-      properties:
-        scopes:
-          type: array
-          minItems: 1
-          maxItems: 6
-          uniqueItems: true
-          items:
-            $ref: "#/components/schemas/OwnerAccessScope"
-
-    OwnerHandshakeResponse:
-      type: object
-      additionalProperties: false
-      required: [access_token, token_type, expires_in, scopes]
-      properties:
-        access_token:
-          type: string
-          minLength: 1
-          description: Opaque private credential. Do not persist, log, cache, or display it.
-        token_type:
-          type: string
-          enum: [Bearer]
-        expires_in:
-          type: integer
-          minimum: 1
-          maximum: 300
-          description: Seconds remaining when issued. Identity invalidation can end the lease earlier.
-        scopes:
-          type: array
-          minItems: 1
-          maxItems: 6
-          uniqueItems: true
-          items:
-            $ref: "#/components/schemas/OwnerAccessScope"
-
-    OwnerAccessScope:
-      type: string
-      enum: ["grants:read", "grants:revoke", "stats:read", "query-log:read", "reviews:read", "sync-conflicts:read"]
+    ProblemDetails: {description: RFC 9457 problem document. Consumers must handle unfamiliar code values., type: object, required: [type, title, status, detail, code], properties: {type: {type: string, format: uri-reference}, title: {type: string}, status: {type: integer}, detail: {type: string}, code: {type: string, description: "Stable machine-readable error code; not a closed set.\nModel download failures after exhausting permitted fallback sources use\nmodel_mirror_fallback_exhausted. Do not expose source credentials or signed URLs.\n"}, instance: {type: string}, retryable: {type: boolean, default: false}}}
+    HealthResponse: {type: object, required: [status, instance_id, capabilities, account_id, generation, store_ready, data_dir, workspace_mode, session, local_total], properties: {status: {type: string, enum: [ready, starting, degraded]}, instance_id: {type: string}, pid: {type: integer}, active_space_id: {type: string}, capabilities: {type: array, items: {type: string}, description: "Available features, including memories.v1.extended, diary.fragments.v1, query_log.mark.v1, agent_config.v1, models.progress.v1."}, account_id: {type: [string, "null"]}, generation: {type: integer, minimum: 0}, store_ready: {type: boolean}, data_dir: {type: string}, workspace_mode: {type: string, enum: [normal, readonly, "off"]}, session: {type: object, required: [has_token, user], properties: {has_token: {type: boolean}, user: {type: [string, "null"]}}}, local_total: {type: [integer, "null"], minimum: 0}}}
+    LightStatusResponse: {type: object, required: [space_id, memory_count, diary_count, indexed_count], properties: {space_id: {type: string}, memory_count: {type: integer}, diary_count: {type: integer}, indexed_count: {type: integer}, last_updated_at: {type: [string, "null"], format: date-time}}}
+    CreateMemoryRequest: {type: object, required: [content], properties: {space_id: {type: string}, title: {type: string}, content: {type: string}, parent_id: {type: [string, "null"]}, category: {$ref: "#/components/schemas/MemoryKind"}, tags: {type: array, items: {type: string}}, importance: {type: string, enum: [important, trivial]}, project: {type: string}, memory_contract: {type: integer, enum: [0, 1]}, summary: {type: [string, "null"]}, source_refs: {type: array, items: {$ref: "#/components/schemas/MemorySourceRef"}}, valid_until: {type: [string, "null"], format: date-time}, supersedes: {type: string}, see_also: {type: array, items: {type: string}}, operation_id: {type: string}, idempotency_key: {type: string}, expected_scope: {$ref: "#/components/schemas/ExpectedMemoryScope"}}}
+    UpdateMemoryRequest: {type: object, properties: {title: {type: string}, content: {type: string}, tags: {type: array, items: {type: string}}, importance: {type: string, enum: [important, trivial]}, project: {type: string}, memory_contract: {type: integer, enum: [0, 1]}, summary: {type: [string, "null"]}, source_refs: {type: array, items: {$ref: "#/components/schemas/MemorySourceRef"}}, valid_until: {type: [string, "null"], format: date-time}, supersedes: {type: string}, see_also: {type: array, items: {type: string}}, operation_id: {type: string}, idempotency_key: {type: string}, expected_scope: {$ref: "#/components/schemas/ExpectedMemoryScope"}, parent_id: {type: string}, category: {$ref: "#/components/schemas/MemoryKind"}}}
+    MemoryItem: {type: object, required: [id, content, created_at, updated_at], properties: {id: {type: string}, space_id: {type: string}, title: {type: string}, content: {type: string}, parent_id: {type: [string, "null"]}, category: {type: string, description: Memory kind; SelfNote is serialized as self. Legacy category strings remain readable.}, tags: {type: array, items: {type: string}}, created_at: {type: string, format: date-time}, updated_at: {type: string, format: date-time}, importance: {type: string}, project: {type: string}, memory_contract: {type: integer, enum: [0, 1]}, summary: {type: [string, "null"]}, source_refs: {type: array, items: {$ref: "#/components/schemas/MemorySourceRef"}}, valid_until: {type: [string, "null"], format: date-time}, supersedes: {type: string}, see_also: {type: array, items: {type: string}}, superseded_by: {type: string}, evidence: {$ref: "#/components/schemas/MemoryEvidence"}, operation_id: {type: string}}}
+    MemoryListResponse: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/MemoryItem"}}, next_cursor: {type: [string, "null"]}}}
+    RecallRequest: {type: object, required: [query], properties: {query: {type: string}, space_id: {type: string}, top_k: {type: integer, minimum: 1, maximum: 100, default: 10}, type: {$ref: "#/components/schemas/MemoryKind"}, project: {type: string}, related: {type: boolean}}}
+    RecallHit: {type: object, required: [memory, score], properties: {memory: {$ref: "#/components/schemas/MemoryItem"}, score: {type: number}, evidence: {$ref: "#/components/schemas/MemoryEvidence"}}}
+    RecallResponse: {type: object, required: [hits], properties: {hits: {type: array, items: {$ref: "#/components/schemas/RecallHit"}}, request_id: {type: [string, "null"]}, related: {type: array, items: {type: object, additionalProperties: true}}}}
+    DiaryEntry: {type: object, required: [id, date, content, updated_at], properties: {id: {type: string}, date: {type: string, format: date}, content: {type: string}, updated_at: {type: string, format: date-time}}}
+    DiaryListResponse: {type: object, required: [entries], properties: {entries: {type: array, items: {$ref: "#/components/schemas/DiaryEntry"}}}}
+    UpsertDiaryRequest: {type: object, required: [date, content], properties: {space_id: {type: string}, date: {type: string, format: date}, content: {type: string}}}
+    OrganizeDeepenPlanRequest: {type: object, properties: {space_id: {type: string}, parent_id: {type: [string, "null"]}, auto: {type: boolean, default: false}}}
+    OrganizeDeepenMove: {type: object, required: [memory_id, new_parent_id], properties: {memory_id: {type: string}, new_parent_id: {type: string}, reason: {type: string}}}
+    OrganizeDeepenPlanResponse: {type: object, required: [plan_id, moves], properties: {plan_id: {type: string}, moves: {type: array, items: {$ref: "#/components/schemas/OrganizeDeepenMove"}}}}
+    OrganizeDeepenApplyRequest: {type: object, required: [plan_id], properties: {plan_id: {type: string}}}
+    OrganizeSplitRequest: {type: object, required: [memory_id], properties: {memory_id: {type: string}, space_id: {type: string}}}
+    OrganizeSuggestion: {type: object, required: [kind, target_id, summary], properties: {kind: {type: string, enum: [deepen, split, merge, stale]}, target_id: {type: string}, summary: {type: string}}}
+    OrganizeSuggestionsResponse: {type: object, required: [suggestions], properties: {suggestions: {type: array, items: {$ref: "#/components/schemas/OrganizeSuggestion"}}}}
+    EngineAvailability: {type: object, required: [engine, available], properties: {engine: {type: string, enum: [cpu, gpu, npu, mlx]}, available: {type: boolean}, reason: {type: [string, "null"]}}}
+    ModelCatalogEntry: {type: object, required: [id, display_name, engines], properties: {id: {type: string}, display_name: {type: string}, legacy: {type: boolean}, dimensions: {type: integer}, max_tokens: {type: integer}, default_variant: {type: string}, variants: {type: array, items: {$ref: "#/components/schemas/ModelVariantInfo"}}, engines: {type: array, items: {$ref: "#/components/schemas/EngineAvailability"}}}}
+    ModelCatalogResponse: {type: object, required: [active_model_id, models], properties: {active_model_id: {type: string}, active_variant: {type: string}, active_engine: {type: string}, models: {type: array, items: {$ref: "#/components/schemas/ModelCatalogEntry"}}}}
+    ActiveModelAssetsResponse: {type: object, required: [active_model_id, active_paths], properties: {active_model_id: {type: string}, active_paths: {type: array, items: {type: string}}, locked: {type: boolean}}}
+    SwitchModelRequest: {type: object, required: [model_id], properties: {model_id: {type: string}, engine: {type: string}, variant: {type: string}}}
+    DownloadModelRequest: {type: object, required: [model_id], properties: {model_id: {type: string}, engine: {type: string}, mirror: {type: string}, variant: {type: string}}}
+    ModelVariantInfo: {type: object, required: [id, file_name], properties: {id: {type: string}, file_name: {type: string}, size_bytes: {type: integer}, companion_files: {type: array, items: {type: string}}, total_size_bytes: {type: integer, description: Combined size in bytes of the primary and companion files.}, recommended: {type: boolean}, verified: {type: boolean}, installed: {type: boolean}, active: {type: boolean}}}
+    ModelProbeRequest: {type: object, required: [model_id], properties: {model_id: {type: string}, engine: {type: string}, variant: {type: string}}}
+    ModelProbeResponse: {type: object, required: [ok, model_id, engine, diagnostic_log], properties: {ok: {type: boolean}, model_id: {type: string}, variant: {type: string}, engine: {type: string}, provider: {type: string}, load_ms: {type: number}, inference_ms: {type: number}, dimensions: {type: integer}, norm: {type: number}, diagnostic_log: {type: string}, error: {oneOf: [{$ref: "#/components/schemas/ProblemDetails"}, {type: "null"}]}}}
+    DeleteModelWeightRequest: {type: object, required: [model_id], properties: {model_id: {type: string}, variant: {type: string}}}
+    DeleteModelWeightResponse: {type: object, required: [model_id, deleted_paths], properties: {model_id: {type: string}, variant: {type: string}, deleted_paths: {type: array, items: {type: string}}, freed_bytes: {type: integer}}}
+    OperationAccepted: {type: object, required: [operation_id, status], properties: {operation_id: {type: string}, status: {type: string, enum: [pending, running]}}}
+    OperationStatus: {type: object, required: [operation_id, kind, state], properties: {operation_id: {type: string}, kind: {type: string}, state: {type: string, enum: [pending, running, completed, failed, cancelled]}, progress_percent: {type: number, minimum: 0, maximum: 100}, phase: {type: string}, done: {type: integer, minimum: 0}, total: {type: integer, minimum: 0}, message: {type: string}, error: {oneOf: [{$ref: "#/components/schemas/ProblemDetails"}, {type: "null"}]}}}
+    OperationEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [progress, completed, failed, cancelled]}, data: {$ref: "#/components/schemas/OperationStatus"}}}
+    SpaceItem: {type: object, required: [id, name, role], properties: {id: {type: string}, name: {type: string}, role: {type: string, enum: [owner, editor, viewer]}, active: {type: boolean}}}
+    SpaceListResponse: {type: object, required: [spaces], properties: {spaces: {type: array, items: {$ref: "#/components/schemas/SpaceItem"}}}}
+    CreateSpaceRequest: {type: object, required: [name], properties: {name: {type: string}}}
+    UpdateSpaceRequest: {type: object, properties: {name: {type: string}, active: {type: boolean}}}
+    SpaceMember: {type: object, required: [member_id, role, status], properties: {member_id: {type: string}, display_name: {type: string}, role: {type: string, enum: [owner, editor, viewer]}, status: {type: string, enum: [active, pending]}}}
+    SpaceMemberListResponse: {type: object, required: [members], properties: {members: {type: array, items: {$ref: "#/components/schemas/SpaceMember"}}}}
+    InviteSpaceMemberRequest: {type: object, required: [identifier, role], properties: {identifier: {type: string}, role: {type: string, enum: [editor, viewer]}}}
+    SyncStatusResponse: {type: object, required: [state, pending_outbox], properties: {state: {type: string, enum: [idle, syncing, error, offline]}, pending_outbox: {type: integer}, last_synced_at: {type: [string, "null"], format: date-time}}}
+    TriggerSyncRequest: {type: object, properties: {space_id: {type: string}}}
+    HostAccountResponse: {type: object, required: [signed_in, transaction_state], properties: {signed_in: {type: boolean}, account_id: {type: [string, "null"]}, device_id: {type: [string, "null"]}, transaction_state: {type: string, enum: [none, login_pending, recovery_pending]}}}
+    LoginTransactionRequest: {type: object, required: [mode], properties: {mode: {type: string, enum: [browser_oauth, offline_keygen, recovery]}, passphrase_present: {type: boolean}}}
+    HostTransactionResult: {type: object, required: [status], properties: {status: {type: string, enum: [completed, pending_browser, pending_confirmation]}, authorize_url: {type: [string, "null"]}, message: {type: string}}}
+    HostConfig: {type: object, required: [language, model_mirror, diary_mode], properties: {language: {type: string}, model_mirror: {type: string}, diary_mode: {type: string}, proxy_url: {type: [string, "null"]}}}
+    PatchHostConfigRequest: {type: object, properties: {language: {type: string}, model_mirror: {type: string}, diary_mode: {type: string}, proxy_url: {type: [string, "null"]}}}
+    AccessGrantListResponse: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/AccessGrantItem"}}}}
+    AccessGrantItem: {type: object, additionalProperties: false, required: [id, label, root_id, created_at, revoked], properties: {id: {type: string, format: uuid}, label: {type: string}, root_id: {type: string, format: uuid}, created_at: {type: string, format: date-time}, revoked: {type: boolean}}}
+    LibraryStatsResponse: {type: object, additionalProperties: false, required: [local_total, local_alive, remote_configured], properties: {local_total: {type: integer, minimum: 0}, local_alive: {type: integer, minimum: 0}, remote_configured: {type: boolean}, max_updated_at: {type: string, format: date-time}}}
+    QueryLogResponse: {type: object, additionalProperties: false, required: [items, stats], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/QueryLogItem"}}, stats: {$ref: "#/components/schemas/QueryLogAggregates"}}}
+    QueryLogItem: {type: object, additionalProperties: false, required: [id, recorded_at, candidate_count, adopted_count, good_count, bad_count], properties: {id: {type: string, pattern: "^[0-9]{1,19}$", description: "Decimal SQLite row identifier, serialized without floating-point conversion."}, recorded_at: {type: string, format: date-time}, candidate_count: {type: integer, minimum: 0}, adopted_count: {type: integer, minimum: 0}, good_count: {type: integer, minimum: 0}, bad_count: {type: integer, minimum: 0}}}
+    QueryLogAggregates: {type: object, additionalProperties: false, required: [total, with_adopted, empty_candidates, good_total, bad_total], properties: {total: {type: integer, minimum: 0}, with_adopted: {type: integer, minimum: 0}, empty_candidates: {type: integer, minimum: 0}, good_total: {type: integer, minimum: 0}, bad_total: {type: integer, minimum: 0}}}
+    MemoryReviewListResponse: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/MemoryReviewItem"}}}}
+    MemoryReviewItem: {type: object, additionalProperties: false, required: [sequence, record_revision, action, happened_at], properties: {sequence: {type: string, pattern: "^[0-9]{1,19}$", description: "Decimal SQLite sequence, serialized without floating-point conversion."}, record_revision: {type: string}, action: {type: string}, happened_at: {type: string, format: date-time}}}
+    SyncConflictListResponse: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, maxItems: 200, items: {$ref: "#/components/schemas/SyncConflictItem"}}}}
+    SyncConflictItem: {type: object, additionalProperties: false, required: [epoch, revision, memory_id, state], properties: {epoch: {type: string}, revision: {$ref: "#/components/schemas/SyncConflictRevision"}, memory_id: {type: string}, state: {type: string, enum: [historical_epoch, processed, resolving, pending]}, current_head_revision: {$ref: "#/components/schemas/SyncConflictRevision"}, resolution: {type: string, description: Action reported from this conflict's stored receipt.}, queued_action: {type: string, description: Action reported from this conflict's stored receipt.}}}
+    SyncConflictRevision: {type: string, pattern: "^[1-9][0-9]{0,18}$", description: Positive signed 64-bit revision in decimal without floating-point conversion.}
+    OwnerHandshakeRequest: {type: object, additionalProperties: false, required: [scopes], properties: {scopes: {type: array, minItems: 1, maxItems: 6, uniqueItems: true, items: {$ref: "#/components/schemas/OwnerAccessScope"}}}}
+    OwnerHandshakeResponse: {type: object, additionalProperties: false, required: [access_token, token_type, expires_in, scopes], properties: {access_token: {type: string, minLength: 1, description: "Opaque private credential. Do not persist, log, cache, or display it."}, token_type: {type: string, enum: [Bearer]}, expires_in: {type: integer, minimum: 1, maximum: 300, description: Seconds remaining when issued. Identity invalidation can end the lease earlier.}, scopes: {type: array, minItems: 1, maxItems: 6, uniqueItems: true, items: {$ref: "#/components/schemas/OwnerAccessScope"}}}}
+    OwnerAccessScope: {type: string, enum: [grants:read, grants:revoke, stats:read, query-log:read, reviews:read, sync-conflicts:read]}
+    ExpectedMemoryScope: {type: object, required: [account_id, instance_id, generation], properties: {account_id: {type: string}, instance_id: {type: string}, generation: {type: integer, minimum: 0}, data_dir: {type: string}, space_id: {type: string}}, additionalProperties: false}
+    MemorySourceRef: {type: object, required: [id, revision, required], properties: {id: {type: string}, revision: {type: string}, required: {type: boolean}}}
+    MemoryEvidence: {type: object, required: [record_revision], properties: {record_revision: {type: string}}}
+    MemoryWriteReceipt: {type: object, required: [operation_id, outcome, memory_id, committed_at], properties: {operation_id: {type: string}, idempotency_key: {type: [string, "null"]}, outcome: {type: string, enum: [committed]}, memory_id: {type: string}, record_revision: {type: [string, "null"]}, committed_at: {type: string, format: date-time}}}
+    MemoryCandidatesRequest: {type: object, required: [content], properties: {content: {type: string}, space_id: {type: string}}}
+    ScoredMemory: {type: object, required: [score, entry], properties: {score: {type: number}, entry: {type: object, additionalProperties: true}}}
+    MemoryCandidatesResponse: {type: object, required: [merge, parent], properties: {merge: {type: array, items: {$ref: "#/components/schemas/ScoredMemory"}}, parent: {type: array, items: {$ref: "#/components/schemas/ScoredMemory"}}}}
+    MergeMemoriesRequest: {type: object, required: [content, ids], properties: {space_id: {type: string}, title: {type: string}, content: {type: string}, parent_id: {type: [string, "null"]}, category: {$ref: "#/components/schemas/MemoryKind"}, tags: {type: array, items: {type: string}}, importance: {type: string, enum: [important, trivial]}, project: {type: string}, memory_contract: {type: integer, enum: [0, 1]}, summary: {type: [string, "null"]}, source_refs: {type: array, items: {$ref: "#/components/schemas/MemorySourceRef"}}, valid_until: {type: [string, "null"], format: date-time}, supersedes: {type: string}, see_also: {type: array, items: {type: string}}, operation_id: {type: string}, idempotency_key: {type: string}, expected_scope: {$ref: "#/components/schemas/ExpectedMemoryScope"}, ids: {type: array, minItems: 1, uniqueItems: true, items: {type: string}}}}
+    MemoryChain: {type: object, required: [ancestors, entry, descendants], properties: {ancestors: {type: array, items: {$ref: "#/components/schemas/MemoryItem"}}, entry: {$ref: "#/components/schemas/MemoryItem"}, descendants: {type: array, items: {$ref: "#/components/schemas/MemoryItem"}}}}
+    MemoryTreeNode: {type: object, required: [id, title, kind, children], properties: {id: {type: string}, title: {type: string}, kind: {type: string}, children: {type: array, items: {$ref: "#/components/schemas/MemoryTreeNode"}}}}
+    TaxonomyCategory: {type: object, required: [title, ai, gist], properties: {title: {type: string}, ai: {type: boolean}, gist: {type: string}}}
+    DiaryFragment: {type: object, required: [source_kind, evidence_state, source_id, fragment_id, source_version, date, title, project, start, end, text, score, truncated], properties: {source_kind: {type: string}, evidence_state: {type: string}, source_id: {type: string}, fragment_id: {type: string}, source_version: {type: string}, date: {type: string}, title: {type: string}, project: {type: string}, start: {type: integer, minimum: 0}, end: {type: integer, minimum: 0}, text: {type: string}, score: {type: number}, truncated: {type: boolean}}}
+    DiaryFragmentResponse: {type: object, required: [items, semantic_ready, pending_fragments, truncated, max_chars, offset_unit], properties: {items: {type: array, items: {$ref: "#/components/schemas/DiaryFragment"}}, semantic_ready: {type: boolean}, pending_fragments: {type: integer, minimum: 0}, truncated: {type: boolean}, max_chars: {type: integer, minimum: 0}, offset_unit: {type: string, enum: [unicode_scalar]}}}
+    QueryLogMarkRequest: {type: object, required: [request_id, ids, good, source], properties: {request_id: {type: string, format: uuid}, ids: {type: array, minItems: 1, items: {type: string}}, good: {type: boolean}, source: {type: string, enum: [human, model, task_outcome]}, space_id: {type: string}}, additionalProperties: false}
+    QueryLogMarkResponse: {type: object, required: [request_id, revision], properties: {request_id: {type: string}, revision: {type: integer, minimum: 0}}}
+    AgentPrompt: {type: object, required: [instructions], properties: {instructions: {type: string}}}
+    ResortStatus: {type: object, required: [count, threshold], properties: {count: {type: integer, minimum: 0}, threshold: {type: integer, minimum: 0}}}
+    RetitleMemoryRequest: {type: object, required: [title], properties: {title: {type: string, minLength: 1}, operation_id: {type: string}, idempotency_key: {type: string}, expected_scope: {$ref: "#/components/schemas/ExpectedMemoryScope"}}}
+    MemoryKind: {type: string, enum: [context, decision, preference, task, emotion, time, skill, knowledge, hypothesis, reflection, self], description: "self is Kind::SelfNote; self, hypothesis and reflection require memory_contract 1 and an enabled metadata gate."}
+security:
+  - localBearer: []

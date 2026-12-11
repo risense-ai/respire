@@ -5,6 +5,9 @@ use axum::{
     Router,
 };
 
+#[path = "health.rs"]
+mod health;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Verb {
     Get,
@@ -61,5 +64,8 @@ where
 {
     #[cfg(test)]
     super::route_parity::record(spec);
+    if spec.operation_id == "getHealth" {
+        return router.route(spec.path, on(spec.method.filter(), health::get));
+    }
     router.route(spec.path, on(spec.method.filter(), handler))
 }

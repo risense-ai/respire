@@ -12,16 +12,40 @@ use axum::{
     Router,
 };
 use respire_app::{memory::Kind, service, MemoryEntry};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+
+#[path = "memory_business.rs"]
+mod memory_business;
+#[path = "memory_fields.rs"]
+pub(super) mod memory_fields;
+#[path = "memory_intent.rs"]
+pub(super) mod memory_intent;
 
 #[cfg(test)]
 #[path = "writes/create_test_admission.rs"]
 pub(super) mod create_test_admission;
 
 pub(super) fn routes(bound: SocketAddr) -> Router {
-    let router = bind(Router::new(), RouteSpec::new(Verb::Post, "/v1/host/transactions/login", "executeLoginTransaction"), login);
-    let router = bind(router, RouteSpec::new(Verb::Post, "/v1/spaces/{spaceId}/members", "inviteSpaceMember"), invite);
+    let router = memory_business::routes();
+    let router = bind(
+        router,
+        RouteSpec::new(
+            Verb::Post,
+            "/v1/host/transactions/login",
+            "executeLoginTransaction",
+        ),
+        login,
+    );
+    let router = bind(
+        router,
+        RouteSpec::new(
+            Verb::Post,
+            "/v1/spaces/{spaceId}/members",
+            "inviteSpaceMember",
+        ),
+        invite,
+    );
     let router = bind(
         router,
         RouteSpec::new(Verb::Post, "/v1/memories", "createMemory"),
@@ -60,11 +84,17 @@ async fn delete(
         super::reads::with_memory_store(ctx, None, |store, device_local| {
             if respire_app::service::off_mode() {
                 return Err(Problem::new(
-                    StatusCode::FORBIDDEN, "memory_off", "Memory service disabled",
+                    StatusCode::FORBIDDEN,
+                    "memory_off",
+                    "Memory service disabled",
                 ));
             }
             if device_local {
-                if store.active_memory_exact(&id).map_err(|_| transport::unavailable())?.is_none() {
+                if store
+                    .active_memory_exact(&id)
+                    .map_err(|_| transport::unavailable())?
+                    .is_none()
+                {
                     return Err(missing_memory());
                 }
                 if !admit_device_write(ctx, admission) {
@@ -75,7 +105,10 @@ async fn delete(
                     });
                 }
             }
-            if !store.forget_memory_exact(&id).map_err(|_| transport::unavailable())? {
+            if !store
+                .forget_memory_exact(&id)
+                .map_err(|_| transport::unavailable())?
+            {
                 return Err(missing_memory());
             }
             if !device_local {
@@ -83,26 +116,37 @@ async fn delete(
             }
             Ok(())
         })
-    }).await?;
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-#[derive(Deserialize)]
-struct Create {
-    space_id: Option<String>,
-    title: Option<String>,
-    content: String,
-    parent_id: Option<String>,
-    category: Option<String>,
+#[derive(Deserialize, Serialize)]
+pub(super) struct Create {
+    pub space_id: Option<String>,
+    pub title: Option<String>,
+    pub content: String,
+    pub parent_id: Option<String>,
+    pub category: Option<String>,
     #[serde(default)]
-    tags: Vec<String>,
+    pub tags: Vec<String>,
+    #[serde(flatten)]
+    pub fields: memory_fields::Fields,
+    #[serde(flatten)]
+    pub intent: memory_intent::Intent,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Update {
     title: Option<String>,
     content: Option<String>,
     tags: Option<Vec<String>>,
+    parent_id: Option<String>,
+    category: Option<String>,
+    #[serde(flatten)]
+    fields: memory_fields::Fields,
+    #[serde(flatten)]
+    intent: memory_intent::Intent,
 }
 
 async fn create(
@@ -121,12 +165,27 @@ async fn create(
         Some(category) => Kind::try_from_str(category).ok_or_else(transport::invalid)?,
         None => Kind::Context,
     };
-    if matches!(kind, Kind::Hypothesis | Kind::Reflection | Kind::SelfNote) {
-        return Err(transport::invalid());
-    }
+    let intent = memory_intent::WriteIntent::new(
+        &input.intent,
+        "create",
+        serde_json::to_value(&input).map_err(|_| transport::invalid())?,
+    )?;
+    let keys = transport::session_keys(scope.clone()).await?;
     let entry = rest_dispatch::submit_memory_create(scope, move |ctx, admission| {
+        memory_fields::check_scope(
+            ctx,
+            input.space_id.clone(),
+            input.intent.expected_scope.as_ref(),
+        )?;
         super::reads::with_memory_store(ctx, input.space_id, |store, device_local| {
-            if let Some(parent) = input.parent_id.as_deref() {
+            if let Some(receipt) = intent.replay(store)? {
+                return memory_business::replay(ctx, admission, receipt);
+            }
+            if let Some(parent) = input
+                .parent_id
+                .as_deref()
+                .filter(|parent| !parent.is_empty())
+            {
                 if store
                     .active_memory_exact(parent)
                     .map_err(|_| transport::unavailable())?
@@ -143,26 +202,38 @@ async fn create(
             entry.parent_id = input.parent_id.unwrap_or_default();
             entry.kind = kind;
             entry.tags = input.tags;
-            ctx.library.create_memory_with_admission(store, &entry, || {
-                #[cfg(test)]
-                create_test_admission::wait();
-                ctx.may_commit() && admission.admit()
-            }).map_err(|error| {
-                if ctx.scope.bearer_is_current() {
-                    write_failure(error)
-                } else {
-                    transport::unauthorized()
-                }
-            })?;
+            input.fields.apply(&mut entry)?;
+            memory_fields::validate_links(ctx, store, &entry)?;
+            let item = memory_fields::item(&entry)?;
+            store
+                .write_transaction(|| {
+                    memory_fields::commit(&keys, store, &entry, None, || {
+                        #[cfg(test)]
+                        create_test_admission::wait();
+                        ctx.may_commit() && admission.admit()
+                    })?;
+                    intent.save(store, &item)?;
+                    Ok(())
+                })
+                .map_err(|error| {
+                    if ctx.scope.bearer_is_current() {
+                        write_failure(error)
+                    } else {
+                        transport::unauthorized()
+                    }
+                })?;
             if !device_local {
                 crate::rpc_worker::kick_index_after_create();
                 service::notify_autosync();
             }
-            Ok(entry)
+            let mut item = item;
+            item["operation_id"] = serde_json::json!(intent.id);
+            Ok(item)
         })
-    }).await?;
+    })
+    .await?;
 
-    transport::json_response(StatusCode::CREATED, super::reads::item(entry))
+    transport::json_response(StatusCode::CREATED, entry)
 }
 
 async fn update(
@@ -177,43 +248,78 @@ async fn update(
     }
     let id = memory_id(parts.uri.path())?;
     let input = transport::json::<Update>(body, super::super::MAX_BODY as usize).await?;
+    if parts.uri.path().ends_with("/retitle") && (input.title.as_ref().is_none_or(|title| title.trim().is_empty())
+        || input.content.is_some() || input.tags.is_some() || input.parent_id.is_some()
+        || input.category.is_some() || !input.fields.is_empty()) { return Err(transport::invalid()); }
+    let intent = memory_intent::WriteIntent::new(
+        &input.intent,
+        &format!("update:{id}"),
+        serde_json::to_value(&input).map_err(|_| transport::invalid())?,
+    )?;
+    let keys = transport::session_keys(scope.clone()).await?;
     validate_fields(
         input.content.as_deref(),
         input.tags.as_deref().unwrap_or_default(),
     )?;
     let entry = rest_dispatch::submit_memory_write(scope, move |ctx, admission| {
+        memory_fields::check_scope(ctx, None, input.intent.expected_scope.as_ref())?;
         super::reads::with_memory_store(ctx, None, |store, device_local| {
-            if input.title.is_none() && input.content.is_none() && input.tags.is_none() {
-                return ctx.library.memory_exact(store, &id)
-                    .map_err(|_| transport::unavailable())?.ok_or_else(missing_memory);
+            if let Some(receipt) = intent.replay(store)? {
+                return memory_business::replay(ctx, admission, receipt);
             }
-            let entry = ctx.library.update_memory_with_admission(store, &id, |entry| {
-                if let Some(title) = input.title {
-                    entry.title = title;
-                }
-                if let Some(content) = input.content {
-                    entry.content = content;
-                }
-                if let Some(tags) = input.tags {
-                    entry.tags = tags;
-                }
-                entry.modified_by = service::device_tag();
-            }, || !device_local || admit_device_write(ctx, admission))
-                .map_err(write_failure)?.ok_or_else(missing_memory)?;
+            let previous = store.active_memory_exact(&id).map_err(write_failure)?.ok_or_else(missing_memory)?;
+            let mut current = ctx.library.open_memory(&previous).map_err(write_failure)?;
+            if let Some(title) = &input.title {
+                current.title = title.clone();
+            }
+            if let Some(content) = &input.content {
+                current.content = content.clone();
+            }
+            if let Some(tags) = &input.tags {
+                current.tags = tags.clone();
+            }
+            if let Some(parent) = &input.parent_id {
+                current.parent_id = parent.clone();
+            }
+            if let Some(category) = &input.category {
+                current.kind = Kind::try_from_str(category).ok_or_else(transport::invalid)?;
+            }
+            input.fields.apply(&mut current)?;
+            memory_fields::validate_links(ctx, store, &current)?;
+            let item = store
+                .write_transaction(|| {
+                    let mut entry = current;
+                    entry.updated_at = store.edit_stamp(&id)?;
+                    entry.modified_by = service::device_tag();
+                    memory_fields::commit(
+                        &keys,
+                        store,
+                        &entry,
+                        Some(&previous.ciphertext),
+                        || admit_device_write(ctx, admission),
+                    )?;
+                    let item = memory_fields::item(&entry)?;
+                    intent.save(store, &item)?;
+                    Ok(item)
+                })
+                .map_err(write_failure)?;
             if !device_local {
                 notify();
             }
-            Ok(entry)
+            let mut item = item;
+            item["operation_id"] = serde_json::json!(intent.id);
+            Ok(item)
         })
-    }).await?;
-    transport::json_response(StatusCode::OK, super::reads::item(entry))
+    })
+    .await?;
+    transport::json_response(StatusCode::OK, entry)
 }
 
 pub(super) fn admit_device_write(ctx: &LibraryContext<'_>, admission: &Admission) -> bool {
     ctx.may_commit() && admission.admit()
 }
 
-fn validate_fields(content: Option<&str>, tags: &[String]) -> V1Result<()> {
+pub(super) fn validate_fields(content: Option<&str>, tags: &[String]) -> V1Result<()> {
     if content.is_some_and(|text| text.trim().is_empty())
         || tags
             .iter()
@@ -225,6 +331,7 @@ fn validate_fields(content: Option<&str>, tags: &[String]) -> V1Result<()> {
 }
 
 fn memory_id(path: &str) -> V1Result<String> {
+    let path = path.strip_suffix("/retitle").unwrap_or(path);
     let id = transport::decode(
         path.strip_prefix("/v1/memories/")
             .ok_or_else(transport::invalid)?,
@@ -245,6 +352,27 @@ pub(super) fn missing_memory() -> Problem {
 }
 
 pub(super) fn write_failure(error: anyhow::Error) -> Problem {
+    let error = match error.downcast::<Problem>() {
+        Ok(problem) => return problem,
+        Err(error) => error,
+    };
+    use respire_app::metadata_gate::WriteError;
+    if matches!(error.downcast_ref::<WriteError>(), Some(WriteError::Disabled)) {
+        return Problem::new(
+            StatusCode::CONFLICT,
+            "memory_metadata_v1_disabled",
+            "Enable the memory metadata contract before writing extended metadata",
+        );
+    }
+    if error.is::<respire_app::memory::model::metadata::MetadataError>()
+        || matches!(error.downcast_ref::<WriteError>(), Some(WriteError::InvalidMetadata(_)))
+    {
+        return Problem::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_metadata",
+            "Invalid memory metadata",
+        );
+    }
     if error.is::<respire_app::transport::local::MemorySourceChanged>() {
         return Problem::new(
             StatusCode::CONFLICT,

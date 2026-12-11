@@ -124,7 +124,7 @@ fn real_router_health_and_problem_wire_shapes() -> anyhow::Result<()> {
                 .await
             });
             let (status, media, health) = read_fixture(bound, "GET", "/v1/health").await?;
-            assert_eq!(status, 200);
+            assert_eq!(status, 200, "health response: {health}");
             assert_eq!(media, "application/json");
             assert!(matches!(
                 health["status"].as_str(),

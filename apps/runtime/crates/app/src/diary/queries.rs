@@ -129,6 +129,16 @@ pub fn search(
     Ok(result)
 }
 
+#[derive(Debug)]
+pub struct FragmentSourceChanged;
+
+impl std::fmt::Display for FragmentSourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stale or unknown fragment; search again before reading")
+    }
+}
+impl std::error::Error for FragmentSourceChanged {}
+
 pub fn read_fragment(
     store: &LocalStore,
     keys: &SessionKeys,
@@ -141,31 +151,31 @@ pub fn read_fragment(
     let source = diaries(store)?
         .into_iter()
         .find(|m| m.id == source_id)
-        .context("diary source not found or no longer active")?;
+        .ok_or(FragmentSourceChanged)?;
     let entry = MemoryEngine::open(keys, &source)?;
     let revision = version(&source);
     let mut locator = fragment_id.split('.');
     anyhow::ensure!(
         locator.next() == Some("d1"),
-        "stale or unknown fragment; search again before reading"
+        FragmentSourceChanged
     );
     let start = locator
         .next()
         .and_then(|v| v.parse::<usize>().ok())
-        .context("invalid fragment start")?;
+        .ok_or(FragmentSourceChanged)?;
     let end = locator
         .next()
         .and_then(|v| v.parse::<usize>().ok())
-        .context("invalid fragment end")?;
+        .ok_or(FragmentSourceChanged)?;
     let chars: Vec<char> = entry.content.chars().collect();
     anyhow::ensure!(
         start < end && end <= chars.len() && end - start <= fragments::CHUNK_CHARS,
-        "stale or unknown fragment; search again before reading"
+        FragmentSourceChanged
     );
     let target = piece(&entry, &revision, &chars, start, end);
     anyhow::ensure!(
         target.fragment_id == fragment_id,
-        "stale or unknown fragment; search again before reading"
+        FragmentSourceChanged
     );
     let mut selected = vec![target];
     if neighbors == 1 {

@@ -28,6 +28,7 @@ pub(super) struct Request {
     #[serde(default)]
     engine: Engine,
     mirror: Option<String>,
+    variant: Option<String>,
 }
 
 #[cfg(test)]
@@ -49,7 +50,7 @@ pub(super) async fn enqueue(scope: RestScope, input: Request) -> V1Result<Respon
                 model: input.model_id,
                 backend: "onnx".into(),
                 engine: input.engine,
-                variant: None,
+                variant: input.variant,
             },
             &registry,
         )

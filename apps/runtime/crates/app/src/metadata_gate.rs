@@ -5,6 +5,31 @@ use crate::transport::MemoryTransport;
 
 pub const MODE_KEY: &str = "memory_metadata_v1_mode";
 
+#[derive(Debug)]
+pub enum WriteError {
+    Disabled,
+    InvalidMetadata(&'static str),
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("memory_metadata_v1_disabled"),
+            Self::InvalidMetadata(message) => write!(f, "invalid_metadata: {message}"),
+        }
+    }
+}
+impl std::error::Error for WriteError {}
+
+/// Read durable intent without treating SQLite failures as an absent receipt.
+pub fn read_persisted_value(store: &LocalStore, key: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let connection = rusqlite::Connection::open_with_flags(
+        store.library_identity()?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(connection.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0)).optional()?)
+}
+
 /// This local declaration does not exclude old or offline writers.
 pub fn mode(store: &LocalStore) -> Result<String> {
     let value = store.meta_get(MODE_KEY)?.unwrap_or_else(|| "isolated".to_owned());
@@ -145,10 +170,10 @@ pub fn ensure_write(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
     entry.metadata.validate()?;
     ensure!(entry.metadata.memory_contract != 0 || !matches!(entry.kind,
         crate::memory::Kind::Hypothesis | crate::memory::Kind::Reflection | crate::memory::Kind::SelfNote),
-        "invalid_metadata: new kind requires memory contract 1");
+        WriteError::InvalidMetadata("new kind requires memory contract 1"));
     crate::memory::model::metadata::validate_extra_fields(&entry.unknown_fields)?;
     if entry.metadata.memory_contract != 0 {
-        ensure!(store.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
+        ensure!(store.memory_metadata_v1_enabled()?, WriteError::Disabled);
         mode(store)?;
         require_support()?;
     }
@@ -211,7 +236,7 @@ pub fn ensure_sources(keys: &crate::SessionKeys, store: &LocalStore, entry: &Mem
     while let Some((id, exiting)) = stack.pop() {
         if exiting { active.remove(&id); complete.insert(id); continue; }
         if complete.contains(&id) { continue; }
-        ensure!(active.insert(id.clone()), "invalid_metadata: required source cycle");
+        ensure!(active.insert(id.clone()), WriteError::InvalidMetadata("required source cycle"));
         stack.push((id.clone(), true));
         if let Some(sources) = graph.get(&id) {
             for source in sources.iter().filter(|source| source.required) {

@@ -17,7 +17,6 @@ mod main_create_tests;
 #[path = "sse_cursor_tests.rs"]
 mod sse_cursor_tests;
 use sse_cursor_tests::events;
-
 #[path = "model_switch_tests.rs"]
 mod model_switch_tests;
 #[path = "route_fixture_helpers.rs"]
@@ -27,7 +26,6 @@ use route_fixture_helpers::check_light_status_and_legacy_aliases;
 mod host_config_tests;
 #[path = "space_members_tests.rs"]
 mod space_members_tests;
-
 const TEST: &str = "runtime_http::v1::operations::tests::scoped_sync_sse_on_production_router";
 const DEEPEN_TEST: &str = "runtime_http::v1::operations::tests::scoped_deepen_on_production_router";
 const SPACE_TEST: &str = "runtime_http::v1::operations::tests::device_local_space_patch_on_production_router";
@@ -52,7 +50,6 @@ fn scoped_deepen_on_production_router() -> Result<()> {
 fn device_local_space_patch_on_production_router() -> Result<()> {
     production_router_fixture(SPACE_TEST)
 }
-
 pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
     if std::env::var_os(CHILD).is_none() {
         let directory = tempfile::tempdir()?;
@@ -89,6 +86,8 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
     fs::create_dir_all(token.parent().context("fixture token parent")?)?;
     fs::write(&token, TOKEN)?;
     let (password, urk, salt, wrapped, nonce) = auth::new_vault_v4()?;
+    // The app test-support loader also needs this disposable host credential.
+    std::env::set_var("RSRS_SUPER", &password);
     let session_data = space_members_tests::fixture_session(test, salt, nonce, wrapped);
     let session = auth::write_session_json(&session_data)?;
     let unlock = || -> Result<()> {
@@ -378,7 +377,7 @@ async fn check_resource_routes(app: &Router) -> Result<()> {
     assert_eq!(recall(None, query.clone()).await?.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(recall(Some(TOKEN), json!({"query":"x","top_k":101})).await?.status(), StatusCode::BAD_REQUEST);
     assert_eq!(recall(Some(TOKEN), json!({"query":"x","space_id":"other"})).await?.status(), StatusCode::NOT_FOUND);
-    assert_eq!(json_response(recall(Some(TOKEN), query.clone()).await?, StatusCode::OK).await?, json!({"hits":[]}));
+    assert_eq!(json_response(recall(Some(TOKEN), query.clone()).await?, StatusCode::OK).await?["hits"], json!([]));
 
     let content = format!("orchid fixture keyword {}", "\u{1f680}".repeat(26_000));
     let response = send(
@@ -405,14 +404,14 @@ async fn check_resource_routes(app: &Router) -> Result<()> {
     assert_eq!(edited["content"], content);
     assert_eq!(edited["title"], "edited");
     assert_eq!(edited["tags"], json!(["rest"]));
-    let stored = json_response(
-        request(app, "GET", &path, Some(TOKEN)).await?,
-        StatusCode::OK,
-    )
-    .await?;
-    assert_eq!(stored, edited);
+    assert!(edited["operation_id"].is_string());
+    let mut expected = edited.clone();
+    expected.as_object_mut().context("edited memory object")?.remove("operation_id");
+    let stored = json_response(request(app, "GET", &path, Some(TOKEN)).await?, StatusCode::OK)
+        .await?;
+    assert_eq!(stored, expected);
     let ranked = json_response(recall(Some(TOKEN), query.clone()).await?, StatusCode::OK).await?;
-    assert_eq!(ranked["hits"][0]["memory"], edited);
+    assert_eq!(ranked["hits"][0]["memory"], expected);
     assert!(ranked["hits"][0]["score"].is_number());
     assert_eq!(
         request(app, "DELETE", &path, Some(TOKEN)).await?.status(),
@@ -422,7 +421,7 @@ async fn check_resource_routes(app: &Router) -> Result<()> {
         request(app, "GET", &path, Some(TOKEN)).await?.status(),
         StatusCode::NOT_FOUND
     );
-    assert_eq!(json_response(recall(Some(TOKEN), query).await?, StatusCode::OK).await?, json!({"hits":[]}));
+    assert_eq!(json_response(recall(Some(TOKEN), query).await?, StatusCode::OK).await?["hits"], json!([]));
 
     let add_diary = |content| {
         send(
@@ -495,7 +494,7 @@ async fn check_organize_suggestions(app: &Router) -> Result<()> {
     let child_path = format!("/v1/memories/{child_id}");
     assert_eq!(
         json_response(request(app, "GET", &child_path, Some(TOKEN)).await?, StatusCode::OK).await?,
-        last_child
+        space_members_tests::device_space_tests::persisted_record(&last_child)?
     );
     assert_eq!(
         request(app, "DELETE", &child_path, Some(TOKEN)).await?.status(),

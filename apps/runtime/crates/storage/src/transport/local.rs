@@ -19,7 +19,7 @@ use crate::memory::model::StoredMemory;
 mod catalog;
 pub use catalog::ActiveTreeCatalog;
 mod feedback;
-pub use feedback::FeedbackCounts;
+pub use feedback::{FeedbackCounts, QueryFeedbackInputError};
 mod schema_version;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod migration_backup;

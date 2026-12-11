@@ -107,14 +107,27 @@ fn compatibility_alias_uses_same_deferred_and_admission_path() -> anyhow::Result
                 (Some(true), _) => "degraded",
                 _ => anyhow::bail!("legacy health did not report startup state"),
             };
-            assert_eq!(
-                health,
-                serde_json::json!({
-                    "status": expected,
-                    "instance_id": instance,
-                    "capabilities": [],
-                })
-            );
+            assert_eq!(health["status"], expected);
+            assert_eq!(health["instance_id"], instance);
+            assert_eq!(health["capabilities"], serde_json::json!([]));
+            assert_eq!(health["pid"], std::process::id());
+            assert!(health["generation"].is_u64());
+            assert!(health["store_ready"].is_boolean());
+            assert!(health["data_dir"].as_str().is_some_and(|path| !path.is_empty()));
+            assert!(matches!(
+                health["workspace_mode"].as_str(),
+                Some("normal" | "readonly" | "off")
+            ));
+            assert!(health["session"]["has_token"].is_boolean());
+            assert!(health["session"]
+                .get("user")
+                .is_some_and(|user| user.is_null() || user.is_string()));
+            assert!(health
+                .get("account_id")
+                .is_some_and(|account| account.is_null() || account.is_string()));
+            assert!(health
+                .get("local_total")
+                .is_some_and(|total| total.is_null() || total.is_u64()));
 
             let (status, problem) =
                 body(&exchange(bound, post("/v1/health", &host, &origin)).await?)?;
