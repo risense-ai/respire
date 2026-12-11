@@ -1,11 +1,20 @@
 {
   "name": "respire",
-  "description": "Local-first encrypted AI memory. Recall and remember through MCP. Do not run the rsrs CLI inside the WorkBuddy sandbox.",
+  "name_en": "Respire",
+  "description": "Local-first encrypted AI memory. Recall and remember directly through Runtime HTTP MCP.",
+  "description_zh": "本地优先的加密 AI 记忆，直接通过 Runtime HTTP MCP 检索和保存记忆。",
+  "description_en": "Local-first encrypted AI memory. Recall and remember directly through Runtime HTTP MCP.",
   "source": "respire",
   "type": "mcp",
-  "version": "1.0.6",
-  "minWorkbuddyVersion": "5.0.0",
-  "examples": [
+  "auth_mode": "token",
+  "version": "1.0.7",
+  "minWorkbuddyVersion": "4.23.0",
+  "examples_zh": [
+    "记住今天的结论",
+    "回忆上次如何解决这个问题",
+    "将这个决定保存到记忆中"
+  ],
+  "examples_en": [
     "Remember today's conclusion",
     "Recall how this problem was fixed last time",
     "Store this decision in memory"
