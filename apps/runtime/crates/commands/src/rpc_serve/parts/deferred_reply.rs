@@ -38,6 +38,7 @@ fn enqueue_prepare(request: &RpcRequest, identity: &OperationIdentity) -> Result
             reply,
             sync_context: None,
             deadline,
+            mcp: None,
         },
         operation_id: identity.operation_id.clone(),
         operation,
@@ -131,6 +132,19 @@ fn enqueue_job_scoped(
     operation_id: String,
     scope: RuntimeRequestScope,
 ) -> std::result::Result<Arc<crate::admission::QueueDeadline>, String> {
+    enqueue_authorized_job(tx, args, stop, reply, wait, operation_id, scope, None)
+}
+
+fn enqueue_authorized_job(
+    tx: &Sender<Job>,
+    args: Vec<String>,
+    stop: bool,
+    reply: Reply,
+    wait: Duration,
+    operation_id: String,
+    scope: RuntimeRequestScope,
+    mcp: Option<McpAuthority>,
+) -> std::result::Result<Arc<crate::admission::QueueDeadline>, String> {
     if !stop && business_paused() {
         return Err("runtime_maintenance: runtime maintenance rejected queued business".to_owned());
     }
@@ -192,6 +206,9 @@ fn enqueue_job_scoped(
         } else {
             validate_job_scope(&scope)?;
         }
+        if let Some(authority) = &mcp {
+            authority.verify(&scope)?;
+        }
         admitted.push(Admitted {
             operation_id: operation_id.clone(),
             kind: if stop { "stop" } else { "rpc" },
@@ -209,6 +226,7 @@ fn enqueue_job_scoped(
         reply,
         sync_context,
         deadline: Arc::clone(&deadline),
+        mcp,
     })
     .map_err(|_| "runtime worker is gone".to_owned())?;
     wake_dispatcher();
@@ -269,35 +287,27 @@ fn mcp_request(args: Vec<String>, scope: RuntimeRequestScope) -> RpcRequest {
         operation_id: Some(uuid::Uuid::new_v4().to_string()),
         idempotency_key: None,
         parent_operation_id: None,
-        method: "cli.exec".to_owned(),
+        method: "mcp.call".to_owned(),
         args,
         queue_wait_ms: None,
         lifecycle: None,
     }
 }
 
-pub fn execute_json(args: Vec<String>) -> std::result::Result<Value, String> {
-    let tx = {
-        let guard = JOB_TX
-            .get()
-            .ok_or_else(|| "runtime worker is not running".to_owned())?
-            .lock()
-            .map_err(|_| "runtime worker lock poisoned".to_owned())?;
-        guard.clone()
-    };
+pub(crate) fn execute_mcp_json(
+    tool: &str,
+    arguments: &Value,
+    context: &crate::host_hooks::McpHttpIn,
+) -> std::result::Result<Value, String> {
+    let args = crate::runtime_mcp::tool_argv(tool, arguments)?;
     validate_business_config().map_err(|error| {
         json!({"error": error, "code": "invalid_config"}).to_string()
     })?;
-    let request = mcp_request(args, current_scope());
+    let scope = context.expected_scope.clone().unwrap_or_else(current_scope);
+    let request = mcp_request(args, scope);
     let operation_id = request.operation_id.clone();
     let scope = request.scope.clone();
-    let (send, receive) = mpsc::channel();
-    dispatch_deferred(request, &tx, move |response| {
-        let _ = send.send(response);
-    });
-    let response = receive
-        .recv()
-        .map_err(|_| "runtime worker dropped the MCP receipt".to_owned())?;
+    let response = dispatch_mcp(request, tool, &context.policy, context.lan_fp);
     let mut envelope = match response.envelope.as_ref() {
         Some(envelope) => serde_json::to_value(envelope).map_err(|error| error.to_string())?,
         None => json!({"error":response.error, "code":response.code}),

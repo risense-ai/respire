@@ -68,7 +68,7 @@ fn dispatch_loop_inner(
                 drop(admission);
                 let _active = ClassifyGuard;
                 SYNC_CONTEXT.with(|context| context.set(Some((generation, -1))));
-                let result = capture_scoped(&job.scope, job.args);
+                let result = capture_authorized(&job.scope, job.args, job.mcp.as_ref());
                 let _ = job.reply.send(result);
             }
         });
@@ -140,7 +140,7 @@ fn dispatch_loop_inner(
                 }
                 WRITE_RUNNING.store(true, Ordering::Release);
                 drop(admission);
-                let changing_context = !is_context_query(&job.args)
+                let changing_context = job.mcp.is_none() && !is_context_query(&job.args)
                     && matches!(command_name(&job.args), Some("login" | "logout" | "register" | "keygen" | "config" | "session" | "agent-config" | "sync-reset" | "account" | "space" | "fivekeys" | "super-reset"));
                 let scope_write = if changing_context { Some(SCOPE_EXECUTION.write()) } else { None };
                 let scope_read = if !changing_context { Some(SCOPE_EXECUTION.read()) } else { None };
@@ -166,7 +166,7 @@ fn dispatch_loop_inner(
                     let _ = job.reply.send(rejected);
                     continue;
                 }
-                let captured = capture_scoped_locked(&job.scope, job.args);
+                let captured = capture_authorized_locked(&job.scope, job.args, job.mcp.as_ref());
                 // A host-owned command was rejected before execution; its scope did not change.
                 let changing_context = changing_context && !captured.as_ref().is_ok_and(|captured| {
                     captured.envelope.details.get("error_type").and_then(Value::as_str)
@@ -279,6 +279,12 @@ fn dispatch_loop_inner(
                         let _ = job.reply.send(Err(error));
                         continue;
                     }
+                    if let Some(authority) = &job.mcp {
+                        if let Err(error) = authority.verify(&job.scope) {
+                            let _ = job.reply.send(Err(error));
+                            continue;
+                        }
+                    }
                 }
                 if respire_app::service::off_mode() {
                     let parsed = crate::cli_def::Cli::try_parse_from(
@@ -293,7 +299,7 @@ fn dispatch_loop_inner(
                             let _ = job.reply.send(Err(QUEUE_EXPIRED.into()));
                             continue;
                         }
-                        let captured = capture_scoped_locked(&job.scope, job.args);
+                        let captured = capture_authorized_locked(&job.scope, job.args, job.mcp.as_ref());
                         let _ = job.reply.send(captured);
                         continue;
                     }
@@ -441,7 +447,7 @@ fn dispatch_loop_inner(
                     mark_worker();
                     let scope = job.scope.clone();
                     let kick_after = should_kick_index_after_non_exclusive(&job.args);
-                    let captured = capture_scoped(&scope, job.args);
+                    let captured = capture_authorized(&scope, job.args, job.mcp.as_ref());
                     if kick_after {
                         kick_index();
                     }

@@ -5,6 +5,25 @@ pub struct Job {
     pub reply: Reply,
     pub sync_context: Option<(usize, i64)>,
     pub deadline: Arc<crate::admission::QueueDeadline>,
+    pub mcp: Option<McpAuthority>,
+}
+
+#[derive(Clone)]
+pub struct McpAuthority {
+    pub lan_fp: Option<[u8; 32]>,
+    pub expected_scope: RuntimeRequestScope,
+    pub tool: String,
+}
+
+impl McpAuthority {
+    fn verify(&self, scope: &RuntimeRequestScope) -> std::result::Result<(), String> {
+        if self.lan_fp.is_some_and(|fp| !crate::runtime_http::lan_auth::lan_record_is_current(&fp)) {
+            return Err("unauthorized: LAN authentication is no longer current".into());
+        }
+        validate_scope(Some(scope), &self.expected_scope).map_err(|(code, error)| format!("{code}: {error}"))?;
+        crate::runtime_mcp::ToolPolicy::check_service_mode(&self.tool)
+            .map_err(|error| format!("tool_denied: {error}"))
+    }
 }
 
 type CommandResult = std::result::Result<crate::output_state::Captured, String>;

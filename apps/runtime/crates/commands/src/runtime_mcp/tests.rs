@@ -146,13 +146,13 @@ fn write_and_bounded_inputs_fail_closed() -> Result<(), String> {
 }
 
 #[test]
-fn remember_maps_without_destructive_merge() -> anyhow::Result<()> {
+fn remember_maps_explicit_merge() -> anyhow::Result<()> {
     let outcome = tool_argv(
         "memory_remember",
         &serde_json::json!({"content":"candidate","merge_ids":"old"}),
     )
     .map_err(anyhow::Error::msg);
-    assert!(outcome.is_err_and(|error| error.to_string().contains("merge requires")));
+    assert_eq!(outcome?, ["remember", "--merge-ids=old", "--", "candidate"]);
     Ok(())
 }
 
@@ -217,9 +217,10 @@ fn mcp_initialization_and_invalid_requests_have_json_rpc_envelopes() -> anyhow::
         deny: Default::default(),
         deny_all: false,
     };
+    let context = test_context(policy);
     let initialized = handle_request(
         &serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"initialize"}),
-        &policy,
+        &context,
     )
     .ok_or_else(|| anyhow::anyhow!("initialize response missing"))?;
     assert_eq!(initialized["result"]["protocolVersion"], PROTOCOL_VERSION);
@@ -232,7 +233,7 @@ fn mcp_initialization_and_invalid_requests_have_json_rpc_envelopes() -> anyhow::
         serde_json::json!({"jsonrpc":"1.0", "id":1, "method":"ping"}),
         serde_json::json!({"jsonrpc":"2.0", "id":{}, "method":"ping"}),
     ] {
-        let reply = handle_request(&invalid, &policy)
+        let reply = handle_request(&invalid, &context)
             .ok_or_else(|| anyhow::anyhow!("invalid request response missing"))?;
         assert_eq!(reply["error"]["code"], -32600);
         assert!(reply["id"].is_null());
@@ -252,8 +253,85 @@ fn mcp_notifications_have_no_synthetic_reply() {
             origin: "http://127.0.0.1:1".to_owned(),
             accept: "application/json".to_owned(),
             body: body.to_owned(),
+            ..test_context(default_policy())
         });
         assert_eq!(status, 202);
         assert!(response.is_empty());
+    }
+}
+
+fn default_policy() -> ToolPolicy {
+    ToolPolicy { allow: None, allow_all: false, deny: Default::default(), deny_all: false }
+}
+
+fn test_context(policy: ToolPolicy) -> McpHttpIn {
+    McpHttpIn {
+        method: "POST".into(), path: "/mcp".into(), origin: "http://127.0.0.1:1".into(),
+        accept: "application/json".into(), body: String::new(),
+        lan_fp: None, expected_scope: None, policy,
+    }
+}
+
+#[test]
+fn new_tools_and_self_note_metadata_reach_the_command_parser() -> anyhow::Result<()> {
+    use clap::Parser;
+    for (tool, arguments, expected) in [
+        ("memory_prompt", serde_json::json!({}), "prompt"),
+        ("memory_candidates", serde_json::json!({"content":"--help"}), "candidates"),
+        ("memory_agent_config", serde_json::json!({}), "agent-config"),
+        ("memory_retitle", serde_json::json!({"id":"--help","title":"--version"}), "retitle"),
+        ("memory_sync", serde_json::json!({}), "sync"),
+        ("memory_recall", serde_json::json!({"query":"--help","project":"--version"}), "recall"),
+    ] {
+        let argv = tool_argv(tool, &arguments).map_err(anyhow::Error::msg)?;
+        assert_eq!(argv.first().map(String::as_str), Some(expected));
+        let parsed = crate::cli_def::Cli::try_parse_from(std::iter::once("rsrs".to_owned()).chain(argv))?;
+        if let Some(crate::cli_def::Command::Recall { project, .. }) = parsed.command {
+            assert_eq!(project.as_deref(), Some("--version"));
+        }
+    }
+    let metadata = serde_json::json!({
+        "content":"note", "id":"entry", "type":"self", "kind":"self",
+        "summary":"candidate summary", "source_refs":[{
+            "id":"f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "revision":format!("sha256:{}", "a".repeat(64)), "required":true
+        }],
+        "valid_until":"2027-01-01T00:00:00.000Z", "review_at":"2026-12-20T00:00:00.000Z",
+        "artifact":{"path":"src/lib.rs", "repo":"respire", "commit":"abc123", "purpose":"evidence"}
+    });
+    for tool in ["memory_remember", "memory_update"] {
+        let argv = tool_argv(tool, &metadata).map_err(anyhow::Error::msg)?;
+        let parsed = crate::cli_def::Cli::try_parse_from(std::iter::once("rsrs".to_owned()).chain(argv))?;
+        let flags = match parsed.command {
+            Some(crate::cli_def::Command::Remember { metadata, .. } | crate::cli_def::Command::Update { metadata, .. }) => metadata,
+            _ => anyhow::bail!("metadata changed the command"),
+        };
+        assert_eq!(flags.summary.as_deref(), Some("candidate summary"));
+        assert!(flags.source_refs.is_some());
+        assert!(flags.valid_until.is_some());
+        assert!(flags.review_at.is_some());
+        assert!(flags.artifact.is_some());
+        let clear = tool_argv(tool, &serde_json::json!({"content":"note","id":"entry","clear_summary":true,"clear_source_refs":true,"clear_valid_until":true,"clear_review_at":true,"clear_artifact":true})).map_err(anyhow::Error::msg)?;
+        crate::cli_def::Cli::try_parse_from(std::iter::once("rsrs".to_owned()).chain(clear))?;
+        assert!(tool_argv(tool, &serde_json::json!({"content":"note","id":"entry","summary":"value","clear_summary":true})).is_err());
+        assert!(tool_argv(tool, &serde_json::json!({"content":"note","id":"entry","source_refs":"invalid"})).is_err());
+    }
+    assert!(tool_argv("memory_agent_config", &serde_json::json!({"set":"readonly=false"})).is_err());
+    Ok(())
+}
+
+#[test]
+fn discovery_exposes_new_tools_metadata_and_english_product_names() {
+    let catalog = tools_list(&default_policy());
+    for name in ["memory_prompt", "memory_candidates", "memory_agent_config", "memory_retitle", "memory_sync"] {
+        assert!(catalog["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name)));
+    }
+    for (name, description, schema) in tools() {
+        assert!(!description.contains("rsrs"), "{name}: {description}");
+        if matches!(name, "memory_remember" | "memory_update") {
+            for field in ["summary", "source_refs", "valid_until", "review_at", "artifact", "clear_summary", "clear_source_refs", "clear_valid_until", "clear_review_at", "clear_artifact"] {
+                assert!(schema["properties"].get(field).is_some(), "{name}: {field}");
+            }
+        }
     }
 }
