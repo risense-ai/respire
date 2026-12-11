@@ -2,6 +2,26 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Debug)]
+pub enum QueryFeedbackInputError {
+    InvalidSource,
+    EmptyIds,
+    RequestNotFound,
+    NotCandidate,
+}
+
+impl std::fmt::Display for QueryFeedbackInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidSource => "feedback source must be human, model, or task_outcome",
+            Self::EmptyIds => "feedback ids are empty",
+            Self::RequestNotFound => "query log request not found or not yet persisted; retry the explicit request id",
+            Self::NotCandidate => "feedback must name a complete candidate memory id from that request",
+        })
+    }
+}
+impl std::error::Error for QueryFeedbackInputError {}
+
 #[derive(Debug, Default, serde::Serialize)]
 pub struct FeedbackCounts {
     pub good: BTreeMap<String, u64>,
@@ -59,9 +79,9 @@ impl LocalStore {
     ) -> Result<u64> {
         anyhow::ensure!(
             matches!(source, "human" | "model" | "task_outcome"),
-            "feedback source must be human, model, or task_outcome"
+            QueryFeedbackInputError::InvalidSource
         );
-        anyhow::ensure!(!ids.is_empty(), "feedback ids are empty");
+        anyhow::ensure!(!ids.is_empty(), QueryFeedbackInputError::EmptyIds);
         let transaction = self.connection.unchecked_transaction()?;
         let row: Option<(i64, String)> = transaction
             .query_row(
@@ -70,14 +90,12 @@ impl LocalStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let (log_id, candidates) = row.context(
-            "query log request not found or not yet persisted; retry the explicit request id",
-        )?;
+        let (log_id, candidates) = row.ok_or(QueryFeedbackInputError::RequestNotFound)?;
         let candidates: Vec<String> = serde_json::from_str(&candidates)?;
         for id in ids {
             anyhow::ensure!(
                 candidates.contains(id),
-                "feedback must name a complete candidate memory id from that request"
+                QueryFeedbackInputError::NotCandidate
             );
         }
         let mut revision = 0;

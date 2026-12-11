@@ -16,7 +16,7 @@ use respire_app::{
     MemoryEntry, MemoryQuery,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::net::SocketAddr;
 
 pub(super) fn routes(bound: SocketAddr) -> Router {
@@ -34,6 +34,9 @@ struct Recall {
     query: String,
     space_id: Option<String>,
     top_k: Option<usize>,
+    r#type: Option<String>,
+    project: Option<String>,
+    related: Option<bool>,
 }
 
 async fn handle(
@@ -51,26 +54,54 @@ async fn handle(
     if input.query.trim().is_empty() || !(1..=100).contains(&limit) {
         return Err(transport::invalid());
     }
-    let query = MemoryQuery::new(&input.query).limit(limit);
+    let mut query = MemoryQuery::new(&input.query).limit(limit);
+    if let Some(kind) = input.r#type {
+        query.kind =
+            Some(respire_app::memory::Kind::try_from_str(&kind).ok_or_else(transport::invalid)?);
+    }
+    query.project = input.project;
     let hits = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
         reads::with_memory_store(ctx, input.space_id, |store, device_local| {
-            rank(ctx, store, &query, device_local).map_err(|_| transport::unavailable())
+            let hits = rank(ctx, store, &query, device_local).map_err(super::writes::write_failure)?;
+            let items = hits.iter().map(|(score, entry)| {
+                let memory = super::writes::memory_fields::item(entry)?;
+                let mut hit = json!({"score":score});
+                if let Some(evidence) = memory.get("evidence") {
+                    hit["evidence"] = evidence.clone();
+                }
+                hit["memory"] = memory;
+                Ok(hit)
+            }).collect::<V1Result<Vec<_>>>()?;
+            let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
+            let related = if input.related.unwrap_or(true) {
+                ctx.library.with_recall_review(store, &ctx.scope.account, |_, source| {
+                    respire_app::core_sdk::execute::<Value>("related_business", json!({
+                        "model":store.retrieval_model()?,"snapshots":source.snapshots(),"query":query,
+                        "ids":ids,"pairs":store.recall_pairs(&ids)?,
+                    }))
+                }).map_err(super::writes::write_failure)?
+            } else { json!({"related":[]}) };
+            let request_id = if respire_app::service::workspace_mode() == "normal" {
+                let request_id = uuid::Uuid::new_v4().to_string();
+                let scores: Vec<_> = hits.iter().map(|(score, _)| *score).collect();
+                store.log_query_request(&request_id, &query.text, query.project.as_deref().unwrap_or_default(), "", &ids, &scores)
+                    .map_err(super::writes::write_failure)?;
+                Some(request_id)
+            } else { None };
+            Ok(json!({"hits":items,"related":related["related"],"request_id":request_id}))
         })
     })
     .await?;
     super::owner_control::bounded_blocking(move || transport::with_scope(&scope, || Ok(())))
         .await?;
-    transport::json_response(
-        StatusCode::OK,
-        json!({"hits": hits.into_iter().map(|(score, entry)| {
-        json!({"memory": reads::item(entry), "score": score})
-    }).collect::<Vec<_>>()}),
-    )
+    transport::json_response(StatusCode::OK, hits)
 }
 
 fn rank(
-    ctx: &LibraryContext<'_>, store: &respire_app::transport::local::LocalStore,
-    query: &MemoryQuery, device_local: bool,
+    ctx: &LibraryContext<'_>,
+    store: &respire_app::transport::local::LocalStore,
+    query: &MemoryQuery,
+    device_local: bool,
 ) -> anyhow::Result<Vec<(f32, MemoryEntry)>> {
     let selection = store.active_selection()?;
     let run = || {
@@ -87,10 +118,11 @@ fn rank(
                 }
                 // The ordinary worker owns only the serving profile. Never
                 // send it work from a separately locked device-local space.
-                if !device_local && source
-                    .memories()
-                    .iter()
-                    .any(|row| !row.deleted && row.local_artifact.is_empty())
+                if !device_local
+                    && source
+                        .memories()
+                        .iter()
+                        .any(|row| !row.deleted && row.local_artifact.is_empty())
                 {
                     crate::rpc_worker::kick_index();
                 }

@@ -9,6 +9,13 @@ mod owner_views;
 mod retire_errors;
 const BASE: &str = "/v1/spaces";
 
+pub(in super::super) fn persisted_record(created: &Value) -> Result<Value> {
+    assert!(created["operation_id"].is_string());
+    let mut record = created.as_object().context("created memory object")?.clone();
+    record.remove("operation_id");
+    Ok(Value::Object(record))
+}
+
 async fn create(app: &Router, token: Option<&str>, body: Value) -> Result<Response> {
     send(app, "POST", BASE, token, Some(body)).await
 }
@@ -177,7 +184,8 @@ async fn check_memory_isolation(app: &Router, alpha: &str, beta: &str, local: bo
     let recall = send(app, "POST", "/v1/memories/recall", Some(TOKEN), Some(json!({
         "space_id": alpha, "query": "A new space has no candidates",
     }))).await?;
-    assert_eq!(json_response(recall, StatusCode::OK).await?, json!({"hits":[]}));
+    let recall = json_response(recall, StatusCode::OK).await?;
+    assert_eq!(recall["hits"], json!([]));
     let empty = scoped_outbox_counts(alpha, beta).await?;
     assert_eq!([empty.1, empty.2], [0, 0]);
     let alpha_entry = json_response(create(alpha, "Isolation fixture alpha").await?, StatusCode::CREATED).await?;
@@ -189,7 +197,7 @@ async fn check_memory_isolation(app: &Router, alpha: &str, beta: &str, local: bo
     for (space, own) in [(alpha, &alpha_entry), (beta, &beta_entry), (alpha, &alpha_entry)] {
         let reply = request(app, "GET", &format!("{path}?space_id={space}"), Some(TOKEN)).await?;
         let page = json_response(reply, StatusCode::OK).await?;
-        assert_eq!(page["items"], json!([own]));
+        assert_eq!(page["items"], json!([persisted_record(own)?]));
     }
     // Exercise the built-in pending-index lexical channel using two genuine
     // encrypted contents, not a fixture provider or a manufactured empty result.
@@ -331,7 +339,7 @@ async fn check_active_recall(
     assert_eq!(json_response(active_delete, StatusCode::CONFLICT).await?["code"], "space_is_active");
 
     let list = request(app, "GET", "/v1/memories", Some(TOKEN)).await?;
-    assert_eq!(json_response(list, StatusCode::OK).await?["items"], json!([beta_entry]));
+    assert_eq!(json_response(list, StatusCode::OK).await?["items"], json!([persisted_record(beta_entry)?]));
     let status = request(app, "GET", "/v1/status/light", Some(TOKEN)).await?;
     assert_eq!(json_response(status, StatusCode::OK).await?["space_id"], beta);
     let recall = |selected, query| async move {
@@ -363,7 +371,7 @@ async fn check_active_recall(
     assert_eq!(send(app, "PATCH", &alpha_path, Some(TOKEN), Some(json!({"content":"cannot change alpha"}))).await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(send(app, "DELETE", &alpha_path, Some(TOKEN), None).await?.status(), StatusCode::NOT_FOUND);
     let detail = request(app, "GET", &saved_path, Some(TOKEN)).await?;
-    assert_eq!(json_response(detail, StatusCode::OK).await?, saved);
+    assert_eq!(json_response(detail, StatusCode::OK).await?, persisted_record(&saved)?);
     let edited = send(app, "PATCH", &saved_path, Some(TOKEN), Some(json!({"content":"updated beta memory"}))).await?;
     assert_eq!(json_response(edited, StatusCode::OK).await?["content"], "updated beta memory");
     let counts_after = scoped_outbox_counts(alpha, beta).await?;
@@ -371,7 +379,7 @@ async fn check_active_recall(
     assert!(counts_after.2 > counts_before.2);
     assert_eq!(send(app, "DELETE", &saved_path, Some(TOKEN), None).await?.status(), StatusCode::NO_CONTENT);
     let reply = request(app, "GET", "/v1/memories", Some(TOKEN)).await?;
-    assert_eq!(json_response(reply, StatusCode::OK).await?["items"], json!([beta_entry]));
+    assert_eq!(json_response(reply, StatusCode::OK).await?["items"], json!([persisted_record(beta_entry)?]));
 
     let child_sync = request(app, "GET", "/v1/sync/status", Some(TOKEN)).await?;
     assert_eq!(json_response(child_sync, StatusCode::OK).await?["state"], "offline");

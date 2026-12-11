@@ -64,6 +64,8 @@ fn scoped_archive_over_loopback() -> Result<()> {
     fs::create_dir_all(token.parent().context("missing fixture token parent")?)?;
     fs::write(&token, TOKEN)?;
     let (password, urk, salt, wrapped, nonce) = auth::new_vault_v4()?;
+    // The app test-support loader also needs this disposable host credential.
+    std::env::set_var("RSRS_SUPER", &password);
     let session = auth::write_session_json(&json!({
         "user": "backup-fixture", "vault_version": 4, "kdf_salt": salt,
         "urk_nonce": nonce, "wrapped_urk": wrapped,

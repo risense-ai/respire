@@ -28,7 +28,18 @@ const cases = [
   ["GET /v1/backups/export",200], ["POST /v1/backups/import",202], ["GET /v1/grants",200],
   ["DELETE /v1/grants/{grantId}",204], ["GET /v1/stats",200], ["GET /v1/query-log",200],
   ["GET /v1/memories/{memoryId}/reviews",200], ["GET /v1/sync/conflicts",200],
-  ["POST /v1/auth/handshake",200,{scopes}]
+  ["POST /v1/auth/handshake",200,{scopes}],
+  ["GET /v1/memories/resolve",200,undefined,"prefix=note-999"],
+  ["GET /v1/memories/receipts/{operationId}",200],
+  ["POST /v1/memories/candidates",200,{content:"field notes"}],
+  ["POST /v1/memories/merge",201,{ids:["note-1","note-3"],content:"Merged field notes"}],
+  ["GET /v1/memories/{memoryId}/chain",200],
+  ["POST /v1/memories/{memoryId}/retitle",200,{title:"Retitled field notes"}],
+  ["GET /v1/tree",200], ["GET /v1/taxonomy",200], ["GET /v1/prompt",200], ["GET /v1/agent-config",200],
+  ["GET /v1/reviews/due",200], ["GET /v1/organize/resort-status",200], ["GET /v1/organize/audit",200],
+  ["GET /v1/models/progress",200], ["GET /v1/diary/search",200,undefined,"query=field&mode=lexical"],
+  ["GET /v1/diary/fragment",200,undefined,"source_id=day-1&fragment_id=day-1%3A0"],
+  ["POST /v1/query-log/mark",200,{request_id:"00000000-0000-4000-8000-000000000001",ids:["note-1"],good:true,source:"human"}]
 ];
 async function issueProof(h,scenario = "multi-account") {
   const response = await h.call("POST","/preview/owner-challenge?scenario="+scenario,{});
@@ -57,23 +68,30 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 46 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,46);
-  assert.equal(cases.length,46);
+test("canonical parity is exactly 63 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,63);
+  assert.equal(cases.length,63);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
+  for (const key of ["GET /v1/memories/resolve","GET /v1/tree","GET /v1/taxonomy"])
+    assert.throws(()=>validate({},methods.get(key).responses[200].schema));
+  assert.throws(()=>validate({nodes:[{id:"bad"}]},methods.get("GET /v1/tree").responses[200].schema));
 });
-for (const [key,expected,input] of cases) test(key + " maps success and RFC Problem responses",async()=>{
+for (const [key,expected,input,query] of cases) test(key + " maps success and RFC Problem responses",async()=>{
   const h = harness(key.endsWith("/events") ? 2 : 60000);
   try {
     const [method,template] = key.split(" ");
     const path = template.replace("{memoryId}","note-1").replace("{spaceId}","archive").replace("{operationId}","op-1").replace("{grantId}",grant);
-    const url = path + "?scenario=multi-account";
+    const url = path + "?scenario=multi-account" + (query ? "&"+query : "");
     let body = input, headers = local;
     if (template === "/v1/organize/deepen/apply") assert.equal((await h.call("POST","/v1/organize/deepen/plan?scenario=multi-account",{})).status,200);
     if (template === "/v1/models/switch") assert.equal((await h.call("POST","/v1/models/probe?scenario=multi-account",{model_id:"m3",engine:"cpu"})).status,200);
-    if (template.includes("{operationId}")) assert.equal((await h.call("POST","/v1/models/downloads?scenario=multi-account",{model_id:"granite-97m-r2"})).status,202);
+    if (template.startsWith("/v1/memories/receipts/"))
+      assert.equal((await h.call("POST","/v1/memories?scenario=multi-account",{content:"Committed receipt source",operation_id:"op-1"})).status,201);
+    else if (template.includes("{operationId}") || template === "/v1/models/progress")
+      assert.equal((await h.call("POST","/v1/models/downloads?scenario=multi-account",{model_id:"granite-97m-r2"})).status,202);
+    if (template === "/v1/query-log/mark") assert.equal((await h.call("POST","/v1/memories/recall?scenario=multi-account",{query:"research"})).status,200);
     if (template === "/v1/backups/import") {
       body = (await h.call("GET","/v1/backups/export?scenario=multi-account")).bytes;
       headers = {...local,"content-type":"application/octet-stream"};
@@ -156,7 +174,25 @@ test("media, JSON, missing resources and invalid input use contract ProblemDetai
       ["POST /v1/models/probe","/v1/models/probe",{model_id:"granite-97m-r2"},404,local],
       ["POST /v1/models/switch","/v1/models/switch",{model_id:"bge-base-zh-v1.5",variant:"quantized"},409,local],
       ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-311m-r2",variant:"quint8_avx2"},409,local],
-      ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-97m-r2"},404,local]
+      ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-97m-r2"},404,local],
+      ["GET /v1/memories/resolve","/v1/memories/resolve?prefix=note-1",undefined,409,local],
+      ["GET /v1/memories/resolve","/v1/memories/resolve",undefined,400,local],
+      ["GET /v1/memories/receipts/{operationId}","/v1/memories/receipts/missing",undefined,404,local],
+      ["POST /v1/memories/candidates","/v1/memories/candidates",{content:""},400,local],
+      ["POST /v1/memories/merge","/v1/memories/merge",{ids:["note-1","missing"],content:"Merged"},404,local],
+      ["GET /v1/memories/{memoryId}/chain","/v1/memories/note-1/chain?depth=0",undefined,400,local],
+      ["POST /v1/memories/{memoryId}/retitle","/v1/memories/note-1/retitle",{title:""},400,local],
+      ["GET /v1/tree","/v1/tree?from=missing",undefined,404,local],
+      ["GET /v1/taxonomy","/v1/taxonomy?space_id=missing",undefined,404,local],
+      ["GET /v1/prompt","/v1/prompt?space_id=missing",undefined,404,local],
+      ["GET /v1/agent-config","/v1/agent-config?space_id=missing",undefined,404,local],
+      ["GET /v1/reviews/due","/v1/reviews/due?at=invalid",undefined,400,local],
+      ["GET /v1/organize/resort-status","/v1/organize/resort-status?space_id=missing",undefined,404,local],
+      ["GET /v1/organize/audit","/v1/organize/audit?space_id=missing",undefined,404,local],
+      ["GET /v1/models/progress","/v1/models/progress?space_id=missing",undefined,404,local],
+      ["GET /v1/diary/search","/v1/diary/search?query=field&max_chars=511",undefined,400,local],
+      ["GET /v1/diary/fragment","/v1/diary/fragment?source_id=day-1&fragment_id=missing",undefined,404,local],
+      ["POST /v1/query-log/mark","/v1/query-log/mark",{request_id:"00000000-0000-4000-8000-000000000001",ids:["note-1"],good:true,source:"human"},400,local]
     ]) {
       const response = await h.call(key.split(" ")[0],url,body,headers);
       assert.equal(response.status,status,response.text); check(key,response);

@@ -41,7 +41,7 @@
     const parsed = new Date(value + "T00:00:00Z");
     return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0,10) === value;
   }
-  function create(scenario, {now} = {}) {
+  function create(scenario, {now, extend} = {}) {
     if (!scenarios.includes(scenario)) problem(400, "unknown_scenario", "Unknown fixture scenario.");
     const empty = scenario === "empty";
     const multi = scenario === "multi-account";
@@ -90,6 +90,8 @@
     const grantsBySpace = new Map(spaces.map(s => [s.id, empty ? [] : [{id:grantId,label:"Research reader",root_id:"00000000-0000-4000-8000-000000000002",created_at:stamp,revoked:false}]]));
     const deleted = new Set();
     const queries = new Map();
+    const queryDetails = new Map();
+    const receipts = new Map();
     const reviews = new Map();
     const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
     const leases = new Map();
@@ -123,6 +125,17 @@
     let seq = 0;
     const ops = new Map();
     const archives = new Map();
+    let writeSequence = 0, querySequence = 0;
+    function committed(item, input, space) {
+      let operation_id = input.operation_id;
+      if (operation_id === undefined) do { operation_id = "write-" + (++writeSequence); } while (receipts.has(space+"/"+operation_id));
+      receipts.set(space+"/"+operation_id,{space,receipt:{operation_id,outcome:"committed",memory_id:item.id,committed_at:stamp,
+        record_revision:reviews.get(item.id)?.[0]?.record_revision ?? null,idempotency_key:input.idempotency_key ?? null}});
+      item.operation_id = operation_id;
+      return item;
+    }
+    const extension = extend?.({problem,integer,stamp,config,deleted,queries,queryDetails,reviews,receipts,ops,
+      canAccessOperation:op=>canAccessOperation(op)});
     const canAccessOperation = op => op.space ? canAccessSpace(op.space) : op.kind !== "sync" || op.syncAccount === account;
     function start(kind, target, space) {
       if ([...ops.values()].some(o => o.kind === kind && o.state === "running" && canAccessOperation(o)))
@@ -273,11 +286,21 @@
       };
       const text = (value, field) => { if (typeof value !== "string" || !value.trim()) problem(400,"invalid_field","Enter " + field + "."); };
       const validateMemory = value => {
+        if (["memory_contract","summary","source_refs","supersedes","superseded_by","see_also"].some(field=>field in value)) problem(400,"unsupported_fixture_metadata","Extended metadata writes are not implemented by this fixture.");
+        if ("expected_scope" in value || "idempotency_key" in value) problem(400,"unsupported_fixture_intent","Production write-intent admission and replay are not implemented by this fixture.");
+        if ("operation_id" in value && (typeof value.operation_id !== "string" || !value.operation_id.trim())) problem(400,"invalid_operation_id","Supply an operation ID.");
+        if ("operation_id" in value && receipts.has(space+"/"+value.operation_id)) problem(409,"operation_id_conflict","This fixture write ID is already committed.");
         for (const field of ["title","content","category"]) if (field in value) text(value[field],field);
+        for (const field of ["project","importance"]) if (field in value) text(value[field],field);
+        if (value.valid_until != null && (typeof value.valid_until !== "string" || !Number.isFinite(Date.parse(value.valid_until)))) problem(400,"invalid_field","Invalid valid_until.");
         if ("tags" in value && (!Array.isArray(value.tags) || value.tags.some(t => typeof t !== "string"))) problem(400,"invalid_tags","Tags must be strings.");
         if (value.parent_id != null) itemById(value.parent_id);
       };
       const limit = () => integer(url.searchParams.get("limit") ?? 50,1,200,"limit");
+      const extended = extension?.({key,method,path,url,body,space,items,diary,itemById,text,validateMemory,ok,record,
+        create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
+        update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
+      if (extended) return extended;
       if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
         capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1"]});
       if (key === "GET /v1/status/light") {
@@ -294,21 +317,25 @@
         if (!selected) problem(409,"no_active_space","Create a space first.");
         validateMemory(body);
         const item = {id:"draft-" + (++seq), space_id:space, title:body.title ?? "Session note", content:body.content, category:body.category ?? "Inbox", parent_id:body.parent_id ?? null, tags:body.tags ?? [], created_at:stamp, updated_at:stamp};
+        for (const field of ["project","importance","valid_until"]) if (field in body) item[field] = body[field];
         memories.unshift(item);
         record(item,"create");
-        return ok(item,201);
+        return ok(committed(item,body,space),201);
       }
       if (key === "POST /v1/memories/recall") {
         if (typeof body.query !== "string" || !body.query.trim()) problem(400,"invalid_query","Enter a search term.");
         const limit = "top_k" in body ? body.top_k : 10;
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) problem(400,"invalid_parameter","Invalid top_k");
         const hits = items.filter(m => [m.title,m.content,m.category].join(" ").toLowerCase().includes(body.query.toLowerCase())).slice(0,limit).map(memory => ({memory,score:1}));
+        let request_id = null;
         if (selected) {
           const entries = queries.get(space) ?? [];
+          request_id = "00000000-0000-4000-8000-" + String(++querySequence).padStart(12,"0");
+          queryDetails.set(request_id,{space,entryId:String(entries.length+1),ids:hits.map(h=>h.memory.id),feedback:new Map()});
           entries.unshift({id:String(entries.length + 1),recorded_at:stamp,candidate_count:hits.length,adopted_count:0,good_count:0,bad_count:0});
           queries.set(space,entries);
         }
-        return ok({hits});
+        return ok({hits,request_id});
       }
       const memoryPath = /^\/v1\/memories\/([^/]+)(\/reviews)?$/.exec(path);
       if (memoryPath && ["GET","PATCH","DELETE"].includes(method)) {
@@ -319,8 +346,18 @@
         }
         if (method === "PATCH") {
           validateMemory(body);
-          for (const field of ["title","content","tags"]) if (field in body) item[field] = structuredClone(body[field]);
+          const fields = ["title","content","tags","parent_id","category","project","importance","valid_until"];
+          if (!fields.some(field=>field in body)) return ok(item);
+          const visited = new Set([item.id]);
+          let parent = body.parent_id;
+          while (parent) {
+            if (visited.has(parent)) problem(409,"tree_cycle","Memory ancestry contains a cycle.");
+            visited.add(parent);
+            parent = itemById(parent).parent_id;
+          }
+          for (const field of fields) if (field in body) item[field] = structuredClone(body[field]);
           record(item,"update");
+          return ok(committed(item,body,space));
         }
         if (method === "DELETE") { deleted.add(item.id); record(item,"delete"); return ok(undefined,204); }
         return ok(item);
@@ -357,7 +394,8 @@
       if (key === "GET /v1/stats") return ok({local_total:allItems.length,local_alive:items.length,remote_configured:multi,...(allItems.length ? {max_updated_at:stamp} : {})});
       if (key === "GET /v1/query-log") {
         const entries = queries.get(space) ?? [];
-        return ok({items:entries.slice(0,limit()),stats:{total:entries.length,with_adopted:0,empty_candidates:entries.filter(e => !e.candidate_count).length,good_total:0,bad_total:0}});
+        return ok({items:entries.slice(0,limit()),stats:{total:entries.length,with_adopted:0,empty_candidates:entries.filter(e => !e.candidate_count).length,
+          good_total:entries.reduce((n,e)=>n+e.good_count,0),bad_total:entries.reduce((n,e)=>n+e.bad_count,0)}});
       }
       if (key === "GET /v1/sync/conflicts") {
         const processed = url.searchParams.get("include_processed") ?? "false";

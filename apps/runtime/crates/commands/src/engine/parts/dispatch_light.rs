@@ -184,7 +184,8 @@ macro_rules! dispatch_light {
             return emit_result(ResultEnvelope::new(
                 "prompt",
                 OutputStatus::Ok,
-                serde_json::json!({"instructions":text}),
+                serde_json::json!({"instructions":text,"interfaces":["mcp","openapi"],
+                    "prompt_url":"/v1/prompt","agent_config_url":"/v1/agent-config"}),
                 vec![OutputItem::new("instructions", OutputStatus::Ok, text)],
             ));
         }

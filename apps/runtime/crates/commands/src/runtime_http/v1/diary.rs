@@ -18,9 +18,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
+#[path = "diary_fragments.rs"]
+mod fragments;
+
 pub(super) fn routes(bound: SocketAddr) -> Router {
     bind(
-        Router::new(),
+        fragments::routes(),
         RouteSpec::new(Verb::Post, "/v1/diary", "upsertDiaryEntry"),
         upsert,
     )

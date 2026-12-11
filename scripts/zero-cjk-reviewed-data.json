@@ -278,12 +278,6 @@
       "reason": "Approved localized embedded prompt"
     },
     {
-      "path": "apps/runtime/docs/i18n/respire.md",
-      "lines": 1,
-      "sha256": "fa2d3d0ee00a352cb30b954d0c2d25f08e03da62aec70fccd5e3df9330df2d9b",
-      "reason": "Approved localized embedded prompt"
-    },
-    {
       "path": "test-cases/fixtures/i18n/compiled-quick-panel.json",
       "lines": 1,
       "sha256": "177e65db3493cd8864db5fcadb9b488fb99d4c534aa1f17caee730f12aa2d877",

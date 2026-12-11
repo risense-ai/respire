@@ -100,6 +100,19 @@ paths:
           in: query
           schema:
             type: string
+        - name: "type"
+          in: "query"
+          schema:
+            $ref: "#/components/schemas/MemoryKind"
+        - name: "project"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "related"
+          in: "query"
+          schema:
+            type: "string"
+            description: "Complete ID of an associated memory."
       responses:
         "200":
           description: Memory page
@@ -1164,6 +1177,487 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/memories/resolve:
+    get:
+      operationId: "resolveMemoryPrefix"
+      tags: ["memories"]
+      summary: "resolve Memory Prefix"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["id"]
+                properties:
+                  id:
+                    type: "string"
+        "409":
+          $ref: "#/components/responses/RuntimeProblem"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "prefix"
+          in: "query"
+          schema:
+            type: "string"
+          required: true
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/memories/receipts/{operationId}:
+    get:
+      operationId: "getMemoryWriteReceipt"
+      tags: ["memories"]
+      summary: "get Memory Write Receipt"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryWriteReceipt"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "operationId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+  /v1/memories/candidates:
+    post:
+      operationId: "getMemoryCandidates"
+      tags: ["memories"]
+      summary: "get Memory Candidates"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryCandidatesResponse"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemoryCandidatesRequest"
+  /v1/memories/merge:
+    post:
+      operationId: "mergeMemories"
+      tags: ["memories"]
+      summary: "merge Memories"
+      security:
+        - localBearer: []
+      responses:
+        "201":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryItem"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeMemoriesRequest"
+  /v1/memories/{memoryId}/chain:
+    get:
+      operationId: "getMemoryChain"
+      tags: ["memories"]
+      summary: "get Memory Chain"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryChain"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "depth"
+          in: "query"
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 3
+            default: 3
+        - name: "memoryId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+  /v1/memories/{memoryId}/retitle:
+    post:
+      operationId: "retitleMemory"
+      tags: ["memories"]
+      summary: "retitle Memory"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryItem"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "memoryId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetitleMemoryRequest"
+  /v1/tree:
+    get:
+      operationId: "getMemoryTree"
+      tags: ["memories"]
+      summary: "get Memory Tree"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["nodes"]
+                properties:
+                  nodes:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/MemoryTreeNode"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "from"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "depth"
+          in: "query"
+          schema:
+            type: "integer"
+            minimum: 0
+            default: 3
+  /v1/taxonomy:
+    get:
+      operationId: "getTaxonomy"
+      tags: ["memories"]
+      summary: "get Taxonomy"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                required: ["categories"]
+                properties:
+                  categories:
+                    type: "array"
+                    items:
+                      $ref: "#/components/schemas/TaxonomyCategory"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/prompt:
+    get:
+      operationId: "getAgentPrompt"
+      tags: ["health"]
+      summary: "get Agent Prompt"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentPrompt"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/agent-config:
+    get:
+      operationId: "getAgentConfig"
+      tags: ["host"]
+      summary: "get Agent Config"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                additionalProperties: true
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/reviews/due:
+    get:
+      operationId: "getDueReviews"
+      tags: ["memories"]
+      summary: "get Due Reviews"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                additionalProperties: true
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "project"
+          in: "query"
+          schema:
+            type: "string"
+        - name: "at"
+          in: "query"
+          schema:
+            type: "string"
+            format: "date-time"
+  /v1/organize/resort-status:
+    get:
+      operationId: "getResortStatus"
+      tags: ["organize"]
+      summary: "get Resort Status"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResortStatus"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/organize/audit:
+    get:
+      operationId: "getOrganizeAudit"
+      tags: ["organize"]
+      summary: "get Organize Audit"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                additionalProperties: true
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/models/progress:
+    get:
+      operationId: "getModelProgress"
+      tags: ["models"]
+      summary: "get Model Progress"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                type: "object"
+                additionalProperties: true
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/diary/search:
+    get:
+      operationId: "searchDiaryFragments"
+      tags: ["diary"]
+      summary: "search Diary Fragments"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiaryFragmentResponse"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "query"
+          in: "query"
+          schema:
+            type: "string"
+            minLength: 1
+            maxLength: 500
+          required: true
+        - name: "limit"
+          in: "query"
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 20
+            default: 5
+        - name: "max_chars"
+          in: "query"
+          schema:
+            type: "integer"
+            minimum: 512
+            maximum: 12000
+            default: 4000
+        - name: "mode"
+          in: "query"
+          schema:
+            type: "string"
+            enum: ["hybrid", "lexical"]
+            default: "hybrid"
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/diary/fragment:
+    get:
+      operationId: "getDiaryFragment"
+      tags: ["diary"]
+      summary: "get Diary Fragment"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiaryFragmentResponse"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      parameters:
+        - name: "source_id"
+          in: "query"
+          schema:
+            type: "string"
+          required: true
+        - name: "fragment_id"
+          in: "query"
+          schema:
+            type: "string"
+          required: true
+        - name: "neighbors"
+          in: "query"
+          schema:
+            type: "integer"
+            minimum: 0
+            maximum: 1
+            default: 1
+        - name: "max_chars"
+          in: "query"
+          schema:
+            type: "integer"
+            minimum: 512
+            maximum: 12000
+            default: 4000
+        - name: "space_id"
+          in: "query"
+          schema:
+            type: "string"
+  /v1/query-log/mark:
+    post:
+      operationId: "markQueryLog"
+      tags: ["memories"]
+      summary: "mark Query Log"
+      security:
+        - localBearer: []
+      responses:
+        "200":
+          description: "Successful operation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryLogMarkResponse"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryLogMarkRequest"
 components:
   securitySchemes:
     localBearer:
@@ -1245,6 +1739,21 @@ components:
             type: string
           description: Feature flags such as openapi.v1, sse.operations.v1, model.catalog.v2, model.active_assets, model.managed_download, host.transactions.v1
 
+        account_id:
+          type: ["string", "null"]
+        generation:
+          type: "integer"
+          minimum: 0
+        store_ready:
+          type: "boolean"
+        data_dir:
+          type: "string"
+        workspace_mode:
+          type: "string"
+          enum: ["normal", "readonly", "off"]
+        local_total:
+          type: ["integer", "null"]
+          minimum: 0
     LightStatusResponse:
       type: object
       required: [space_id, memory_count, diary_count, indexed_count]
@@ -1280,6 +1789,35 @@ components:
           items:
             type: string
 
+        importance:
+          type: "string"
+          enum: ["important", "trivial"]
+        project:
+          type: "string"
+        memory_contract:
+          type: "integer"
+          enum: [0, 1]
+        summary:
+          type: ["string", "null"]
+        source_refs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemorySourceRef"
+        valid_until:
+          type: ["string", "null"]
+          format: "date-time"
+        supersedes:
+          type: "string"
+        see_also:
+          type: "array"
+          items:
+            type: "string"
+        operation_id:
+          type: "string"
+        idempotency_key:
+          type: "string"
+        expected_scope:
+          $ref: "#/components/schemas/ExpectedMemoryScope"
     UpdateMemoryRequest:
       type: object
       properties:
@@ -1292,6 +1830,39 @@ components:
           items:
             type: string
 
+        importance:
+          type: "string"
+          enum: ["important", "trivial"]
+        project:
+          type: "string"
+        memory_contract:
+          type: "integer"
+          enum: [0, 1]
+        summary:
+          type: ["string", "null"]
+        source_refs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemorySourceRef"
+        valid_until:
+          type: ["string", "null"]
+          format: "date-time"
+        supersedes:
+          type: "string"
+        see_also:
+          type: "array"
+          items:
+            type: "string"
+        operation_id:
+          type: "string"
+        idempotency_key:
+          type: "string"
+        expected_scope:
+          $ref: "#/components/schemas/ExpectedMemoryScope"
+        parent_id:
+          type: "string"
+        category:
+          $ref: "#/components/schemas/MemoryKind"
     MemoryItem:
       type: object
       required: [id, content, created_at, updated_at]
@@ -1308,6 +1879,7 @@ components:
           type: [string, "null"]
         category:
           type: string
+          description: "Memory kind; SelfNote is serialized as self. Legacy category strings remain readable."
         tags:
           type: array
           items:
@@ -1319,6 +1891,34 @@ components:
           type: string
           format: date-time
 
+        importance:
+          type: "string"
+        project:
+          type: "string"
+        memory_contract:
+          type: "integer"
+          enum: [0, 1]
+        summary:
+          type: ["string", "null"]
+        source_refs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemorySourceRef"
+        valid_until:
+          type: ["string", "null"]
+          format: "date-time"
+        supersedes:
+          type: "string"
+        see_also:
+          type: "array"
+          items:
+            type: "string"
+        superseded_by:
+          type: "string"
+        evidence:
+          $ref: "#/components/schemas/MemoryEvidence"
+        operation_id:
+          type: "string"
     MemoryListResponse:
       type: object
       required: [items]
@@ -1344,6 +1944,12 @@ components:
           maximum: 100
           default: 10
 
+        type:
+          $ref: "#/components/schemas/MemoryKind"
+        project:
+          type: "string"
+        related:
+          type: "boolean"
     RecallHit:
       type: object
       required: [memory, score]
@@ -1353,6 +1959,8 @@ components:
         score:
           type: number
 
+        evidence:
+          $ref: "#/components/schemas/MemoryEvidence"
     RecallResponse:
       type: object
       required: [hits]
@@ -1362,6 +1970,13 @@ components:
           items:
             $ref: "#/components/schemas/RecallHit"
 
+        request_id:
+          type: ["string", "null"]
+        related:
+          type: "array"
+          items:
+            type: "object"
+            additionalProperties: true
     DiaryEntry:
       type: object
       required: [id, date, content, updated_at]
@@ -2062,3 +2677,289 @@ components:
     OwnerAccessScope:
       type: string
       enum: ["grants:read", "grants:revoke", "stats:read", "query-log:read", "reviews:read", "sync-conflicts:read"]
+
+    ExpectedMemoryScope:
+      type: "object"
+      required: ["account_id", "instance_id", "generation"]
+      properties:
+        account_id:
+          type: "string"
+        instance_id:
+          type: "string"
+        generation:
+          type: "integer"
+          minimum: 0
+        data_dir:
+          type: "string"
+        space_id:
+          type: "string"
+      additionalProperties: false
+    MemorySourceRef:
+      type: "object"
+      required: ["id", "revision", "required"]
+      properties:
+        id:
+          type: "string"
+        revision:
+          type: "string"
+        required:
+          type: "boolean"
+    MemoryEvidence:
+      type: "object"
+      required: ["record_revision"]
+      properties:
+        record_revision:
+          type: "string"
+    MemoryWriteReceipt:
+      type: "object"
+      required: ["operation_id", "outcome", "memory_id", "committed_at"]
+      properties:
+        operation_id:
+          type: "string"
+        idempotency_key:
+          type: ["string", "null"]
+        outcome:
+          type: "string"
+          enum: ["committed"]
+        memory_id:
+          type: "string"
+        record_revision:
+          type: ["string", "null"]
+        committed_at:
+          type: "string"
+          format: "date-time"
+    MemoryCandidatesRequest:
+      type: "object"
+      required: ["content"]
+      properties:
+        content:
+          type: "string"
+        space_id:
+          type: "string"
+    ScoredMemory:
+      type: "object"
+      required: ["score", "entry"]
+      properties:
+        score:
+          type: "number"
+        entry:
+          type: "object"
+          additionalProperties: true
+    MemoryCandidatesResponse:
+      type: "object"
+      required: ["merge", "parent"]
+      properties:
+        merge:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScoredMemory"
+        parent:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ScoredMemory"
+    MergeMemoriesRequest:
+      type: "object"
+      required: ["content", "ids"]
+      properties:
+        space_id:
+          type: "string"
+        title:
+          type: "string"
+        content:
+          type: "string"
+        parent_id:
+          type: ["string", "null"]
+        category:
+          $ref: "#/components/schemas/MemoryKind"
+        tags:
+          type: "array"
+          items:
+            type: "string"
+        importance:
+          type: "string"
+          enum: ["important", "trivial"]
+        project:
+          type: "string"
+        memory_contract:
+          type: "integer"
+          enum: [0, 1]
+        summary:
+          type: ["string", "null"]
+        source_refs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemorySourceRef"
+        valid_until:
+          type: ["string", "null"]
+          format: "date-time"
+        supersedes:
+          type: "string"
+        see_also:
+          type: "array"
+          items:
+            type: "string"
+        operation_id:
+          type: "string"
+        idempotency_key:
+          type: "string"
+        expected_scope:
+          $ref: "#/components/schemas/ExpectedMemoryScope"
+        ids:
+          type: "array"
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: "string"
+    MemoryChain:
+      type: "object"
+      required: ["ancestors", "entry", "descendants"]
+      properties:
+        ancestors:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemoryItem"
+        entry:
+          $ref: "#/components/schemas/MemoryItem"
+        descendants:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemoryItem"
+    MemoryTreeNode:
+      type: "object"
+      required: ["id", "title", "kind", "children"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        kind:
+          type: "string"
+        children:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/MemoryTreeNode"
+    TaxonomyCategory:
+      type: "object"
+      required: ["title", "ai", "gist"]
+      properties:
+        title:
+          type: "string"
+        ai:
+          type: "boolean"
+        gist:
+          type: "string"
+    DiaryFragment:
+      type: "object"
+      required: ["source_kind", "evidence_state", "source_id", "fragment_id", "source_version", "date", "title", "project", "start", "end", "text", "score", "truncated"]
+      properties:
+        source_kind:
+          type: "string"
+        evidence_state:
+          type: "string"
+        source_id:
+          type: "string"
+        fragment_id:
+          type: "string"
+        source_version:
+          type: "string"
+        date:
+          type: "string"
+        title:
+          type: "string"
+        project:
+          type: "string"
+        start:
+          type: "integer"
+          minimum: 0
+        end:
+          type: "integer"
+          minimum: 0
+        text:
+          type: "string"
+        score:
+          type: "number"
+        truncated:
+          type: "boolean"
+    DiaryFragmentResponse:
+      type: "object"
+      required: ["items", "semantic_ready", "pending_fragments", "truncated", "max_chars", "offset_unit"]
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DiaryFragment"
+        semantic_ready:
+          type: "boolean"
+        pending_fragments:
+          type: "integer"
+          minimum: 0
+        truncated:
+          type: "boolean"
+        max_chars:
+          type: "integer"
+          minimum: 0
+        offset_unit:
+          type: "string"
+          enum: ["unicode_scalar"]
+    QueryLogMarkRequest:
+      type: "object"
+      required: ["request_id", "ids", "good", "source"]
+      properties:
+        request_id:
+          type: "string"
+          format: "uuid"
+        ids:
+          type: "array"
+          minItems: 1
+          items:
+            type: "string"
+        good:
+          type: "boolean"
+        source:
+          type: "string"
+          enum: ["human", "model", "task_outcome"]
+        space_id:
+          type: "string"
+      additionalProperties: false
+    QueryLogMarkResponse:
+      type: "object"
+      required: ["request_id", "revision"]
+      properties:
+        request_id:
+          type: "string"
+        revision:
+          type: "integer"
+          minimum: 0
+    AgentPrompt:
+      type: "object"
+      required: ["instructions"]
+      properties:
+        instructions:
+          type: "string"
+    ResortStatus:
+      type: "object"
+      required: ["count", "threshold"]
+      properties:
+        count:
+          type: "integer"
+          minimum: 0
+        threshold:
+          type: "integer"
+          minimum: 0
+    RetitleMemoryRequest:
+      type: "object"
+      required: ["title"]
+      properties:
+        title:
+          type: "string"
+          minLength: 1
+        operation_id:
+          type: "string"
+        idempotency_key:
+          type: "string"
+        expected_scope:
+          $ref: "#/components/schemas/ExpectedMemoryScope"
+    MemoryKind:
+      type: "string"
+      enum: ["context", "decision", "preference", "task", "emotion", "time", "skill", "knowledge", "hypothesis", "reflection", "self"]
+      description: "self is Kind::SelfNote; self, hypothesis and reflection require memory_contract 1 and an enabled metadata gate."

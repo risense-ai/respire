@@ -15,6 +15,13 @@ pub(in crate::runtime_http) struct Problem {
 
 pub(in crate::runtime_http) type V1Result<T> = Result<T, Problem>;
 
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.title)
+    }
+}
+impl std::error::Error for Problem {}
+
 impl Problem {
     pub(in crate::runtime_http) fn new(
         status: StatusCode,

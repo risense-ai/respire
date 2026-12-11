@@ -17,6 +17,9 @@ use respire_app::service;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
+#[path = "extended_reads.rs"]
+mod extended;
+
 #[derive(Clone, Copy)]
 enum Read {
     Memory,
@@ -31,7 +34,7 @@ enum Read {
 }
 
 pub(super) fn routes(bound: SocketAddr) -> Router {
-    let mut router = Router::new();
+    let mut router = extended::routes();
     for (path, operation, read) in [
         ("/v1/memories/{memoryId}", "getMemory", Read::Memory),
         ("/v1/memories", "listMemories", Read::Page),
@@ -44,7 +47,11 @@ pub(super) fn routes(bound: SocketAddr) -> Router {
             Read::ActiveAssets,
         ),
         ("/v1/diary", "listDiaryEntries", Read::Diary),
-        ("/v1/spaces/{spaceId}/members", "listSpaceMembers", Read::SpaceMembers),
+        (
+            "/v1/spaces/{spaceId}/members",
+            "listSpaceMembers",
+            Read::SpaceMembers,
+        ),
         (
             "/v1/organize/suggestions",
             "getOrganizeSuggestions",
@@ -139,11 +146,16 @@ async fn handle(
                     serde_json::from_slice(&bytes).map_err(|_| invalid())
                 })
                 .transpose()?;
-            Call::Page(limit, cursor)
+            let filter = Filter::parse(&mut query)?;
+            Call::Page(limit, cursor, filter)
         }
         Read::SpaceMembers => {
-            let raw = parts.uri.path().strip_prefix("/v1/spaces/")
-                .and_then(|path| path.strip_suffix("/members")).ok_or_else(invalid)?;
+            let raw = parts
+                .uri
+                .path()
+                .strip_prefix("/v1/spaces/")
+                .and_then(|path| path.strip_suffix("/members"))
+                .ok_or_else(invalid)?;
             Call::SpaceMembers(transport::decode(raw, false)?)
         }
         Read::Light => Call::Light,
@@ -179,7 +191,7 @@ fn parse_limit(raw: Option<String>) -> V1Result<usize> {
 
 enum Call {
     Memory(String),
-    Page(usize, Option<(String, i64)>),
+    Page(usize, Option<(String, i64)>, Filter),
     Light,
     Sync,
     ModelCatalog,
@@ -187,6 +199,38 @@ enum Call {
     Diary(Option<String>),
     OrganizeSuggestions(usize),
     SpaceMembers(String),
+}
+
+#[derive(Default)]
+struct Filter {
+    kind: Option<respire_app::memory::Kind>,
+    project: Option<String>,
+    related: Option<String>,
+}
+
+impl Filter {
+    fn parse(query: &mut std::collections::BTreeMap<String, String>) -> V1Result<Self> {
+        let kind = query
+            .remove("type")
+            .map(|kind| respire_app::memory::Kind::try_from_str(&kind).ok_or_else(invalid))
+            .transpose()?;
+        Ok(Self {
+            kind,
+            project: query.remove("project"),
+            related: query.remove("related"),
+        })
+    }
+
+    fn matches(&self, entry: &respire_app::MemoryEntry) -> bool {
+        self.kind.is_none_or(|kind| entry.kind == kind)
+            && self
+                .project
+                .as_ref()
+                .is_none_or(|project| entry.project == *project)
+            && self.related.as_ref().is_none_or(|id| {
+                entry.see_also.contains(id) || entry.supersedes == *id || entry.superseded_by == *id
+            })
+    }
 }
 
 pub(super) fn space_id(ctx: &LibraryContext<'_>) -> V1Result<String> {
@@ -211,10 +255,13 @@ pub(super) fn space_id(ctx: &LibraryContext<'_>) -> V1Result<String> {
 pub(super) fn check_space(ctx: &LibraryContext<'_>, requested: Option<String>) -> V1Result<()> {
     let selected = resolve_memory_space(ctx, requested)?;
     if is_device_local_space(selected.as_deref()) {
-        return with_memory_store(ctx, selected, |_, _| Err(Problem::new(
-            StatusCode::CONFLICT, "space_operation_unavailable",
-            "This operation is unavailable in a device-local space",
-        )));
+        return with_memory_store(ctx, selected, |_, _| {
+            Err(Problem::new(
+                StatusCode::CONFLICT,
+                "space_operation_unavailable",
+                "This operation is unavailable in a device-local space",
+            ))
+        });
     }
     check_requested_space(ctx, selected.as_deref())
 }
@@ -233,17 +280,22 @@ fn check_requested_space(ctx: &LibraryContext<'_>, requested: Option<&str>) -> V
 }
 
 pub(super) fn is_device_local_space(space: Option<&str>) -> bool {
-    space.and_then(|space| space.strip_prefix("local-"))
+    space
+        .and_then(|space| space.strip_prefix("local-"))
         .and_then(|id| uuid::Uuid::parse_str(id).ok().map(|uuid| (id, uuid)))
         .is_some_and(|(id, uuid)| uuid.get_version_num() == 4 && uuid.simple().to_string() == id)
 }
 
 pub(super) fn resolve_memory_space(
-    ctx: &LibraryContext<'_>, requested: Option<String>,
+    ctx: &LibraryContext<'_>,
+    requested: Option<String>,
 ) -> V1Result<Option<String>> {
     match requested {
         Some(id) => Ok(Some(id)),
-        None => ctx.library.active_device_space(ctx.ownership).map_err(|_| unavailable()),
+        None => ctx
+            .library
+            .active_device_space(ctx.ownership)
+            .map_err(|_| unavailable()),
     }
 }
 
@@ -253,48 +305,100 @@ pub(super) fn with_memory_store<T>(
     run: impl FnOnce(&respire_app::transport::local::LocalStore, bool) -> V1Result<T>,
 ) -> V1Result<T> {
     let requested = resolve_memory_space(ctx, requested)?;
-    if let Some(id) = requested.as_deref().filter(|id| is_device_local_space(Some(id))) {
-        return ctx.library.with_device_space_store(
-            ctx.ownership, id, || ctx.may_commit(), |store| run(store, true),
-        ).map_err(|_| {
-            if ctx.scope.bearer_is_current() { unavailable() } else { transport::unauthorized() }
-        })?.ok_or_else(|| Problem::new(StatusCode::NOT_FOUND, "space_not_found", "Space not found"))?;
+    if let Some(id) = requested
+        .as_deref()
+        .filter(|id| is_device_local_space(Some(id)))
+    {
+        return ctx
+            .library
+            .with_device_space_store(
+                ctx.ownership,
+                id,
+                || ctx.may_commit(),
+                |store| run(store, true),
+            )
+            .map_err(|_| {
+                if ctx.scope.bearer_is_current() {
+                    unavailable()
+                } else {
+                    transport::unauthorized()
+                }
+            })?
+            .ok_or_else(|| {
+                Problem::new(StatusCode::NOT_FOUND, "space_not_found", "Space not found")
+            })?;
     }
     check_requested_space(ctx, requested.as_deref())?;
     run(ctx.store, false)
 }
 
 fn memory_page(
-    ctx: &LibraryContext<'_>, store: &respire_app::transport::local::LocalStore,
-    limit: usize, after: Option<(String, i64)>,
+    ctx: &LibraryContext<'_>,
+    store: &respire_app::transport::local::LocalStore,
+    limit: usize,
+    mut after: Option<(String, i64)>,
+    filter: Filter,
 ) -> V1Result<Value> {
-    let after = after.as_ref().map(|(stamp, id)| (stamp.as_str(), *id));
-    let page = ctx.library.memory_page(store, limit, after).map_err(|_| unavailable())?;
-    let next = page.next.map(|key| serde_json::to_vec(&key).map(|bytes| URL_SAFE_NO_PAD.encode(bytes)))
-        .transpose().map_err(|_| unavailable())?;
-    Ok(json!({"items": page.entries.into_iter().map(item).collect::<Vec<_>>(), "next_cursor": next}))
+    let mut items = Vec::new();
+    loop {
+        let rows = store
+            .active_memory_page(201, after.as_ref().map(|(stamp, id)| (stamp.as_str(), *id)))
+            .map_err(|_| unavailable())?;
+        if rows.is_empty() {
+            return Ok(json!({"items":items,"next_cursor":null}));
+        }
+        for (row_id, row) in rows {
+            after = Some((row.updated_at.clone(), row_id));
+            let entry = ctx
+                .library
+                .open_memory(&row)
+                .map_err(super::writes::write_failure)?;
+            if filter.matches(&entry) {
+                items.push(super::writes::memory_fields::item(&entry)?);
+            }
+            if items.len() == limit {
+                let next =
+                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&after).map_err(|_| unavailable())?);
+                return Ok(json!({"items":items,"next_cursor":next}));
+            }
+        }
+    }
 }
 
 pub(super) fn item(entry: respire_app::MemoryEntry) -> Value {
     json!({"id":entry.id, "content":entry.content, "title":entry.title, "tags":entry.tags,
         "category":entry.kind.as_str(), "parent_id":(!entry.parent_id.is_empty()).then_some(entry.parent_id),
-        "created_at":entry.created_at, "updated_at":entry.updated_at})
+        "created_at":entry.created_at, "updated_at":entry.updated_at,
+        "importance":entry.importance, "project":entry.project,
+        "supersedes":entry.supersedes, "superseded_by":entry.superseded_by, "see_also":entry.see_also,
+        "memory_contract":entry.metadata.memory_contract, "summary":entry.metadata.summary,
+        "source_refs":entry.metadata.source_refs, "valid_until":entry.metadata.valid_until})
 }
 
 impl Call {
     fn run(self, ctx: &LibraryContext<'_>, requested: Option<String>) -> V1Result<Value> {
-        if !matches!(self, Self::Memory(..) | Self::Page(..) | Self::Light | Self::Sync
-            | Self::Diary(..) | Self::OrganizeSuggestions(..)) {
+        if !matches!(
+            self,
+            Self::Memory(..)
+                | Self::Page(..)
+                | Self::Light
+                | Self::Sync
+                | Self::Diary(..)
+                | Self::OrganizeSuggestions(..)
+        ) {
             check_requested_space(ctx, requested.as_deref())?;
         }
         match self {
-            Self::Page(limit, after) => with_memory_store(ctx, requested, |store, _| {
-                memory_page(ctx, store, limit, after)
+            Self::Page(limit, after, filter) => with_memory_store(ctx, requested, |store, _| {
+                memory_page(ctx, store, limit, after, filter)
             }),
             Self::Memory(id) => with_memory_store(ctx, None, |store, _| {
-                ctx.library.memory_exact(store, &id)
-                    .map_err(|_| unavailable())?.map(item)
-                    .ok_or_else(super::writes::missing_memory)
+                let entry = ctx
+                    .library
+                    .memory_exact(store, &id)
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(super::writes::missing_memory)?;
+                super::writes::memory_fields::item(&entry)
             }),
             Self::Light => {
                 let selected = resolve_memory_space(ctx, requested)?;
@@ -305,9 +409,12 @@ impl Call {
                 with_memory_store(ctx, selected, |store, _| {
                     let generation = store.active_generation_key().map_err(|_| unavailable())?;
                     let (total, diaries, indexed, updated) = store
-                        .light_status_counts(&generation).map_err(|_| unavailable())?;
-                    Ok(json!({"space_id": id, "memory_count": total, "diary_count": diaries,
-                        "indexed_count": indexed, "last_updated_at": updated}))
+                        .light_status_counts(&generation)
+                        .map_err(|_| unavailable())?;
+                    Ok(
+                        json!({"space_id": id, "memory_count": total, "diary_count": diaries,
+                        "indexed_count": indexed, "last_updated_at": updated}),
+                    )
                 })
             }
             Self::Sync => with_memory_store(ctx, None, |store, device_local| {
@@ -326,8 +433,12 @@ impl Call {
             }),
             Self::SpaceMembers(id) => {
                 check_space(ctx, Some(id))?;
-                respire_app::login_transaction::owned_members(&ctx.scope.canonical_profile, ctx.ownership, &ctx.scope.account)
-                    .map_err(|_| unavailable())
+                respire_app::login_transaction::owned_members(
+                    &ctx.scope.canonical_profile,
+                    ctx.ownership,
+                    &ctx.scope.account,
+                )
+                .map_err(|_| unavailable())
             }
             Self::ModelCatalog => super::models::catalog(ctx.store)
                 .and_then(|catalog| Ok(serde_json::to_value(catalog)?))

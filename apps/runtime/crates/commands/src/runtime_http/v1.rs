@@ -10,6 +10,8 @@ use axum::{
 use std::net::SocketAddr;
 
 mod compatibility;
+#[path = "v1/health.rs"]
+mod health;
 mod diary;
 mod backup_export;
 mod host_config;
@@ -63,7 +65,7 @@ fn local_addr(parts: &http::request::Parts, bound: SocketAddr) -> SocketAddr {
 pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
     let state = V1State { bound, allow_lan };
     const HEALTH: RouteSpec = RouteSpec::new(Verb::Get, "/v1/health", "getHealth");
-    let router = bind(Router::new(), HEALTH, health)
+    let router = bind(Router::new(), HEALTH, health::get)
         // Explicit routes are merged here by operation-owning modules.
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
@@ -102,68 +104,6 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let router = router.merge(device_spaces::routes(bound));
     router.layer(axum::Extension(state))
-}
-
-async fn health(
-    State(state): State<V1State>,
-    ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
-) -> V1Result<Response> {
-    let loopback = peer.ip().is_loopback();
-    let allow_lan = state.allow_lan;
-    let (identity, scoped_auth, operations) = owner_control::bounded_blocking(move || {
-        let identity = crate::rpc_serve::v1_health_identity();
-        let ready = matches!(identity, Some(("ready", _)));
-        Ok((
-            identity,
-            ready && owner_control::capable(),
-            ready
-                && owner_control::dispatch_live()
-                && transport::has_live_scope_for(loopback, allow_lan),
-        ))
-    })
-    .await?;
-    let Some((status, instance_id)) = identity else {
-        return Err(Problem::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "runtime_unavailable",
-            "Runtime unavailable",
-        ));
-    };
-    let payload = serde_json::json!({
-        "status": status,
-        "instance_id": instance_id,
-        "capabilities": health_capabilities(status, scoped_auth, operations)
-    });
-    Ok((
-        [(http::header::CONTENT_TYPE, "application/json")],
-        payload.to_string(),
-    )
-        .into_response())
-}
-
-fn health_capabilities(
-    status: &str,
-    scoped_auth: bool,
-    dispatch_and_scope_live: bool,
-) -> Vec<&'static str> {
-    if status != "ready" {
-        return Vec::new();
-    }
-    let mut flags = Vec::new();
-    if dispatch_and_scope_live {
-        flags.extend([
-            "openapi.v1",
-            "backups.v1",
-            "sse.operations.v1",
-            "model.catalog.v2",
-        ]);
-    }
-    if scoped_auth {
-        flags.push("auth.handshake.v1");
-    }
-    // Active-assets has a separate authenticated client migration; managed
-    // download must not promise eligibility beyond the managed CPU lane.
-    flags
 }
 
 async fn not_found() -> Problem {
