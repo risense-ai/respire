@@ -1,0 +1,22 @@
+{
+  "title": "Respire Runtime connection",
+  "description": "Connect to your running Runtime. WorkBuddy stores these settings locally.",
+  "docUrl": "https://github.com/risense-ai/respire/blob/main/apps/cli/connectors/workbuddy/README.md",
+  "fields": [
+    {
+      "key": "RSRS_MCP_URL",
+      "label": "Runtime MCP URL",
+      "type": "text",
+      "required": true,
+      "defaultValue": "http://127.0.0.1:15169/mcp",
+      "description": "Full MCP endpoint of the intended Runtime, including /mcp. WorkBuddy requires HTTPS for production service URLs; use HTTPS for remote connections. The HTTP default is for same-host loopback only."
+    },
+    {
+      "key": "RSRS_RPC_TOKEN",
+      "label": "Runtime Bearer token",
+      "type": "password",
+      "required": true,
+      "description": "Bearer token issued for this Runtime."
+    }
+  ]
+}

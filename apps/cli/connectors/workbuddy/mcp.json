@@ -1,13 +1,10 @@
 {
-  "preAuth": "cli",
   "mcpServers": {
     "respire": {
-      "type": "stdio",
-      "command": "rsrs",
-      "args": ["mcp"],
-      "runtime": {
-        "type": "node",
-        "version": "20"
+      "type": "streamableHttp",
+      "url": "${RSRS_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${RSRS_RPC_TOKEN}"
       }
     }
   }
