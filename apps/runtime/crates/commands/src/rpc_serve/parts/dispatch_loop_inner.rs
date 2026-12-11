@@ -280,7 +280,7 @@ fn dispatch_loop_inner(
                         continue;
                     }
                     if let Some(authority) = &job.mcp {
-                        if let Err(error) = authority.verify(&job.scope) {
+                        if let Err(error) = authority.verify() {
                             let _ = job.reply.send(Err(error));
                             continue;
                         }

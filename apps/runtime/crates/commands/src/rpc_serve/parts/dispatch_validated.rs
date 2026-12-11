@@ -531,7 +531,6 @@ fn dispatch_business_deferred(
     let scope = operation.scope.clone();
     let authority = mcp.map(|(tool, _)| McpAuthority {
         lan_fp,
-        expected_scope: scope.clone(),
         tool: tool.to_owned(),
     });
     let args = request.args.clone();
@@ -559,9 +558,6 @@ fn dispatch_business_deferred(
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime_mcp/parts/dispatch.rs"));
 
-#[cfg(test)]
-mod runtime_mcp_dispatch_tests {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime_mcp/dispatch_tests.rs"));
-}
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime_mcp/dispatch_tests.rs"));
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/responses.rs"));

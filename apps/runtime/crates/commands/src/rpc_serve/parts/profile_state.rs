@@ -485,7 +485,7 @@ fn flight_loop() {
                 } else {
                     validate_job_scope(&job.scope).map_err(anyhow::Error::msg)
                         .and_then(|_| {
-                            job.mcp.as_ref().map_or(Ok(()), |authority| authority.verify(&job.scope))
+                            job.mcp.as_ref().map_or(Ok(()), |authority| authority.verify())
                                 .map_err(anyhow::Error::msg)
                         })
                         .and_then(|_| check_sync_context(generation))

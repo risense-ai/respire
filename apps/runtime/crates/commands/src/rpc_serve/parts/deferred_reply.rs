@@ -207,7 +207,7 @@ fn enqueue_authorized_job(
             validate_job_scope(&scope)?;
         }
         if let Some(authority) = &mcp {
-            authority.verify(&scope)?;
+            authority.verify()?;
         }
         admitted.push(Admitted {
             operation_id: operation_id.clone(),

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod runtime_mcp_dispatch_tests {
 use super::*;
 use crate::host_hooks::McpHttpIn;
 use crate::runtime_mcp::ToolPolicy;
@@ -6,7 +8,7 @@ static GATE_BARRIER: OnceLock<(String, Arc<std::sync::Barrier>)> = OnceLock::new
 
 struct QueueFixture {
     stop: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<std::thread::JoinHandle<Result<()>>>,
     pause: Arc<Mutex<Option<Arc<std::sync::Barrier>>>>,
 }
 
@@ -18,10 +20,10 @@ impl QueueFixture {
         let stopped = Arc::clone(&stop);
         let pause = Arc::new(Mutex::new(None::<Arc<std::sync::Barrier>>));
         let paused = Arc::clone(&pause);
-        let worker = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
+        let worker = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || -> Result<()> {
             while !stopped.load(Ordering::Acquire) {
                 let Ok(job) = rx.recv_timeout(Duration::from_millis(10)) else { continue; };
-                let barrier = paused.lock().expect("queue pause").take();
+                let barrier = paused.lock().map_err(|_| anyhow::anyhow!("queue pause poisoned"))?.take();
                 if let Some(barrier) = barrier {
                     barrier.wait();
                     barrier.wait();
@@ -32,9 +34,10 @@ impl QueueFixture {
                     enqueue_manual(job);
                 } else if job.deadline.start() {
                     let result = capture_authorized(&job.scope, job.args, job.mcp.as_ref());
-                    job.reply.send(result).expect("queued reply");
+                    job.reply.send(result).map_err(anyhow::Error::msg).context("queued reply")?;
                 }
             }
+            Ok(())
         })?;
         Ok(Self { stop, worker: Some(worker), pause })
     }
@@ -44,7 +47,9 @@ impl Drop for QueueFixture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            assert!(worker.join().is_ok());
+            let result = worker.join().map_err(|_| anyhow::anyhow!("queue worker panicked"))
+                .and_then(|result| result);
+            assert!(result.is_ok(), "queue worker failed: {result:?}");
         }
         STOPPING.store(true, Ordering::Release);
         SYNC_CV.notify_all();
@@ -210,18 +215,19 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
     PROFILE_SWITCH_RUNNING.store(true, Ordering::Release);
     let scope = live.clone();
     let (sent, received) = mpsc::channel();
-    let caller = std::thread::spawn(move || {
+    let caller = std::thread::spawn(move || -> Result<()> {
         let request = mcp_request(vec!["recall".into(), "query".into()], scope);
-        let policy = ToolPolicy::from_env().expect("policy");
+        let policy = ToolPolicy::from_env().map_err(anyhow::Error::msg).context("policy")?;
         let response = dispatch_mcp(request, "memory_recall", &policy, None);
-        sent.send(response).expect("MCP response receiver");
+        sent.send(response).map_err(|_| anyhow::anyhow!("MCP response receiver dropped"))?;
+        Ok(())
     });
     let rejected = received.recv_timeout(Duration::from_secs(1));
     PROFILE_SWITCH_RUNNING.store(false, Ordering::Release);
     drop(held);
     caller
         .join()
-        .map_err(|_| anyhow::anyhow!("model switch caller panicked"))?;
+        .map_err(|_| anyhow::anyhow!("model switch caller panicked"))??;
     assert_eq!(rejected?.code.as_deref(), Some("model_switch_busy"));
 
     std::env::set_var("RSRS_RPC_TOKEN", "mcp-test-lan-authentication-0123456789");
@@ -234,9 +240,9 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
     assert!(GATE_BARRIER
         .set((request.id.clone(), Arc::clone(&barrier)))
         .is_ok());
-    let caller = std::thread::spawn(move || {
-        let policy = ToolPolicy::from_env().expect("policy");
-        dispatch_mcp(request, "memory_prompt", &policy, Some(fingerprint))
+    let caller = std::thread::spawn(move || -> Result<_> {
+        let policy = ToolPolicy::from_env().map_err(anyhow::Error::msg).context("policy")?;
+        Ok(dispatch_mcp(request, "memory_prompt", &policy, Some(fingerprint)))
     });
     barrier.wait();
     std::env::set_var(
@@ -247,7 +253,7 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
     drop(held);
     let refused = caller
         .join()
-        .map_err(|_| anyhow::anyhow!("LAN rotation caller panicked"))?;
+        .map_err(|_| anyhow::anyhow!("LAN rotation caller panicked"))??;
     assert_eq!(refused.code.as_deref(), Some("unauthorized"));
     std::env::remove_var("RSRS_RPC_TOKEN");
 
@@ -260,14 +266,14 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
         let barrier = Arc::new(std::sync::Barrier::new(2));
         *queue.pause.lock().map_err(|_| anyhow::anyhow!("queue pause poisoned"))? = Some(Arc::clone(&barrier));
         let scope = current_scope();
-        let caller = std::thread::spawn(move || {
-            let policy = ToolPolicy::from_env().expect("policy");
+        let caller = std::thread::spawn(move || -> Result<_> {
+            let policy = ToolPolicy::from_env().map_err(anyhow::Error::msg).context("policy")?;
             let (tool, args) = if mode.starts_with("sync-") {
                 ("memory_sync", vec!["sync".into()])
             } else {
                 ("memory_remember", vec!["remember".into(), "must not be stored".into()])
             };
-            dispatch_mcp(mcp_request(args, scope), tool, &policy, Some(fingerprint))
+            Ok(dispatch_mcp(mcp_request(args, scope), tool, &policy, Some(fingerprint)))
         });
         barrier.wait();
         if mode.ends_with("token") {
@@ -279,7 +285,7 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
             std::fs::write(respire_app::service::data_dir().join("agent.json"), config.to_string())?;
         }
         barrier.wait();
-        let refused = caller.join().map_err(|_| anyhow::anyhow!("queued caller panicked"))?;
+        let refused = caller.join().map_err(|_| anyhow::anyhow!("queued caller panicked"))??;
         let expected = if mode.ends_with("token") { "unauthorized" }
             else if mode == "scope" { "scope_mismatch" } else { "tool_denied" };
         assert_eq!(refused.code.as_deref(), Some(expected), "{mode}");
@@ -291,4 +297,5 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
         std::env::remove_var("RSRS_RPC_TOKEN");
     }
     Ok(())
+}
 }

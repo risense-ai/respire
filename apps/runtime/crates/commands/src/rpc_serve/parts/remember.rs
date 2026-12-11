@@ -277,7 +277,7 @@ fn capture_authorized_locked(
 ) -> CommandResult {
     validate_job_scope(scope)?;
     if let Some(authority) = mcp {
-        authority.verify(scope)?;
+        authority.verify()?;
     }
     let generation = scope_generation(scope)?;
     let _active = ActiveExecutionContext::enter(scope, generation);
