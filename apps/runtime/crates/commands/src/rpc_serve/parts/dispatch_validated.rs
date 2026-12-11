@@ -418,7 +418,11 @@ fn dispatch_validated(request: RpcRequest, tx: &Sender<Job>) -> RpcResponse {
 }
 
 fn command_error_code(error: &str) -> &'static str {
-    if error.starts_with("runtime_maintenance") {
+    if error.starts_with("unauthorized:") {
+        "unauthorized"
+    } else if error.starts_with("tool_denied:") {
+        "tool_denied"
+    } else if error.starts_with("runtime_maintenance") {
         "runtime_maintenance"
     } else if error.starts_with("invalid_config:") {
         "invalid_config"
@@ -479,6 +483,16 @@ pub fn dispatch_deferred_with_lan(
         action(dispatch_validated(request, tx));
         return true;
     }
+    dispatch_business_deferred(request, tx, lan_fp, None, action)
+}
+
+fn dispatch_business_deferred(
+    request: RpcRequest,
+    tx: &Sender<Job>,
+    lan_fp: Option<[u8; 32]>,
+    mcp: Option<(&str, &crate::runtime_mcp::ToolPolicy)>,
+    action: impl FnOnce(RpcResponse) + Send + 'static,
+) -> bool {
     let operation = match operation_identity(&request) {
         Ok(operation) => operation,
         Err((code, error)) => {
@@ -486,7 +500,7 @@ pub fn dispatch_deferred_with_lan(
             return true;
         }
     };
-    let admission = match admit_with_lan(&request, &operation, lan_fp) {
+    let admission = match admit_authorized(&request, &operation, lan_fp, mcp) {
         Ok(None) => return false,
         Ok(Some(Admission::New(guard))) => guard,
         Ok(Some(Admission::Replay(response))) => {
@@ -515,6 +529,10 @@ pub fn dispatch_deferred_with_lan(
         }
     };
     let scope = operation.scope.clone();
+    let authority = mcp.map(|(tool, _)| McpAuthority {
+        lan_fp,
+        tool: tool.to_owned(),
+    });
     let args = request.args.clone();
     let wait = request
         .queue_wait_ms
@@ -532,47 +550,14 @@ pub fn dispatch_deferred_with_lan(
             .remove(&operation.storage_id);
         action(response);
     });
-    if let Err(error) = enqueue_job_scoped(tx, args, false, reply.clone(), wait, operation_id, scope) {
+    if let Err(error) = enqueue_authorized_job(tx, args, false, reply.clone(), wait, operation_id, scope, authority) {
         let _ = reply.send(Err(error));
     }
     true
 }
 
-pub fn status_response(request: &RpcRequest) -> RpcResponse {
-    RpcResponse {
-        v: PROTOCOL_V,
-        id: request.id.clone(),
-        operation_id: request.operation_id.clone(),
-        scope: request.scope.clone(),
-        idempotency_key: request.idempotency_key.clone(),
-        ok: true,
-        exit: 0,
-        bin: bin_version().to_owned(),
-        envelope: None,
-        error: None,
-        code: None,
-        web_url: Some(current_url()),
-        pid: Some(std::process::id()),
-        data_dir: Some(respire_app::service::data_dir().display().to_string()),
-    }
-}
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime_mcp/parts/dispatch.rs"));
 
-pub fn error_response(request: &RpcRequest, code: &str, error: &str) -> RpcResponse {
-    RpcResponse {
-        v: PROTOCOL_V,
-        id: request.id.clone(),
-        operation_id: request.operation_id.clone(),
-        scope: request.scope.clone(),
-        idempotency_key: request.idempotency_key.clone(),
-        ok: false,
-        exit: 1,
-        bin: bin_version().to_owned(),
-        envelope: None,
-        error: Some(error.to_owned()),
-        code: Some(code.to_owned()),
-        web_url: None,
-        pid: Some(std::process::id()),
-        data_dir: None,
-    }
-}
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime_mcp/dispatch_tests.rs"));
 
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/responses.rs"));

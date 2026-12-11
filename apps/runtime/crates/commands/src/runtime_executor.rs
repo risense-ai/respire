@@ -86,6 +86,7 @@ fn is_allowed(command: Option<&Command>) -> bool {
                 | Command::Metadata {
                     command: crate::metadata::Command::Status,
                 }
+                | Command::AgentConfig { set: None }
                 | Command::Prompt
                 | Command::Passport
                 | Command::History { .. }
@@ -264,6 +265,7 @@ mod tests {
             vec!["snapshot", "resume-sync", "--reviewed-revision", "revision"],
             vec!["share-import", "share.txt", "--go", "--force"],
             vec!["prompt"],
+            vec!["agent-config"],
             vec!["passport"],
             vec!["review", "--due"],
             vec!["review", "entry", "--history"],
@@ -395,7 +397,6 @@ mod tests {
             vec!["snapshot", "recover", "--confirm"],
             vec!["metadata", "enable"],
             vec!["metadata", "disable"],
-            vec!["agent-config"],
             vec!["agent-config", "--set", "readonly=false"],
             vec!["config"],
             vec!["session", "list"],
