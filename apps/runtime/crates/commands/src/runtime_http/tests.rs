@@ -36,10 +36,14 @@ fn body(response: &str) -> anyhow::Result<(u16, serde_json::Value)> {
 
 #[test]
 fn compatibility_alias_uses_same_deferred_and_admission_path() -> anyhow::Result<()> {
+    lan_auth_support::isolated(module_path!(), "compatibility_alias_uses_same_deferred_and_admission_path", ||
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
+            let token_path = crate::net_rpc::token_path();
+            std::fs::create_dir_all(token_path.parent().ok_or_else(|| anyhow::anyhow!("fixture token parent"))?)?;
+            std::fs::write(token_path, lan_auth_support::LOCAL_TOKEN)?;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let bound = listener.local_addr()?;
             let server = tokio::spawn(async move {
@@ -113,18 +117,27 @@ fn compatibility_alias_uses_same_deferred_and_admission_path() -> anyhow::Result
             assert_eq!(health["pid"], std::process::id());
             assert!(health["generation"].is_u64());
             assert!(health["store_ready"].is_boolean());
-            assert!(health["data_dir"].as_str().is_some_and(|path| !path.is_empty()));
-            assert!(matches!(
-                health["workspace_mode"].as_str(),
-                Some("normal" | "readonly" | "off")
-            ));
+            assert_eq!(health.as_object().map(|fields| fields.len()), Some(6));
+            for field in ["data_dir", "account_id", "local_total", "workspace_mode"] {
+                assert!(health.get(field).is_none(), "public health exposed {field}");
+            }
             assert!(health.get("session").is_none());
-            assert!(health
-                .get("account_id")
-                .is_some_and(|account| account.is_null() || account.is_string()));
-            assert!(health
-                .get("local_total")
-                .is_some_and(|total| total.is_null() || total.is_u64()));
+            for (token, authenticated) in [(lan_auth_support::LOCAL_TOKEN, true), ("wrong-fixture-bearer", false)] {
+                let request = format!(
+                    "GET /v1/health HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                );
+                let (status, private) = body(&exchange(bound, request).await?)?;
+                assert_eq!(status, 200);
+                if authenticated {
+                    assert!(private["data_dir"].as_str().is_some_and(|path| !path.is_empty()));
+                    assert!(private["account_id"].as_str().is_some_and(|id| id.len() == 64));
+                    assert!(private.get("local_total").is_some_and(|total| total.is_null() || total.is_u64()));
+                    assert!(matches!(private["workspace_mode"].as_str(), Some("normal" | "readonly" | "off")));
+                    assert!(private.get("session").is_none());
+                } else {
+                    assert_eq!(private, health);
+                }
+            }
 
             let (status, problem) =
                 body(&exchange(bound, post("/v1/health", &host, &origin)).await?)?;
@@ -146,7 +159,7 @@ fn compatibility_alias_uses_same_deferred_and_admission_path() -> anyhow::Result
         assert_eq!(problem["code"], "forbidden_origin");
         server.abort();
             Ok(())
-        })
+        }))
 }
 
 #[test]

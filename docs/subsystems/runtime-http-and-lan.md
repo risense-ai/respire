@@ -42,10 +42,11 @@ Clients negotiate with `GET /v1/health` capabilities and the supported legacy
 health path, never Runtime version comparisons. Errors use the contracted problem
 response; authentication or transport failures are not evidence of a legacy server.
 
-Public `/v1/health` discovery reports the hashed `account_id`, profile `data_dir`,
-and Runtime identity needed for `expected_scope`; it omits `session` and the raw
-account user. An empty `PATCH /v1/memories/{memoryId}` returns the current item
-without changing `updated_at` or storing a write receipt, even when the request
+Public `/v1/health` discovery reports only `status`, `instance_id`, `capabilities`,
+`pid`, `generation`, and `store_ready`. A valid bearer also enables the hashed
+`account_id`, profile `data_dir`, `local_total`, and `workspace_mode`; health omits
+`session` and the raw account user. An empty `PATCH /v1/memories/{memoryId}` returns
+the current item without changing `updated_at` or storing a write receipt, even when the request
 supplies an operation ID or idempotency key. The production-router regression is
 `empty_patch_preserves_memory_on_production_router`.
 

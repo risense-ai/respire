@@ -28,18 +28,16 @@ pub(super) fn commit(
         let mut selected = HashSet::new();
         let mut resolved = Vec::new();
         for id in ids {
-            let full = by_id.get(id.as_str()).filter(|row| !row.deleted)
-                .ok_or_else(|| anyhow!("missing merge source: {id}"))?.id.clone();
-            if selected.insert(full.clone()) {
-                resolved.push(full);
+            let source = by_id.get(id.as_str()).copied().filter(|row| !row.deleted)
+                .ok_or_else(|| anyhow!("missing merge source: {id}"))?;
+            if selected.insert(source.id.clone()) {
+                resolved.push(source);
             }
         }
-        let first = resolved
+        let source = resolved
             .first()
+            .copied()
             .ok_or_else(|| anyhow!("merge needs at least one live entry"))?;
-        let source = by_id
-            .get(first.as_str())
-            .ok_or_else(|| anyhow!("missing merge source"))?;
         // Select once. An empty parent is a valid root, not an uninitialized value.
         let mut parents = SurvivingParents {
             by_id: &by_id,
@@ -83,9 +81,8 @@ pub(super) fn commit(
         if inherit_importance {
             entry.importance = source.local_importance.clone();
         }
-        let selected_entries = resolved.iter().map(|id| {
-            MemoryEngine::open(keys,by_id.get(id.as_str()).copied().ok_or_else(|| anyhow!("missing merge source"))?)
-        }).collect::<Result<Vec<_>>>()?;
+        let selected_entries = resolved.iter().map(|source| MemoryEngine::open(keys, source))
+            .collect::<Result<Vec<_>>>()?;
         for old in &selected_entries { respire_app::metadata_gate::ensure_write(store, old)?; }
         if selected_entries.iter().any(|old| old.metadata.memory_contract == 1) || entry.metadata.memory_contract == 1 || metadata.is_some() {
             let kind = &selected_entries[0].kind;
@@ -183,9 +180,9 @@ pub(super) fn commit(
                 anyhow::ensure!(store.put(&updated)?, "merge association was not saved");
             }
         }
-        for id in &resolved {
-            if !store.forget(id)? {
-                bail!("merge source was not deleted: {id}");
+        for source in &resolved {
+            if !store.forget(&source.id)? {
+                bail!("merge source was not deleted: {}", source.id);
             }
         }
         crate::runtime_http::v1::writes::memory_fields::relations::update(keys, store, entry, None)?;

@@ -19,7 +19,7 @@ fn empty_patch_preserves_memory_on_production_router() -> Result<()> {
 }
 
 pub(super) async fn check_empty_patch(app: &Router) -> Result<()> {
-    let health = json_response(request(app, "GET", "/v1/health", None).await?, StatusCode::OK).await?;
+    let health = json_response(request(app, "GET", "/v1/health", Some(TOKEN)).await?, StatusCode::OK).await?;
     assert!(health.get("session").is_none());
     assert!(health["account_id"].as_str().is_some_and(|id| id.len() == 64));
     let created = json_response(send(app, "POST", "/v1/memories", Some(TOKEN),

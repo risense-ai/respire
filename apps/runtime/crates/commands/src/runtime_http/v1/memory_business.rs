@@ -119,15 +119,15 @@ async fn merge(
                 return replay(ctx, admission, receipt);
             }
             // Resolve is an explicit endpoint; merge accepts exact IDs only.
-            for id in &ids {
-                if store
-                    .active_memory_exact(id)
-                    .map_err(super::write_failure)?
-                    .is_none()
-                {
-                    return Err(super::missing_memory());
-                }
-            }
+            let sources = ids
+                .iter()
+                .map(|id| {
+                    ctx.library
+                        .memory_exact(store, id)
+                        .map_err(super::write_failure)?
+                        .ok_or_else(super::missing_memory)
+                })
+                .collect::<V1Result<Vec<_>>>()?;
             if let Some(parent) = input.parent_id.as_deref().filter(|p| !p.is_empty()) {
                 if store
                     .active_memory_exact(parent)
@@ -144,25 +144,10 @@ async fn merge(
                     .unwrap_or_else(|| service::derive_title(&input.content)),
                 input.content,
             );
-            let sources = ids
-                .iter()
-                .map(|id| {
-                    ctx.library
-                        .memory_exact(store, id)
-                        .map_err(super::write_failure)?
-                        .ok_or_else(super::missing_memory)
-                })
-                .collect::<V1Result<Vec<_>>>()?;
             input.fields.inherit(&mut entry, &sources)?;
             entry.kind = match input.category.as_deref() {
                 Some(kind) => Kind::try_from_str(kind).ok_or_else(transport::invalid)?,
-                None => {
-                    ctx.library
-                        .memory_exact(store, &ids[0])
-                        .map_err(super::write_failure)?
-                        .ok_or_else(super::missing_memory)?
-                        .kind
-                }
+                None => sources[0].kind,
             };
             entry.tags = input.tags;
             let patch = input.fields.metadata_patch()?;

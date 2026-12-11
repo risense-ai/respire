@@ -1,26 +1,30 @@
 //! Discovery uses the same identity and profile as the serving Runtime.
 use super::{owner_control, transport, Problem, V1Result, V1State};
-use axum::{extract::ConnectInfo, http::StatusCode, response::Response, Extension};
+use axum::{
+    extract::{ConnectInfo, Request},
+    http::StatusCode,
+    response::Response,
+    Extension,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 pub(super) async fn get(
     Extension(state): Extension<V1State>,
     ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
+    request: Request,
 ) -> V1Result<Response> {
+    let (parts, _) = request.into_parts();
+    let authenticated = transport::require_local_bearer(&parts, peer, state.bound)
+        .await
+        .is_ok();
     let value = owner_control::bounded_blocking(move || {
         let Some((status, instance)) = crate::rpc_serve::v1_health_identity() else {
             return Err(transport::unavailable());
         };
-        let configured = respire_app::service::data_dir();
-        let profile = match configured.canonicalize() {
-            Ok(profile) => profile,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && status != "ready" => configured,
-            Err(_) => return Err(transport::unavailable()),
-        };
         let mut value = json!({"pid": std::process::id(),
             "generation":crate::rpc_worker::wire_generation(),
-            "store_ready":crate::rpc_serve::store_ready(), "data_dir":&profile});
+            "store_ready":crate::rpc_serve::store_ready()});
         let ready = status == "ready";
         let capabilities = capabilities(
             status,
@@ -31,6 +35,16 @@ pub(super) async fn get(
         value["status"] = json!(status);
         value["instance_id"] = json!(instance);
         value["capabilities"] = json!(capabilities);
+        if !authenticated {
+            return Ok(value);
+        }
+        let configured = respire_app::service::data_dir();
+        let profile = match configured.canonicalize() {
+            Ok(profile) => profile,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && status != "ready" => configured,
+            Err(_) => return Err(transport::unavailable()),
+        };
+        value["data_dir"] = json!(&profile);
         value["workspace_mode"] = json!(respire_app::service::workspace_mode());
         let session = match std::fs::read(profile.join("session.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Problem::new(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable", "Session unavailable"))?,
