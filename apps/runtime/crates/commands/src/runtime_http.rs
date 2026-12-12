@@ -127,7 +127,16 @@ fn mcp_http(req: &mut HttpRequest, path: &str, origin: String, lan_fp: Option<[u
         Ok(None) => None,
         Err(()) => return (400, "application/json", br#"{"error":"ambiguous expected scope"}"#.to_vec()),
     };
-    let policy = match crate::runtime_mcp::ToolPolicy::from_env() {
+    let policy = crate::runtime_mcp::ToolPolicy::from_env().and_then(|policy| {
+        if path != "/mcp" {
+            return Ok(policy);
+        }
+        let header = |name: &str| {
+            single_header(&req.headers, name).map_err(|()| format!("invalid or duplicate {name}"))
+        };
+        policy.narrow(header("X-Respire-Mcp-Allow")?, header("X-Respire-Mcp-Deny")?)
+    });
+    let policy = match policy {
         Ok(policy) => policy,
         Err(error) => return (400, "application/json", json!({"error":error}).to_string().into_bytes()),
     };

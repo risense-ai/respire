@@ -188,14 +188,14 @@ fn health_catalog_flag_tracks_ready_verified_dispatch_without_broad_claims() {
         health_capabilities("ready", false, true),
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1"]
     );
     let ready = health_capabilities("ready", true, true);
     assert_eq!(
         ready,
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1", "auth.handshake.v1"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "auth.handshake.v1"]
     );
     for withheld in [
         "host.transactions.v1",

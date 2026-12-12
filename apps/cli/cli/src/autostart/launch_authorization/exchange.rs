@@ -16,6 +16,7 @@ pub(crate) fn exchange_control(
     }
     anyhow::ensure!(Instant::now() < deadline, "host control deadline exceeded");
     let mut command = Command::new(&binary);
+    crate::mcp::remove_host_policy(&mut command);
     command
         .arg("--host-control-internal")
         .env_remove("GH_TOKEN")
