@@ -103,15 +103,15 @@ export async function verifyCliFreePlugins({root, env: runtimeEnv}) {
   assert.ok(Array.isArray(candidates.merge) && Array.isArray(candidates.parent));
 
   const memA = await client.write({
-    content: 'CLI-free self memory',
-    title: 'Self note',
-    category: 'self',
+    content: 'CLI-free decision memory',
+    title: 'Decision note',
+    category: 'decision',
     project: 'cli-free-e2e',
     operation_id: 'cli-free-op-a',
   });
   assert.equal(typeof memA?.id, 'string');
   assert.ok(memA.id.length >= 8);
-  assert.equal(memA.category, 'self');
+  assert.equal(memA.category, 'decision');
 
   const receipt = await client.receipt('cli-free-op-a');
   assert.equal(receipt?.operation_id, 'cli-free-op-a');
