@@ -115,18 +115,18 @@ func TestCoverRemoveKeepsUserFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(i18n.Message7de46306b2b370ec), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Not an inject-source file → strip the block only (no-op if none)
-	if changed, err := removeOne(e, "dsh"); err != nil || changed {
+	// Not an inject-source file -> strip the block only (no-op if none)
+	if changed, err := removeCover(e, path); err != nil || changed {
 		t.Fatalf("remove user file: changed=%v err=%v", changed, err)
 	}
 	if readFile(t, path) != i18n.Message7de46306b2b370ec {
 		t.Fatal("user file modified")
 	}
-	// Pure inject file → delete the whole file
-	if _, err := injectOne(e, "dsh"); err != nil {
+	// Pure inject file -> delete the whole file
+	if _, err := writeCover(e, path); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := removeOne(e, "dsh"); err != nil || !changed {
+	if changed, err := removeCover(e, path); err != nil || !changed {
 		t.Fatalf("remove cover: changed=%v err=%v", changed, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -214,15 +214,20 @@ func TestOpenCodeInstructionsPreserveEntries(t *testing.T) {
 	}
 }
 
-func TestTargetsIncludeAllThirteen(t *testing.T) {
+func TestTargetsExcludeHookDrivenHosts(t *testing.T) {
 	e := testHome(t)
 	ids := map[string]bool{}
 	for _, target := range injectTargets(e) {
 		ids[target.ID] = true
 	}
-	for _, want := range []string{"dsh", "opencode", "codex", "claude", "codebuddy", "workbuddy", "kylinbot", "pi", "zcode", "deepseek", "qwen", "doubao", "generic"} {
+	for _, want := range []string{"opencode", "claude", "codebuddy", "workbuddy", "kylinbot", "zcode", "deepseek", "qwen", "doubao", "grok", "generic"} {
 		if !ids[want] {
 			t.Fatalf("missing target %s", want)
+		}
+	}
+	for _, removed := range []string{"codex", "dsh", "pi"} {
+		if ids[removed] {
+			t.Fatalf("hook-driven host %s must not be in prompt injectTargets", removed)
 		}
 	}
 }

@@ -128,14 +128,11 @@ func injectTargets(e injectHome) []injectTarget {
 		known bool
 	}{
 		{"generic", true},
-		{"dsh", dirAt(".dsh")},
 		{"opencode", dirAt(".config", "opencode")},
-		{"codex", dirAt(".codex")},
 		{"claude", dirAt(".claude")},
 		{"codebuddy", dirAt(".codebuddy")},
 		{"workbuddy", dirAt(".workbuddy")},
 		{"kylinbot", dirAt(".kylinbot")},
-		{"pi", dirAt(".pi")},
 		{"zcode", dirAt(".zcode") || dirAt(".zigcode")},
 		{"deepseek", dirAt(".deepseek")},
 		{"qwen", dirAt(".qwen") || dirAt(".config", "qwen")},
@@ -146,20 +143,14 @@ func injectTargets(e injectHome) []injectTarget {
 	for _, item := range probe {
 		target := injectTarget{ID: item.id, LikelyInstalled: item.known}
 		switch item.id {
-		case "dsh":
-			target.Name, target.Path, target.Mode = "dsh", "~/.dsh/AGENTS.md", "inject"
 		case "opencode":
 			target.Name, target.Path, target.Mode = "opencode", displayPath(e, e.entityPath()), "reference"
-		case "codex":
-			target.Name, target.Path, target.Mode = "codex", "~/.codex/AGENTS.md", "block"
 		case "claude":
 			target.Name, target.Path, target.Mode = "claude code", "~/.claude/CLAUDE.md", "block"
 		case "codebuddy":
 			target.Name, target.Path, target.Mode = "codebuddy", "~/.codebuddy/AGENTS.md", "block"
 		case "workbuddy":
 			target.Name, target.Path, target.Mode = "workbuddy", "~/.workbuddy/MEMORY.md", "ref-block"
-		case "pi":
-			target.Name, target.Path, target.Mode = "pi agent", "~/.pi/AGENTS.md", "block"
 		case "zcode":
 			target.Name, target.Path, target.Mode = "ZCode", "~/.zcode/AGENTS.md", "block"
 		case "deepseek":
@@ -257,20 +248,14 @@ func extractBlock(text string) (string, bool) {
 // injectOne writes one target. Returns whether a write actually happened.
 func injectOne(e injectHome, id string) (bool, error) {
 	switch id {
-	case "dsh":
-		return writeCover(e, joinHome(e.home, ".dsh", "AGENTS.md"))
 	case "opencode":
 		return injectOpencode(e)
-	case "codex":
-		return writeBlock(e, joinHome(e.home, ".codex", "AGENTS.md"))
 	case "claude":
 		return writeBlock(e, joinHome(e.home, ".claude", "CLAUDE.md"))
 	case "codebuddy":
 		return writeBlock(e, joinHome(e.home, ".codebuddy", "AGENTS.md"))
 	case "workbuddy":
 		return injectWorkbuddy(e)
-	case "pi":
-		return writeBlock(e, joinHome(e.home, ".pi", "AGENTS.md"))
 	case "zcode":
 		return writeBlock(e, joinHome(e.home, ".zcode", "AGENTS.md"))
 	case "deepseek":
@@ -293,20 +278,14 @@ func injectOne(e injectHome, id string) (bool, error) {
 // removeOne uninstalls one target. Returns whether a write actually happened.
 func removeOne(e injectHome, id string) (bool, error) {
 	switch id {
-	case "dsh":
-		return removeCover(e, joinHome(e.home, ".dsh", "AGENTS.md"))
 	case "opencode":
 		return removeOpencode(e)
-	case "codex":
-		return removeBlock(e, joinHome(e.home, ".codex", "AGENTS.md"))
 	case "claude":
 		return removeBlock(e, joinHome(e.home, ".claude", "CLAUDE.md"))
 	case "codebuddy":
 		return removeBlock(e, joinHome(e.home, ".codebuddy", "AGENTS.md"))
 	case "workbuddy":
 		return removeBlock(e, joinHome(e.home, ".workbuddy", "MEMORY.md"))
-	case "pi":
-		return removeBlock(e, joinHome(e.home, ".pi", "AGENTS.md"))
 	case "zcode":
 		return removeBlock(e, joinHome(e.home, ".zcode", "AGENTS.md"))
 	case "deepseek":
