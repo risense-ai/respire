@@ -248,7 +248,7 @@ func (d *desktop) InjectSet(ctx context.Context, id string, enable, mirror bool,
 	}
 	for _, host := range pluginOnlyHosts {
 		if host.id == id {
-			if scope == "prompt" {
+			if scope == "prompt" || scope == "mcp" {
 				return nil, errors.New(i18n.Message55f7a4dbbf34f83a)
 			}
 			if scope == "mcp" {
