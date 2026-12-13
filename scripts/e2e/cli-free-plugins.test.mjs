@@ -44,9 +44,9 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
       if (req.method === 'POST' && url.pathname === '/v1/memories') {
         writeCalls++;
         if (writeCalls === 1) {
-          assert.equal(body.category, 'self');
+          assert.equal(body.category, 'decision');
           assert.equal(body.project, 'cli-free-e2e');
-          return send(201, {id: 'mem-a1234567', category: 'self', content: body.content});
+          return send(201, {id: 'mem-a1234567', category: 'decision', content: body.content});
         }
         assert.equal(body.project, 'cli-free-e2e');
         assert.deepEqual(body.see_also, ['mem-a1234567']);
