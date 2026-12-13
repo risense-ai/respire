@@ -35,10 +35,16 @@ func (m *Manager) runtimeSDK(ctx context.Context, capability string) (*runtimesd
 		return nil, false, err
 	}
 	health, err := discoverRuntime(ctx, client)
-	if err != nil || health == nil {
-		return client, false, err
+	return client, health != nil && slices.Contains(health.Capabilities, capability), err
+}
+
+func (m *Manager) runtimeDiscoveryAuth(ctx context.Context) (*runtimesdk.Client, *runtimesdk.HealthResponse, error) {
+	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(m.localClient))
+	if err != nil {
+		return nil, nil, err
 	}
-	return client, slices.Contains(health.Capabilities, capability), nil
+	health, err := discoverRuntime(ctx, client, m.authorizeRuntime)
+	return client, health, err
 }
 
 // Read existing installation credentials; discovery must never create credentials.

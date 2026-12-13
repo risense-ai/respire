@@ -384,10 +384,10 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
     if (http) await call("GET",operation+"/events",undefined,404);
     for (const [method,path,body] of [
       ["POST",memories,{content}],["POST",diary,{date:entry.date,content}],
+      ["GET","/v1/sync/status"],
       ["GET",backups+"export"],["POST",backups+"import",archive]
     ]) assert.equal((await call(method,path,body,409)).code,"no_active_space");
     assert.deepEqual((await call("GET","/preview/library")).operations,[]);
-    assert.deepEqual(await call("GET","/v1/sync/status"),{state:"idle",pending_outbox:0,last_synced_at:null});
     await call("POST","/v1/sync/trigger",undefined,401);
     await call("POST",switchAccount,{id:"studio"},401);
     await call("POST",challengePath,{},401);
@@ -395,6 +395,7 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
     for (const auth of [{},studioAuth,archiveAuth]) await call("GET",stats,undefined,401,auth);
 
     const demo = await call("POST",spaces,{name:"Guest demo fixture"},201);
+    assert.equal((await call("GET","/v1/sync/status")).state,"offline");
     assert.equal(await active(),demo.id);
     assert.deepEqual((await call("GET",spaces)).spaces.map(space=>space.id),[demo.id]);
     await call("POST",backups+"import",archive,400);
@@ -423,7 +424,11 @@ test("grant revocation retains metadata and conflicts retain exact decimal revis
   for (const id of [grant.id,grant.id,"00000000-0000-4000-8000-000000000099"])
     assert.equal(call("DELETE","/v1/grants/"+id).status,204);
   assert.equal(call("GET","/v1/grants").data.items[0].revoked,true);
-  assert.equal(f.request("GET","/v1/status/light").data.memory_count,500);
+  assert.equal(call("GET","/v1/stats").data.remote_configured,true);
+  assert.equal(f.request("GET","/v1/sync/status").data.remote_configured,true);
+  const lightBeforeDelete = f.request("GET","/v1/status/light").data;
+  assert.equal(lightBeforeDelete.memory_count,500);
+  assert.equal(lightBeforeDelete.local_total,500);
   assert.throws(()=>call("DELETE","/v1/grants/0000"),failure(400));
   const pending = call("GET","/v1/sync/conflicts").data;
   assert.equal(pending.items[0].revision,"9007199254740993");
@@ -431,6 +436,10 @@ test("grant revocation retains metadata and conflicts retain exact decimal revis
   assert.equal(call("GET","/v1/sync/conflicts?include_processed=true").data.items.length,2);
   assert.equal(call("GET","/v1/sync/conflicts?memory_id=note-3").data.items.length,0);
   validate(pending,schemas.SyncConflictListResponse);
+  assert.equal(f.request("DELETE","/v1/memories/note-1").status,204);
+  const lightAfterDelete = f.request("GET","/v1/status/light").data;
+  assert.equal(lightAfterDelete.memory_count,499);
+  assert.equal(lightAfterDelete.local_total,500);
 });
 test("cancelled operations retain data and stale organize targets fail explicitly",()=>{
   const f = globalThis.RespireFixture.create("rich-1k");
@@ -450,6 +459,8 @@ test("cancelled operations retain data and stale organize targets fail explicitl
     assert.equal(call("GET","/v1/host/account").transaction_state,state);
   }
   const sync = call("POST","/v1/sync/trigger");
+  assert.equal(f.request("GET","/v1/stats",{},owner(f)).data.remote_configured,true);
+  assert.equal(call("GET","/v1/sync/status").remote_configured,true);
   assert.equal(call("GET","/v1/sync/status").state,"syncing");
   finish(f,sync); assert.equal(call("GET","/v1/sync/status").state,"idle");
 });

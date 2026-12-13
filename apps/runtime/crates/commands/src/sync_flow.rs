@@ -51,6 +51,33 @@ pub fn sync_live() -> SyncLive {
     }
 }
 
+#[cfg(test)]
+pub(crate) struct SyncLiveTestGuard {
+    prev_conflicts: i64,
+    prev_remote_alive: u64,
+}
+
+#[cfg(test)]
+impl Drop for SyncLiveTestGuard {
+    fn drop(&mut self) {
+        let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
+        guard.conflicts = self.prev_conflicts;
+        guard.remote_alive = self.prev_remote_alive;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_sync_live_counts_for_test(conflicts: i64, remote_alive: u64) -> SyncLiveTestGuard {
+    let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
+    let prev = SyncLiveTestGuard {
+        prev_conflicts: guard.conflicts,
+        prev_remote_alive: guard.remote_alive,
+    };
+    guard.conflicts = conflicts;
+    guard.remote_alive = remote_alive;
+    prev
+}
+
 const SYNC_ATTEMPTS: u32 = 3;
 pub fn is_retriable_sync_error(err: &anyhow::Error) -> bool {
     for cause in err.chain() {

@@ -381,8 +381,26 @@ async fn check_active_recall(
     let reply = request(app, "GET", "/v1/memories", Some(TOKEN)).await?;
     assert_eq!(json_response(reply, StatusCode::OK).await?["items"], json!([persisted_record(beta_entry)?]));
 
+    let _sync_counts = crate::sync_flow::override_sync_live_counts_for_test(3, 17);
     let child_sync = request(app, "GET", "/v1/sync/status", Some(TOKEN)).await?;
-    assert_eq!(json_response(child_sync, StatusCode::OK).await?["state"], "offline");
+    drop(_sync_counts);
+    let child_sync = json_response(child_sync, StatusCode::OK).await?;
+    assert_eq!(child_sync["space_id"], beta);
+    assert_eq!(child_sync["state"], "offline");
+    assert_eq!(child_sync["conflicts"], 0);
+    assert_eq!(child_sync["remote_alive"], 0);
+    assert_eq!(child_sync["pulled"], 0);
+    assert_eq!(child_sync["pushed"], 0);
+    assert_eq!(child_sync["error"], "");
+    assert_eq!(child_sync["remote_configured"], false);
+    assert!(child_sync["autosync"].is_boolean());
+    assert!(child_sync["sync_scheduler"].is_object());
+    let child_light = json_response(request(app, "GET", "/v1/status/light", Some(TOKEN)).await?, StatusCode::OK).await?;
+    assert_eq!(child_light["space_id"], beta);
+    assert_eq!(child_light["memory_count"], 1);
+    assert_eq!(child_light["local_total"], 2);
+    assert!(child_light["retrieval_index"].is_object());
+    assert!(child_light["model_operation"].is_object());
     let blocked_sync = send(app, "POST", "/v1/sync/trigger", Some(TOKEN), Some(json!({}))).await?;
     assert_eq!(json_response(blocked_sync, StatusCode::CONFLICT).await?["code"], "space_operation_unavailable");
     let diary = send(app, "POST", "/v1/diary", Some(TOKEN), Some(json!({

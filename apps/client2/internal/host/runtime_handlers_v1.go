@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	runtimesdk "github.com/risense-ai/respire/packages/runtime-sdk-go"
@@ -47,7 +48,16 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	if (name == "space_use" || name == "space_remove") && !strings.HasPrefix(args.Name, "v1:") {
 		return nil, false, nil
 	}
-	client, supported, err := m.runtimeSDK(ctx, capability)
+	var client *runtimesdk.Client
+	var health *runtimesdk.HealthResponse
+	var supported bool
+	var err error
+	if name == "space_create" {
+		client, health, err = m.runtimeDiscoveryAuth(ctx)
+		supported = health != nil && slices.Contains(health.Capabilities, capability)
+	} else {
+		client, supported, err = m.runtimeSDK(ctx, capability)
+	}
 	if err != nil {
 		if name == "space_list" && IsUnavailable(err) {
 			return nil, false, nil
@@ -61,30 +71,18 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 		return nil, false, nil
 	}
 	if name == "space_create" {
-		legacy, err := m.runtimeStatusLegacy(ctx)
+		summary, err := m.statusSummary(ctx, client, health)
 		if err != nil {
 			return nil, true, err
 		}
-		var status struct {
-			Summary struct {
-				DataDir          string `json:"data_dir"`
-				RemoteConfigured *bool  `json:"remote_configured"`
-				Session          struct {
-					Addr     string `json:"addr"`
-					HasToken bool   `json:"has_token"`
-				} `json:"session"`
-			} `json:"summary"`
-		}
-		if err := json.Unmarshal(legacy, &status); err != nil {
-			return nil, true, err
-		}
-		if status.Summary.RemoteConfigured == nil {
-			return nil, true, errors.New("Runtime did not report whether device-space selection is reversible")
-		}
-		if status.Summary.DataDir == "" {
+		dir, _ := summary["data_dir"].(string)
+		if dir == "" || summary["remote_configured"] == nil {
 			return nil, true, errors.New("Runtime did not identify the original space directory")
 		}
-		if !samePath(status.Summary.DataDir, m.DataRoot) || *status.Summary.RemoteConfigured || status.Summary.Session.Addr != "" || status.Summary.Session.HasToken {
+		session, _ := summary["session"].(map[string]any)
+		addr, _ := session["addr"].(string)
+		hasToken, _ := session["has_token"].(bool)
+		if !samePath(dir, m.DataRoot) || summary["remote_configured"] != false || addr != "" || hasToken {
 			return nil, false, nil // Account-backed spaces retain the native custody workflow.
 		}
 	}
