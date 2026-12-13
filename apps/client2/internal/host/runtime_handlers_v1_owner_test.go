@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -22,9 +23,11 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 	for i := range secret {
 		secret[i] = byte(i + 1)
 	}
-	caps := `["openapi.v1","auth.handshake.v1"]`
-	dropWrite := false
-	expiresIn := 300
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","auth.handshake.v1"]`)
+	var dropWrite atomic.Bool
+	var expiresIn atomic.Int32
+	expiresIn.Store(300)
 
 	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -33,7 +36,7 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/v1/health" {
-			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps + `}`))
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/auth/handshake" {
@@ -83,12 +86,12 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "owner-token-" + scope,
 				"token_type":   "Bearer",
-				"expires_in":   expiresIn,
+				"expires_in":   expiresIn.Load(),
 				"scopes":       []string{scope},
 			})
 			return
 		}
-		if dropWrite && r.Method == http.MethodDelete {
+		if dropWrite.Load() && r.Method == http.MethodDelete {
 			if hj, ok := w.(http.Hijacker); ok {
 				if conn, _, hjErr := hj.Hijack(); hjErr == nil {
 					_ = conn.Close()
@@ -191,25 +194,25 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 
 	// Transport drop on write wraps unconfirmedError
 	var unconf *unconfirmedError
-	dropWrite = true
+	dropWrite.Store(true)
 	if _, handled, err := m.executeV1Operation(ctx, "grant_revoke", "op-1", json.RawMessage(`{"id":"`+grantUUID.String()+`"}`)); !handled || !errors.As(err, &unconf) {
 		t.Fatalf("expected unconfirmedError on grant_revoke transport drop, got handled=%v err=%v", handled, err)
 	}
-	dropWrite = false
+	dropWrite.Store(false)
 
 	// Out-of-contract handshake lease lifetime (> 300s) is rejected
-	expiresIn = 301
+	expiresIn.Store(301)
 	if _, handled, err := m.executeV1Operation(ctx, "grant_list", "op-1", nil); !handled || err == nil {
 		t.Fatalf("expires_in=301 should fail, got handled=%v err=%v", handled, err)
 	}
-	expiresIn = 300
+	expiresIn.Store(300)
 
 	// Missing auth.handshake.v1 falls back cleanly
-	caps = `["openapi.v1"]`
+	caps.Store(`["openapi.v1"]`)
 	if _, handled, err := m.executeV1Operation(ctx, "grant_list", "op-1", nil); handled || err != nil {
 		t.Fatalf("missing auth.handshake.v1 should fall back, got handled=%v err=%v", handled, err)
 	}
-	caps = `["openapi.v1","auth.handshake.v1"]`
+	caps.Store(`["openapi.v1","auth.handshake.v1"]`)
 
 	// Missing .owner-credentials falls back cleanly
 	if err := os.Remove(filepath.Join(credDir, "secret")); err != nil {
