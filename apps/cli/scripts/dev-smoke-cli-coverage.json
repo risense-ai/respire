@@ -44,7 +44,7 @@
     {"command": "defrag", "source": "cli/src/main.rs:822", "options": ["--min", "--top"]},
     {"command": "split", "source": "cli/src/main.rs:830", "options": ["--go", "--spec"]},
     {"command": "tree-deepen", "source": "cli/src/main.rs:840", "options": ["--root", "--go", "--titles", "--auto", "--min"]},
-    {"command": "inject", "source": "cli/src/main.rs:858", "options": ["--targets", "--tui", "--all", "--id", "--remove", "--preview", "--expected"]},
+    {"command": "inject", "source": "cli/src/main.rs:858", "options": ["--targets", "--all", "--id", "--remove", "--preview", "--expected"]},
     {"command": "tree-cure", "source": "cli/src/main.rs:880", "options": ["--top", "--id", "--parent", "--auto", "--min"]},
     {"command": "tree-float", "source": "cli/src/main.rs:896", "options": ["--go", "--min"]},
     {"command": "doctor", "source": "cli/src/main.rs:905", "options": ["--remote", "--check-update", "--fix"]},
