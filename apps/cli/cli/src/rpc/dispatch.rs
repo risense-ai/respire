@@ -71,16 +71,7 @@ pub(crate) fn foreground_progress(id: &str) -> Result<Value> {
 /// Starts the runtime if it is not up yet. The envelope is returned even when
 /// the command status is fail, so a dashboard can show the failing checks.
 pub fn query_json(args: Vec<String>) -> Result<serde_json::Value> {
-    query_json_with_start(args, true)
-}
-
-/// TUI polling must not start or replace a runtime while a host action is running.
-pub(crate) fn query_existing_json(args: Vec<String>) -> Result<serde_json::Value> {
-    query_json_with_start(args, false)
-}
-
-fn query_json_with_start(args: Vec<String>, auto_start: bool) -> Result<serde_json::Value> {
-    let (envelope, _) = query_command(args, auto_start)?;
+    let (envelope, _) = query_command(args, true)?;
     serde_json::to_value(envelope).context("runtime envelope could not be encoded")
 }
 
@@ -278,42 +269,6 @@ pub(crate) fn call_method_outcome(
             envelope: response.envelope,
         }
     })
-}
-
-pub(crate) fn model_control(task_id: &str, cancel: bool) -> Result<Value> {
-    let (method, args) = if cancel {
-        ("model.control", vec![task_id.to_owned(), "true".to_owned()])
-    } else {
-        ("model.progress", Vec::new())
-    };
-    let response = call_method(method, args, false)?;
-    anyhow::ensure!(response.ok, "{}", response.error.unwrap_or_default());
-    let summary = response
-        .envelope
-        .map(|envelope| envelope.summary)
-        .ok_or_else(|| anyhow::anyhow!("runtime did not return model progress"))?;
-    let progress = if cancel {
-        summary
-    } else {
-        summary["operation"].clone()
-    };
-    model_progress_for_task(progress, task_id, cancel)
-}
-
-fn model_progress_for_task(progress: Value, task_id: &str, cancel: bool) -> Result<Value> {
-    anyhow::ensure!(
-        progress.get("active").and_then(Value::as_bool).is_some(),
-        "runtime returned invalid model progress"
-    );
-    if progress["active"] == true && progress["id"].as_str() != Some(task_id) {
-        // Keep the stale contract without exposing a different task's progress.
-        anyhow::ensure!(
-            !cancel || progress["stale"] == true,
-            "runtime returned a foreign model task"
-        );
-        return Ok(serde_json::json!({"active":true,"stale":true}));
-    }
-    Ok(progress)
 }
 
 pub(crate) fn profile_request(method: &str, args: Vec<String>) -> Result<Value> {

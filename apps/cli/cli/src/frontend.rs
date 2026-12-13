@@ -20,7 +20,6 @@ mod profile_control;
 mod profile_discovery;
 mod rpc;
 mod runtime_fetch;
-mod shell;
 mod web;
 
 // Shared command surface extracted into the respire_commands crate; the bin
