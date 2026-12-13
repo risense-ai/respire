@@ -408,29 +408,48 @@ impl Call {
                 };
                 with_memory_store(ctx, selected, |store, _| {
                     let generation = store.active_generation_key().map_err(|_| unavailable())?;
+                    let (local_total, _) = store.catalog_counts().map_err(|_| unavailable())?;
                     let (total, diaries, indexed, updated) = store
                         .light_status_counts(&generation)
                         .map_err(|_| unavailable())?;
                     Ok(
-                        json!({"space_id": id, "memory_count": total, "diary_count": diaries,
-                        "indexed_count": indexed, "last_updated_at": updated}),
+                        json!({"space_id": id, "memory_count": total, "local_total": local_total,
+                        "diary_count": diaries, "indexed_count": indexed, "last_updated_at": updated}),
                     )
                 })
             }
-            Self::Sync => with_memory_store(ctx, None, |store, device_local| {
-                let (pending, _, _) = store.sync_counts().map_err(|_| unavailable())?;
-                let state = if device_local || !respire_app::sync::remote_configured() {
-                    "offline"
-                } else if crate::rpc_serve::SYNC_RUNNING.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    "syncing"
-                } else if crate::sync_flow::sync_live().phase == "err" {
-                    "error"
-                } else {
-                    "idle"
+            Self::Sync => {
+                let selected = resolve_memory_space(ctx, None)?;
+                let id = match &selected {
+                    Some(id) => id.clone(),
+                    None => space_id(ctx)?,
                 };
-                Ok(json!({"state":state, "pending_outbox":pending}))
-            }),
+                with_memory_store(ctx, selected, |store, device_local| {
+                    let (pending, _, _) = store.sync_counts().map_err(|_| unavailable())?;
+                    let live = crate::sync_flow::sync_live();
+                    let remote_configured = respire_app::sync::remote_configured();
+                    let offline = device_local || !remote_configured;
+                    let state = if offline {
+                        "offline"
+                    } else if crate::rpc_serve::SYNC_RUNNING.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        "syncing"
+                    } else if live.phase == "err" {
+                        "error"
+                    } else {
+                        "idle"
+                    };
+                    let (conflicts, remote_alive) = if offline {
+                        (0, 0)
+                    } else {
+                        (live.conflicts, live.remote_alive)
+                    };
+                    Ok(json!({"space_id":id, "state":state, "pending_outbox":pending,
+                        "conflicts":conflicts, "remote_alive":remote_alive,
+                        "remote_configured":remote_configured,
+                        "autosync":respire_app::service::autosync_enabled()}))
+                })
+            }
             Self::SpaceMembers(id) => {
                 check_space(ctx, Some(id))?;
                 respire_app::login_transaction::owned_members(

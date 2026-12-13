@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -54,91 +56,101 @@ func TestRPCBindsOperationsToRuntimeIdentity(t *testing.T) {
 }
 
 func TestRuntimeStatusLockedWarning(t *testing.T) {
-	const locked = `{"command":"status","status":"warn","summary":{"credential_state":"required","store_ready":false},"errors":[]}`
 	for _, tc := range []struct {
-		name     string
-		envelope string
-		exit     int
-		code     string
-		failure  string
-		scope    *runtimeScope
-		ok       bool
-		noScope  bool
-		wrongID  bool
-		wantErr  bool
+		name      string
+		health    func(dataRoot string) map[string]any
+		session   string
+		wantCred  string
+		wantErr   bool
 	}{
-		{name: "keyless warning", envelope: locked, exit: 2},
-		{name: "ready status", envelope: `{"command":"status","status":"ok","summary":{"credential_state":"available","store_ready":true},"errors":[]}`, ok: true},
-		{name: "missing scope", envelope: locked, exit: 2, noScope: true, wantErr: true},
-		{name: "wrong operation ID", envelope: locked, exit: 2, wrongID: true, wantErr: true},
-		{name: "failed status", envelope: `{"command":"status","status":"fail","summary":{},"errors":["real failure"]}`, exit: 1, failure: "real failure", wantErr: true},
-		{name: "wrong exit", envelope: locked, exit: 1, wantErr: true},
-		{name: "zero exit on rejected reply", envelope: locked, exit: 0, wantErr: true},
-		{name: "error code", envelope: locked, exit: 2, code: "scope_mismatch", wantErr: true},
-		{name: "error message", envelope: locked, exit: 2, failure: "real failure", wantErr: true},
-		{name: "wrong command", envelope: `{"command":"show","status":"warn","summary":{"credential_state":"required","store_ready":false}}`, exit: 2, wantErr: true},
-		{name: "unlocked store", envelope: `{"command":"status","status":"warn","summary":{"credential_state":"required","store_ready":true}}`, exit: 2, wantErr: true},
-		{name: "missing store state", envelope: `{"command":"status","status":"warn","summary":{"credential_state":"required"}}`, exit: 2, wantErr: true},
-		{name: "wrong credential state", envelope: `{"command":"status","status":"warn","summary":{"credential_state":"available","store_ready":false}}`, exit: 2, wantErr: true},
-		{name: "warning with errors", envelope: `{"command":"status","status":"warn","summary":{"credential_state":"required","store_ready":false},"errors":["real failure"]}`, exit: 2, wantErr: true},
-		{name: "wrong account", envelope: locked, exit: 2, scope: &runtimeScope{AccountID: "other", InstanceID: "instance", Generation: 7}, wantErr: true},
-		{name: "wrong instance", envelope: locked, exit: 2, scope: &runtimeScope{AccountID: "account", InstanceID: "other", Generation: 7}, wantErr: true},
-		{name: "wrong generation", envelope: locked, exit: 2, scope: &runtimeScope{AccountID: "account", InstanceID: "instance", Generation: 8}, wantErr: true},
+		{
+			name: "keyless degraded warning",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "degraded", "instance_id": "instance", "store_ready": false, "data_dir": dataRoot, "workspace_mode": "normal", "capabilities": []string{}}
+			},
+			wantCred: "required",
+		},
+		{
+			name: "starting store pending",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "starting", "instance_id": "instance", "store_ready": false, "data_dir": dataRoot, "workspace_mode": "normal", "capabilities": []string{}}
+			},
+			wantCred: "pending",
+		},
+		{
+			name: "starting store ready pending",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "starting", "instance_id": "instance", "store_ready": true, "data_dir": dataRoot, "workspace_mode": "normal", "capabilities": []string{}}
+			},
+			wantCred: "pending",
+		},
+		{
+			name: "public only locked health rejected",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "degraded", "instance_id": "instance", "store_ready": false, "capabilities": []string{}}
+			},
+			wantErr: true,
+		},
+		{
+			name: "missing store_ready",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "ready", "instance_id": "instance", "data_dir": dataRoot, "capabilities": []string{}}
+			},
+			wantErr: true,
+		},
+		{
+			name: "mismatched data_dir",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "ready", "instance_id": "instance", "store_ready": false, "data_dir": filepath.Join(dataRoot, "other"), "capabilities": []string{}}
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid local session",
+			health: func(dataRoot string) map[string]any {
+				return map[string]any{"status": "ready", "instance_id": "instance", "store_ready": false, "data_dir": dataRoot, "capabilities": []string{}}
+			},
+			session: `{not-json`,
+			wantErr: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RSRS_RPC_TOKEN", "fixture-token")
+			dataRoot := t.TempDir()
+			if tc.session != "" {
+				if err := os.WriteFile(filepath.Join(dataRoot, "session.json"), []byte(tc.session), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == "/v1/health" {
+				if r.URL.Path != "/v1/health" {
 					http.NotFound(w, r)
 					return
 				}
-				if r.URL.Path == "/api/health" {
-					_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"account","instance_id":"instance","generation":7}`))
+				if r.Header.Get("Authorization") != "Bearer fixture-token" {
+					http.Error(w, "missing auth", http.StatusUnauthorized)
 					return
 				}
-				var request struct {
-					ID             string        `json:"id"`
-					Method         string        `json:"method"`
-					Args           []string      `json:"args"`
-					Scope          *runtimeScope `json:"scope"`
-					OperationID    string        `json:"operation_id"`
-					IdempotencyKey string        `json:"idempotency_key"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-					t.Error(err)
-					return
-				}
-				if request.Method != "cli.exec" || len(request.Args) != 2 || request.Args[0] != "--json" || request.Args[1] != "status" ||
-					request.Scope == nil || *request.Scope != (runtimeScope{AccountID: "account", InstanceID: "instance", Generation: 7}) ||
-					request.OperationID != request.ID || request.IdempotencyKey != request.ID {
-					t.Error("status request lost its read-only command or original identity")
-				}
-				scope := request.Scope
-				if tc.scope != nil {
-					scope = tc.scope
-				}
-				if tc.noScope {
-					scope = nil
-				}
-				operationID := request.ID
-				if tc.wrongID {
-					operationID = "other"
-				}
-				_ = json.NewEncoder(w).Encode(rpcResponse{V: 1, ID: request.ID, OK: tc.ok, Exit: tc.exit,
-					Scope: scope, OperationID: operationID, Envelope: json.RawMessage(tc.envelope), Code: tc.code, Error: tc.failure})
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(tc.health(dataRoot))
 			}))
 			defer server.Close()
-			manager := &Manager{Endpoint: server.URL, localClient: server.Client()}
+			manager := &Manager{Endpoint: server.URL, DataRoot: dataRoot, localClient: server.Client()}
 			envelope, err := manager.RuntimeStatus(context.Background())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("status error = %v, want error = %v", err, tc.wantErr)
 			}
 			if !tc.wantErr {
-				if string(envelope) != tc.envelope {
-					t.Fatalf("status warning changed: %s", envelope)
+				var parsed struct {
+					Command string `json:"command"`
+					Status  string `json:"status"`
+					Summary struct {
+						CredentialState string `json:"credential_state"`
+						StoreReady      bool   `json:"store_ready"`
+					} `json:"summary"`
 				}
-				if responseError(rpcResponse{Exit: 2, Envelope: envelope}) == nil {
-					t.Fatal("generic response handling must still reject an unsuccessful warning")
+				if err := json.Unmarshal(envelope, &parsed); err != nil || parsed.Command != "status" || parsed.Status != "warn" || parsed.Summary.CredentialState != tc.wantCred {
+					t.Fatalf("unexpected locked status: %s (err=%v)", envelope, err)
 				}
 			}
 		})

@@ -30,7 +30,15 @@ func v1TestManager(t *testing.T, capabilities []string, handler http.HandlerFunc
 	t.Setenv("RSRS_DATA_DIR", dataRoot)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/health" {
-			json.NewEncoder(w).Encode(map[string]any{"status": "ready", "instance_id": "instance", "capabilities": capabilities})
+			payload := map[string]any{
+				"status": "ready", "instance_id": "instance", "store_ready": true, "capabilities": capabilities,
+			}
+			if r.Header.Get("Authorization") == "Bearer fixture-token" {
+				payload["data_dir"] = dataRoot
+				payload["workspace_mode"] = "normal"
+				payload["account_id"] = "account"
+			}
+			json.NewEncoder(w).Encode(payload)
 			return
 		}
 		if r.URL.Path == "/api/health" {

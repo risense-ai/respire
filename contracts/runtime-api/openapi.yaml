@@ -1756,12 +1756,15 @@ components:
           minimum: 0
     LightStatusResponse:
       type: object
-      required: [space_id, memory_count, diary_count, indexed_count]
+      required: [space_id, memory_count, local_total, diary_count, indexed_count]
       properties:
         space_id:
           type: string
         memory_count:
           type: integer
+        local_total:
+          type: integer
+          minimum: 0
         diary_count:
           type: integer
         indexed_count:
@@ -2386,8 +2389,20 @@ components:
 
     SyncStatusResponse:
       type: object
-      required: [state, pending_outbox]
+      required: [space_id, state, pending_outbox, conflicts, remote_alive, remote_configured, autosync]
       properties:
+        space_id:
+          type: string
+        conflicts:
+          type: integer
+          format: int64
+        remote_alive:
+          type: integer
+          format: int64
+        remote_configured:
+          type: boolean
+        autosync:
+          type: boolean
         state:
           type: string
           enum: [idle, syncing, error, offline]

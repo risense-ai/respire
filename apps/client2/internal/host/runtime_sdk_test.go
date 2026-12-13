@@ -165,7 +165,7 @@ func TestRuntimeSDKSpacesSyncAndBackupHandlers(t *testing.T) {
 	manager := v1TestManager(t, []string{"openapi.v1", "backups.v1", "sse.operations.v1"}, func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		switch r.URL.Path {
-		case "/api/rpc":
+		case "/v1/status/light", "/v1/sync/status", "/v1/host/account":
 			writeSpaceStatus(t, w, r, false)
 		case "/v1/spaces":
 			if r.Method == "GET" {
@@ -257,13 +257,17 @@ func TestRuntimeSDKSpacesSyncAndBackupHandlers(t *testing.T) {
 
 func writeSpaceStatus(t *testing.T, w http.ResponseWriter, r *http.Request, remote bool) {
 	t.Helper()
-	var request map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		t.Error(err)
-		return
+	switch r.URL.Path {
+	case "/v1/status/light":
+		io.WriteString(w, `{"space_id":"main","memory_count":0,"local_total":0,"indexed_count":0,"diary_count":0}`)
+	case "/v1/sync/status":
+		json.NewEncoder(w).Encode(map[string]any{
+			"space_id": "main", "state": "offline", "pending_outbox": 0,
+			"conflicts": 0, "remote_alive": 0, "remote_configured": remote, "autosync": true,
+		})
+	case "/v1/host/account":
+		json.NewEncoder(w).Encode(map[string]any{"signed_in": remote, "transaction_state": "none"})
 	}
-	json.NewEncoder(w).Encode(map[string]any{"v": 1, "id": request["id"], "scope": request["scope"], "operation_id": request["id"], "ok": true,
-		"envelope": map[string]any{"command": "status", "status": "ok", "summary": map[string]any{"remote_configured": remote, "data_dir": os.Getenv("RSRS_DATA_DIR"), "session": map[string]any{"addr": "", "has_token": false}}}})
 }
 
 func TestRuntimeSDKSpaceCreateUnknownAndRemoteCustody(t *testing.T) {
@@ -271,7 +275,7 @@ func TestRuntimeSDKSpaceCreateUnknownAndRemoteCustody(t *testing.T) {
 		t.Run(fmt.Sprint("remote=", remote), func(t *testing.T) {
 			writes := 0
 			manager := v1TestManager(t, []string{"openapi.v1"}, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/rpc" {
+				if r.Method == http.MethodGet {
 					writeSpaceStatus(t, w, r, remote)
 					return
 				}
@@ -293,6 +297,49 @@ func TestRuntimeSDKSpaceCreateUnknownAndRemoteCustody(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		name, session string
+	}{
+		{"addr_only_session", `{"user":"owner","addr":"https://sync.example"}`},
+		{"token_only_session", `{"token":"tok-only"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := 0
+			manager := v1TestManager(t, []string{"openapi.v1"}, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					writeSpaceStatus(t, w, r, false)
+					return
+				}
+				writes++
+				http.Error(w, "unexpected write", http.StatusInternalServerError)
+			})
+			if err := os.WriteFile(filepath.Join(manager.DataRoot, "session.json"), []byte(tc.session), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, handled, err := manager.executeV1Operation(context.Background(), "space_create", "id", json.RawMessage(`{"name":"new"}`)); handled || err != nil || writes != 0 {
+				t.Fatalf("%s reached V1 create: handled=%v err=%v writes=%d", tc.name, handled, err, writes)
+			}
+		})
+	}
+	t.Run("active_child_env_remote", func(t *testing.T) {
+		writes := 0
+		manager := v1TestManager(t, []string{"openapi.v1"}, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/status/light":
+				io.WriteString(w, `{"space_id":"local-child","memory_count":1,"local_total":1,"indexed_count":1,"diary_count":0}`)
+			case "/v1/sync/status":
+				io.WriteString(w, `{"space_id":"local-child","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":true,"autosync":true}`)
+			case "/v1/host/account":
+				io.WriteString(w, `{"signed_in":false,"transaction_state":"none"}`)
+			default:
+				writes++
+				http.Error(w, "unexpected write", http.StatusInternalServerError)
+			}
+		})
+		if _, handled, err := manager.executeV1Operation(context.Background(), "space_create", "id", json.RawMessage(`{"name":"new"}`)); handled || err != nil || writes != 0 {
+			t.Fatalf("env-configured remote under active child reached V1 create: handled=%v err=%v writes=%d", handled, err, writes)
+		}
+	})
 }
 
 func TestRuntimeSDKRecoveryDistinguishesTerminalAndTransportFailures(t *testing.T) {
@@ -320,16 +367,19 @@ func TestRuntimeSDKRecoveryDistinguishesTerminalAndTransportFailures(t *testing.
 	}
 }
 
-func TestRuntimeSDKReadHandlersPreserveLegacyOnlyFields(t *testing.T) {
-	var light, syncStatus, catalog bool
+func TestRuntimeSDKReadHandlers(t *testing.T) {
+	var light, syncStatus, account, catalog bool
 	manager := v1TestManager(t, []string{"openapi.v1", "model.catalog.v2"}, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/status/light":
 			light = true
-			io.WriteString(w, `{"memory_count":42,"diary_count":3,"indexed_count":40,"space_id":"main"}`)
+			io.WriteString(w, `{"space_id":"child-space","memory_count":42,"local_total":55,"diary_count":3,"indexed_count":40,"last_updated_at":"2026-12-13T00:00:00Z"}`)
 		case "/v1/sync/status":
 			syncStatus = true
-			io.WriteString(w, `{"state":"idle","pending_outbox":8}`)
+			io.WriteString(w, `{"space_id":"child-space","state":"idle","pending_outbox":8,"conflicts":2,"remote_alive":39,"remote_configured":true,"autosync":true}`)
+		case "/v1/host/account":
+			account = true
+			io.WriteString(w, `{"signed_in":true,"account_id":"owner","transaction_state":"none"}`)
 		case "/v1/models/catalog":
 			catalog = true
 			io.WriteString(w, `{"active_model_id":"m3","models":[]}`)
@@ -338,45 +388,110 @@ func TestRuntimeSDKReadHandlersPreserveLegacyOnlyFields(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
 			}
-			envelope := map[string]any{"command": "status", "status": "ok", "summary": map[string]any{
-				"local_alive": 1, "session": map[string]any{"has_token": true}, "sync_live": map[string]any{"conflicts": 2},
-			}}
-			if request["method"] == "model.catalog" {
-				envelope = map[string]any{"status": "ok", "details": map[string]any{"active": map[string]string{"model": "m3", "engine": "cpu", "variant": "quantized"}}}
-			}
+			envelope := map[string]any{"status": "ok", "details": map[string]any{"active": map[string]string{"model": "m3", "engine": "cpu", "variant": "quantized"}}}
 			json.NewEncoder(w).Encode(map[string]any{"v": 1, "id": request["id"], "operation_id": request["id"], "scope": request["scope"], "ok": true, "envelope": envelope})
 		default:
 			t.Errorf("unexpected route: %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	})
+	if err := os.WriteFile(filepath.Join(manager.DataRoot, "session.json"), []byte(`{"user":"local-user","wrapped_urk":"wrapped"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := manager.RuntimeStatus(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var envelope struct {
 		Summary struct {
-			LocalAlive int `json:"local_alive"`
+			LocalTotal   int    `json:"local_total"`
+			LocalAlive   int    `json:"local_alive"`
+			MaxUpdatedAt string `json:"max_updated_at"`
+			Autosync     bool   `json:"autosync"`
+			Workspace    string `json:"workspace"`
 			Session    struct {
-				HasToken bool `json:"has_token"`
+				User     string `json:"user"`
+				HasKeys  bool   `json:"has_local_keys"`
+				HasToken bool   `json:"has_token"`
 			} `json:"session"`
 			Sync struct {
-				Pending   int `json:"pending"`
-				Conflicts int `json:"conflicts"`
+				Pending     int `json:"pending"`
+				Conflicts   int `json:"conflicts"`
+				RemoteAlive int `json:"remote_alive"`
 			} `json:"sync_live"`
 		} `json:"summary"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	if envelope.Summary.LocalAlive != 42 || !envelope.Summary.Session.HasToken || envelope.Summary.Sync.Pending != 8 || envelope.Summary.Sync.Conflicts != 2 {
+	if envelope.Summary.Workspace != "normal" || envelope.Summary.Session.User != "owner" || !envelope.Summary.Session.HasKeys ||
+		envelope.Summary.LocalTotal != 55 || envelope.Summary.LocalAlive != 42 || !envelope.Summary.Session.HasToken ||
+		envelope.Summary.MaxUpdatedAt != "2026-12-13T00:00:00Z" || !envelope.Summary.Autosync ||
+		envelope.Summary.Sync.Pending != 8 || envelope.Summary.Sync.Conflicts != 2 || envelope.Summary.Sync.RemoteAlive != 39 {
 		t.Fatalf("status fields were lost: %s", raw)
+	}
+
+	for _, tc := range []struct {
+		light, sync, account string
+	}{
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":null,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"bogus"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":1,"diary_count":0,"indexed_count":1}`, `{"space_id":"child","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+		{`{"space_id":"main","memory_count":1,"local_total":-1,"diary_count":0,"indexed_count":1}`, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`, `{"signed_in":false,"transaction_state":"none"}`},
+	} {
+		incomplete := v1TestManager(t, []string{"openapi.v1"}, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/status/light":
+				io.WriteString(w, tc.light)
+			case "/v1/sync/status":
+				io.WriteString(w, tc.sync)
+			case "/v1/host/account":
+				io.WriteString(w, tc.account)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		if _, err := incomplete.RuntimeStatus(context.Background()); err == nil {
+			t.Fatalf("light=%s sync=%s account=%s: expected rejection, got nil", tc.light, tc.sync, tc.account)
+		}
+	}
+	zeroValid := v1TestManager(t, []string{"openapi.v1"}, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/status/light":
+			io.WriteString(w, `{"space_id":"main","memory_count":0,"local_total":0,"diary_count":0,"indexed_count":0}`)
+		case "/v1/sync/status":
+			io.WriteString(w, `{"space_id":"main","state":"offline","pending_outbox":0,"conflicts":0,"remote_alive":0,"remote_configured":false,"autosync":false}`)
+		case "/v1/host/account":
+			io.WriteString(w, `{"signed_in":false,"transaction_state":"none"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	zeroRaw, err := zeroValid.RuntimeStatus(context.Background())
+	if err != nil {
+		t.Fatalf("legitimate zero counts rejected: %v", err)
+	}
+	var zeroEnv struct {
+		Summary struct {
+			RemoteConfigured bool `json:"remote_configured"`
+			Autosync         bool `json:"autosync"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(zeroRaw, &zeroEnv); err != nil || zeroEnv.Summary.RemoteConfigured || zeroEnv.Summary.Autosync {
+		t.Fatalf("expected explicit false booleans on zeroValid, got %s (err=%v)", zeroRaw, err)
 	}
 	raw, err = manager.ModelCatalogRPC(context.Background())
 	if err != nil || !strings.Contains(string(raw), `"engine":"cpu"`) || !strings.Contains(string(raw), `"active_model_id":"m3"`) {
 		t.Fatalf("catalog=%s err=%v", raw, err)
 	}
-	if !light || !syncStatus || !catalog {
+	if !light || !syncStatus || !account || !catalog {
 		t.Fatal("SDK read handler was skipped")
 	}
 }

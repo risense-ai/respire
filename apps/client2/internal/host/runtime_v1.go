@@ -41,8 +41,8 @@ func (m *Manager) DashboardHealth(ctx context.Context) (HealthInfo, json.RawMess
 	return health, details, nil
 }
 
-func discoverRuntime(ctx context.Context, client *runtimesdk.Client) (*runtimesdk.HealthResponse, error) {
-	response, err := client.GetHealth(ctx)
+func discoverRuntime(ctx context.Context, client *runtimesdk.Client, editors ...runtimesdk.RequestEditorFn) (*runtimesdk.HealthResponse, error) {
+	response, err := client.GetHealth(ctx, editors...)
 	if err != nil {
 		return nil, err
 	}
