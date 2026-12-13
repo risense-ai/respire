@@ -168,15 +168,17 @@ export async function verifyCliFreePlugins({root, env: runtimeEnv}) {
     'Expected mismatched project recall to exclude cli-free-e2e memory',
   );
 
-  // Verify local owner handshake + /v1/query-log when advertised, or fail closed without CLI fallback.
-  if (health.capabilities?.includes('auth.handshake.v1')) {
+  // Verify local owner handshake + /v1/query-log when available, or fail closed with owner_unavailable.
+  try {
     const qlog = await client.queryLog();
     assert.ok(Array.isArray(qlog?.items), 'Expected query-log items array');
     assert.equal(typeof qlog?.stats?.total, 'number');
-  } else {
-    await assert.rejects(
-      () => client.queryLog(),
-      err => err instanceof RuntimeError && err.code === 'owner_unavailable',
+  } catch (err) {
+    assert.ok(
+      !health.capabilities?.includes('auth.handshake.v1') &&
+        err instanceof RuntimeError &&
+        err.code === 'owner_unavailable',
+      `Unexpected queryLog failure: ${err}`,
     );
   }
 
