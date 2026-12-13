@@ -79,10 +79,11 @@ malformed identity. Recheck the serving instance across discovery and dispatch
 
 Use local OpenAPI JSON bodies or `rsrs mcp` stdio for 100 KB+ business payloads,
 including on Windows. Never send those bodies through process arguments.
-The [MCP tools](../../apps/cli/cli/src/mcp/tools.rs) and
-[policy tests](../../apps/cli/cli/src/mcp/tests/permissions.rs) keep discovery and
-dispatch consistent (`tools_have_unique_names_and_schema`,
-`source_does_not_reinvoke_cli_binary`, `permission_policy_is_shared_and_denies_before_invoke`).
+Runtime owns the [MCP tool catalog and policy](../../apps/runtime/crates/commands/src/runtime_mcp.rs).
+The [stdio bridge](../../apps/cli/cli/src/mcp.rs) forwards requests to `POST /mcp`.
+Client allow and deny lists can only narrow Runtime permissions. The
+[protocol tests](../../apps/cli/cli/tests/mcp_protocol.rs) cover discovery, forced
+calls, and continued service after an HTTP failure.
 
 Read-only/off modes and allow/deny policy apply before invocation, not just to
 the advertised tool list. Logout, restart, and account changes invalidate stale

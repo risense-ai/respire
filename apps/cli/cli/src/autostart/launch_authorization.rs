@@ -141,6 +141,7 @@ fn spawn_with_plugin_host(
     profile: &Path,
 ) -> Result<Child> {
     let mut command = Command::new(binary);
+    crate::mcp::remove_host_policy(&mut command);
     // Stdout carries framed plugin events; suppress Runtime's human startup banner.
     command.arg("--json").args(arguments).env("RSRS_RUNTIME_BOOT_TOKEN", token)
         .env("RSRS_HOST_PLUGIN_CHANNEL", "1").env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN")
@@ -167,6 +168,7 @@ fn spawn_detached_plugin_host(
     let diagnostics = executable.parent().context("plugin host directory missing")?.join("plugin-host.log");
     let log = fs::OpenOptions::new().create(true).append(true).open(&diagnostics)?;
     let mut command = Command::new(executable);
+    crate::mcp::remove_host_policy(&mut command);
     command.arg("--runtime-plugin-host-internal").arg(profile).arg(binary).args(arguments)
         .env("RSRS_RUNTIME_BOOT_TOKEN", token)
         .env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN")
