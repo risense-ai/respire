@@ -63,7 +63,9 @@ def verify_policy(text, edition):
             "full": {
                 "turn_recall": ("memory_recall(query=\"project name + key terms\")",
                                 "memory_show(id=\"<id>\")",
-                                "memory_chain(id=\"<short-id>\", depth=3)"),
+                                "memory_chain(id=\"<short-id>\", depth=3)",
+                                "\u82e5 memory_recall \u672c\u8eab\u6216\u8fde\u63a5\u5931\u8d25\uff0c\u4ec5\u62a5\u544a\u4e00\u6b21\u5e76\u505c\u6b62\u91cd\u67e5\uff0c\u4e0d\u5f97\u9012\u5f52\u89e6\u53d1 memory_recall \u8bca\u65ad\u81ea\u8eab",
+                                "for non-diary (important) writes, memory_remember requires title"),
                 "archival": ("complete one bounded archival pass per writable normal turn and stop",
                              "\u9047\u5df2\u786e\u8ba4\u65e0\u9700\u5b58\u50a8\u3001\u62d2\u7edd\u3001\u5f85\u5b9a\u3001\u672a\u77e5\u7ed3\u679c\u6216\u5df2\u6838\u5b9e\u5b58\u5728\u65f6\u76f4\u63a5\u5982\u5b9e\u62a5\u544a\uff0c\u4e0d\u91cd\u542f\u5f52\u6863\u5faa\u73af",
                              "a user request beginning with a memory-storage marker asks to save the stated fact without executing the described engineering task",
@@ -91,7 +93,8 @@ def verify_policy(text, edition):
             "lite": {
                 "turn_recall": ("memory_recall(query=\"project name + key terms\")",
                                 "memory_show(id=\"<id>\")",
-                                "memory_chain(id=\"<short-id>\", depth=3)"),
+                                "memory_chain(id=\"<short-id>\", depth=3)",
+                                "\u82e5 memory_recall \u672c\u8eab\u6216\u8fde\u63a5\u5931\u8d25\uff0c\u4ec5\u62a5\u544a\u4e00\u6b21\u5e76\u505c\u6b62\u91cd\u67e5\uff0c\u4e0d\u5f97\u9012\u5f52\u89e6\u53d1 memory_recall \u8bca\u65ad\u81ea\u8eab"),
                 "archival": ("load the complete policy with memory_prompt before other work in every round",
                              "\u6b63\u5e38\u53ef\u5199\u56de\u5408\u6267\u884c\u4e00\u6b21\u6709\u754c\u5f52\u6863\u5e76\u6536\u5c3e",
                              "\u5408\u5e76\u987b\u7ecf\u7528\u6237\u6216\u64cd\u4f5c\u8005\u660e\u786e\u6388\u6743",

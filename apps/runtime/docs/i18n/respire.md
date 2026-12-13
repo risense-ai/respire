@@ -52,7 +52,7 @@ Use `memory_remember(..., importance="important", supersedes="<old-id>")` when a
 
 ## Titles
 
-`memory_remember` requires `title`. Extract it from the facts of the body — subject, action, and the key entity or result — in 12–24 characters. Never fall back to a bare topic label or an over-short title: the recall flow surfaces titles first, so vague titles hide relevant hits, and the engine's fallback title truncates the first body line, which can produce duplicate-looking names. When `memory_update` changes `content`, extract a fresh `title` as well; merges (`merge_ids`) must re-title too.
+For non-diary (`important`) writes, `memory_remember` requires `title`. Extract it from the facts of the body — subject, action, and the key entity or result — in 12–24 characters. Never fall back to a bare topic label or an over-short title: the recall flow surfaces titles first, so vague titles hide relevant hits, and the engine's fallback title truncates the first body line, which can produce duplicate-looking names (`trivial` diary records omit `title`). When `memory_update` changes `content`, extract a fresh `title` as well; merges (`merge_ids`) must re-title too.
 
 ## One bounded archival pass & verification safeguards
 
@@ -127,7 +127,7 @@ Use `memory_remember(..., importance="important", supersedes="<old-id>")` when a
 
 ## 二、遇障先翻忆（报错/异常/修复强制）
 
-**报错的第一反应是 `memory_recall`，不是读代码**——见到报错、异常、行为不符预期，报错后的下一次工具调用必须是 `memory_recall`，先翻忆再动手：`memory_recall(query="<项目名+组件+症状>")`、`memory_recall(query="<报错原文片段>")`——换 2–3 组词，三组皆空方算无记忆。凡要修东西，动手前必查，禁先试错后补查。
+**报错的第一反应是 `memory_recall`，不是读代码**——见到报错、异常、行为不符预期，报错后的下一次工具调用必须是 `memory_recall`（**若 `memory_recall` 本身或连接失败，仅报告一次并停止重查，不得递归触发 `memory_recall` 诊断自身**），先翻忆再动手：`memory_recall(query="<项目名+组件+症状>")`、`memory_recall(query="<报错原文片段>")`——换 2–3 组词，三组皆空方算无记忆。凡要修东西，动手前必查，禁先试错后补查。
 
 - 命中 → 循既证之法与既录之坑，**勿另起炉灶重复试错**；法不合须明说为何弃——**弃必陈三**：所忆何法、何据判其不合（版本/接口/现场异同）、改用何法
 - 未命中 → 先读现场（日志/状态/配置）、立假设、最小步验证；**禁无假设连试**
@@ -136,7 +136,7 @@ Use `memory_remember(..., importance="important", supersedes="<old-id>")` when a
 
 ## 三、值必存（判重 → 择一有序 → 示证）
 
-存储是判断后的动作，非机械录入。**`memory_remember` 必传 `title="简短标题"`**（12–24 字概括核心；不传则自动拟题可能截断致同名）。**标题必须写事件事实（主语＋动作＋关键实体或结果），禁只写主题分类名；`memory_update` 改 `content` 必须同给 `title`，合并亦须重拟标题。** **不看全文不算判过**。五步（琐事免①–③，直接记日记——不判树不挂树不开新节点，见三·四；他事先问「能否改并既有条」，改＞并＞挂＞存，新开节点是最后手段）：
+存储是判断后的动作，非机械录入。**非琐事日记写入时，`memory_remember` 必传 `title="简短标题"`**（12–24 字概括核心；`trivial` 日记免传且勿自拟标题；不传则自动拟题可能截断致同名）。**标题必须写事件事实（主语＋动作＋关键实体或结果），禁只写主题分类名；`memory_update` 改 `content` 必须同给 `title`，合并亦须重拟标题。** **不看全文不算判过**。五步（琐事免①–③，直接记日记——不判树不挂树不开新节点，见三·四；他事先问「能否改并既有条」，改＞并＞挂＞存，新开节点是最后手段）：
 
 1. **判重**：`memory_candidates` / `memory_recall(query="<项目名+核心实体>", limit=3)`（换 2–3 组词，一轮不抵两轮）——以当前检索结果和候选全文的语义为准，字面 diff/md5 只作辅证；返回候选即须 `memory_show(id="<id>")` 读全文，并在答中明答「为何不走改/并/挂」方许 `force=true` 新存
 2. **读候选**：`memory_show(id="<id>")` 读全文，比内容、比时点

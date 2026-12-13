@@ -16,13 +16,13 @@
     {
       "path": "apps/cli/docs/i18n/respire-lite.md",
       "lines": 50,
-      "sha256": "a0b3cc3ecd096bfd89c1c5bd1be9babdcde52a1515cd1e7f01d3108c09222f60",
+      "sha256": "73909d94ce6c9dc7582d4643f1ef655609cc815c0ad11705b30b19b28db70a47",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/cli/docs/i18n/respire.md",
       "lines": 134,
-      "sha256": "bf53e8bba520ab4dc6cbbc52d7a277222a57175afb4732c088a2008e890b194d",
+      "sha256": "6af7f0a6a3881e57d0ed6138c33487d522df43b66dfdae65693b9e08d33a0f5d",
       "reason": "Approved localized embedded prompt"
     },
     {
@@ -88,7 +88,7 @@
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-lite.md",
       "lines": 50,
-      "sha256": "a0b3cc3ecd096bfd89c1c5bd1be9babdcde52a1515cd1e7f01d3108c09222f60",
+      "sha256": "73909d94ce6c9dc7582d4643f1ef655609cc815c0ad11705b30b19b28db70a47",
       "reason": "Approved localized embedded prompt"
     },
     {
@@ -106,13 +106,13 @@
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-workbuddy-ref.md",
       "lines": 14,
-      "sha256": "122f53bc0fd57cb3dc4698f0a646dc74104a55fcf596ec65375f8c8d6515fc2b",
+      "sha256": "f3939cf62a9bd83187410a5d47d4e443e40d6e4921d6ce37c275cf9fcd022bbc",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire.md",
       "lines": 134,
-      "sha256": "bf53e8bba520ab4dc6cbbc52d7a277222a57175afb4732c088a2008e890b194d",
+      "sha256": "6af7f0a6a3881e57d0ed6138c33487d522df43b66dfdae65693b9e08d33a0f5d",
       "reason": "Approved localized embedded prompt"
     },
     {
@@ -286,13 +286,13 @@
     {
       "path": "apps/runtime/docs/i18n/respire-lite.md",
       "lines": 50,
-      "sha256": "a0b3cc3ecd096bfd89c1c5bd1be9babdcde52a1515cd1e7f01d3108c09222f60",
+      "sha256": "73909d94ce6c9dc7582d4643f1ef655609cc815c0ad11705b30b19b28db70a47",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/runtime/docs/i18n/respire.md",
       "lines": 134,
-      "sha256": "bf53e8bba520ab4dc6cbbc52d7a277222a57175afb4732c088a2008e890b194d",
+      "sha256": "6af7f0a6a3881e57d0ed6138c33487d522df43b66dfdae65693b9e08d33a0f5d",
       "reason": "Approved localized embedded prompt"
     },
     {

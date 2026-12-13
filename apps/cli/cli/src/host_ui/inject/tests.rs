@@ -549,7 +549,7 @@ fn workbuddy_ref_block_roundtrip() -> Result<()> {
         .parent()
         .and_then(|p| p.parent())
         .and_then(|p| p.parent())
-        .expect("apps/cli/cli -> repo root");
+        .ok_or_else(|| anyhow::anyhow!("apps/cli/cli -> repo root"))?;
     for (embedded, client2_rel, runtime_rel) in [
         (
             INSTRUCTIONS_MD,
