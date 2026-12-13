@@ -15,14 +15,26 @@
     },
     {
       "path": "apps/cli/docs/i18n/respire-lite.md",
-      "lines": 1,
-      "sha256": "bcc510cd32c81e674ef88134e886d35d5ca69d44e194a5e549d7f67f4a553545",
+      "lines": 50,
+      "sha256": "a0b3cc3ecd096bfd89c1c5bd1be9babdcde52a1515cd1e7f01d3108c09222f60",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/cli/docs/i18n/respire.md",
-      "lines": 1,
-      "sha256": "fa2d3d0ee00a352cb30b954d0c2d25f08e03da62aec70fccd5e3df9330df2d9b",
+      "lines": 134,
+      "sha256": "bf53e8bba520ab4dc6cbbc52d7a277222a57175afb4732c088a2008e890b194d",
+      "reason": "Approved localized embedded prompt"
+    },
+    {
+      "path": "apps/cli/docs/respire-off.md",
+      "lines": 13,
+      "sha256": "0569a49b5a480eba0906015607439daf1abe685f67ef4d80460ae97069a21226",
+      "reason": "Approved localized embedded prompt"
+    },
+    {
+      "path": "apps/cli/docs/respire-readonly.md",
+      "lines": 37,
+      "sha256": "b22ed93266ff5313ea5c480a972a2a54c41b3f492bdd667903db477e224198ae",
       "reason": "Approved localized embedded prompt"
     },
     {
@@ -76,31 +88,31 @@
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-lite.md",
       "lines": 50,
-      "sha256": "51b6bc0a221d457069467e20941e036faee3b0815e5d34c5df15c6ed70d0447e",
+      "sha256": "a0b3cc3ecd096bfd89c1c5bd1be9babdcde52a1515cd1e7f01d3108c09222f60",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-off.md",
-      "lines": 14,
-      "sha256": "7de38263aab7330b0c31bd0a06da8a25a716e10ca99b8459bac87834cffb2ae2",
+      "lines": 13,
+      "sha256": "0569a49b5a480eba0906015607439daf1abe685f67ef4d80460ae97069a21226",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-readonly.md",
       "lines": 37,
-      "sha256": "03c4ab96dc8f46e86c74e8c5f3abee6b758c353fab7fc8c20d244b6ffb98b8a5",
+      "sha256": "b22ed93266ff5313ea5c480a972a2a54c41b3f492bdd667903db477e224198ae",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-workbuddy-ref.md",
       "lines": 14,
-      "sha256": "3ed94176b87a4469a179e7ee6a66f13cfaa22171dcccac3dc3cd95ae0e2e41fc",
+      "sha256": "122f53bc0fd57cb3dc4698f0a646dc74104a55fcf596ec65375f8c8d6515fc2b",
       "reason": "Approved localized embedded prompt"
     },
     {
       "path": "apps/client2/internal/desktop/i18n/zh-CN/inject/respire.md",
-      "lines": 168,
-      "sha256": "bc2a0c5623b06da84eda661962c14c43eb5cd0ba9a92c1f59d2390d9037d016f",
+      "lines": 134,
+      "sha256": "bf53e8bba520ab4dc6cbbc52d7a277222a57175afb4732c088a2008e890b194d",
       "reason": "Approved localized embedded prompt"
     },
     {
@@ -273,8 +285,26 @@
     },
     {
       "path": "apps/runtime/docs/i18n/respire-lite.md",
-      "lines": 1,
-      "sha256": "bcc510cd32c81e674ef88134e886d35d5ca69d44e194a5e549d7f67f4a553545",
+      "lines": 50,
+      "sha256": "a0b3cc3ecd096bfd89c1c5bd1be9babdcde52a1515cd1e7f01d3108c09222f60",
+      "reason": "Approved localized embedded prompt"
+    },
+    {
+      "path": "apps/runtime/docs/i18n/respire.md",
+      "lines": 134,
+      "sha256": "bf53e8bba520ab4dc6cbbc52d7a277222a57175afb4732c088a2008e890b194d",
+      "reason": "Approved localized embedded prompt"
+    },
+    {
+      "path": "apps/runtime/docs/respire-off.md",
+      "lines": 13,
+      "sha256": "0569a49b5a480eba0906015607439daf1abe685f67ef4d80460ae97069a21226",
+      "reason": "Approved localized embedded prompt"
+    },
+    {
+      "path": "apps/runtime/docs/respire-readonly.md",
+      "lines": 37,
+      "sha256": "b22ed93266ff5313ea5c480a972a2a54c41b3f492bdd667903db477e224198ae",
       "reason": "Approved localized embedded prompt"
     },
     {
