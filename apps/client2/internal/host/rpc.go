@@ -160,5 +160,8 @@ func (m *Manager) RPC(command string) (json.RawMessage, error) {
 	if _, _, err := m.Health(ctx); err != nil {
 		return nil, err
 	}
+	if command == "status" {
+		return m.RuntimeStatus(ctx)
+	}
 	return m.legacyRPCRequest(ctx, map[string]any{"v": 1, "id": fmt.Sprintf("client2-%d", time.Now().UnixNano()), "method": "cli.exec", "args": []string{"--json", command}})
 }
