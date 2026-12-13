@@ -1772,6 +1772,12 @@ components:
         last_updated_at:
           type: [string, "null"]
           format: date-time
+        retrieval_index:
+          type: object
+          additionalProperties: true
+        model_operation:
+          type: object
+          additionalProperties: true
 
     CreateMemoryRequest:
       type: object
@@ -2411,6 +2417,19 @@ components:
         last_synced_at:
           type: [string, "null"]
           format: date-time
+        server_addr:
+          type: string
+        pulled:
+          type: integer
+          format: int64
+        pushed:
+          type: integer
+          format: int64
+        error:
+          type: string
+        sync_scheduler:
+          type: object
+          additionalProperties: true
 
     TriggerSyncRequest:
       type: object

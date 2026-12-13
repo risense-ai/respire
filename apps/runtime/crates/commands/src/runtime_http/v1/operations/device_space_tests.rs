@@ -389,12 +389,18 @@ async fn check_active_recall(
     assert_eq!(child_sync["state"], "offline");
     assert_eq!(child_sync["conflicts"], 0);
     assert_eq!(child_sync["remote_alive"], 0);
+    assert_eq!(child_sync["pulled"], 0);
+    assert_eq!(child_sync["pushed"], 0);
+    assert_eq!(child_sync["error"], "");
     assert_eq!(child_sync["remote_configured"], false);
     assert!(child_sync["autosync"].is_boolean());
+    assert!(child_sync["sync_scheduler"].is_object());
     let child_light = json_response(request(app, "GET", "/v1/status/light", Some(TOKEN)).await?, StatusCode::OK).await?;
     assert_eq!(child_light["space_id"], beta);
     assert_eq!(child_light["memory_count"], 1);
     assert_eq!(child_light["local_total"], 2);
+    assert!(child_light["retrieval_index"].is_object());
+    assert!(child_light["model_operation"].is_object());
     let blocked_sync = send(app, "POST", "/v1/sync/trigger", Some(TOKEN), Some(json!({}))).await?;
     assert_eq!(json_response(blocked_sync, StatusCode::CONFLICT).await?["code"], "space_operation_unavailable");
     let diary = send(app, "POST", "/v1/diary", Some(TOKEN), Some(json!({

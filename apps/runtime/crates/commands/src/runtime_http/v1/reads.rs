@@ -414,7 +414,9 @@ impl Call {
                         .map_err(|_| unavailable())?;
                     Ok(
                         json!({"space_id": id, "memory_count": total, "local_total": local_total,
-                        "diary_count": diaries, "indexed_count": indexed, "last_updated_at": updated}),
+                        "diary_count": diaries, "indexed_count": indexed, "last_updated_at": updated,
+                        "retrieval_index": crate::rpc_worker::index_status(),
+                        "model_operation": crate::model_progress::status().map_err(|_| unavailable())?}),
                     )
                 })
             }
@@ -439,15 +441,18 @@ impl Call {
                     } else {
                         "idle"
                     };
-                    let (conflicts, remote_alive) = if offline {
-                        (0, 0)
+                    let (conflicts, remote_alive, pulled, pushed, sync_error) = if offline {
+                        (0, 0, 0, 0, "")
                     } else {
-                        (live.conflicts, live.remote_alive)
+                        (live.conflicts, live.remote_alive, live.pulled, live.pushed, live.error.as_str())
                     };
                     Ok(json!({"space_id":id, "state":state, "pending_outbox":pending,
                         "conflicts":conflicts, "remote_alive":remote_alive,
+                        "pulled":pulled, "pushed":pushed, "error":sync_error,
                         "remote_configured":remote_configured,
-                        "autosync":respire_app::service::autosync_enabled()}))
+                        "autosync":respire_app::service::autosync_enabled(),
+                        "server_addr":respire_app::service::server_addr(),
+                        "sync_scheduler":crate::rpc_serve::sync_scheduler_status()}))
                 })
             }
             Self::SpaceMembers(id) => {

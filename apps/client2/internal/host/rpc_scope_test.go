@@ -57,11 +57,11 @@ func TestRPCBindsOperationsToRuntimeIdentity(t *testing.T) {
 
 func TestRuntimeStatusLockedWarning(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		health    func(dataRoot string) map[string]any
-		session   string
-		wantCred  string
-		wantErr   bool
+		name     string
+		health   func(dataRoot string) map[string]any
+		session  string
+		wantCred string
+		wantErr  bool
 	}{
 		{
 			name: "keyless degraded warning",
