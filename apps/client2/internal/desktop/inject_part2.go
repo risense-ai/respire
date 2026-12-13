@@ -232,20 +232,21 @@ func (d *desktop) InjectTargetsView(ctx context.Context) (map[string]any, error)
 }
 
 // InjectSet enables or disables one agent. Scope selects what is released:
-// "all" (the row switch: prompt + plugin), "prompt" (write/remove the prompt
-// only) or "plugin" (install/update the plugin only). Disable always means
-// removing the injected prompt — plugins stay and must be removed in the host
-// UI, so scope=plugin only supports enable.
+// "all" (prompt + mcp + plugin), "prompt" (prompt + mcp, used by the desktop
+// injection and wizard toggles), "mcp" (install/remove MCP config only), or
+// "plugin" (install/update the plugin only). Disable always means removing the
+// injected prompt and MCP config — plugins stay and must be removed in the
+// host UI, so scope=plugin only supports enable.
 func (d *desktop) InjectSet(ctx context.Context, id string, enable, mirror bool, scope string) (map[string]any, error) {
 	if scope == "" {
 		scope = "all"
 	}
-	if scope != "all" && scope != "prompt" && scope != "plugin" {
+	if scope != "all" && scope != "prompt" && scope != "plugin" && scope != "mcp" {
 		return nil, fmt.Errorf(i18n.Message10e949ec96972180, scope)
 	}
 	for _, host := range pluginOnlyHosts {
 		if host.id == id {
-			if scope == "prompt" {
+			if scope == "prompt" || scope == "mcp" {
 				return nil, errors.New(i18n.Message55f7a4dbbf34f83a)
 			}
 			if !enable {
@@ -262,7 +263,22 @@ func (d *desktop) InjectSet(ctx context.Context, id string, enable, mirror bool,
 	if err != nil {
 		return nil, err
 	}
+	if scope == "mcp" {
+		var changed bool
+		if enable {
+			changed, err = installMCP(e, id)
+		} else {
+			changed, err = removeMCP(e, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "enabled": enable, "changed": changed}, nil
+	}
 	if scope == "plugin" {
+		if !enable {
+			return nil, errors.New(i18n.Message66b946a4b539598d)
+		}
 		repo, ok := hostPluginRepo[id]
 		if !ok {
 			return nil, errors.New(i18n.Messaged6aab5b002d9682a)
@@ -273,6 +289,21 @@ func (d *desktop) InjectSet(ctx context.Context, id string, enable, mirror bool,
 		}
 		return map[string]any{"id": id, "enabled": true, "plugin": map[string]any{"ok": true, "message": message}}, nil
 	}
+	var doMCP bool
+	var promptSnaps []fileSnapshot
+	if (scope == "all" || scope == "prompt") && hasMCPSpec(id) {
+		if _, err := prepareMCPChange(e, id, enable); err != nil {
+			return nil, err
+		}
+		for _, p := range promptPathsForTarget(e, id) {
+			snap, snapErr := captureSnapshot(p)
+			if snapErr != nil {
+				return nil, snapErr
+			}
+			promptSnaps = append(promptSnaps, snap)
+		}
+		doMCP = true
+	}
 	var changed bool
 	if enable {
 		changed, err = injectOne(e, id)
@@ -280,9 +311,22 @@ func (d *desktop) InjectSet(ctx context.Context, id string, enable, mirror bool,
 		changed, err = removeOne(e, id)
 	}
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, restoreSnapshots(promptSnaps))
 	}
 	result := map[string]any{"id": id, "enabled": enable, "changed": changed}
+	if doMCP {
+		var mcpChanged bool
+		if enable {
+			mcpChanged, err = installMCP(e, id)
+		} else {
+			mcpChanged, err = removeMCP(e, id)
+		}
+		if err != nil {
+			return nil, errors.Join(err, restoreSnapshots(promptSnaps))
+		}
+		result["mcp"] = map[string]any{"ok": true, "changed": mcpChanged}
+		result["changed"] = changed || mcpChanged
+	}
 	if repo, ok := hostPluginRepo[id]; ok && enable && scope == "all" {
 		message, _, pluginErr := d.ensurePlugin(ctx, repo, mirror)
 		pluginResult := map[string]any{"ok": pluginErr == nil, "message": message}
@@ -328,7 +372,11 @@ func (d *desktop) injectHome() (injectHome, error) {
 	if err != nil {
 		return injectHome{}, err
 	}
-	return injectHome{home: home, localData: localDataDir(), mode: mode}, nil
+	var mcpURL string
+	if d.m != nil && strings.TrimSpace(d.m.Endpoint) != "" {
+		mcpURL = strings.TrimRight(strings.TrimSpace(d.m.Endpoint), "/") + "/mcp"
+	}
+	return injectHome{home: home, localData: localDataDir(), mode: mode, mcpURL: mcpURL}, nil
 }
 
 func localDataDir() string {
@@ -358,14 +406,9 @@ func indicesOf(text, sub string) []int {
 	}
 }
 
-// parseJSONObject reads a JSON object; anything else (or a parse failure) is
-// an error.
 func parseJSONObject(data []byte) (map[string]any, error) {
-	var value map[string]any
-	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, err
-	}
-	if value == nil {
+	value, err := parseJSONObjectExact(data)
+	if err != nil {
 		return nil, errors.New(i18n.Messageb8db62370092320f)
 	}
 	return value, nil

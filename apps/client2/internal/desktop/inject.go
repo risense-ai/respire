@@ -57,6 +57,7 @@ type injectHome struct {
 	home      string // os.UserHomeDir()
 	localData string // %LOCALAPPDATA% (Windows entity file root)
 	mode      string // workspace mode: normal | readonly | off
+	mcpURL    string // runtime MCP endpoint URL
 }
 
 func (e injectHome) instructions() string { return instructionsMD(e.mode) }
@@ -113,6 +114,7 @@ type injectTarget struct {
 	LikelyInstalled bool          `json:"likelyInstalled"`
 	State           string        `json:"state"` // fresh | stale | none | absent
 	Plugin          *pluginStatus `json:"plugin,omitempty"`
+	MCP             *mcpStatus    `json:"mcp,omitempty"`
 }
 
 // injectTargets probes every target (shown in the UI before inject).
@@ -179,6 +181,10 @@ func injectTargets(e injectHome) []injectTarget {
 			target.RealPath = e.entityPath()
 		}
 		target.State = e.targetState(&target)
+		target.MCP = probeMCP(e, target.ID)
+		if target.State == "fresh" && target.MCP != nil && target.MCP.State != "fresh" {
+			target.State = "stale"
+		}
 		out = append(out, target)
 	}
 	return out
@@ -446,6 +452,11 @@ func removeOpencode(e injectHome) (bool, error) {
 // keeps other entries (the old impl replaced the whole list and deleted
 // extras; fixed 2026-09-09 in the CLI).
 func patchInstructions(e injectHome, path string, add bool) (bool, error) {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("refusing to modify symlink %s", path)
+	} else if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
 	entry := e.entityPath()
 	textBytes, err := os.ReadFile(path)
 	if err != nil {
