@@ -80,7 +80,7 @@ pub(super) fn capabilities(status: &str, scoped_auth: bool, dispatch_live: bool)
         flags.extend([
             "openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1",
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1",
         ]);
     }
     if scoped_auth {

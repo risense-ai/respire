@@ -17,7 +17,7 @@ pub struct ToolPolicy {
 
 impl ToolPolicy {
     fn parse(
-        raw: Option<String>,
+        raw: Option<&str>,
         name: &str,
     ) -> Result<(Option<std::collections::BTreeSet<String>>, bool), String> {
         let Some(raw) = raw else {
@@ -65,14 +65,41 @@ impl ToolPolicy {
             Some(value) => Some(value),
             None => read("RSRS_MCP_DENY_TOOLS")?,
         };
-        let (allow, allow_all) = Self::parse(allow, "RSRS_MCP_ALLOW")?;
-        let (deny, deny_all) = Self::parse(deny, "RSRS_MCP_DENY")?;
+        let (allow, allow_all) = Self::parse(allow.as_deref(), "RSRS_MCP_ALLOW")?;
+        let (deny, deny_all) = Self::parse(deny.as_deref(), "RSRS_MCP_DENY")?;
         Ok(Self {
             allow,
             allow_all,
             deny: deny.unwrap_or_default(),
             deny_all,
         })
+    }
+
+    pub(crate) fn narrow(mut self, allow: Option<&str>, deny: Option<&str>) -> Result<Self, String> {
+        let (allow, allow_all) = Self::parse(allow, "X-Respire-Mcp-Allow")?;
+        let (deny, deny_all) = Self::parse(deny, "X-Respire-Mcp-Deny")?;
+        if let Some(mut names) = allow {
+            if allow_all {
+                names.extend(self.allow.iter().flatten().filter(|name| Self::safe(name)).cloned());
+            }
+            names.retain(|name| self.includes(name));
+            self.allow_all = allow_all && (self.allow.is_none() || self.allow_all);
+            self.allow = Some(names);
+        }
+        self.deny.extend(deny.into_iter().flatten());
+        self.deny_all |= deny_all;
+        Ok(self)
+    }
+
+    fn safe(tool: &str) -> bool {
+        !matches!(tool, "memory_forget" | "memory_restore")
+    }
+
+    fn includes(&self, tool: &str) -> bool {
+        match &self.allow {
+            None => Self::safe(tool),
+            Some(names) => names.contains(tool) || (self.allow_all && Self::safe(tool)),
+        }
     }
 
     pub(crate) fn allowed(&self, tool: &str) -> Result<bool, String> {
@@ -84,11 +111,7 @@ impl ToolPolicy {
         if self.deny_all || self.deny.contains(tool) {
             return Err("MCP tool disabled by RSRS_MCP_DENY".to_owned());
         }
-        let explicit_only = matches!(tool, "memory_forget" | "memory_restore");
-        Ok(match &self.allow {
-            None => !explicit_only,
-            Some(names) => names.contains(tool) || (self.allow_all && !explicit_only),
-        })
+        Ok(self.includes(tool))
     }
 
     pub(crate) fn check_service_mode(tool: &str) -> Result<(), String> {

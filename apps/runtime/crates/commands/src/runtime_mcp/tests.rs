@@ -36,6 +36,33 @@ fn policy_is_fail_closed_for_unknown_and_denied_tools() -> anyhow::Result<()> {
 }
 
 #[test]
+fn request_policy_can_only_reduce_discovery_and_call_permissions() -> Result<(), String> {
+    let request = default_policy().narrow(Some("*,memory_forget,memory_restore"), None)?;
+    assert!(request.allowed("memory_status")?);
+    assert!(!request.allowed("memory_forget")?);
+    assert!(!request.allowed("memory_restore")?);
+
+    let runtime = ToolPolicy {
+        allow: Some(["memory_status", "memory_remember", "memory_forget"].map(String::from).into()),
+        deny: ["memory_status".to_owned()].into(),
+        ..default_policy()
+    };
+    let request = runtime.clone().narrow(Some("all"), Some("memory_list"))?;
+    assert!(request.allowed("memory_status").is_err());
+    assert!(request.allowed("memory_list").is_err());
+    assert!(!request.allowed("memory_show")?);
+    assert!(!request.allowed("memory_forget")?);
+    assert!(request.allowed("memory_remember")?);
+    assert!(request.authorize_call("memory_remember", &["--merge-ids=a,b".into()]).is_err());
+
+    let request = runtime.clone().narrow(Some("memory_forget, memory_show"), None)?;
+    assert!(request.allowed("memory_forget")?);
+    assert!(!request.allowed("memory_show")?);
+    assert!(runtime.narrow(None, Some("*"))?.allowed("memory_forget").is_err());
+    Ok(())
+}
+
+#[test]
 fn pure_memory_tools_map_to_executor_commands() -> Result<(), String> {
     let cases: Vec<(&str, serde_json::Value, &str)> = vec![
         ("memory_status", serde_json::json!({}), "status"),
