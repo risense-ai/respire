@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +15,7 @@ func TestExecuteV1MemoryOperationsAndFallbacks(t *testing.T) {
 	httpStatus := http.StatusOK
 	problemCode := "bad_request"
 	overrideBody := ""
+	mergeCalls := 0
 
 	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -47,6 +49,27 @@ func TestExecuteV1MemoryOperationsAndFallbacks(t *testing.T) {
 			return
 		}
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/memories":
+			cursor := r.URL.Query().Get("cursor")
+			if cursor == "" {
+				_, _ = w.Write([]byte(`{"items":[{"id":"m-1"},{"id":"m-2"}],"next_cursor":"c-2"}`))
+			} else if cursor == "c-2" {
+				_, _ = w.Write([]byte(`{"items":[{"id":"m-3"}],"next_cursor":null}`))
+			} else {
+				http.NotFound(w, r)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/memories/merge":
+			mergeCalls++
+			var body struct {
+				Content string   `json:"content"`
+				Title   string   `json:"title"`
+				Ids     []string `json:"ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Content != "merged" || body.Title != "Explicit title" || len(body.Ids) != 2 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"mem-merged","title":"Explicit title","content":"merged"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/memories":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["content"] != "hello" || body["operation_id"] != "op-1" {
@@ -56,7 +79,15 @@ func TestExecuteV1MemoryOperationsAndFallbacks(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"mem-new","title":"t","content":"hello"}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/memories/mem-1":
 			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["title"] != "new-title" || body["operation_id"] != "op-1" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["operation_id"] != "op-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if body["parent_id"] == "p-new" {
+				_, _ = w.Write([]byte(`{"id":"mem-1","parent_id":"p-new"}`))
+				return
+			}
+			if body["title"] != "new-title" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -148,9 +179,56 @@ func TestExecuteV1MemoryOperationsAndFallbacks(t *testing.T) {
 		t.Fatalf("unexpected memory_search envelope: %s", raw)
 	}
 
+	// memory_list paginates with cursor up to limit
+	rawList, handled, err := m.executeV1Operation(ctx, "memory_list", "op-1", json.RawMessage(`{"limit":3,"metadata":true}`))
+	if !handled || err != nil {
+		t.Fatalf("memory_list: handled=%v err=%v", handled, err)
+	}
+	var listEnv struct {
+		Summary struct {
+			Count int `json:"count"`
+		} `json:"summary"`
+		Details []map[string]any `json:"details"`
+	}
+	if err := json.Unmarshal(rawList, &listEnv); err != nil || listEnv.Summary.Count != 3 || len(listEnv.Details) != 3 {
+		t.Fatalf("unexpected memory_list envelope: %s", rawList)
+	}
+
+	// memory_create with merge_ids calls POST /v1/memories/merge and forwards title
+	rawMerge, handled, err := m.executeV1Operation(ctx, "memory_create", "op-1", json.RawMessage(`{"content":"merged","title":"Explicit title","merge_ids":"a, b"}`))
+	if !handled || err != nil {
+		t.Fatalf("memory_create(merge_ids): handled=%v err=%v", handled, err)
+	}
+	var mergeEnv struct {
+		Summary struct {
+			ID     string `json:"id"`
+			Action string `json:"action"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rawMerge, &mergeEnv); err != nil || mergeEnv.Summary.ID != "mem-merged" || mergeEnv.Summary.Action != "merged" {
+		t.Fatalf("unexpected memory_create(merge_ids) envelope: %s", rawMerge)
+	}
+
+	// memory_attach calls PATCH /v1/memories/{id}
+	rawAttach, handled, err := m.executeV1Operation(ctx, "memory_attach", "op-1", json.RawMessage(`{"id":"mem-1","parent":"p-new"}`))
+	if !handled || err != nil {
+		t.Fatalf("memory_attach: handled=%v err=%v", handled, err)
+	}
+	var attachEnv struct {
+		Summary struct {
+			ID     string `json:"id"`
+			Parent string `json:"parent"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rawAttach, &attachEnv); err != nil || attachEnv.Summary.ID != "mem-1" || attachEnv.Summary.Parent != "p-new" {
+		t.Fatalf("unexpected memory_attach envelope: %s", rawAttach)
+	}
+
 	// Unsupported flags fall back cleanly (handled=false, err=nil)
 	for _, tc := range []struct{ name, input string }{
-		{"memory_create", `{"content":"x","merge_ids":"a,b"}`},
+		{"memory_list", `{"since":"2026-12-01"}`},
+		{"memory_list", `{"since_resort":true}`},
+		{"memory_attach", `{"id":"mem-1","parent":""}`},
 		{"memory_create", `{"content":"x","force":true}`},
 		{"memory_search", `{"query":"x","mode":"fast"}`},
 		{"memory_search", `{"query":"x","titles":true}`},
@@ -160,15 +238,25 @@ func TestExecuteV1MemoryOperationsAndFallbacks(t *testing.T) {
 		}
 	}
 
-	// Empty required fields fail explicitly
+	// Empty required fields and conflicting merge_ids flags fail explicitly
 	for _, tc := range []struct{ name, input string }{
 		{"memory_create", `{"content":"   "}`},
 		{"memory_update", `{"id":"   ","title":"t"}`},
+		{"memory_attach", `{"id":" ","parent":"p-1"}`},
 		{"memory_candidates", `{"content":""}`},
 		{"memory_search", `{"query":" "}`},
 	} {
 		if _, handled, err := m.executeV1Operation(ctx, tc.name, "op-1", json.RawMessage(tc.input)); !handled || err == nil {
 			t.Fatalf("%s(%s) should error, got handled=%v err=%v", tc.name, tc.input, handled, err)
+		}
+	}
+	for _, input := range []string{
+		`{"content":"merged","title":"Explicit title","merge_ids":"a,b","supersedes":"c"}`,
+		`{"content":"merged","title":"Explicit title","merge_ids":"a,b","see_also":"c"}`,
+	} {
+		before := mergeCalls
+		if _, handled, err := m.executeV1Operation(ctx, "memory_create", "op-1", json.RawMessage(input)); !handled || err == nil || !strings.Contains(err.Error(), "cannot be combined") || mergeCalls != before {
+			t.Fatalf("memory_create(%s) should fail client-side without calling merge, got handled=%v err=%v mergeCalls=%d->%d", input, handled, err, before, mergeCalls)
 		}
 	}
 
@@ -183,6 +271,16 @@ func TestExecuteV1MemoryOperationsAndFallbacks(t *testing.T) {
 		t.Fatalf("expected unconfirmedError for mismatched update receipt, got handled=%v err=%v", handled, err)
 	}
 	overrideBody = ""
+
+	// Incomplete memory_list response must fail explicitly
+	overrideBody = `{}`
+	if _, handled, err := m.executeV1Operation(ctx, "memory_list", "op-1", json.RawMessage(`{"limit":10}`)); !handled || err == nil || errors.As(err, &unconf) {
+		t.Fatalf("memory_list({}) should return ordinary error, got handled=%v err=%v", handled, err)
+	}
+	overrideBody = `{"items":[{"id":"m-1"}],"next_cursor":"loop"}`
+	if _, handled, err := m.executeV1Operation(ctx, "memory_list", "op-1", json.RawMessage(`{"limit":10}`)); !handled || err == nil || errors.As(err, &unconf) {
+		t.Fatalf("memory_list repeating cursor should return ordinary error, got handled=%v err=%v", handled, err)
+	}
 
 	// Incomplete memory_candidates responses must fail explicitly as ordinary read errors
 	for _, badCand := range []string{`{}`, `{"merge":[]}`, `{"merge":null,"parent":[]}`} {
