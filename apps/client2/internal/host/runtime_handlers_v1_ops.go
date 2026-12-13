@@ -5,16 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 	runtimesdk "github.com/risense-ai/respire/packages/runtime-sdk-go"
 )
+
+func desktopEnvelopeWithDetails(command string, summary, details any) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{
+		"command": command,
+		"status":  "ok",
+		"summary": summary,
+		"details": details,
+	})
+}
 
 func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string, input json.RawMessage) (bool, json.RawMessage, error) {
 	capability := "openapi.v1"
 	isWrite := false
 	switch name {
-	case "organize_audit", "organize_counter":
+	case "organize_audit", "organize_counter", "diary_list", "memory_show":
+	case "memory_delete":
+		isWrite = true
+	case "memory_chain", "memory_tree":
+		capability = "memories.v1.extended"
 	case "diary_search", "diary_fragment":
 		capability = "diary.fragments.v1"
 	case "query_mark":
@@ -22,6 +37,56 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		isWrite = true
 	default:
 		return false, nil, nil
+	}
+
+	var diaryIn struct {
+		Date     string `json:"date"`
+		From     string `json:"from"`
+		To       string `json:"to"`
+		Contains string `json:"contains"`
+	}
+	var diaryDate string
+	var chainIn struct {
+		ID    string `json:"id"`
+		Depth *int   `json:"depth"`
+	}
+	var treeIn struct {
+		From    string `json:"from"`
+		Depth   *int   `json:"depth"`
+		Outline bool   `json:"outline"`
+	}
+	if name == "diary_list" {
+		if len(input) > 0 {
+			if err := json.Unmarshal(input, &diaryIn); err != nil {
+				return true, nil, err
+			}
+		}
+		if diaryIn.Contains != "" || (diaryIn.From != "" && diaryIn.From != diaryIn.To) || (diaryIn.From == "" && diaryIn.To != "") {
+			return false, nil, nil
+		}
+		diaryDate = strings.TrimSpace(diaryIn.Date)
+		if diaryDate == "" && diaryIn.From != "" && diaryIn.From == diaryIn.To {
+			diaryDate = strings.TrimSpace(diaryIn.From)
+		}
+		if diaryDate == "" {
+			return false, nil, nil
+		}
+	}
+	if name == "memory_chain" && len(input) > 0 {
+		if err := json.Unmarshal(input, &chainIn); err != nil {
+			return true, nil, err
+		}
+		if chainIn.Depth != nil && (*chainIn.Depth < 1 || *chainIn.Depth > 3) {
+			return false, nil, nil
+		}
+	}
+	if name == "memory_tree" && len(input) > 0 {
+		if err := json.Unmarshal(input, &treeIn); err != nil {
+			return true, nil, err
+		}
+		if treeIn.Outline {
+			return false, nil, nil
+		}
 	}
 
 	client, supported, err := m.runtimeSDK(ctx, capability)
@@ -37,11 +102,61 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 
 	var raw json.RawMessage
 	var expectedRequestID string
+	var memID string
 	switch name {
 	case "organize_audit":
 		raw, err = sdkJSON(client.GetOrganizeAudit(ctx, nil, m.authorizeRuntime))
 	case "organize_counter":
 		raw, err = sdkJSON(client.GetResortStatus(ctx, nil, m.authorizeRuntime))
+	case "diary_list":
+		parsed, parseErr := time.Parse("2006-01-02", diaryDate)
+		if parseErr != nil {
+			return true, nil, parseErr
+		}
+		d := openapi_types.Date{Time: parsed}
+		params := &runtimesdk.ListDiaryEntriesParams{Date: &d}
+		raw, err = sdkJSON(client.ListDiaryEntries(ctx, params, m.authorizeRuntime))
+	case "memory_show", "memory_delete":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		memID = strings.TrimSpace(in.ID)
+		if memID == "" {
+			return true, nil, errors.New(name + " requires id")
+		}
+		if name == "memory_show" {
+			raw, err = sdkJSON(client.GetMemory(ctx, memID, m.authorizeRuntime))
+		} else {
+			raw, err = sdkJSON(client.DeleteMemory(ctx, memID, m.authorizeRuntime))
+		}
+	case "memory_chain":
+		memID = strings.TrimSpace(chainIn.ID)
+		if memID == "" {
+			return true, nil, errors.New("memory_chain requires id")
+		}
+		var params *runtimesdk.GetMemoryChainParams
+		if chainIn.Depth != nil {
+			params = &runtimesdk.GetMemoryChainParams{Depth: chainIn.Depth}
+		}
+		raw, err = sdkJSON(client.GetMemoryChain(ctx, memID, params, m.authorizeRuntime))
+	case "memory_tree":
+		var params *runtimesdk.GetMemoryTreeParams
+		if strings.TrimSpace(treeIn.From) != "" || (treeIn.Depth != nil && *treeIn.Depth > 0) {
+			params = &runtimesdk.GetMemoryTreeParams{}
+			if strings.TrimSpace(treeIn.From) != "" {
+				from := strings.TrimSpace(treeIn.From)
+				params.From = &from
+			}
+			if treeIn.Depth != nil && *treeIn.Depth > 0 {
+				params.Depth = treeIn.Depth
+			}
+		}
+		raw, err = sdkJSON(client.GetMemoryTree(ctx, params, m.authorizeRuntime))
 	case "diary_search":
 		var in struct {
 			Query    string `json:"query"`
@@ -137,7 +252,9 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		}
 		return true, raw, err
 	}
-	if name == "query_mark" {
+
+	switch name {
+	case "query_mark":
 		var receipt struct {
 			RequestID string `json:"request_id"`
 			Revision  *int   `json:"revision"`
@@ -145,7 +262,25 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		if err := json.Unmarshal(raw, &receipt); err != nil || receipt.RequestID != expectedRequestID || receipt.Revision == nil || *receipt.Revision < 0 {
 			return true, raw, &unconfirmedError{id, errors.New("Runtime query_mark receipt is invalid or mismatched")}
 		}
+	case "memory_show":
+		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, map[string]json.RawMessage{"entry": raw})
+		return true, envelope, envErr
+	case "memory_chain":
+		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)
+		return true, envelope, envErr
+	case "memory_tree":
+		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{}, raw)
+		return true, envelope, envErr
+	case "diary_list":
+		var body struct {
+			Entries []json.RawMessage `json:"entries"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.Entries == nil {
+			return true, nil, errors.New("Runtime diary_list response is incomplete")
+		}
+		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"count": len(body.Entries)}, body.Entries)
+		return true, envelope, envErr
 	}
-	envelope, err := desktopEnvelope(name, raw)
-	return true, envelope, err
+	envelope, envErr := desktopEnvelope(name, raw)
+	return true, envelope, envErr
 }
