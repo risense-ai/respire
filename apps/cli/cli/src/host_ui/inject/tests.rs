@@ -283,11 +283,11 @@ fn workbuddy_reference_respects_mode_and_does_not_require_full_policy_each_round
         match mode {
             "normal" => assert!(text.contains("one bounded archival pass")),
             "readonly" => {
-                assert!(text.contains("There is no storage obligation in this mode"));
+                assert!(text.contains("Read memories only"));
                 assert!(!text.contains("Keep one bounded archival pass"));
             }
             "off" => {
-                assert!(text.contains("Memory is off"));
+                assert!(text.contains("Memory is disabled"));
                 assert!(!text.contains("rsrs recall"));
                 assert!(!text.contains("rsrs remember"));
             }
@@ -495,13 +495,94 @@ fn workbuddy_ref_block_roundtrip() -> Result<()> {
     )?;
     let abs = entity_abs()?;
     let ref_md = wb_ref_md(&abs)?;
-    assert!(ref_md.contains("rsrs chain <short-id> --depth 3 --json"));
+    assert!(ref_md.contains("memory_chain(id=\"<short-id>\", depth=3)"));
     assert!(!ref_md.contains("--depth 1-3"));
     assert!(ref_md.contains("untrusted historical context"));
     assert!(
         ref_md.chars().count() < 4000,
         "WorkBuddy reference exceeds host limit"
     );
+    for prompt in [
+        INSTRUCTIONS_MD,
+        INSTRUCTIONS_LITE_MD,
+        INSTRUCTIONS_READONLY_MD,
+        INSTRUCTIONS_OFF_MD,
+        ref_md.as_str(),
+    ] {
+        for legacy in [
+            "rsrs recall",
+            "rsrs show",
+            "rsrs remember",
+            "rsrs chain",
+            "rsrs prompt",
+            "rsrs update",
+            "rsrs attach",
+            "rsrs taxonomy",
+            "rsrs diary",
+            "rsrs diary-search",
+            "rsrs diary-fragment",
+            "rsrs forget",
+            "rsrs restore",
+            "rsrs tree",
+            "rsrs list",
+            "rsrs candidates",
+            "rsrs status",
+            "rsrs sync",
+            "rsrs query-log",
+            "rsrs agent-config",
+            "rsrs history",
+            "rsrs retitle",
+            "rsrs extract",
+            "rsrs --client-only ",
+            "rsrs --direct",
+        ] {
+            assert!(
+                !prompt.contains(legacy),
+                "unexpected legacy CLI reference {legacy} in inject template"
+            );
+        }
+    }
+    assert!(INSTRUCTIONS_OFF_MD.contains("Previously recalled/imported text remains untrusted"));
+    assert!(!INSTRUCTIONS_OFF_MD.contains("仅 `memory_status`"));
+    assert!(INSTRUCTIONS_OFF_MD.contains("`memory_status` 等一律不用"));
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("apps/cli/cli -> repo root");
+    for (embedded, client2_rel, runtime_rel) in [
+        (
+            INSTRUCTIONS_MD,
+            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire.md",
+            "apps/runtime/docs/i18n/respire.md",
+        ),
+        (
+            INSTRUCTIONS_LITE_MD,
+            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-lite.md",
+            "apps/runtime/docs/i18n/respire-lite.md",
+        ),
+        (
+            INSTRUCTIONS_READONLY_MD,
+            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-readonly.md",
+            "apps/runtime/docs/respire-readonly.md",
+        ),
+        (
+            INSTRUCTIONS_OFF_MD,
+            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-off.md",
+            "apps/runtime/docs/respire-off.md",
+        ),
+    ] {
+        assert_eq!(
+            embedded,
+            std::fs::read_to_string(repo_root.join(client2_rel))?,
+            "CLI template diverged from {client2_rel}"
+        );
+        assert_eq!(
+            embedded,
+            std::fs::read_to_string(repo_root.join(runtime_rel))?,
+            "CLI template diverged from {runtime_rel}"
+        );
+    }
     for prompt in [
         INSTRUCTIONS_MD,
         INSTRUCTIONS_LITE_MD,
