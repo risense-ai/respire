@@ -12,6 +12,18 @@ import (
 	runtimesdk "github.com/risense-ai/respire/packages/runtime-sdk-go"
 )
 
+func classifyV1WriteError(id string, err error) error {
+	var rejected *RuntimeHTTPError
+	uncertain := !errors.As(err, &rejected)
+	if rejected != nil {
+		uncertain = strings.HasSuffix(rejected.Code, "_outcome_unknown")
+	}
+	if uncertain {
+		return &unconfirmedError{id, err}
+	}
+	return err
+}
+
 func desktopEnvelopeWithDetails(command string, summary, details any) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{
 		"command": command,
@@ -241,14 +253,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 
 	if err != nil {
 		if isWrite {
-			var rejected *RuntimeHTTPError
-			uncertain := !errors.As(err, &rejected)
-			if rejected != nil {
-				uncertain = strings.HasSuffix(rejected.Code, "_outcome_unknown")
-			}
-			if uncertain {
-				return true, raw, &unconfirmedError{id, err}
-			}
+			return true, raw, classifyV1WriteError(id, err)
 		}
 		return true, raw, err
 	}
