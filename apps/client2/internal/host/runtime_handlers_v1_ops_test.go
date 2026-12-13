@@ -291,3 +291,140 @@ func TestExecuteV1Part4aCapabilityFallbackAndHTTPError(t *testing.T) {
 		t.Fatalf("expected non-unconfirmed error on read transport failure, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1Part4bOperationsAndFallbacks(t *testing.T) {
+	ctx := context.Background()
+	dropDelete := false
+	deleteStatus := http.StatusOK
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/health" {
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+			return
+		}
+		if r.URL.Path == "/v1/health" {
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":["openapi.v1","memories.v1.extended"]}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/diary":
+			if r.URL.Query().Get("date") != "2026-12-13" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"entries":[{"id":"d-1","title":"today"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/memories/m-1":
+			_, _ = w.Write([]byte(`{"id":"m-1","title":"hello"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/memories/m-1":
+			if dropDelete {
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, hjErr := hj.Hijack(); hjErr == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			if deleteStatus != http.StatusOK {
+				w.WriteHeader(deleteStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{"title": "not found", "code": "not_found", "status": deleteStatus})
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"m-1","deleted":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/memories/m-1/chain":
+			if r.URL.Query().Get("depth") != "3" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ancestors":[],"entry":{"id":"m-1"},"descendants":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/tree":
+			if r.URL.Query().Get("from") != "m-1" || r.URL.Query().Get("depth") != "4" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"roots":[{"id":"m-1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer closeFn()
+
+	// diary_list single-day (from == to) maps to ?date=... and puts entries array in details
+	raw, handled, err := m.executeV1Operation(ctx, "diary_list", "op-1", json.RawMessage(`{"from":"2026-12-13","to":"2026-12-13"}`))
+	if !handled || err != nil {
+		t.Fatalf("diary_list: handled=%v err=%v", handled, err)
+	}
+	var diaryEnv struct {
+		Details []map[string]any `json:"details"`
+	}
+	if err := json.Unmarshal(raw, &diaryEnv); err != nil || len(diaryEnv.Details) != 1 || diaryEnv.Details[0]["id"] != "d-1" {
+		t.Fatalf("unexpected diary_list envelope: %s", raw)
+	}
+
+	// diary_list empty, whitespace, multi-day range, or contains filter falls back cleanly (handled=false, err=nil)
+	for _, fallbackInput := range []string{`{}`, `{"date":"   "}`, `{"from":"   ","to":"   "}`, `{"from":"2026-12-01","to":"2026-12-31"}`, `{"date":"2026-12-13","contains":"foo"}`} {
+		if _, handled, err := m.executeV1Operation(ctx, "diary_list", "op-1", json.RawMessage(fallbackInput)); handled || err != nil {
+			t.Fatalf("diary_list(%s) should fall back, got handled=%v err=%v", fallbackInput, handled, err)
+		}
+	}
+
+	// organize_suggestions falls back cleanly due to legacy frontend orphan/target schema
+	if _, handled, err := m.executeV1Operation(ctx, "organize_suggestions", "op-1", json.RawMessage(`{"top":50}`)); handled || err != nil {
+		t.Fatalf("organize_suggestions should fall back, got handled=%v err=%v", handled, err)
+	}
+
+	// memory_show wraps details.entry
+	raw, handled, err = m.executeV1Operation(ctx, "memory_show", "op-1", json.RawMessage(`{"id":"m-1"}`))
+	if !handled || err != nil {
+		t.Fatalf("memory_show: handled=%v err=%v", handled, err)
+	}
+	var showEnv struct {
+		Details struct {
+			Entry map[string]any `json:"entry"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(raw, &showEnv); err != nil || showEnv.Details.Entry["id"] != "m-1" {
+		t.Fatalf("unexpected memory_show envelope: %s", raw)
+	}
+
+	// memory_chain (depth 1..3) and unsupported depth fallback (0, 4..8), plus memory_tree (non-outline)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_chain", "op-1", json.RawMessage(`{"id":"m-1","depth":3}`)); !handled || err != nil {
+		t.Fatalf("memory_chain: handled=%v err=%v", handled, err)
+	}
+	for _, outOfRange := range []string{`{"id":"m-1","depth":0}`, `{"id":"m-1","depth":4}`} {
+		if _, handled, err := m.executeV1Operation(ctx, "memory_chain", "op-1", json.RawMessage(outOfRange)); handled || err != nil {
+			t.Fatalf("memory_chain(%s) should fall back, got handled=%v err=%v", outOfRange, handled, err)
+		}
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "memory_tree", "op-1", json.RawMessage(`{"from":"m-1","depth":4}`)); !handled || err != nil {
+		t.Fatalf("memory_tree: handled=%v err=%v", handled, err)
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "memory_tree", "op-1", json.RawMessage(`{"outline":true}`)); handled || err != nil {
+		t.Fatalf("memory_tree(outline=true) should fall back, got handled=%v err=%v", handled, err)
+	}
+
+	// Empty id rejected explicitly
+	for _, op := range []string{"memory_show", "memory_delete", "memory_chain"} {
+		if _, handled, err := m.executeV1Operation(ctx, op, "op-1", json.RawMessage(`{"id":""}`)); !handled || err == nil {
+			t.Fatalf("%s with empty id should error, got handled=%v err=%v", op, handled, err)
+		}
+	}
+
+	// memory_delete success, explicit 404 (not unconfirmed), and transport drop (unconfirmedError)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_delete", "op-1", json.RawMessage(`{"id":"m-1"}`)); !handled || err != nil {
+		t.Fatalf("memory_delete: handled=%v err=%v", handled, err)
+	}
+	var unconf *unconfirmedError
+	deleteStatus = http.StatusNotFound
+	if _, handled, err := m.executeV1Operation(ctx, "memory_delete", "op-1", json.RawMessage(`{"id":"m-1"}`)); !handled || err == nil || errors.As(err, &unconf) {
+		t.Fatalf("memory_delete 404 should not be unconfirmedError, got handled=%v err=%v", handled, err)
+	}
+	deleteStatus = http.StatusOK
+	dropDelete = true
+	if _, handled, err := m.executeV1Operation(ctx, "memory_delete", "op-1", json.RawMessage(`{"id":"m-1"}`)); !handled || !errors.As(err, &unconf) {
+		t.Fatalf("memory_delete transport drop should be unconfirmedError, got handled=%v err=%v", handled, err)
+	}
+}
