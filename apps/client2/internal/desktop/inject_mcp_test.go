@@ -437,7 +437,7 @@ func TestInjectTargetsMCPFieldAndScopes(t *testing.T) {
 	for _, item := range injectTargets(e) {
 		byID[item.ID] = item
 	}
-	for _, unmanaged := range []string{"generic", "pi", "zcode"} {
+	for _, unmanaged := range []string{"generic", "zcode"} {
 		if byID[unmanaged].MCP != nil {
 			t.Fatalf("expected nil MCP for %s, got %+v", unmanaged, byID[unmanaged].MCP)
 		}
@@ -581,5 +581,44 @@ func TestInjectTargetsMCPFieldAndScopes(t *testing.T) {
 
 	if got := e.runtimeMCPURL(); got != defaultRuntimeMCPURL {
 		t.Fatalf("default runtimeMCPURL = %q", got)
+	}
+
+	// Hook-driven hosts (codex, dsh, pi) reject prompt scope and expose plugin + MCP status via InjectTargetsView
+	for _, hookHost := range []string{"codex", "dsh", "pi"} {
+		if _, err := d.InjectSet(ctx, hookHost, true, false, "prompt"); err == nil {
+			t.Fatalf("expected InjectSet(%s, prompt) to be rejected", hookHost)
+		}
+	}
+	if _, err := d.InjectSet(ctx, "codex", true, false, "mcp"); err != nil {
+		t.Fatalf("InjectSet(codex, mcp, enable): %v", err)
+	}
+	if _, err := d.InjectSet(ctx, "dsh", true, false, "mcp"); err != nil {
+		t.Fatalf("InjectSet(dsh, mcp, enable): %v", err)
+	}
+	if _, err := d.InjectSet(ctx, "pi", true, false, "mcp"); err == nil {
+		t.Fatal("expected InjectSet(pi, mcp) to be rejected")
+	}
+	view, err := d.InjectTargetsView(ctx)
+	if err != nil {
+		t.Fatalf("InjectTargetsView: %v", err)
+	}
+	viewByID := map[string]injectTarget{}
+	for _, item := range view["targets"].([]injectTarget) {
+		viewByID[item.ID] = item
+	}
+	for _, id := range []string{"codex", "dsh"} {
+		row := viewByID[id]
+		if row.Mode != "plugin" || row.MCP == nil || row.MCP.State != "fresh" {
+			t.Fatalf("expected plugin+fresh MCP for %s, got %+v", id, row)
+		}
+	}
+	if row := viewByID["pi"]; row.Mode != "plugin" || row.MCP != nil {
+		t.Fatalf("expected plugin+nil MCP for pi, got %+v", row)
+	}
+	if _, err := d.InjectSet(ctx, "codex", false, false, "mcp"); err != nil {
+		t.Fatalf("InjectSet(codex, mcp, disable): %v", err)
+	}
+	if _, err := d.InjectSet(ctx, "dsh", false, false, "mcp"); err != nil {
+		t.Fatalf("InjectSet(dsh, mcp, disable): %v", err)
 	}
 }
