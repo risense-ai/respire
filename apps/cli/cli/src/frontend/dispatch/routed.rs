@@ -317,12 +317,7 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
         return rpc::call_from_argv();
     }
     if args.command.is_none() {
-        if std::io::IsTerminal::is_terminal(&std::io::stdin())
-            && std::io::IsTerminal::is_terminal(&std::io::stdout())
-        {
-            return shell::run();
-        }
-        eprintln!("{}", i18n::text("need_tty"));
+        eprintln!("{}", i18n::text("need_command"));
         set_exit_code(2);
         return Ok(());
     }

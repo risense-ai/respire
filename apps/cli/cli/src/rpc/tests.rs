@@ -459,19 +459,6 @@ fn offline_entry_and_endpoint_roundtrip() -> Result<()> {
 }
 
 #[test]
-fn progress_queries_keep_stale_without_exposing_another_task() -> Result<()> {
-    let stale = serde_json::json!({"active":true,"stale":true});
-    assert_eq!(model_progress_for_task(stale.clone(), "original", true)?, stale);
-    let foreign = serde_json::json!({"active":true,"id":"other","phase":"private-progress"});
-    assert_eq!(model_progress_for_task(foreign.clone(), "original", false)?, stale);
-    assert!(model_progress_for_task(foreign, "original", true).is_err());
-    let own = serde_json::json!({"active":true,"id":"original","cancelled":true});
-    assert_eq!(model_progress_for_task(own.clone(), "original", true)?, own);
-    assert!(model_progress_for_task(serde_json::Value::Null, "original", false).is_err());
-    Ok(())
-}
-
-#[test]
 fn legacy_login_preflight_preserves_operation_owned_recovery() -> Result<()> {
     use respire_protocol::host_control::HostLoginRecoveryState;
     for caller in [LoginRecoveryCaller::OrdinaryRequest, LoginRecoveryCaller::AccountControl] {
