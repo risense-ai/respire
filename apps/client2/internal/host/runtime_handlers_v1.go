@@ -16,8 +16,11 @@ import (
 )
 
 // Only contract-covered operations enter here. The frozen dispatcher retains
-// diary search, session import, memory tree/chain/share, grants and account custody.
+// session import, memory tree/chain/share, grants and account custody.
 func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input json.RawMessage) (json.RawMessage, bool, error) {
+	if handled, raw, err := m.executeV1Part4aOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
 	capability := "openapi.v1"
 	switch name {
 	case "sync", "space_list", "space_create", "space_use", "space_remove", "model_progress", "model_cancel":
