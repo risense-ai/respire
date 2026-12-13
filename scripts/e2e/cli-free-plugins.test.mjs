@@ -31,8 +31,23 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
           account_id: 'acc-1',
           instance_id: 'inst-1',
           generation: 1,
-          capabilities: ['openapi.v1', 'memories.v1.extended'],
+          capabilities: ['openapi.v1', 'memories.v1.extended', 'auth.handshake.v1'],
         });
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/auth/handshake') {
+        const proof = req.headers['x-respire-handshake-proof'];
+        assert.ok(typeof proof === 'string' && proof.startsWith('rhp1_'));
+        assert.deepEqual(body, {scopes: ['query-log:read']});
+        return send(200, {
+          access_token: 'owner-lease-tok',
+          token_type: 'Bearer',
+          expires_in: 300,
+          scopes: ['query-log:read'],
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/query-log') {
+        assert.equal(req.headers.authorization, 'Bearer owner-lease-tok');
+        return send(200, {items: [], stats: {total: 1}});
       }
       if (req.headers.authorization !== 'Bearer cli-free-token') {
         return send(401, {title: 'unauthorized'});
@@ -98,6 +113,19 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
           offset_unit: 'unicode_scalar',
         });
       }
+      if (req.method === 'POST' && url.pathname === '/v1/memories/recall') {
+        assert.equal(body.query, 'CLI-free merged memory');
+        assert.equal(body.top_k, 10);
+        assert.equal(body.mode, undefined);
+        if (body.project === 'cli-free-e2e') {
+          return send(200, {
+            hits: [{score: 0.95, memory: {id: 'mem-merged-99', project: 'cli-free-e2e', content: 'CLI-free merged memory'}}],
+            related: [],
+            request_id: 'req-recall-hit',
+          });
+        }
+        return send(200, {hits: [], related: [], request_id: 'req-recall-miss'});
+      }
       if (req.method === 'POST' && url.pathname === '/v1/memories/merge') {
         mergeCalls++;
         assert.equal(body.project, 'cli-free-e2e');
@@ -132,6 +160,9 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
   try {
     const {port} = server.address();
     await writeFile(join(dataDir, 'runtime', 'token'), 'cli-free-token');
+    const ownerDir = join(dataDir, 'runtime', '.owner-credentials-inst-1');
+    await mkdir(ownerDir, {recursive: true, mode: 0o700});
+    await writeFile(join(ownerDir, 'secret'), Buffer.alloc(48, 7), {mode: 0o600});
     await writeFile(
       join(dataDir, 'runtime', 'endpoint.json'),
       JSON.stringify({url: `http://127.0.0.1:${port}`, instance_id: 'inst-1'}),
