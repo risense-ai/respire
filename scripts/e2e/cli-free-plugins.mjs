@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {access} from 'node:fs/promises';
+import {access, readFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
@@ -148,6 +148,35 @@ export async function verifyCliFreePlugins({root, env: runtimeEnv}) {
 
   await callMcpShow(client, memMerged.id);
 
+  // Verify project-filtered recall hit and miss without CLI.
+  const hitRecall = await client.recall({
+    query: 'CLI-free merged memory',
+    project: 'cli-free-e2e',
+    top_k: 10,
+  });
+  assert.ok(
+    Array.isArray(hitRecall?.hits) && hitRecall.hits.some(hit => hit.memory?.id === memMerged.id),
+    'Expected project-filtered recall to return merged memory',
+  );
+  const missRecall = await client.recall({
+    query: 'CLI-free merged memory',
+    project: 'cli-free-other',
+    top_k: 10,
+  });
+  assert.ok(
+    Array.isArray(missRecall?.hits) && !missRecall.hits.some(hit => hit.memory?.id === memMerged.id),
+    'Expected mismatched project recall to exclude cli-free-e2e memory',
+  );
+
+  // Verify local owner handshake + /v1/query-log without CLI.
+  assert.ok(
+    health.capabilities?.includes('auth.handshake.v1'),
+    'Missing auth.handshake.v1 capability',
+  );
+  const qlog = await client.queryLog();
+  assert.ok(Array.isArray(qlog?.items), 'Expected query-log items array');
+  assert.equal(typeof qlog?.stats?.total, 'number');
+
   // Verify Magpie diary write, lexical search, and fragment read without CLI.
   const diary = await client.request('POST', '/v1/diary', {
     date: '2026-12-13',
@@ -168,6 +197,34 @@ export async function verifyCliFreePlugins({root, env: runtimeEnv}) {
 
   // Verify Python respire_runtime.py client works with empty PATH and no rsrs binary.
   await verifyPythonClient(dataDir);
+
+  // Guard embedded inject templates against legacy CLI command regressions.
+  await verifyInjectTemplatesCliFree();
+}
+
+async function verifyInjectTemplatesCliFree() {
+  const templates = [
+    {rel: 'apps/cli/docs/i18n/respire.md', requireMcp: true},
+    {rel: 'apps/cli/docs/i18n/respire-lite.md', requireMcp: true},
+    {rel: 'apps/cli/docs/respire-readonly.md', requireMcp: true},
+    {rel: 'apps/cli/docs/respire-off.md', requireMcp: false},
+  ];
+  const cliCommandPattern = /\brsrs\s+--client-only\s+(?:--json\b|[a-z][a-z0-9-]*\b)/;
+  for (const {rel, requireMcp} of templates) {
+    const content = await readFile(join(REPO_ROOT, rel), 'utf8');
+    assert.ok(content.length > 0, `Template ${rel} must not be empty`);
+    assert.equal(
+      cliCommandPattern.test(content),
+      false,
+      `Template ${rel} must not instruct legacy rsrs --client-only CLI commands`,
+    );
+    if (requireMcp) {
+      assert.ok(
+        content.includes('Respire Runtime MCP'),
+        `Template ${rel} must reference Respire Runtime MCP`,
+      );
+    }
+  }
 }
 
 async function resolvePythonExecutable() {
