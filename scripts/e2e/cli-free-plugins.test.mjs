@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {verifyCliFreePlugins} from './cli-free-plugins.mjs';
+
+test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsrs binary', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'respire-cli-free-'));
+  const dataDir = join(root, 'profile');
+  await mkdir(join(dataDir, 'runtime'), {recursive: true});
+
+  let writeCalls = 0;
+  let mergeCalls = 0;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw ? JSON.parse(raw) : null;
+      const send = (status, data) => {
+        res.writeHead(status, {'content-type': 'application/json'});
+        res.end(JSON.stringify(data));
+      };
+
+      if (url.pathname === '/v1/health') {
+        return send(200, {
+          status: 'ready',
+          account_id: 'acc-1',
+          instance_id: 'inst-1',
+          generation: 1,
+          capabilities: ['openapi.v1', 'memories.v1.extended'],
+        });
+      }
+      if (req.headers.authorization !== 'Bearer cli-free-token') {
+        return send(401, {title: 'unauthorized'});
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/memories/candidates') {
+        assert.equal(body.content, 'CLI-free candidate probe');
+        return send(200, {merge: [], parent: []});
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/memories') {
+        writeCalls++;
+        if (writeCalls === 1) {
+          assert.equal(body.category, 'self');
+          assert.equal(body.project, 'cli-free-e2e');
+          return send(201, {id: 'mem-a1234567', category: 'self', content: body.content});
+        }
+        assert.equal(body.project, 'cli-free-e2e');
+        assert.deepEqual(body.see_also, ['mem-a1234567']);
+        return send(201, {id: 'mem-b1234567', project: 'cli-free-e2e', content: body.content});
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/memories/receipts/cli-free-op-a') {
+        return send(200, {operation_id: 'cli-free-op-a', memory_id: 'mem-a1234567', outcome: 'committed'});
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/memories/resolve') {
+        assert.equal(url.searchParams.get('prefix'), 'mem-a123');
+        return send(200, {id: 'mem-a1234567'});
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/memories/merge') {
+        mergeCalls++;
+        assert.equal(body.project, 'cli-free-e2e');
+        assert.deepEqual(body.ids, ['mem-a1234567', 'mem-b1234567']);
+        return send(201, {id: 'mem-merged-99', project: 'cli-free-e2e', content: body.content});
+      }
+      if (req.method === 'POST' && url.pathname === '/mcp') {
+        if (body.method === 'initialize') {
+          return send(200, {jsonrpc: '2.0', id: body.id, result: {capabilities: {tools: {}}}});
+        }
+        if (body.method === 'tools/list') {
+          return send(200, {jsonrpc: '2.0', id: body.id, result: {tools: [{name: 'memory_show'}]}});
+        }
+        if (body.method === 'tools/call') {
+          assert.equal(body.params.name, 'memory_show');
+          assert.equal(body.params.arguments.id, 'mem-merged-99');
+          return send(200, {
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              isError: false,
+              content: [{type: 'text', text: JSON.stringify({command: 'show', status: 'ok', details: {entry: {id: 'mem-merged-99'}}})}],
+            },
+          });
+        }
+      }
+      send(404, {title: 'not_found'});
+    });
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const {port} = server.address();
+    await writeFile(join(dataDir, 'runtime', 'token'), 'cli-free-token');
+    await writeFile(
+      join(dataDir, 'runtime', 'endpoint.json'),
+      JSON.stringify({url: `http://127.0.0.1:${port}`, instance_id: 'inst-1'}),
+    );
+    await verifyCliFreePlugins({
+      root,
+      env: {RSRS_DATA_DIR: dataDir, RSRS_BIN_DIR: join(root, 'bin')},
+    });
+    assert.equal(writeCalls, 2, 'contains_secret write must be rejected client-side');
+    assert.equal(mergeCalls, 1);
+  } finally {
+    server.close();
+    await rm(root, {recursive: true, force: true});
+  }
+});
