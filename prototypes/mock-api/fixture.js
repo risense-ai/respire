@@ -305,7 +305,7 @@
         capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
-        return ok({space_id:space, memory_count:items.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
+        return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
       }
       if (key === "GET /v1/memories") {
         const offset = integer(url.searchParams.get("cursor") ?? 0, 0, Number.MAX_SAFE_INTEGER, "cursor");
@@ -391,7 +391,7 @@
         if (grant) grant.revoked = true;
         return ok(undefined,204);
       }
-      if (key === "GET /v1/stats") return ok({local_total:allItems.length,local_alive:items.length,remote_configured:multi,...(allItems.length ? {max_updated_at:stamp} : {})});
+      if (key === "GET /v1/stats") return ok({local_total:allItems.length,local_alive:items.length,remote_configured:Boolean(account),...(allItems.length ? {max_updated_at:stamp} : {})});
       if (key === "GET /v1/query-log") {
         const entries = queries.get(space) ?? [];
         return ok({items:entries.slice(0,limit()),stats:{total:entries.length,with_adopted:0,empty_candidates:entries.filter(e => !e.candidate_count).length,
@@ -495,7 +495,12 @@
         delete op.total;
         return ok(snapshot(id),202);
       }
-      if (key === "GET /v1/sync/status") return ok({state:account && [...ops.values()].some(o=>o.kind === "sync" && o.state === "running" && canAccessOperation(o)) ? "syncing" : "idle",pending_outbox:outbox.get(account) ?? 0,last_synced_at:account && !empty ? stamp : null});
+      if (key === "GET /v1/sync/status") {
+        if (!selected) problem(409,"no_active_space","Create a space first.");
+        const remote = Boolean(account);
+        const state = !remote ? "offline" : [...ops.values()].some(o=>o.kind === "sync" && o.state === "running" && canAccessOperation(o)) ? "syncing" : "idle";
+        return ok({space_id:space,state,pending_outbox:outbox.get(account) ?? 0,conflicts:0,remote_alive:remote ? items.length : 0,remote_configured:remote,autosync:remote,last_synced_at:account && !empty ? stamp : null});
+      }
       if (key === "POST /v1/sync/trigger") {
         if (!account) problem(401,"account_required","Sign in to sync the fixture account.");
         return ok(start("sync"),202);

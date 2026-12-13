@@ -286,7 +286,6 @@ try {
         $runtimeActor.ParentProcessId -ne $desktop.Id) { throw 'Automatic startup did not yield a new actor' }
     $report.automatic_start = $true
     $report.runtime_pid = $runtimeActor.ProcessId
-    # Use the original native GUI fixture's scoped read-only RPC oracle.
     $report.phase = 'automatic_key_handoff'
     $startedHealth = $health
     do {
@@ -323,40 +322,17 @@ try {
     if ($health.pid -ne $startedHealth.pid -or $health.instance_id -cne $startedHealth.instance_id -or $health.generation -ne $startedHealth.generation) { throw 'Runtime identity changed during key handoff' }
     if ($health.v -ne 1 -or $health.account_id -cne $seedHealth.account_id -or -not $health.instance_id -or $health.generation -le 0 -or
         -not $report.installation_root_matches -or $health.data_dir -ine $seedHealth.data_dir) { throw 'Runtime RPC scope differs from the seed library' }
-    $scope = @{account_id=$health.account_id; instance_id=$health.instance_id; generation=$health.generation}
-    $requestId = 'published-startup-' + [Guid]::NewGuid().ToString('N')
-    $request = @{v=1; id=$requestId; operation_id=$requestId; idempotency_key=$requestId; scope=$scope; method='cli.exec'; args=@('--json','show',$memoryId)}
-    $read = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/rpc" -Method Post -ContentType 'application/json' -Body ($request | ConvertTo-Json -Depth 5 -Compress) -TimeoutSec 30 -NoProxy
-    $report.rpc_checks = [ordered]@{
-        protocol=($read.v -eq 1); request_id=($read.id -ceq $requestId); ok=($read.ok -eq $true); exit_zero=($read.exit -eq 0)
-        operation_id=($read.operation_id -ceq $requestId); idempotency_key=($read.idempotency_key -ceq $requestId)
-        account_scope=($read.scope.account_id -ceq $scope.account_id); instance_scope=($read.scope.instance_id -ceq $scope.instance_id)
-        generation_scope=($read.scope.generation -eq $scope.generation); command=($read.envelope.command -ceq 'show')
-        status=($read.envelope.status -ceq 'ok'); errors_empty=(@($read.envelope.errors).Count -eq 0)
-        memory_id=($read.envelope.details.entry.id -ceq $memoryId); memory_content=($read.envelope.details.entry.content -ceq $text)
-    }
-    $report.rpc_error_category = Classify ($read.error + ($read.envelope.errors -join ' '))
-    $rpcCodes = @('invalid_config','runtime_locked','scope_mismatch','scope_required','daemon_unavailable','runtime_maintenance',
-        'model_switch_busy','request_in_progress','operation_id_conflict','invalid_operation_id','invalid_request_id','protocol_version_mismatch',
-        'unknown_method','queue_full','request_timeout')
-    $report.rpc_code = if ($read.code -cin $rpcCodes) { $read.code } elseif ($null -eq $read.code) { 'none' } else { 'other' }
-    $report.rpc_envelope_present = $null -ne $read.envelope
-    $fixedRpcErrors = @('runtime maintenance rejected business execution', 'runtime maintenance pauses model/index preparation',
-        'runtime maintenance rejected queued business', 'runtime maintenance rejected queued execution',
-        'runtime is draining and rejected new business', 'runtime_maintenance: runtime maintenance rejected queued business')
-    $report.rpc_error = if ($read.error -cin $fixedRpcErrors) { $read.error } else { 'other' }
+    $bearer = [IO.File]::ReadAllText((Join-Path $dataDirectory 'runtime/token')).Trim()
+    $read = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/memories/$([Uri]::EscapeDataString($memoryId))" -Headers @{Authorization="Bearer $bearer"} -TimeoutSec 30 -NoProxy -MaximumRedirection 0
+    $report.memory_checks = [ordered]@{memory_id=($read.id -ceq $memoryId); memory_content=($read.content -ceq $text)}
     $report.maintenance_after_read = Test-Path -LiteralPath $markerPath
     $afterRejection = Health
     $report.control_state_after_read = if ($afterRejection.control.state -cin $publicStates) { $afterRejection.control.state } else { 'other' }
-    if ($read.v -ne 1 -or $read.id -cne $requestId -or -not $read.ok -or $read.exit -ne 0 -or
-        $read.operation_id -cne $requestId -or $read.idempotency_key -cne $requestId -or
-        $read.scope.account_id -cne $scope.account_id -or $read.scope.instance_id -cne $scope.instance_id -or $read.scope.generation -ne $scope.generation -or
-        $read.envelope.command -cne 'show' -or $read.envelope.status -cne 'ok' -or @($read.envelope.errors).Count -ne 0 -or
-        $read.envelope.details.entry.id -cne $memoryId -or $read.envelope.details.entry.content -cne $text) { throw 'Automatic key handoff did not reopen the original memory' }
+    if ($read.id -cne $memoryId -or $read.content -cne $text) { throw 'Automatic key handoff did not reopen the original memory' }
     $afterRead = Health
-    if ($afterRead.pid -ne $health.pid -or $afterRead.instance_id -cne $health.instance_id -or $afterRead.generation -ne $health.generation) { throw 'Runtime identity changed during readback' }
+    if ($afterRead.pid -ne $health.pid -or $afterRead.account_id -cne $health.account_id -or $afterRead.instance_id -cne $health.instance_id -or $afterRead.generation -ne $health.generation) { throw 'Runtime identity changed during readback' }
     $report.automatic_key_handoff = $true
-    $report.direct_rpc_readback = $true
+    $report.direct_v1_readback = $true
     $legacyRead = Invoke-Child 'legacy_cli_readback' $seedCli @('--client-only','--json','show',$memoryId)
     if ($legacyRead.status -cne 'ok' -or $legacyRead.details.entry.id -cne $memoryId -or
         $legacyRead.details.entry.content -cne $text) { throw 'Legacy CLI readback differs' }
