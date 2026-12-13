@@ -18,6 +18,9 @@ import (
 // Only contract-covered operations enter here. The frozen dispatcher retains
 // session import, memory share, grants and account custody.
 func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input json.RawMessage) (json.RawMessage, bool, error) {
+	if handled, raw, err := m.executeV1MemoryOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
 	if handled, raw, err := m.executeV1Part4aOperation(ctx, name, id, input); handled || err != nil {
 		return raw, handled, err
 	}
