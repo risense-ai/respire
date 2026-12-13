@@ -207,7 +207,6 @@ try {
 }
 Invoke-Om -Name 'inject-targets' -ArgList @('--json', 'inject', '--targets') -DataDir $DirA | Out-Null
 Invoke-Om -Name 'inject-preview-codex' -ArgList @('--json', 'inject', '--preview', '--id', 'codex') -DataDir $DirA -ExpectExit @(0, 1, 2) -Raw -Note 'preview only, do not write local agent config' | Out-Null
-Invoke-Om -Name 'inject-tui-no-tty' -ArgList @('inject', '--tui') -DataDir $DirA -ExpectExit @(1, 2) -Raw -Note 'no TTY' | Out-Null
 }
 
 # Disable autosync so the later explicit sync owns the push step.

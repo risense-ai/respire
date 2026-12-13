@@ -27,7 +27,6 @@ pub(super) fn install_cli_host_hooks() -> bool {
             foreground_progress: Some(rpc::foreground_progress),
             runtime_brief: Some(rpc::runtime_brief),
             host_command: Some(host_command),
-            extract_tui_run: Some(run_extract_tui),
             runtime_is_up: Some(rpc::runtime_is_up),
             change_profile: Some(|change| rpc::change_profile(|| change())),
             managed_id: Some(|| autostart::managed_id()),

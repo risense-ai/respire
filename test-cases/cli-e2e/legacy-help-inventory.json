@@ -29,8 +29,8 @@
   "groupAliases": {"model":{"install":["install-m3"],"uninstall":["uninstall-m3"]}},
   "options": {
     "": ["--json","--help","--version"],
-    "inject": ["--targets","--tui","--all","--id","--remove","--preview","--expected"],
-    "extract": ["--targets","--tui","--all","--id","--dry-run","--since","--limit","--cwd","--model","--session","--kind","--importance","--parent","--include-subagents"],
+    "inject": ["--targets","--all","--id","--remove","--preview","--expected"],
+    "extract": ["--targets","--all","--id","--dry-run","--since","--limit","--cwd","--model","--session","--kind","--importance","--parent","--include-subagents"],
     "doctor": ["--remote","--check-update","--fix"],
     "keys-export": ["--out"],
     "recall": ["--mode","--limit","--type","--project","--trace","--titles","--brief","--render-budget-base64","--render-min-score","--no-related","--intent"],
