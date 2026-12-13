@@ -306,6 +306,8 @@ jobs:
           node --test prototypes/mock-api/*.test.mjs
           node --test test-cases/runner.test.mjs
           node --test scripts/e2e/cli-free-plugins.test.mjs
+          node --test packages/plugin-runtime-clients/js/respire-runtime-client.test.mjs
+          python3 -m unittest discover -s packages/plugin-runtime-clients/py -p "test_*.py"
           python3 -m unittest discover -s scripts/pr-preview -p test_publish.py
 
   core-ci:

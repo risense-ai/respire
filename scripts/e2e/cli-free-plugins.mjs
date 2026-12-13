@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
 import {access} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import {
   RuntimeClient,
   RuntimeError,
   containsSecret,
 } from '../../packages/plugin-runtime-clients/js/respire-runtime-client.mjs';
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 async function assertAbsent(path) {
   await assert.rejects(
@@ -141,4 +147,79 @@ export async function verifyCliFreePlugins({root, env: runtimeEnv}) {
   assert.ok(memMerged.id.length > 0);
 
   await callMcpShow(client, memMerged.id);
+
+  // Verify Magpie diary write, lexical search, and fragment read without CLI.
+  const diary = await client.request('POST', '/v1/diary', {
+    date: '2026-12-13',
+    content: 'Magpie diary token entry',
+  });
+  assert.equal(typeof diary?.id, 'string');
+  const search = await client.request('GET', '/v1/diary/search?query=Magpie&mode=lexical');
+  assert.ok(Array.isArray(search?.items) && search.items.length >= 1, 'Expected lexical diary fragment');
+  const hit = search.items[0];
+  assert.equal(typeof hit?.source_id, 'string');
+  assert.equal(typeof hit?.fragment_id, 'string');
+  const frag = await client.request(
+    'GET',
+    `/v1/diary/fragment?source_id=${encodeURIComponent(hit.source_id)}&fragment_id=${encodeURIComponent(hit.fragment_id)}`,
+  );
+  assert.ok(Array.isArray(frag?.items) && frag.items.length >= 1);
+  assert.ok(frag.items.some(item => typeof item.text === 'string' && item.text.includes('Magpie')));
+
+  // Verify Python respire_runtime.py client works with empty PATH and no rsrs binary.
+  await verifyPythonClient(dataDir);
+}
+
+async function resolvePythonExecutable() {
+  const candidates = [];
+  if (process.env.PYTHON_BIN) candidates.push([process.env.PYTHON_BIN, []]);
+  candidates.push(['python3', []], ['python', []]);
+  if (process.platform === 'win32') candidates.push(['py', ['-3']]);
+  for (const [cmd, prefix] of candidates) {
+    try {
+      const {stdout} = await execFileAsync(
+        cmd,
+        [...prefix, '-c', 'import sys; print(sys.executable)'],
+        {windowsHide: true, timeout: 10_000},
+      );
+      const exe = stdout.trim();
+      if (exe) return exe;
+    } catch {
+      // Try next candidate; Windows Store stubs exit non-zero here.
+    }
+  }
+  throw new Error('No working Python 3 interpreter found for CLI-free E2E');
+}
+
+async function verifyPythonClient(dataDir) {
+  const pythonExe = await resolvePythonExecutable();
+  const pyEnv = {
+    PATH: '',
+    RSRS_DATA_DIR: dataDir,
+    PYTHONPATH: join(REPO_ROOT, 'packages', 'plugin-runtime-clients', 'py'),
+  };
+  if (process.platform === 'win32') {
+    if (process.env.SystemRoot) pyEnv.SystemRoot = process.env.SystemRoot;
+    if (process.env.WINDIR) pyEnv.WINDIR = process.env.WINDIR;
+  }
+  const pyScript = [
+    'import os',
+    'from respire_runtime import RuntimeClient, contains_secret',
+    'assert os.environ.get("PATH", "") == ""',
+    'assert contains_secret("api_key: sk-1234567890abcdef1234") is True',
+    'client = RuntimeClient(env=dict(os.environ), main_data_dir=os.environ["RSRS_DATA_DIR"])',
+    'health = client.health()',
+    'assert "openapi.v1" in health.get("capabilities", [])',
+    'mem = client.write({"content": "CLI-free Python memory", "title": "Py note", "category": "decision", "project": "cli-free-e2e", "operation_id": "cli-free-py-op"})',
+    'assert isinstance(mem.get("id"), str) and len(mem["id"]) >= 8',
+    'rec = client.receipt("cli-free-py-op")',
+    'assert rec.get("operation_id") == "cli-free-py-op" and rec.get("memory_id") == mem["id"]',
+    'res = client.resolve(mem["id"][:8])',
+    'assert res.get("id") == mem["id"]',
+  ].join('\n');
+  await execFileAsync(pythonExe, ['-c', pyScript], {
+    env: pyEnv,
+    windowsHide: true,
+    timeout: 30_000,
+  });
 }

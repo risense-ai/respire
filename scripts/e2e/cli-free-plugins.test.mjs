@@ -48,16 +48,55 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
           assert.equal(body.project, 'cli-free-e2e');
           return send(201, {id: 'mem-a1234567', category: 'decision', content: body.content});
         }
-        assert.equal(body.project, 'cli-free-e2e');
-        assert.deepEqual(body.see_also, ['mem-a1234567']);
-        return send(201, {id: 'mem-b1234567', project: 'cli-free-e2e', content: body.content});
+        if (writeCalls === 2) {
+          assert.equal(body.project, 'cli-free-e2e');
+          assert.deepEqual(body.see_also, ['mem-a1234567']);
+          return send(201, {id: 'mem-b1234567', project: 'cli-free-e2e', content: body.content});
+        }
+        assert.equal(body.operation_id, 'cli-free-py-op');
+        assert.equal(body.category, 'decision');
+        return send(201, {id: 'mem-py123456', category: 'decision', content: body.content});
       }
       if (req.method === 'GET' && url.pathname === '/v1/memories/receipts/cli-free-op-a') {
         return send(200, {operation_id: 'cli-free-op-a', memory_id: 'mem-a1234567', outcome: 'committed'});
       }
+      if (req.method === 'GET' && url.pathname === '/v1/memories/receipts/cli-free-py-op') {
+        return send(200, {operation_id: 'cli-free-py-op', memory_id: 'mem-py123456', outcome: 'committed'});
+      }
       if (req.method === 'GET' && url.pathname === '/v1/memories/resolve') {
-        assert.equal(url.searchParams.get('prefix'), 'mem-a123');
-        return send(200, {id: 'mem-a1234567'});
+        const prefix = url.searchParams.get('prefix');
+        if (prefix === 'mem-a123') return send(200, {id: 'mem-a1234567'});
+        assert.equal(prefix, 'mem-py12');
+        return send(200, {id: 'mem-py123456'});
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/diary') {
+        assert.equal(body.date, '2026-12-13');
+        assert.ok(body.content.includes('Magpie'));
+        return send(200, {id: 'diary-1', date: '2026-12-13', content: body.content});
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/diary/search') {
+        assert.equal(url.searchParams.get('query'), 'Magpie');
+        assert.equal(url.searchParams.get('mode'), 'lexical');
+        return send(200, {
+          items: [{source_id: 'diary-1', fragment_id: 'frag-1', text: 'Magpie diary token entry'}],
+          semantic_ready: false,
+          pending_fragments: 0,
+          truncated: false,
+          max_chars: 4000,
+          offset_unit: 'unicode_scalar',
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/diary/fragment') {
+        assert.equal(url.searchParams.get('source_id'), 'diary-1');
+        assert.equal(url.searchParams.get('fragment_id'), 'frag-1');
+        return send(200, {
+          items: [{source_id: 'diary-1', fragment_id: 'frag-1', text: 'Magpie diary token entry'}],
+          semantic_ready: false,
+          pending_fragments: 0,
+          truncated: false,
+          max_chars: 4000,
+          offset_unit: 'unicode_scalar',
+        });
       }
       if (req.method === 'POST' && url.pathname === '/v1/memories/merge') {
         mergeCalls++;
@@ -101,7 +140,7 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
       root,
       env: {RSRS_DATA_DIR: dataDir, RSRS_BIN_DIR: join(root, 'bin')},
     });
-    assert.equal(writeCalls, 2, 'contains_secret write must be rejected client-side');
+    assert.equal(writeCalls, 3, 'contains_secret write must be rejected client-side');
     assert.equal(mergeCalls, 1);
   } finally {
     server.close();
