@@ -480,8 +480,9 @@ test("MCP three-tool fixture verifies full show and keeps shortened recall a str
         } else {
           assert.equal(args.query, entry.title);
           envelope = {command: "recall", status: "ok", details: [{
-            entry: {...entry, id: mode === "recall-other" ? "different-entry" : entry.id,
-              content: mode === "recall-short" ? entry.content.slice(0, 100) : entry.content}
+            id: mode === "recall-other" ? "different-entry" : entry.id,
+            title: mode === "recall-short-title" ? entry.title.slice(0, 4) : entry.title,
+            score: 0.99
           }]};
         }
         result = {isError: false, content: [{type: "text", text: JSON.stringify(envelope)}]};
@@ -504,9 +505,9 @@ test("MCP three-tool fixture verifies full show and keeps shortened recall a str
   for (const locale of ["en", "zh"]) {
     mode = "full";
     assert(await mcpRoundTrip(process.execPath, runtime, locale) > minimumBytes);
-    mode = "recall-short";
+    mode = "recall-short-title";
     await assert.rejects(mcpRoundTrip(process.execPath, runtime, locale),
-      /MCP recall UTF-8 length mismatch; truncation semantics UNCONFIRMED/);
+      /UTF-8 byte length changed/);
     mode = "recall-other";
     await assert.rejects(mcpRoundTrip(process.execPath, runtime, locale), /Recall did not return the stored MCP memory ID/);
     mode = "show-short";
