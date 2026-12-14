@@ -20,6 +20,8 @@ mod materials;
 mod memory_share;
 #[path = "v1/organize_analysis.rs"]
 mod organize_analysis;
+#[path = "v1/organize_plan.rs"]
+mod organize_plan;
 #[path = "v1/organize_resort.rs"]
 mod organize_resort;
 mod diary;
@@ -97,6 +99,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(materials::routes(bound))
         .merge(memory_share::routes(bound))
         .merge(organize_analysis::routes(bound))
+        .merge(organize_plan::routes(bound))
         .merge(organize_resort::routes(bound))
         .merge(host_config::routes(bound))
         .merge(recall::routes(bound))
