@@ -24,6 +24,8 @@ mod organize_analysis;
 mod organize_plan;
 #[path = "v1/organize_resort.rs"]
 mod organize_resort;
+#[path = "v1/session_import.rs"]
+mod session_import;
 mod diary;
 mod backup_export;
 mod host_config;
@@ -101,6 +103,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(organize_analysis::routes(bound))
         .merge(organize_plan::routes(bound))
         .merge(organize_resort::routes(bound))
+        .merge(session_import::routes(bound))
         .merge(host_config::routes(bound))
         .merge(recall::routes(bound))
         .merge(diary::routes(bound))

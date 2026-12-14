@@ -54,6 +54,7 @@ fn export_registered_routes() -> anyhow::Result<()> {
             ("POST", "/v1/organize/resort/apply", "applyOrganizeResort"),
             ("GET", "/v1/memories/share", "shareMemorySubtree"),
             ("GET", "/v1/organize/classify/plan", "getOrganizeClassifyPlan"),
+            ("GET", "/v1/sessions/import/targets", "listSessionImportTargets"),
         ] {
             assert!(actual.iter().any(|spec| {
                 spec.method.as_str() == method && spec.path == path && spec.operation_id == operation_id
@@ -203,14 +204,14 @@ fn health_catalog_flag_tracks_ready_verified_dispatch_without_broad_claims() {
         health_capabilities("ready", false, true),
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "diagnostics.v1", "materials.v1", "memories.v1.share", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "diagnostics.v1", "materials.v1", "memories.v1.share", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_targets"]
     );
     let ready = health_capabilities("ready", true, true);
     assert_eq!(
         ready,
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "diagnostics.v1", "materials.v1", "memories.v1.share", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "auth.handshake.v1"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "diagnostics.v1", "materials.v1", "memories.v1.share", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_targets", "auth.handshake.v1"]
     );
     for withheld in [
         "host.transactions.v1",

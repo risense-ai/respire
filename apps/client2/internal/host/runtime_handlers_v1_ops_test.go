@@ -799,3 +799,46 @@ func TestExecuteV1OrganizePlan(t *testing.T) {
 		t.Fatalf("organize_plan without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1SessionImportTargets(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","sessions.v1.import_targets"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/sessions/import/targets":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"count":1,"installed":1,"targets":[{"id":"codex","name":"Codex","installed":true,"roots":["/mock/.codex/sessions"]}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	raw, handled, err := m.executeV1Operation(ctx, "session_import_targets", "op-1", nil)
+	if !handled || err != nil {
+		t.Fatalf("session_import_targets: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	var env struct {
+		Summary map[string]int `json:"summary"`
+		Details []struct {
+			ID string `json:"id"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || len(env.Details) != 1 || env.Details[0].ID != "codex" || env.Summary["installed"] != 1 {
+		t.Fatalf("session_import_targets unexpected envelope: err=%v raw=%s", err, raw)
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "session_import_targets", "op-2", nil); handled || err != nil {
+		t.Fatalf("session_import_targets without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}

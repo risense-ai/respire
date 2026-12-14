@@ -62,6 +62,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "organize.v1.analysis"
 	case "organize_plan":
 		capability = "organize.v1.plan"
+	case "session_import_targets":
+		capability = "sessions.v1.import_targets"
 	case "diary_search", "diary_fragment":
 		capability = "diary.fragments.v1"
 	case "query_mark":
@@ -140,6 +142,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		raw, err = sdkJSON(client.GetOrganizeAudit(ctx, nil, m.authorizeRuntime))
 	case "organize_plan":
 		raw, err = sdkJSON(client.GetOrganizeClassifyPlan(ctx, nil, m.authorizeRuntime))
+	case "session_import_targets":
+		raw, err = sdkJSON(client.ListSessionImportTargets(ctx, m.authorizeRuntime))
 	case "organize_counter":
 		raw, err = sdkJSON(client.GetResortStatus(ctx, nil, m.authorizeRuntime))
 	case "diary_list":
@@ -441,6 +445,17 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		return true, envelope, envErr
 	case "doctor":
 		return true, raw, nil
+	case "session_import_targets":
+		var body struct {
+			Count     int               `json:"count"`
+			Installed int               `json:"installed"`
+			Targets   []json.RawMessage `json:"targets"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.Targets == nil {
+			return true, nil, errors.New("Runtime session_import_targets response is incomplete")
+		}
+		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"count": body.Count, "installed": body.Installed}, body.Targets)
+		return true, envelope, envErr
 	case "diary_list":
 		var body struct {
 			Entries []json.RawMessage `json:"entries"`

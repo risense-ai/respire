@@ -1142,6 +1142,27 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/sessions/import/targets:
+    get:
+      operationId: listSessionImportTargets
+      tags: [sessions]
+      summary: List local coding-agent session import targets
+      responses:
+        "200":
+          description: Discovered local session import targets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionImportTargetsResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/classify/plan:
     get:
       operationId: getOrganizeClassifyPlan
@@ -3862,3 +3883,31 @@ components:
           minimum: 0
         summary:
           $ref: "#/components/schemas/ClassifyPlanSummary"
+    SessionImportTarget:
+      type: "object"
+      required: ["id", "name", "installed", "roots"]
+      properties:
+        id:
+          type: "string"
+        name:
+          type: "string"
+        installed:
+          type: "boolean"
+        roots:
+          type: "array"
+          items:
+            type: "string"
+    SessionImportTargetsResponse:
+      type: "object"
+      required: ["count", "installed", "targets"]
+      properties:
+        count:
+          type: "integer"
+          minimum: 0
+        installed:
+          type: "integer"
+          minimum: 0
+        targets:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/SessionImportTarget"
