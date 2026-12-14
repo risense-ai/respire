@@ -1295,6 +1295,78 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/memories/share/preview:
+    post:
+      operationId: previewMemoryShareImport
+      tags: [memories]
+      summary: Preview candidate attach points for a shared memory subtree payload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareImportPreviewRequest"
+      responses:
+        "200":
+          description: Candidate attach points for the shared subtree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareImportPreviewResponse"
+        "400":
+          description: Invalid share payload or request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Target store embeddings are not ready for candidate scoring
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/memories/share/import:
+    post:
+      operationId: importMemoryShare
+      tags: [memories]
+      summary: Import a shared memory subtree payload into the store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareImportRequest"
+      responses:
+        "200":
+          description: Share subtree import summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareImportResponse"
+        "400":
+          description: Invalid share payload or request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Specified parent memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Same-topic import conflict or ambiguous parent prefix
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/sessions/import/preview:
     get:
       operationId: previewSessionImport
@@ -4236,6 +4308,88 @@ components:
         prompt:
           type: "string"
         payload:
+          type: "string"
+    ShareImportCandidate:
+      type: "object"
+      required: ["id", "short_id", "title", "score", "suggest"]
+      properties:
+        id:
+          type: "string"
+        short_id:
+          type: "string"
+        title:
+          type: "string"
+        score:
+          type: "number"
+        suggest:
+          type: "string"
+    ShareImportPreviewRequest:
+      type: "object"
+      required: ["payload"]
+      additionalProperties: false
+      properties:
+        payload:
+          type: "string"
+          minLength: 1
+        title:
+          type: "string"
+        space_id:
+          type: "string"
+    ShareImportPreviewResponse:
+      type: "object"
+      required: ["root_title", "count", "chars", "from", "candidates", "hint"]
+      properties:
+        root_title:
+          type: "string"
+        count:
+          type: "integer"
+          minimum: 0
+        chars:
+          type: "integer"
+          minimum: 0
+        from:
+          type: "string"
+        candidates:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ShareImportCandidate"
+        hint:
+          type: "string"
+    ShareImportRequest:
+      type: "object"
+      required: ["payload"]
+      additionalProperties: false
+      properties:
+        payload:
+          type: "string"
+          minLength: 1
+        parent:
+          type: "string"
+        title:
+          type: "string"
+        force:
+          type: "boolean"
+        space_id:
+          type: "string"
+    ShareImportResponse:
+      type: "object"
+      required: ["root_title", "imported", "skipped", "reattached", "orphaned", "parent"]
+      properties:
+        root_title:
+          type: "string"
+        imported:
+          type: "integer"
+          minimum: 0
+        skipped:
+          type: "integer"
+          minimum: 0
+        reattached:
+          type: "integer"
+          minimum: 0
+        orphaned:
+          type: "integer"
+          minimum: 0
+        parent:
           type: "string"
     ClassifyPlanOp:
       type: "object"

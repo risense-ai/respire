@@ -594,3 +594,18 @@ test("organize classify validates request filters and root resolution",()=>{
   const res = f.request("POST","/v1/organize/classify",{backend:"ds",auto:true}).data;
   assert.equal(res.mode,"auto"); assert.equal(res.backend,"ds"); assert.equal(res.applied,0);
 });
+test("memory share preview and import enforce payload, parent, and conflict contracts",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  const payload = JSON.stringify({v:1,kind:"subtree",root_title:"Shared Note",items:[{id:"s1",title:"Note One",content:"body"}]});
+  const bad = JSON.stringify({v:2,items:[]});
+  assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:bad}),failure(400));
+  const preview = f.request("POST","/v1/memories/share/preview",{payload,title:"Custom"}).data;
+  assert.equal(preview.root_title,"Custom"); assert.equal(preview.count,1);
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload,parent:"missing-id"}),failure(404));
+  f.request("POST","/v1/memories",{title:"Note One",content:"existing"});
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload}),failure(409));
+  const forced = f.request("POST","/v1/memories/share/import",{payload,force:true}).data;
+  assert.equal(forced.imported,1);
+  const attached = f.request("POST","/v1/memories/share/import",{payload,parent:"note-1"}).data;
+  assert.equal(attached.imported,1); assert.equal(attached.parent,"note-1");
+});

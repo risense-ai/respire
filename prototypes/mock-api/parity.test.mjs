@@ -50,6 +50,8 @@ const cases = [
   ["GET /v1/materials/book",200,undefined,"root=note-1"], ["GET /v1/materials/portrait",200],
   ["GET /v1/materials/tree",200,undefined,"root=note-1"],
   ["GET /v1/memories/share",200,undefined,"root=note-1"],
+  ["POST /v1/memories/share/preview",200,{payload:JSON.stringify({v:1,kind:"subtree",root_title:"Preview",items:[{id:"s1",title:"Preview",content:"hello"}]})}],
+  ["POST /v1/memories/share/import",200,{payload:JSON.stringify({v:1,kind:"subtree",root_title:"Import",items:[{id:"s1",title:"Import Unique",content:"hello"}]}),force:true}],
   ["GET /v1/memories/export",200],
   ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
   ["GET /v1/organize/classify/plan",200],
@@ -86,9 +88,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 88 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,88);
-  assert.equal(cases.length,88);
+test("canonical parity is exactly 90 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,90);
+  assert.equal(cases.length,90);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));

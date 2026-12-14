@@ -539,5 +539,42 @@ export function extendFixture(state) {
         },
       }),202);
     }
+    if (key === "POST /v1/memories/share/preview" || key === "POST /v1/memories/share/import") {
+      const isImport = key.endsWith("/import");
+      const allowed = isImport ? ["payload","parent","title","force","space_id"] : ["payload","title","space_id"];
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+        problem(400,"invalid_request","Invalid share import request.");
+      }
+      if (typeof body.payload !== "string" || !body.payload.trim()) problem(400,"invalid_request","Supply a share payload.");
+      let parsed;
+      try { parsed = JSON.parse(body.payload); } catch { problem(400,"invalid_request","Invalid share payload."); }
+      if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.items)) problem(400,"invalid_request","Invalid share payload.");
+      const rootTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : String(parsed.root_title || "Imported");
+      if (!isImport) {
+        const chars = parsed.items.reduce((n, it) => n + [...String(it.content || "")].length, 0);
+        const candidates = items.filter(m => m.title && rootTitle && m.title.toLowerCase().includes(rootTitle.toLowerCase())).slice(0, 5)
+          .map(m => ({id:m.id,short_id:m.id.slice(0,8),title:m.title,score:0.85,suggest:"same-topic/merge"}));
+        return ok({root_title:rootTitle,count:parsed.items.length,chars,from:String(parsed.device||"mock"),candidates,hint:"share-import"});
+      }
+      let parent = "";
+      if (typeof body.parent === "string" && body.parent.trim()) {
+        const needle = body.parent.trim();
+        const exact = items.find(m => m.id === needle);
+        const hits = exact ? [exact] : items.filter(m => m.id.startsWith(needle));
+        if (!hits.length) problem(404,"memory_not_found","Parent memory not found.");
+        if (hits.length > 1) problem(409,"ambiguous_prefix","Parent prefix matches multiple memories.");
+        parent = hits[0].id;
+      }
+      if (!body.force && !parent && parsed.items.some(it => items.some(m => m.title && m.title === it.title))) {
+        problem(409,"share_import_conflict","Same-topic memory exists.");
+      }
+      let imported = 0;
+      for (const it of parsed.items) {
+        if (!String(it.content || "").trim()) continue;
+        create({title:String(it.title||rootTitle),content:String(it.content),kind:String(it.kind||"context"),importance:String(it.importance||"trivial"),parent_id:parent||undefined});
+        imported++;
+      }
+      return ok({root_title:rootTitle,imported,skipped:parsed.items.length-imported,reattached:0,orphaned:0,parent});
+    }
   };
 }
