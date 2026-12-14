@@ -119,6 +119,38 @@ pub fn candidate_report<E: crate::memory::search::Embedder>(
     )
 }
 
+fn reparent_stored(
+    keys: &SessionKeys,
+    store: &LocalStore,
+    stored: &crate::StoredMemory,
+    new_parent: &str,
+) -> Result<(String, String)> {
+    anyhow::ensure!(!stored.deleted, "cannot reparent deleted entry");
+    if stored.id == new_parent {
+        anyhow::bail!("cannot attach to self");
+    }
+    for anc in store.ancestor_chain(new_parent)? {
+        if anc == stored.id {
+            anyhow::bail!("cycle: new parent is a descendant of this entry");
+        }
+    }
+    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
+    let stamp = store.edit_stamp(&stored.id)?;
+    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
+    store.put(&out)?;
+    Ok((stored.id.clone(), new_parent.to_owned()))
+}
+
+/// Exact-ID reparent without full-table scan or `#`/prefix resolution.
+pub fn reparent_exact(
+    keys: &SessionKeys,
+    store: &LocalStore,
+    stored: &crate::StoredMemory,
+    new_parent: &str,
+) -> Result<(String, String)> {
+    reparent_stored(keys, store, stored, new_parent)
+}
+
 /// Attach (change parent) — reseal ciphertext: payload.parent_id and the plaintext column change together so the two sources cannot drift.
 /// (Hit 2026-09-08: changing only the plaintext column left list/recall reading the old parent from payload; client tree broke, other devices too.)
 pub fn reparent(
@@ -132,19 +164,7 @@ pub fn reparent(
     let Some(stored) = all.iter().find(|m| m.id == id && !m.deleted) else {
         anyhow::bail!("no such entry: {id_prefix}");
     };
-    if id == new_parent {
-        anyhow::bail!("cannot attach to self");
-    }
-    for anc in store.ancestor_chain(new_parent)? {
-        if anc == id {
-            anyhow::bail!("cycle: new parent is a descendant of this entry");
-        }
-    }
-    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
-    let stamp = store.edit_stamp(&stored.id)?;
-    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
-    store.put(&out)?;
-    Ok((id, new_parent.to_owned()))
+    reparent_stored(keys, store, stored, new_parent)
 }
 
 // ── accounts (no App state; session-level) ──

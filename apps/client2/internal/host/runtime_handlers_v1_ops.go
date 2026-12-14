@@ -40,6 +40,9 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "organize_audit", "organize_counter", "diary_list", "memory_show":
 	case "memory_delete":
 		isWrite = true
+	case "memory_restore", "memory_purge", "memory_promote":
+		capability = "memories.v1.lifecycle"
+		isWrite = true
 	case "memory_chain", "memory_tree":
 		capability = "memories.v1.extended"
 	case "diary_search", "diary_fragment":
@@ -128,7 +131,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		d := openapi_types.Date{Time: parsed}
 		params := &runtimesdk.ListDiaryEntriesParams{Date: &d}
 		raw, err = sdkJSON(client.ListDiaryEntries(ctx, params, m.authorizeRuntime))
-	case "memory_show", "memory_delete":
+	case "memory_show", "memory_delete", "memory_restore", "memory_purge", "memory_promote":
 		var in struct {
 			ID string `json:"id"`
 		}
@@ -141,10 +144,17 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		if memID == "" {
 			return true, nil, errors.New(name + " requires id")
 		}
-		if name == "memory_show" {
+		switch name {
+		case "memory_show":
 			raw, err = sdkJSON(client.GetMemory(ctx, memID, m.authorizeRuntime))
-		} else {
+		case "memory_delete":
 			raw, err = sdkJSON(client.DeleteMemory(ctx, memID, m.authorizeRuntime))
+		case "memory_restore":
+			raw, err = sdkJSON(client.RestoreMemory(ctx, memID, m.authorizeRuntime))
+		case "memory_purge":
+			raw, err = sdkJSON(client.PurgeMemory(ctx, memID, m.authorizeRuntime))
+		case "memory_promote":
+			raw, err = sdkJSON(client.PromoteMemory(ctx, memID, m.authorizeRuntime))
 		}
 	case "memory_chain":
 		memID = strings.TrimSpace(chainIn.ID)

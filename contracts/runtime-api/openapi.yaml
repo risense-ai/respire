@@ -1340,6 +1340,108 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/RetitleMemoryRequest"
+  /v1/memories/{memoryId}/restore:
+    post:
+      operationId: "restoreMemory"
+      tags: ["memories"]
+      summary: "Restore a soft-deleted memory"
+      security:
+        - localBearer: []
+      parameters:
+        - name: "memoryId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Restored memory status"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryRestoreResponse"
+        "403":
+          description: "Memory service disabled"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: "Memory not found"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+  /v1/memories/{memoryId}/purge:
+    post:
+      operationId: "purgeMemory"
+      tags: ["memories"]
+      summary: "Permanently purge a memory or tombstone"
+      security:
+        - localBearer: []
+      parameters:
+        - name: "memoryId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Purged memory status"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryPurgeResponse"
+        "403":
+          description: "Memory service disabled"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: "Memory not found"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+  /v1/memories/{memoryId}/promote:
+    post:
+      operationId: "promoteMemory"
+      tags: ["memories"]
+      summary: "Promote a memory one level up the causal tree"
+      security:
+        - localBearer: []
+      parameters:
+        - name: "memoryId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Promote result"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryPromoteResponse"
+        "403":
+          description: "Memory service disabled"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: "Memory not found"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
   /v1/tree:
     get:
       operationId: "getMemoryTree"
@@ -2997,3 +3099,31 @@ components:
       type: "string"
       enum: ["context", "decision", "preference", "task", "emotion", "time", "skill", "knowledge", "hypothesis", "reflection", "self"]
       description: "self is Kind::SelfNote; self, hypothesis and reflection require memory_contract 1 and an enabled metadata gate."
+    MemoryRestoreResponse:
+      type: "object"
+      required: ["id", "restored"]
+      properties:
+        id:
+          type: "string"
+        restored:
+          type: "boolean"
+    MemoryPurgeResponse:
+      type: "object"
+      required: ["id", "purged"]
+      properties:
+        id:
+          type: "string"
+        purged:
+          type: "boolean"
+    MemoryPromoteResponse:
+      type: "object"
+      required: ["id", "new_parent", "changed"]
+      properties:
+        id:
+          type: "string"
+        new_parent:
+          type: "string"
+        changed:
+          type: "boolean"
+        reason:
+          type: "string"

@@ -33,6 +33,10 @@ fn export_registered_routes() -> anyhow::Result<()> {
             ("GET", "/v1/operations/{operationId}/events", "streamOperationEvents"),
             ("POST", "/v1/sync/trigger", "triggerSync"),
             ("POST", "/v1/memories/recall", "recallMemories"),
+            ("POST", "/v1/memories/{memoryId}/retitle", "retitleMemory"),
+            ("POST", "/v1/memories/{memoryId}/restore", "restoreMemory"),
+            ("POST", "/v1/memories/{memoryId}/purge", "purgeMemory"),
+            ("POST", "/v1/memories/{memoryId}/promote", "promoteMemory"),
             ("GET", "/v1/organize/suggestions", "getOrganizeSuggestions"),
             ("POST", "/v1/organize/split", "splitOrganizeNode"),
             ("GET", "/v1/backups/export", "exportBackup"),
@@ -187,14 +191,14 @@ fn health_catalog_flag_tracks_ready_verified_dispatch_without_broad_claims() {
     assert_eq!(
         health_capabilities("ready", false, true),
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
-            "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
+            "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
             "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1"]
     );
     let ready = health_capabilities("ready", true, true);
     assert_eq!(
         ready,
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
-            "memories.v1.extended", "diary.fragments.v1", "query_log.mark.v1",
+            "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
             "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "auth.handshake.v1"]
     );
     for withheld in [

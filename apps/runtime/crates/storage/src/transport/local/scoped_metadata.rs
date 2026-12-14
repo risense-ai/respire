@@ -59,6 +59,24 @@ impl LocalStore {
         })
     }
 
+    /// Look up any stored row (active or deleted) by exact primary key.
+    pub fn memory_exact(
+        &self,
+        full_id: &str,
+    ) -> Result<Option<crate::memory::model::StoredMemory>> {
+        use rusqlite::OptionalExtension;
+        let sql = format!("{} WHERE id = ?1", super::catalog::MEMORY_SELECT);
+        Ok(self.connection.query_row(&sql, [full_id], Self::row_to_memory).optional()?)
+    }
+
+    /// Permanently clear ciphertext and artifacts for one exact ID; never uses prefix or `#` resolution.
+    pub fn purge_memory_exact(&self, full_id: &str) -> Result<bool> {
+        self.write_transaction(|| {
+            let stamp = chrono::Utc::now().to_rfc3339();
+            self.clear_entry_rows(full_id, &stamp, true)
+        })
+    }
+
     /// Seek using the update index; its implicit rowid suffix breaks equal timestamps.
     /// The caller must hold verified authority for this entire active library.
     pub fn active_memory_page(
