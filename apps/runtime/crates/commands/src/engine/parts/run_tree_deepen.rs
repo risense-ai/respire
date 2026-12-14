@@ -313,35 +313,21 @@ pub fn run_extract(
         return emit_result(result);
     }
 
-    let scan_options = respire_app::session_import::ScanOptions {
-        roots: Vec::new(),
-        cwd: cwd.map(str::to_owned),
-        model: model_filter.map(str::to_owned),
-        since: match since {
-            None => None,
-            Some(value) => Some(
-                respire_app::session_import::scan_util::date_bound(value, false).ok_or_else(|| {
-                    respire_app::input_error::InputError(format!(
-                        "invalid --since '{value}': use today|yesterday|Nd|YYYY-MM-DD"
-                    ))
-                })?,
-            ),
-        },
-        until: None,
-        limit: limit.unwrap_or(200),
+    let summary = respire_app::session_import::scan_sessions(
+        id,
+        since,
+        cwd,
+        model_filter,
+        limit.unwrap_or(200),
+        session_filter,
+        force,
         include_subagents,
-    };
-
-    let scanners: Vec<Box<dyn respire_app::session_import::SessionScanner>> = match id {
-        Some(id) => vec![respire_app::session_import::find_scanner(id).ok_or_else(|| {
-            anyhow::anyhow!("unknown platform '{id}' (run `rsrs extract --targets`)")
-        })?],
-        None => respire_app::session_import::scanners()
-            .into_iter()
-            .filter(|scanner| !scanner.roots().is_empty())
-            .collect(),
-    };
-    if scanners.is_empty() {
+        |name| {
+            let label = format!("Scanning {name} sessions");
+            progress::phase(&label, &label);
+        },
+    )?;
+    if summary.no_installed_stores {
         return emit_result(ResultEnvelope::new(
             "extract",
             OutputStatus::Skip,
@@ -350,26 +336,13 @@ pub fn run_extract(
         ));
     }
 
-    let mut sessions = Vec::new();
-    for scanner in &scanners {
-        let label = format!("Scanning {} sessions", scanner.name());
-        progress::phase(&label, &label);
-        let mut found = scanner.scan(&scan_options);
-        found.retain(|session| scan_options.matches(session));
-        if let Some(filter) = session_filter {
-            found.retain(|session| session.id.contains(filter));
-        }
-        sessions.extend(found);
-    }
-    let sessions = respire_app::session_import::dedupe(sessions);
-    let discovered = sessions.len();
-    let mut cursor = respire_app::session_import::Cursor::load();
-    let fresh: Vec<respire_app::session_import::Session> = sessions
-        .into_iter()
-        .filter(|session| force || !cursor.is_imported(session))
-        .collect();
-    let not_imported = fresh.len();
-    let pending = respire_app::session_import::cap_per_platform(fresh, scan_options.limit);
+    let discovered = summary.scanned;
+    let skipped_imported = summary.skipped_imported;
+    let deferred_by_limit = summary.deferred_by_limit;
+    let mut cursor = summary.cursor;
+    let pending = summary.pending;
+    let platform_counts = summary.by_platform;
+    let not_imported = pending.len() + deferred_by_limit;
 
     let convert_options = respire_app::session_import::ConvertOptions {
         kind: respire_app::Kind::try_from_str(&kind.trim().to_lowercase()).ok_or_else(|| anyhow!("unsupported_metadata: unknown memory kind"))?,
@@ -384,17 +357,6 @@ pub fn run_extract(
         .map(|session| respire_app::session_import::session_entry(session, &convert_options))
         .collect();
 
-    let platform_counts: Vec<(String, usize)> = scanners
-        .iter()
-        .map(|scanner| {
-            let id = scanner.id();
-            (
-                id.to_owned(),
-                pending.iter().filter(|session| session.platform == id).count(),
-            )
-        })
-        .filter(|(_, count)| *count > 0)
-        .collect();
     let items: Vec<OutputItem> = platform_counts
         .iter()
         .map(|(id, count)| OutputItem::new(id.clone(), OutputStatus::Ok, format!("{count} session(s)")))
@@ -408,8 +370,8 @@ pub fn run_extract(
                 "dry_run": true,
                 "scanned": discovered,
                 "pending": entries.len(),
-                "skipped_imported": discovered - not_imported,
-                "deferred_by_limit": not_imported - pending.len(),
+                "skipped_imported": skipped_imported,
+                "deferred_by_limit": deferred_by_limit,
                 "by_platform": platform_counts.iter().map(|(id, count)| serde_json::json!({"id": id, "count": count})).collect::<Vec<_>>(),
             }),
             items,

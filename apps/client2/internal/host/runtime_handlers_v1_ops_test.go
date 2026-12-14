@@ -899,3 +899,69 @@ func TestExecuteV1MemoryExport(t *testing.T) {
 		t.Fatalf("memory_export without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1SessionImportPreview(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","sessions.v1.import_preview"]`)
+	var previewBody atomic.Value
+	previewBody.Store(`{"scanned":3,"pending":1,"skipped_imported":2,"deferred_by_limit":0,"by_platform":[{"id":"codex","count":1}],"sessions":[{"id":"s1","platform":"codex"}]}`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/sessions/import/preview":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Query().Get("id") != "codex" || r.URL.Query().Get("limit") != "50" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(previewBody.Load().(string)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	raw, handled, err := m.executeV1Operation(ctx, "session_import_preview", "op-1", json.RawMessage(`{"id":"codex","limit":50}`))
+	if !handled || err != nil {
+		t.Fatalf("session_import_preview: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	var env struct {
+		Summary struct {
+			DryRun          bool `json:"dry_run"`
+			Scanned         int  `json:"scanned"`
+			Pending         int  `json:"pending"`
+			SkippedImported int  `json:"skipped_imported"`
+		} `json:"summary"`
+		Details struct {
+			Sessions []struct {
+				ID string `json:"id"`
+			} `json:"sessions"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || !env.Summary.DryRun || env.Summary.Pending != 1 || len(env.Details.Sessions) != 1 || env.Details.Sessions[0].ID != "s1" {
+		t.Fatalf("session_import_preview unexpected envelope: err=%v raw=%s", err, raw)
+	}
+
+	for _, bad := range []string{
+		`{"scanned":0}`,
+		`{"scanned":1,"pending":2,"skipped_imported":0,"deferred_by_limit":0,"by_platform":[],"sessions":[{"id":"s1"}]}`,
+	} {
+		previewBody.Store(bad)
+		if _, handled, err := m.executeV1Operation(ctx, "session_import_preview", "op-bad", json.RawMessage(`{"id":"codex","limit":50}`)); !handled || err == nil {
+			t.Fatalf("session_import_preview malformed %s must fail, got handled=%v err=%v", bad, handled, err)
+		}
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "session_import_preview", "op-2", json.RawMessage(`{"id":"codex","limit":50}`)); handled || err != nil {
+		t.Fatalf("session_import_preview without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}

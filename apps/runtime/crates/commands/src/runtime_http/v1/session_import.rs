@@ -1,4 +1,4 @@
-//! Additive /v1/sessions/import/targets endpoint.
+//! Additive /v1/sessions/import/* endpoints.
 use super::{
     registration::{bind, RouteSpec, Verb},
     rest_dispatch::{self, Access},
@@ -15,15 +15,20 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 
 pub(super) fn routes(bound: SocketAddr) -> Router {
-    bind(
+    let targets = bind(
         Router::new(),
         RouteSpec::new(Verb::Get, "/v1/sessions/import/targets", "listSessionImportTargets"),
-        get,
+        get_targets,
+    );
+    bind(
+        targets,
+        RouteSpec::new(Verb::Get, "/v1/sessions/import/preview", "previewSessionImport"),
+        get_preview,
     )
     .with_state(bound)
 }
 
-async fn get(
+async fn get_targets(
     State(bound): State<SocketAddr>,
     ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
     request: Request,
@@ -52,6 +57,56 @@ async fn get(
             "count": sources.len(),
             "installed": installed,
             "targets": targets,
+        }))
+    })
+    .await?;
+    transport::json_response(StatusCode::OK, value)
+}
+
+async fn get_preview(
+    State(bound): State<SocketAddr>,
+    ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
+    request: Request,
+) -> V1Result<Response> {
+    let (parts, body) = request.into_parts();
+    let scope = transport::authorize(&parts, peer, bound).await?;
+    transport::json_optional::<Value>(body, 0).await?;
+    let mut query = transport::query(parts.uri.query())?;
+    let id = query.remove("id");
+    let since = query.remove("since");
+    let cwd = query.remove("cwd");
+    let model = query.remove("model");
+    let limit = match query.remove("limit") {
+        None => 200,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|v| (1..=2000).contains(v))
+            .ok_or_else(invalid)?,
+    };
+    if !query.is_empty() {
+        return Err(invalid());
+    }
+    let value = rest_dispatch::submit(scope, Access::Read, move |_| {
+        let summary = respire_app::session_import::scan_sessions(
+            id.as_deref(),
+            since.as_deref(),
+            cwd.as_deref(),
+            model.as_deref(),
+            limit,
+            None,
+            false,
+            false,
+            |_| {},
+        )
+        .map_err(|_| invalid())?;
+        Ok(json!({
+            "scanned": summary.scanned,
+            "pending": summary.pending.len(),
+            "skipped_imported": summary.skipped_imported,
+            "deferred_by_limit": summary.deferred_by_limit,
+            "by_platform": summary.by_platform.iter().map(|(pid, count)| json!({"id": pid, "count": count})).collect::<Vec<_>>(),
+            "sessions": summary.pending.iter().map(|session| session.to_json()).collect::<Vec<_>>(),
         }))
     })
     .await?;

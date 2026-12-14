@@ -1169,6 +1169,55 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/sessions/import/preview:
+    get:
+      operationId: previewSessionImport
+      tags: [sessions]
+      summary: Preview pending local coding-agent sessions without importing
+      parameters:
+        - name: id
+          in: query
+          required: false
+          schema:
+            type: "string"
+        - name: since
+          in: query
+          required: false
+          schema:
+            type: "string"
+        - name: cwd
+          in: query
+          required: false
+          schema:
+            type: "string"
+        - name: model
+          in: query
+          required: false
+          schema:
+            type: "string"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 2000
+      responses:
+        "200":
+          description: Preview of pending local coding-agent sessions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionImportPreviewResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/sessions/import/targets:
     get:
       operationId: listSessionImportTargets
@@ -3938,6 +3987,39 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/SessionImportTarget"
+    SessionImportPreviewPlatformCount:
+      type: "object"
+      required: ["id", "count"]
+      properties:
+        id:
+          type: "string"
+        count:
+          type: "integer"
+          minimum: 0
+    SessionImportPreviewResponse:
+      type: "object"
+      required: ["scanned", "pending", "skipped_imported", "deferred_by_limit", "by_platform", "sessions"]
+      properties:
+        scanned:
+          type: "integer"
+          minimum: 0
+        pending:
+          type: "integer"
+          minimum: 0
+        skipped_imported:
+          type: "integer"
+          minimum: 0
+        deferred_by_limit:
+          type: "integer"
+          minimum: 0
+        by_platform:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/SessionImportPreviewPlatformCount"
+        sessions:
+          type: "array"
+          items:
+            type: "object"
     MemoryExportResponse:
       type: "object"
       required: ["exported", "items"]

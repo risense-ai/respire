@@ -237,6 +237,14 @@ export function extendFixture(state) {
     if (key === "GET /v1/sessions/import/targets") {
       return ok({count:1,installed:1,targets:[{id:"codex",name:"Codex",installed:true,roots:["/mock/.codex/sessions"]}]});
     }
+    if (key === "GET /v1/sessions/import/preview") {
+      const id = url.searchParams.get("id");
+      integer(url.searchParams.get("limit") ?? 200,1,2000,"limit");
+      const cwd = url.searchParams.get("cwd"), model = url.searchParams.get("model");
+      const sessions = (!id || id === "codex") && !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
+      const by_platform = sessions.length ? [{id:"codex",count:1}] : [];
+      return ok({scanned:sessions.length,pending:sessions.length,skipped_imported:0,deferred_by_limit:0,by_platform,sessions});
+    }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
       if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) problem(400,"invalid_parameter","Invalid review time.");

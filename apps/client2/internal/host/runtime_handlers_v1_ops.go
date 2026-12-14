@@ -66,6 +66,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "organize.v1.analysis"
 	case "organize_plan":
 		capability = "organize.v1.plan"
+	case "session_import_preview":
+		capability = "sessions.v1.import_preview"
 	case "session_import_targets":
 		capability = "sessions.v1.import_targets"
 	case "diary_search", "diary_fragment":
@@ -146,6 +148,33 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		raw, err = sdkJSON(client.GetOrganizeAudit(ctx, nil, m.authorizeRuntime))
 	case "organize_plan":
 		raw, err = sdkJSON(client.GetOrganizeClassifyPlan(ctx, nil, m.authorizeRuntime))
+	case "session_import_preview":
+		var in struct {
+			ID    string `json:"id"`
+			Since string `json:"since"`
+			Cwd   string `json:"cwd"`
+			Model string `json:"model"`
+			Limit *int   `json:"limit"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		params := &runtimesdk.PreviewSessionImportParams{Limit: in.Limit}
+		if v := strings.TrimSpace(in.ID); v != "" {
+			params.Id = &v
+		}
+		if v := strings.TrimSpace(in.Since); v != "" {
+			params.Since = &v
+		}
+		if v := strings.TrimSpace(in.Cwd); v != "" {
+			params.Cwd = &v
+		}
+		if v := strings.TrimSpace(in.Model); v != "" {
+			params.Model = &v
+		}
+		raw, err = sdkJSON(client.PreviewSessionImport(ctx, params, m.authorizeRuntime))
 	case "session_import_targets":
 		raw, err = sdkJSON(client.ListSessionImportTargets(ctx, m.authorizeRuntime))
 	case "organize_counter":
@@ -491,6 +520,28 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		return true, envelope, envErr
 	case "doctor":
 		return true, raw, nil
+	case "session_import_preview":
+		var body struct {
+			Scanned         int               `json:"scanned"`
+			Pending         int               `json:"pending"`
+			SkippedImported int               `json:"skipped_imported"`
+			DeferredByLimit int               `json:"deferred_by_limit"`
+			ByPlatform      []json.RawMessage `json:"by_platform"`
+			Sessions        []json.RawMessage `json:"sessions"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.ByPlatform == nil || body.Sessions == nil || body.Pending != len(body.Sessions) {
+			return true, nil, errors.New("Runtime session_import_preview response is incomplete")
+		}
+		summary := map[string]any{
+			"dry_run":           true,
+			"scanned":           body.Scanned,
+			"pending":           body.Pending,
+			"skipped_imported":  body.SkippedImported,
+			"deferred_by_limit": body.DeferredByLimit,
+			"by_platform":       body.ByPlatform,
+		}
+		envelope, envErr := desktopEnvelopeWithDetails("extract", summary, map[string]any{"sessions": body.Sessions})
+		return true, envelope, envErr
 	case "session_import_targets":
 		var body struct {
 			Count     int               `json:"count"`
