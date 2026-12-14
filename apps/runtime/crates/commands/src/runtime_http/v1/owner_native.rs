@@ -85,8 +85,7 @@ impl NativeOwner {
         wall_ms: u64,
     ) -> Result<(), Denied> {
         self.registry
-            .screen_signed(Some(live), self.record.as_bytes(), proof, wall_ms)
-            .map(|_| ())
+            .screen_handshake(Some(live), self.record.as_bytes(), proof, wall_ms)
     }
 
     pub(super) fn screen_scoped(

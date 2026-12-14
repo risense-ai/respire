@@ -38,6 +38,13 @@ pub(super) async fn check(app: &Router, alpha: &str, beta: &str, a: &Value, b: &
     let bearer_only = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": b_id, "label": "bearer"}))).await?;
     assert_eq!(bearer_only.status(), StatusCode::UNAUTHORIZED);
     let create_proof = issue_owner_proof(app, 1 << 6).await?;
+    let handshake_rejects_bit6 = Request::post("/v1/auth/handshake")
+        .header(header::HOST, BOUND.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Respire-Handshake-Proof", &create_proof)
+        .extension(ConnectInfo(crate::network::Peer(BOUND)))
+        .body(Body::from("{malformed"))?;
+    assert_eq!(app.clone().oneshot(handshake_rejects_bit6).await?.status(), StatusCode::UNAUTHORIZED);
     let bad_root = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": "not-a-uuid", "label": "bad"})).await?;
     assert_eq!(bad_root.status(), StatusCode::BAD_REQUEST);
     let empty_label = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": b_id, "label": "   "})).await?;

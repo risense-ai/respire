@@ -241,6 +241,20 @@ impl OwnerLeaseRegistry {
         Ok(verified)
     }
 
+    pub(super) fn screen_handshake(
+        &mut self,
+        live: Option<&OwnerBinding>,
+        record: &[u8; 48],
+        supplied: &str,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        let verified = self.screen_signed(live, record, supplied, wall_ms)?;
+        if verified.scopes() & !0b0011_1111 != 0 {
+            return Err(Denied::UnusableCredential);
+        }
+        Ok(())
+    }
+
     pub(super) fn screen_scoped_proof(
         &mut self,
         live: Option<&OwnerBinding>,
