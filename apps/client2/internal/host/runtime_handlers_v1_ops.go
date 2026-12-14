@@ -49,6 +49,11 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "diagnostics.v1"
 	case "book_material", "portrait_material", "memory_material":
 		capability = "materials.v1"
+	case "organize_resort_preview":
+		capability = "organize.v1.resort"
+	case "organize_resort_apply":
+		capability = "organize.v1.resort"
+		isWrite = true
 	case "agent_config":
 		capability = "agent_config.v1"
 	case "organize_duplicates", "organize_suggestions":
@@ -353,6 +358,38 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			params = &runtimesdk.GetOrganizeTreeCureParams{Top: in.Top}
 		}
 		raw, err = sdkJSON(client.GetOrganizeTreeCure(ctx, params, m.authorizeRuntime))
+	case "organize_resort_preview", "organize_resort_apply":
+		var in struct {
+			Spec json.RawMessage `json:"spec"`
+		}
+		if err = json.Unmarshal(input, &in); err != nil {
+			return true, nil, err
+		}
+		specBytes := in.Spec
+		if len(specBytes) > 0 && specBytes[0] == '"' {
+			var specStr string
+			if err = json.Unmarshal(specBytes, &specStr); err != nil {
+				return true, nil, err
+			}
+			specBytes = []byte(specStr)
+		}
+		var spec struct {
+			Ops []runtimesdk.ResortOp `json:"ops"`
+		}
+		if err = json.Unmarshal(specBytes, &spec); err != nil {
+			return true, nil, err
+		}
+		for _, op := range spec.Ops {
+			if strings.TrimSpace(op.Parent) == "" {
+				return false, nil, nil
+			}
+		}
+		body := runtimesdk.ResortRequest{Ops: spec.Ops}
+		if name == "organize_resort_apply" {
+			raw, err = sdkJSON(client.ApplyOrganizeResort(ctx, body, m.authorizeRuntime))
+		} else {
+			raw, err = sdkJSON(client.PreviewOrganizeResort(ctx, body, m.authorizeRuntime))
+		}
 	}
 
 	if err != nil {
@@ -374,8 +411,11 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "memory_show":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, map[string]json.RawMessage{"entry": raw})
 		return true, envelope, envErr
-	case "agent_config":
-		envelope, envErr := desktopEnvelope("agent-config", raw)
+	case "agent_config", "organize_resort_preview", "organize_resort_apply":
+		envelope, envErr := desktopEnvelope("resort", raw)
+		if name == "agent_config" {
+			envelope, envErr = desktopEnvelope("agent-config", raw)
+		}
 		return true, envelope, envErr
 	case "memory_chain":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)

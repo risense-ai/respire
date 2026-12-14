@@ -46,7 +46,9 @@ const cases = [
   ["GET /v1/memory-revision",200], ["GET /v1/doctor",200],
   ["GET /v1/materials/book",200,undefined,"root=note-1"], ["GET /v1/materials/portrait",200],
   ["GET /v1/materials/tree",200,undefined,"root=note-1"],
-  ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200]
+  ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
+  ["POST /v1/organize/resort/preview",200,{ops:[{id:"note-3",parent:"note-1"}]}],
+  ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}]
 ];
 async function issueProof(h,scenario = "multi-account") {
   const response = await h.call("POST","/preview/owner-challenge?scenario="+scenario,{});
@@ -75,9 +77,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 73 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,73);
-  assert.equal(cases.length,73);
+test("canonical parity is exactly 75 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,75);
+  assert.equal(cases.length,75);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
@@ -276,5 +278,25 @@ test("organize analysis min query matches Runtime binary64 inclusive [0, 1] boun
         assert.equal(res.status,400,`${path} min=${badMin}`);
       }
     }
+  } finally { h.close(); }
+});
+test("organize resort rejects cyclic multi-operation plans in preview and apply",async()=>{
+  const h = harness();
+  try {
+    const cyclic = {ops:[{id:"note-3",parent:"note-1"},{id:"note-1",parent:"note-3"}]};
+    for (const path of ["/v1/organize/resort/preview","/v1/organize/resort/apply"]) {
+      const res = await h.call("POST",`${path}?scenario=multi-account`,cyclic);
+      assert.equal(res.status,409,`${path} cyclic`);
+      assert.equal(res.json().code,"tree_cycle");
+    }
+    const created = await h.call("POST","/v1/memories?scenario=multi-account",{title:"Unique Resort Target",content:"body"});
+    assert.equal(created.status,201);
+    const applied = await h.call("POST","/v1/organize/resort/apply?scenario=multi-account",{ops:[{id:"Unique Resort Target",parent:"note-1"}]});
+    assert.equal(applied.status,200);
+    const status = await h.call("GET","/v1/organize/resort-status?scenario=multi-account");
+    assert.equal(status.status,200);
+    assert.equal(status.json().count,0);
+    const shortMiss = await h.call("POST","/v1/organize/resort/preview?scenario=multi-account",{ops:[{id:"note",parent:"note-1"}]});
+    assert.equal(shortMiss.status,404);
   } finally { h.close(); }
 });

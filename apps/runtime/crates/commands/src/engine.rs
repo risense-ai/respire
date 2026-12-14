@@ -343,66 +343,55 @@ pub fn run_resort(
     let v: serde_json::Value = serde_json::from_str(spec).map_err(|e| {
         respire_app::input_error::InputError(format!("spec JSON failed to parse: {e} (shape {{\"ops\":[{{\"id\":\"child\",\"parent\":\"parent\"}}]}})"))
     })?;
-    let ops = v["ops"].as_array().cloned().unwrap_or_default();
-    if ops.is_empty() {
+    let raw_ops = v["ops"].as_array().cloned().unwrap_or_default();
+    if raw_ops.is_empty() {
         return Err(respire_app::input_error::InputError("spec has no ops (shape {\"ops\":[{\"id\":...,\"parent\":...}]})".into()).into());
     }
-    let all = store.all(true)?;
-    let mut moved = 0usize;
-    let mut rows = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
+    let mut ops = Vec::with_capacity(raw_ops.len());
+    for (i, op) in raw_ops.iter().enumerate() {
         let (Some(cid), Some(pid)) = (op["id"].as_str(), op["parent"].as_str()) else {
             return Err(respire_app::input_error::InputError(format!("op#{i} missing id/parent string")).into());
         };
-        let child = respire_app::service::resolve_prefix(&all, cid)?;
-        let parent = respire_app::service::resolve_prefix(&all, pid)?;
-        if child == parent {
-            return Err(respire_app::input_error::InputError(format!("op#{i} cannot parent itself: {child}")).into());
-        }
-        for anc in store.ancestor_chain(&parent)? {
-            if anc == child {
-                return Err(respire_app::input_error::InputError(format!(
-                    "op#{i} cycle: new parent {} is a descendant of {}",
-                    respire_app::service::short_id(&parent),
-                    respire_app::service::short_id(&child)
-                )).into());
-            }
-        }
-        if go {
-            respire_app::service::reparent(&session, &store, &child, &parent)?;
-        }
-        moved += 1;
-        rows.push(OutputItem::new(
-            respire_app::service::short_id(&child),
-            if go {
-                OutputStatus::Ok
-            } else {
-                OutputStatus::Pending
-            },
-            format!(
-                "-> {} {}",
-                respire_app::service::short_id(&parent),
-                all.iter()
-                    .find(|m| m.id == child)
-                    .map(|m| m.local_title.as_str())
-                    .unwrap_or("")
-            ),
-        ));
+        ops.push(respire_app::service::ResortOp {
+            id: cid.to_owned(),
+            parent: pid.to_owned(),
+        });
     }
-    if go && moved > 0 {
-        respire_app::service::counter_reset(&respire_app::service::maintenance_path(), &now_stamp())?;
+    let stamp = now_stamp();
+    let outcome = respire_app::service::resort_from_store(
+        &store,
+        go.then_some(&session),
+        &ops,
+        Some(&stamp),
+    )?;
+    let rows: Vec<OutputItem> = outcome
+        .items
+        .iter()
+        .map(|item| {
+            OutputItem::new(
+                item.short_id.clone(),
+                if outcome.applied {
+                    OutputStatus::Ok
+                } else {
+                    OutputStatus::Pending
+                },
+                format!("-> {} {}", item.parent_short_id, item.title),
+            )
+        })
+        .collect();
+    if outcome.applied && outcome.moved > 0 {
         auto_sync(&session, &store);
         emit_result(ResultEnvelope::new(
             "resort",
             OutputStatus::Ok,
-            serde_json::json!({"moved":moved,"applied":true,"counter":"reset"}),
+            serde_json::json!({"moved": outcome.moved, "applied": true, "counter": "reset"}),
             rows,
         ))?;
     } else {
         let mut result = ResultEnvelope::new(
             "resort",
             OutputStatus::Pending,
-            serde_json::json!({"moved":moved,"applied":false}),
+            serde_json::json!({"moved": outcome.moved, "applied": false}),
             rows,
         );
         result.actions.push("resort --spec <json> --go".into());

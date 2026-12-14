@@ -18,6 +18,8 @@ mod diagnostics;
 mod materials;
 #[path = "v1/organize_analysis.rs"]
 mod organize_analysis;
+#[path = "v1/organize_resort.rs"]
+mod organize_resort;
 mod diary;
 mod backup_export;
 mod host_config;
@@ -92,6 +94,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(diagnostics::routes(bound))
         .merge(materials::routes(bound))
         .merge(organize_analysis::routes(bound))
+        .merge(organize_resort::routes(bound))
         .merge(host_config::routes(bound))
         .merge(recall::routes(bound))
         .merge(diary::routes(bound))
