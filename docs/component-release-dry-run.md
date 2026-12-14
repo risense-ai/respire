@@ -99,11 +99,15 @@ not replace evidence from a later exact reviewed `main` commit.
 
 Jobs upload short-lived Actions artifacts, not GitHub Release assets. Producer
 payloads, native receipts and final byte-parity receipts have distinct names
-bound to the run ID and attempt. Consumers accept only artifacts from that exact
-run and attempt; a partial rerun must not pull from an earlier attempt to fill
-gaps. There are no tag writes, registry calls, protected environments,
-deployment or publication paths. Component-prefixed tag strings only select
-the expected inventory and version; no such tag is created.
+bound to the run ID and attempt. For CLI and Client2, consumers accept only
+artifacts from that exact run and attempt; a partial rerun must not pull from
+an earlier attempt to fill gaps. For Runtime, `runtime-assembly` selects the
+latest verified evidence and payload attempt per lane under the same workflow
+`run_id` and `GITHUB_SHA` so `gh run rerun --failed` can recover a transient
+lane failure without rebuilding the other five platforms. There are no tag
+writes, registry calls, protected environments, deployment or publication paths.
+Component-prefixed tag strings only select the expected inventory and version;
+no such tag is created.
 
 - **Runtime:** the candidate matrix contains Windows x64/ARM64, Linux GNU
   x64/ARM64 and macOS ARM64. On GNU Linux, the pinned provider must resolve from
@@ -132,23 +136,26 @@ retain the separate native evidence. Missing files, failed verification or
 missing receipts prevent a complete component result. The matrix and expected
 inventory are not evidence that the newly added hosted jobs have passed.
 
-### Runtime final same-attempt consumer
+### Runtime final same-run consumer
 
 `assemble-runtime-release-ci.mjs` is a protected-by-inventory consumer, not
-a new workflow job or publication path. Once all eight native lanes have
+a new workflow job or publication path. Once all native lanes have
 reviewed provider inputs and successful native smoke, run it only in the
-trusted-main dispatch workspace. Download two separate artifact groups
-from the current workflow run, without merging the artifact directories:
+trusted-main dispatch workspace or tag release run. Download two separate
+artifact groups from the current workflow run, without merging the artifact
+directories:
 
 - `runtime-<lane>-evidence-<run>-<attempt>`: one existing native JSON receipt.
 - `runtime-<lane>-payload-<run>-<attempt>`: exact Runtime executable, archive
   and schema-2 build metadata.
 
 Pass the Runtime tag, absolute evidence root, absolute payload root and a
-fresh output directory, all under `RUNNER_TEMP`. The consumer rejects a
-missing or extra lane, wrong run or attempt, source/workflow mismatches,
-wrong native host or smoke case coverage, and assets whose final byte
-digests differ from the matching native smoke receipt. A digest mismatch
+fresh output directory, all under `RUNNER_TEMP`. For each lane, the consumer
+selects the latest attempt up to the current `GITHUB_RUN_ATTEMPT`, requires
+the lane's evidence and payload to come from the same attempt, and rejects any
+missing or extra lane, foreign run ID, future attempt, source/workflow
+mismatch, wrong native host or smoke case coverage, and assets whose final
+byte digests differ from the matching native smoke receipt. A digest mismatch
 removes the owned local candidate. Upload at most the final receipt after
 success; it is not a release or supplier attestation.
 

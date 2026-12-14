@@ -83,6 +83,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.lane == 'macos-intel' && 135 || 50 }}
     env:
+      CARGO_INCREMENTAL: '0'
       RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}
       RUNTIME_DRY_RUN_LANE: ${{ matrix.lane }}
       RUST_HOST: ${{ matrix.target }}
@@ -110,6 +111,17 @@ jobs:
       - name: Select reviewed Intel SDK
         if: matrix.lane == 'macos-intel'
         run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+      - name: Cache Runtime Cargo build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/runtime-cargo-target-${{ matrix.lane }}
+          key: release-runtime-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/runtime/Cargo.lock', 'apps/core/Cargo.lock') }}
+          restore-keys: |
+            release-runtime-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build, stage and smoke the reviewed Runtime source
         run: node apps/runtime/scripts/dry-run-native-release.mjs
       - name: Keep the source-bound coverage envelope
@@ -133,7 +145,7 @@ jobs:
           retention-days: 3
 
   runtime-assembly:
-    name: Verify six native Runtime lanes from this attempt
+    name: Verify six native Runtime lanes from this run
     needs: [native, tag-plan]
     if: ${{ !cancelled() && needs.native.result == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-22.04
@@ -158,12 +170,12 @@ jobs:
           fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: runtime-*-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: runtime-*-evidence-${{ github.run_id }}-*
           path: ${{ runner.temp }}/runtime-evidence
           merge-multiple: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: runtime-*-payload-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: runtime-*-payload-${{ github.run_id }}-*
           path: ${{ runner.temp }}/runtime-payload
           merge-multiple: false
       - run: >-
@@ -217,6 +229,7 @@ jobs:
         shell: bash
         working-directory: apps/cli
     env:
+      CARGO_INCREMENTAL: '0'
       NATIVE_ARCH: ${{ matrix.node_arch }}
       RUST_HOST: ${{ matrix.host }}
       CLI_TARGET: ${{ matrix.target }}
@@ -233,6 +246,17 @@ jobs:
         run: |
           rustup set default-host "$RUST_HOST"
           rustup toolchain install 1.95.0 --profile minimal
+      - name: Cache CLI Cargo build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/cli/target/ci
+          key: release-cli-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/cli/Cargo.lock') }}
+          restore-keys: |
+            release-cli-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and verify the actual CLI executable
         run: |
           set -euo pipefail

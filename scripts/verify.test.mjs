@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildPlan, changedPaths, parseArgs, scopesForPaths } from './verify.mjs';
+import { buildPlan, changedPaths, needsRustPanicGuard, parseArgs, scopesForPaths } from './verify.mjs';
 
 test('default plan matches repository checks and includes both workflow test suites', () => {
   const options = parseArgs([]);
-  assert.deepEqual(options, { scope: 'check', base: null, changed: null, dryRun: false });
+  assert.deepEqual(options, { scope: 'check', base: null, changed: null, prePush: null, dryRun: false });
   const plan = buildPlan(options);
   assert.equal(plan.length, 3);
   assert.deepEqual(plan.slice(0, 2).map(step => step.args), [
@@ -71,6 +71,7 @@ test('changed paths include untracked source files and exclude ignored files', (
     const paths = changedPaths('HEAD', cwd);
     assert.deepEqual(paths.sort(), ['.gitignore', 'apps/cli/new.rs']);
     assert.deepEqual(scopesForPaths(paths), ['check', 'cli']);
+    assert.deepEqual(changedPaths('HEAD', cwd, 'HEAD'), []);
     assert.throws(() => changedPaths('missing-base', cwd), /./);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -107,4 +108,34 @@ test('dry run prints the plan without recursively executing checks', () => {
   assert.match(result.stdout, /pr-merge-ready\.test\.mjs/);
   assert.match(result.stdout, /cargo/);
   assert.equal(result.stdout.trim().split('\n').length, 11);
+});
+
+test('pre-push mode parses defaults, rejects conflicts, and runs rust panic guard only when needed', () => {
+  assert.equal(parseArgs(['--pre-push']).prePush, 'origin/main');
+  assert.equal(parseArgs(['--pre-push', 'HEAD~1', '--dry-run']).prePush, 'HEAD~1');
+  assert.throws(() => parseArgs(['--pre-push', '--base', 'abc']));
+  assert.throws(() => parseArgs(['--pre-push', '--changed']));
+
+  assert.equal(needsRustPanicGuard(['docs/README.md', 'scripts/verify.mjs']), false);
+  assert.equal(needsRustPanicGuard(['apps/runtime/src/lib.rs']), true);
+  assert.equal(needsRustPanicGuard(['scripts/check-rust-panic.mjs']), true);
+
+  const refs = { baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40) };
+  const nonRustPlan = buildPlan(parseArgs(['--pre-push']), ['scripts/verify.mjs'], 'linux', refs);
+  assert.equal(nonRustPlan.length, 5);
+  assert.ok(nonRustPlan[3].args.includes('scripts/assemble-runtime-release-ci.test.mjs'));
+  assert.ok(nonRustPlan[3].args.includes('scripts/check-line-ratchet.test.mjs'));
+  assert.deepEqual(nonRustPlan[4].args, ['scripts/check-line-ratchet.mjs', '--base', refs.baseSha]);
+
+  const rustWinPlan = buildPlan(parseArgs(['--pre-push']), ['apps/runtime/src/lib.rs'], 'win32', refs);
+  assert.equal(rustWinPlan.length, 8);
+  assert.deepEqual(rustWinPlan[5].args.slice(0, 5), ['build', '--locked', '--manifest-path', 'scripts/rust-panic-guard/Cargo.toml', '--target-dir']);
+  assert.deepEqual(rustWinPlan[6].args, ['--test', 'scripts/check-rust-panic.test.mjs']);
+  assert.ok(rustWinPlan[6].env.RESPIRE_RUST_PANIC_PARSER.endsWith(join('scripts', 'rust-panic-guard', 'target', 'debug', 'respire-rust-panic-guard.exe')));
+  assert.equal(rustWinPlan[7].args[0], 'scripts/check-rust-panic.mjs');
+  assert.ok(rustWinPlan[7].args[6].endsWith(join('scripts', 'rust-panic-guard', 'target', 'debug', 'respire-rust-panic-guard.exe')));
+
+  const rustLinuxPlan = buildPlan(parseArgs(['--pre-push']), ['apps/core/src/lib.rs'], 'linux', refs);
+  assert.equal(rustLinuxPlan.length, 8);
+  assert.match(rustLinuxPlan[7].args[6], /respire-rust-panic-guard$/);
 });
