@@ -39,10 +39,9 @@ pub(super) struct Snapshot {
     done: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] error: Option<Value>,
     #[serde(skip)]
     pub(super) revision: u64,
 }
@@ -58,6 +57,7 @@ impl Snapshot {
             done: None,
             total: None,
             message: None,
+            result: None,
             error: (state == Phase::Failed).then(|| {
                 json!({
                     "type": "about:blank", "status": 500, "code": "backup_restore_failed",
@@ -225,6 +225,10 @@ impl Registry {
 
     // The caller already holds its live transport scope.
     pub(super) fn begin(&self, scope: RestScope, kind: &'static str) -> V1Result<Job> {
+        self.begin_with_id(Uuid::new_v4(), scope, kind)
+    }
+
+    pub(super) fn begin_with_id(&self, operation_id: Uuid, scope: RestScope, kind: &'static str) -> V1Result<Job> {
         let mut entries = self.live_entries()?;
         if entries.len() >= MAX_TRACKED {
             let oldest = entries
@@ -236,18 +240,13 @@ impl Registry {
             let (id, _) = oldest.ok_or_else(transport::unavailable)?;
             entries.remove(&id);
         }
-        let operation_id = Uuid::new_v4();
         let snapshot = Snapshot {
             operation_id: operation_id.to_string(),
             kind,
             state: Phase::Pending,
             progress_percent: None,
             phase: None,
-            done: None,
-            total: None,
-            message: None,
-            error: None,
-            revision: 1,
+            done: None, total: None, message: None, result: None, error: None, revision: 1,
         };
         let entry = Arc::new(Entry {
             scope,
@@ -343,9 +342,14 @@ impl Job {
         self.0.progress(percent)
     }
 
-    pub(super) fn finish(&self, phase: Phase) {
+    pub(super) fn finish(&self, phase: Phase) { self.complete_with(phase, None); }
+
+    pub(super) fn complete_with_result(&self, result: Value) { self.complete_with(Phase::Completed, Some(result)); }
+
+    fn complete_with(&self, phase: Phase, result: Option<Value>) {
         if let Ok(mut state) = self.0.lock() {
             if !state.snapshot.terminal() {
+                if result.is_some() { state.snapshot.result = result; }
                 self.0.finish(&mut state, phase);
             }
         }

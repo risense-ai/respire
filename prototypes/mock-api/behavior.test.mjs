@@ -478,6 +478,56 @@ test("active model probe advertises capability and rejects invalid requests",()=
   assert.throws(()=>f.request("POST","/v1/models/active/probe",{unknown:true}),failure(400));
   assert.throws(()=>f.request("POST","/v1/models/active/probe",{text:null}),failure(400));
 });
+test("index rebuild advertises capability, enforces conflict, and rejects invalid requests",()=>{
+  const f = globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
+  const finishRebuild = () => {
+    const op = f.request("POST","/v1/index/rebuild",{});
+    assert.equal(op.status,202);
+    return finish(f,op.data).at(-1).result;
+  };
+  const cancelled = f.request("POST","/v1/index/rebuild",{});
+  assert.equal(cancelled.status,202);
+  assert.equal(f.request("DELETE","/v1/operations/"+cancelled.data.operation_id).status,202);
+  assert.equal(f.tick(cancelled.data.operation_id).state,"cancelled");
+  const preempted = f.request("POST","/v1/index/rebuild",{});
+  assert.equal(preempted.status,202);
+  const dl = f.request("POST","/v1/models/downloads",{model_id:"granite-97m-r2"});
+  assert.equal(dl.status,202);
+  assert.equal(f.request("GET","/v1/operations/"+preempted.data.operation_id).data.state,"cancelled");
+  finish(f,dl.data);
+  const first = finishRebuild();
+  assert.deepEqual(first,{reembedded:500,dims:768});
+  assert.deepEqual(finishRebuild(),{reembedded:0,dims:768});
+  const created = f.request("POST","/v1/memories",{content:"new pending memory",title:"Rebuild delta"}).data;
+  assert.equal(finishRebuild().reembedded,1);
+  f.request("PATCH","/v1/memories/"+created.id,{content:"edited pending memory"});
+  assert.equal(finishRebuild().reembedded,1);
+  f.request("PATCH","/v1/memories/"+created.id,{title:"edited pending title"});
+  assert.equal(finishRebuild().reembedded,1);
+  f.request("PATCH","/v1/memories/"+created.id,{tags:["changed"]});
+  assert.equal(finishRebuild().reembedded,1);
+  f.request("PATCH","/v1/memories/"+created.id,{title:"A:B",content:"C"});
+  assert.equal(finishRebuild().reembedded,1);
+  f.request("PATCH","/v1/memories/"+created.id,{title:"A",content:"B:C"});
+  assert.equal(finishRebuild().reembedded,1);
+  const archive = f.request("GET","/v1/backups/export").data;
+  f.request("PATCH","/v1/memories/"+created.id,{content:"before backup restore"});
+  assert.equal(finishRebuild().reembedded,1);
+  const restored = f.request("POST","/v1/backups/import",archive,{...local,"content-type":"application/octet-stream"});
+  assert.equal(restored.status,202);
+  finish(f,restored.data);
+  assert.equal(finishRebuild().reembedded,1);
+  assert.equal(finishRebuild().reembedded,0);
+  f.request("DELETE","/v1/memories/"+created.id);
+  f.request("POST","/v1/memories",{content:"replacement memory",title:"Replacement"});
+  assert.equal(finishRebuild().reembedded,1);
+  assert.ok(f.request("GET","/v1/health").data.capabilities.includes("index.v1.rebuild"));
+  assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("index.v1.rebuild"));
+  assert.throws(()=>f.request("POST","/v1/index/rebuild?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/index/rebuild",{unknown:true}),failure(400));
+  f.request("POST","/v1/models/downloads",{model_id:"granite-97m-r2"});
+  assert.throws(()=>f.request("POST","/v1/index/rebuild",{}),failure(409));
+});
 test("cancelled operations retain data and stale organize targets fail explicitly",()=>{
   const f = globalThis.RespireFixture.create("rich-1k");
   const call = (method,path,body)=>f.request(method,path,body).data;
@@ -522,6 +572,17 @@ test("HTTP byte export and restore change synthetic state after asynchronous com
     const emptyJson = await h.call("POST","/v1/models/active/probe",undefined,local);
     assert.equal(emptyJson.status,200);
     assert.equal(emptyJson.json().ready,true);
+    const rebuildNoCt = await h.call("POST","/v1/index/rebuild",undefined,{authorization:local.authorization});
+    assert.equal(rebuildNoCt.status,202);
+    await h.call("GET","/v1/operations/"+rebuildNoCt.json().operation_id+"/events");
+    const emptyRebuild = await h.call("POST","/v1/index/rebuild",undefined,local);
+    assert.equal(emptyRebuild.status,202);
+    await h.call("GET","/v1/operations/"+emptyRebuild.json().operation_id+"/events");
+    const mixedCase = await h.call("POST","/v1/index/rebuild",{},{authorization:local.authorization,"content-type":"Application/JSON; charset=utf-8"});
+    assert.equal(mixedCase.status,202);
+    await h.call("GET","/v1/operations/"+mixedCase.json().operation_id+"/events");
+    const badMedia = await h.call("POST","/v1/index/rebuild",{},{authorization:local.authorization,"content-type":"text/plain"});
+    assert.equal(badMedia.status,415);
   } finally { h.close(); }
 });
 

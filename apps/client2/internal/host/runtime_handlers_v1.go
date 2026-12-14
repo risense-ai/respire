@@ -36,6 +36,9 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	if handled, raw, err := m.executeV1OrganizeClassify(ctx, name, id, input); handled || err != nil {
 		return raw, handled, err
 	}
+	if handled, raw, err := m.executeV1IndexOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
 	capability := "openapi.v1"
 	switch name {
 	case "sync", "space_list", "space_create", "space_use", "space_remove", "model_progress", "model_cancel":
@@ -217,9 +220,14 @@ func (m *Manager) recoverV1Operation(ctx context.Context, job Operation) (json.R
 	if job.RuntimeID == "" {
 		return nil, &unconfirmedError{job.ID, errors.New("Runtime returned no operation ID; inspect current state before retrying")}
 	}
+	var out json.RawMessage
 	_, stream, err := m.runtimeSDK(ctx, "sse.operations.v1")
 	if err == nil {
-		err = m.waitRuntimeOperation(ctx, runtimesdk.OperationAccepted{OperationId: job.RuntimeID}, stream, nil)
+		if job.Name == "index_rebuild" {
+			out, err = m.finishIndexRebuild(ctx, runtimesdk.OperationAccepted{OperationId: job.RuntimeID}, stream)
+		} else {
+			err = m.waitRuntimeOperation(ctx, runtimesdk.OperationAccepted{OperationId: job.RuntimeID}, stream, nil)
+		}
 	}
 	if err != nil {
 		var terminal *runtimeTerminalError
@@ -230,6 +238,9 @@ func (m *Manager) recoverV1Operation(ctx context.Context, job Operation) (json.R
 			return nil, err
 		}
 		return nil, &unconfirmedError{job.ID, err}
+	}
+	if out != nil {
+		return out, nil
 	}
 	return desktopEnvelope(job.Name, map[string]string{"operation_id": job.RuntimeID, "state": "completed"})
 }

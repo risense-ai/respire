@@ -140,6 +140,7 @@
     function start(kind, target, space) {
       if ([...ops.values()].some(o => o.kind === kind && o.state === "running" && canAccessOperation(o)))
         problem(409, "operation_in_progress", "An operation of this kind is already running.");
+      if (kind === "model_download" || kind === "model_switch") for (const o of ops.values()) if (o.kind === "index_rebuild" && o.state === "running" && canAccessOperation(o)) { o.state = "cancelled"; delete o.phase; delete o.done; delete o.total; delete o.target; }
       const operation_id = "op-" + (++seq);
       ops.set(operation_id, {operation_id, kind, state:"running", progress_percent:0, target, space, syncAccount:kind === "sync" ? account : undefined});
       return {operation_id, status:"running"};
@@ -175,11 +176,13 @@
           }
           if (op.progress_percent === 75) Object.assign(op, {phase:"switch-diary",done:8,total:8});
         }
+        if (op.kind === "index_rebuild") { Object.assign(op, {phase:"index",done:Math.floor((op.target.reembedded * op.progress_percent) / 100),total:op.target.reembedded}); }
         if (op.progress_percent === 100) {
           delete op.phase;
           delete op.done;
           delete op.total;
           op.state = "completed";
+          if (op.kind === "index_rebuild") { op.target.commit?.(); op.result = {reembedded:op.target.reembedded,dims:op.target.dims}; delete op.target; }
           if (op.kind === "backup_import" && !spaces.some(s => s.id === op.target.space)) {
             op.state = "failed";
             op.error = {type:"about:blank",title:"Conflict",status:409,code:"space_deleted",detail:"The restore destination was deleted."};
@@ -297,12 +300,12 @@
         if (value.parent_id != null) itemById(value.parent_id);
       };
       const limit = () => integer(url.searchParams.get("limit") ?? 50,1,200,"limit");
-      const extended = extension?.({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active:()=>active,activeEngine:()=>activeEngine,activeModel:()=>models.find(m=>m.id===active),itemById,text,validateMemory,ok,record,
+      const extended = extension?.({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active:()=>active,activeEngine:()=>activeEngine,activeModel:()=>models.find(m=>m.id===active),startOperation:(kind,target)=>start(kind,target,space),itemById,text,validateMemory,ok,record,
         create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;
       if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
-        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.classify","organize.v1.plan","organize.v1.resort","sessions.v1.import_apply","sessions.v1.import_preview","sessions.v1.import_targets"]});
+        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe","index.v1.rebuild"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.classify","organize.v1.plan","organize.v1.resort","sessions.v1.import_apply","sessions.v1.import_preview","sessions.v1.import_targets"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
         return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
@@ -492,7 +495,7 @@
         op.state = "cancelled";
         delete op.phase;
         delete op.done;
-        delete op.total;
+        delete op.total; if (op.kind === "index_rebuild") delete op.target;
         return ok(snapshot(id),202);
       }
       if (key === "GET /v1/sync/status") {

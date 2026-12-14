@@ -1,5 +1,6 @@
 //! Operation receipts owned by the background worker and scoped to a live owner.
 mod deepen;
+pub(super) mod index_rebuild;
 mod model_download;
 pub(super) mod model_switch;
 pub(super) mod organize_split;
