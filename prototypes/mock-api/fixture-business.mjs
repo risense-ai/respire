@@ -222,6 +222,14 @@ export function extendFixture(state) {
       const roots = items.filter(item => !item.parent_id).map(item => ({id:item.id,title:item.title,descendants:items.filter(c=>c.parent_id===item.id).length}));
       return ok({roots,lone_roots:roots.filter(r=>r.descendants===0).length,suggests:[]});
     }
+    if (key === "GET /v1/organize/classify/plan") {
+      return ok({
+        mode:"preview",dry_run:false,ops:[],
+        warnings:["Local structural repair preview only; no semantic classification, model request or changes were applied"],
+        applied:0,
+        summary:{total:items.length,pool_total:items.length,trivial_skipped:0,proposed:0,dry_run:true}
+      });
+    }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
       if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) problem(400,"invalid_parameter","Invalid review time.");

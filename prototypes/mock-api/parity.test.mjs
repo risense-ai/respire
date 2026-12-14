@@ -48,6 +48,7 @@ const cases = [
   ["GET /v1/materials/tree",200,undefined,"root=note-1"],
   ["GET /v1/memories/share",200,undefined,"root=note-1"],
   ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
+  ["GET /v1/organize/classify/plan",200],
   ["POST /v1/organize/resort/preview",200,{ops:[{id:"note-3",parent:"note-1"}]}],
   ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}]
 ];
@@ -78,9 +79,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 76 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,76);
-  assert.equal(cases.length,76);
+test("canonical parity is exactly 77 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,77);
+  assert.equal(cases.length,77);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
@@ -321,5 +322,6 @@ test("memory share advertises capability and exports multi-level subtrees with U
     const byTitle = await h.call("GET","/v1/memories/share?scenario=multi-account&root=note");
     assert.equal(byTitle.status,200);
     assert.equal(byTitle.json().root,"note");
+    assert.ok(health.json().capabilities.includes("organize.v1.plan"));
   } finally { h.close(); }
 });

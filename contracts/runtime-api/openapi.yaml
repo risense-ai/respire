@@ -1142,6 +1142,33 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/organize/classify/plan:
+    get:
+      operationId: getOrganizeClassifyPlan
+      tags: [organize]
+      summary: Preview local structural repair plan without model calls or writes
+      parameters:
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: Structural classification plan preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizeClassifyPlanResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/resort/preview:
     post:
       operationId: previewOrganizeResort
@@ -3788,3 +3815,50 @@ components:
           type: "string"
         payload:
           type: "string"
+    ClassifyPlanOp:
+      type: "object"
+      required: ["id", "parent"]
+      properties:
+        id:
+          type: "string"
+        parent:
+          type: "string"
+    ClassifyPlanSummary:
+      type: "object"
+      required: ["total", "pool_total", "trivial_skipped", "proposed", "dry_run"]
+      properties:
+        total:
+          type: "integer"
+          minimum: 0
+        pool_total:
+          type: "integer"
+          minimum: 0
+        trivial_skipped:
+          type: "integer"
+          minimum: 0
+        proposed:
+          type: "integer"
+          minimum: 0
+        dry_run:
+          type: "boolean"
+    OrganizeClassifyPlanResponse:
+      type: "object"
+      required: ["mode", "dry_run", "ops", "warnings", "applied", "summary"]
+      properties:
+        mode:
+          type: "string"
+        dry_run:
+          type: "boolean"
+        ops:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ClassifyPlanOp"
+        warnings:
+          type: "array"
+          items:
+            type: "string"
+        applied:
+          type: "integer"
+          minimum: 0
+        summary:
+          $ref: "#/components/schemas/ClassifyPlanSummary"

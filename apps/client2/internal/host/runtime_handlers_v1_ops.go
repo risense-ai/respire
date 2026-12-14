@@ -60,6 +60,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "agent_config.v1"
 	case "organize_duplicates", "organize_suggestions":
 		capability = "organize.v1.analysis"
+	case "organize_plan":
+		capability = "organize.v1.plan"
 	case "diary_search", "diary_fragment":
 		capability = "diary.fragments.v1"
 	case "query_mark":
@@ -136,6 +138,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	switch name {
 	case "organize_audit":
 		raw, err = sdkJSON(client.GetOrganizeAudit(ctx, nil, m.authorizeRuntime))
+	case "organize_plan":
+		raw, err = sdkJSON(client.GetOrganizeClassifyPlan(ctx, nil, m.authorizeRuntime))
 	case "organize_counter":
 		raw, err = sdkJSON(client.GetResortStatus(ctx, nil, m.authorizeRuntime))
 	case "diary_list":
@@ -432,7 +436,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "memory_chain":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)
 		return true, envelope, envErr
-	case "memory_tree", "book_material", "portrait_material", "memory_material", "memory_share", "organize_duplicates", "organize_suggestions":
+	case "memory_tree", "book_material", "portrait_material", "memory_material", "memory_share", "organize_duplicates", "organize_suggestions", "organize_plan":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{}, raw)
 		return true, envelope, envErr
 	case "doctor":
