@@ -652,3 +652,47 @@ func TestExecuteV1Materials(t *testing.T) {
 		t.Fatalf("book_material without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1OrganizeAnalysis(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","organize.v1.analysis"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/organize/duplicates":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"total":2,"roots":1,"orphans":1,"max_depth":1,"clusters":[],"settled":0}`))
+		case "/v1/organize/tree-cure":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"roots":[],"lone_roots":0,"suggests":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	if raw, handled, err := m.executeV1Operation(ctx, "organize_duplicates", "op-1", json.RawMessage(`{"min":0.8,"top":30}`)); !handled || err != nil || !strings.Contains(string(raw), `"clusters":[]`) {
+		t.Fatalf("organize_duplicates: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if raw, handled, err := m.executeV1Operation(ctx, "organize_suggestions", "op-2", json.RawMessage(`{"top":50}`)); !handled || err != nil || !strings.Contains(string(raw), `"suggests":[]`) {
+		t.Fatalf("organize_suggestions: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	for _, op := range []string{"organize_duplicates", "organize_suggestions"} {
+		if _, handled, err := m.executeV1Operation(ctx, op, "op-3", json.RawMessage(`{"top":10}`)); handled || err != nil {
+			t.Fatalf("%s without capability should fall back, got handled=%v err=%v", op, handled, err)
+		}
+	}
+}

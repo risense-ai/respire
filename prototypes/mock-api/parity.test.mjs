@@ -45,7 +45,8 @@ const cases = [
   ["POST /v1/query-log/mark",200,{request_id:"00000000-0000-4000-8000-000000000001",ids:["note-1"],good:true,source:"human"}],
   ["GET /v1/memory-revision",200], ["GET /v1/doctor",200],
   ["GET /v1/materials/book",200,undefined,"root=note-1"], ["GET /v1/materials/portrait",200],
-  ["GET /v1/materials/tree",200,undefined,"root=note-1"]
+  ["GET /v1/materials/tree",200,undefined,"root=note-1"],
+  ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200]
 ];
 async function issueProof(h,scenario = "multi-account") {
   const response = await h.call("POST","/preview/owner-challenge?scenario="+scenario,{});
@@ -74,9 +75,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 71 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,71);
-  assert.equal(cases.length,71);
+test("canonical parity is exactly 73 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,73);
+  assert.equal(cases.length,73);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
@@ -260,5 +261,20 @@ test("preview challenges and leases stay within their scenario",async()=>{
     const auth = {authorization:"Bearer "+owner.json().access_token};
     assert.equal((await h.call("GET",stats,undefined,auth)).status,401);
     assert.equal((await h.call("GET",stats+"?scenario=multi-account",undefined,auth)).status,200);
+  } finally { h.close(); }
+});
+test("organize analysis min query matches Runtime binary64 inclusive [0, 1] bounds",async()=>{
+  const h = harness();
+  try {
+    for (const path of ["/v1/organize/duplicates","/v1/organize/tree-cure"]) {
+      for (const okMin of ["0","1","-0"]) {
+        const res = await h.call("GET",`${path}?scenario=multi-account&min=${okMin}`);
+        assert.equal(res.status,200,`${path} min=${okMin}`);
+      }
+      for (const badMin of ["","%20","0x0","%200%20","-0.1","1.00000001","-1e-50","1.0000000596046447753906251","1.1","NaN","Infinity"]) {
+        const res = await h.call("GET",`${path}?scenario=multi-account&min=${badMin}`);
+        assert.equal(res.status,400,`${path} min=${badMin}`);
+      }
+    }
   } finally { h.close(); }
 });
