@@ -75,4 +75,23 @@ func TestRuntimeSDKMemorySharePreviewAndImport(t *testing.T) {
 	if _, handled, err := mFallback.executeV1Operation(ctx, "memory_share_preview", "op-fb", inputJSON); handled || err != nil {
 		t.Fatalf("missing capability should fall back: handled=%v err=%v", handled, err)
 	}
+
+	mWarn := v1TestManager(t, []string{"openapi.v1", "memories.v1.share.import"}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"root_title":"Root","imported":1,"skipped":1,"reattached":0,"orphaned":0,"parent":""}`))
+	})
+	warnOut, handled, err := mWarn.executeV1Operation(ctx, "memory_share_import", "op-imp-warn", inputJSON)
+	if !handled || err != nil {
+		t.Fatalf("partial import failed: handled=%v err=%v", handled, err)
+	}
+	if !strings.Contains(string(warnOut), `"status":"warn"`) {
+		t.Fatalf("partial import must emit warn status, got: %s", string(warnOut))
+	}
+
+	if _, err := memoryCommands["memory_share_import"].build(json.RawMessage(`{"path":"` + filepath.ToSlash(shareFile) + `","force":true}`)); err != nil {
+		t.Fatalf("memory_share_import spec must accept force: %v", err)
+	}
+	if _, err := memoryCommands["memory_share_preview"].build(json.RawMessage(`{"path":"` + filepath.ToSlash(shareFile) + `","title":"Custom"}`)); err != nil {
+		t.Fatalf("memory_share_preview spec must accept title: %v", err)
+	}
 }

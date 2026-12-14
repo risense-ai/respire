@@ -278,20 +278,21 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
             .into());
         }
     }
-    let new_ids: Vec<String> = payload
+    let active_items: Vec<_> = payload
         .items
+        .iter()
+        .filter(|it| !it.content.trim().is_empty())
+        .cloned()
+        .collect();
+    let skipped = payload.items.len() - active_items.len();
+    let new_ids: Vec<String> = active_items
         .iter()
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect();
     let (parents, reattached, orphaned) =
-        crate::share::remap_parents(&payload.items, &new_ids, &parent)?;
-    let mut entries = Vec::with_capacity(payload.items.len());
-    let mut skipped = 0usize;
-    for (i, it) in payload.items.iter().enumerate() {
-        if it.content.trim().is_empty() {
-            skipped += 1;
-            continue;
-        }
+        crate::share::remap_parents(&active_items, &new_ids, &parent)?;
+    let mut entries = Vec::with_capacity(active_items.len());
+    for (i, it) in active_items.iter().enumerate() {
         it.metadata.validate()?;
         crate::memory::model::metadata::validate_extra_fields(&it.unknown_fields)?;
         let kind = it.kind.trim().to_lowercase();
@@ -334,8 +335,8 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
             importance: importance.to_owned(),
         });
     }
-    let relation_ids: HashMap<String,String> = payload.items.iter().zip(new_ids.iter())
-        .filter(|(item,_)| !item.content.trim().is_empty()).map(|(item,id)| (item.id.clone(),id.clone())).collect();
+    let relation_ids: HashMap<String,String> = active_items.iter().zip(new_ids.iter())
+        .map(|(item,id)| (item.id.clone(),id.clone())).collect();
     remap_relations(&mut entries,&relation_ids)?;
     let report = ImportReport {
         imported: entries.len(),

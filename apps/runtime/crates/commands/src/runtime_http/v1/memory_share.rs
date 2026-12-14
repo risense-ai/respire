@@ -94,6 +94,9 @@ fn share_error(err: anyhow::Error) -> Problem {
             "Import blocked by same-topic existing memories",
         );
     }
+    if err.is::<respire_app::share::InvalidSharePayload>() {
+        return invalid();
+    }
     if err.is::<service::IndexPending>() {
         return memory_intent::conflict("index_pending", "Index is still building for candidate scoring");
     }

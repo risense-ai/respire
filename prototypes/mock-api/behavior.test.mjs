@@ -594,7 +594,7 @@ test("organize classify validates request filters and root resolution",()=>{
   const res = f.request("POST","/v1/organize/classify",{backend:"ds",auto:true}).data;
   assert.equal(res.mode,"auto"); assert.equal(res.backend,"ds"); assert.equal(res.applied,0);
 });
-test("memory share preview and import enforce payload, parent, and conflict contracts",()=>{
+test("memory share preview and import enforce payload, parent, and conflict contracts", async ()=>{
   const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
   const payload = JSON.stringify({v:1,kind:"subtree",root_title:"Shared Note",items:[{id:"s1",title:"Note One",content:"body"}]});
   const bad = JSON.stringify({v:2,items:[]});
@@ -608,4 +608,17 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   assert.equal(forced.imported,1);
   const attached = f.request("POST","/v1/memories/share/import",{payload,parent:"note-1"}).data;
   assert.equal(attached.imported,1); assert.equal(attached.parent,"note-1");
+  const { gzipSync } = await import("node:zlib");
+  const encoded = "1MEMSHARE1:" + gzipSync(Buffer.from(JSON.stringify({
+    v: 1, kind: "subtree", root_title: "Tree",
+    items: [
+      { id: "r1", title: "Root", content: "root body" },
+      { id: "c1", title: "Child", content: "child body", parent_id: "r1" },
+      { id: "s1", title: "Empty", content: "   " },
+      { id: "o1", title: "Orphan", content: "orphan body", parent_id: "s1" }
+    ]
+  }))).toString("base64");
+  const treeRes = f.request("POST","/v1/memories/share/import",{payload:encoded,force:true}).data;
+  assert.equal(treeRes.imported,3); assert.equal(treeRes.skipped,1);
+  assert.equal(treeRes.reattached,1); assert.equal(treeRes.orphaned,1);
 });

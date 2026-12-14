@@ -1,4 +1,5 @@
 // HTTP-only extensions share the file preview's actual in-memory fixture state.
+import { gunzipSync } from "node:zlib";
 export function extendFixture(state) {
   const {problem,integer,stamp,config,deleted,queries,queryDetails,reviews,receipts,ops,canAccessOperation} = state;
   let feedbackRevision = 0;
@@ -546,8 +547,14 @@ export function extendFixture(state) {
         problem(400,"invalid_request","Invalid share import request.");
       }
       if (typeof body.payload !== "string" || !body.payload.trim()) problem(400,"invalid_request","Supply a share payload.");
+      let rawPayload = body.payload.trim();
+      if (rawPayload.startsWith("1MEMSHARE1:")) {
+        try {
+          rawPayload = gunzipSync(Buffer.from(rawPayload.slice("1MEMSHARE1:".length).replace(/\s+/g, ""), "base64")).toString("utf8");
+        } catch { problem(400,"invalid_request","Invalid share payload."); }
+      }
       let parsed;
-      try { parsed = JSON.parse(body.payload); } catch { problem(400,"invalid_request","Invalid share payload."); }
+      try { parsed = JSON.parse(rawPayload); } catch { problem(400,"invalid_request","Invalid share payload."); }
       if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.items)) problem(400,"invalid_request","Invalid share payload.");
       const rootTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : String(parsed.root_title || "Imported");
       if (!isImport) {
@@ -568,13 +575,41 @@ export function extendFixture(state) {
       if (!body.force && !parent && parsed.items.some(it => items.some(m => m.title && m.title === it.title))) {
         problem(409,"share_import_conflict","Same-topic memory exists.");
       }
-      let imported = 0;
-      for (const it of parsed.items) {
-        if (!String(it.content || "").trim()) continue;
-        create({title:String(it.title||rootTitle),content:String(it.content),kind:String(it.kind||"context"),importance:String(it.importance||"trivial"),parent_id:parent||undefined});
-        imported++;
+      const active = parsed.items.filter(it => String(it.content || "").trim());
+      const oldIndex = new Map();
+      for (const it of active) {
+        if (typeof it.id !== "string" || !it.id) problem(400,"invalid_request","Invalid share payload item id.");
+        if (oldIndex.has(it.id)) problem(400,"invalid_request","Duplicate id in share payload.");
+        oldIndex.set(it.id, it);
       }
-      return ok({root_title:rootTitle,imported,skipped:parsed.items.length-imported,reattached:0,orphaned:0,parent});
+      for (const it of active) {
+        const chain = new Set();
+        let cur = it;
+        while (cur) {
+          if (chain.has(cur.id)) problem(400,"invalid_request","Share payload parent chain contains a cycle.");
+          chain.add(cur.id);
+          cur = cur.parent_id ? oldIndex.get(cur.parent_id) : undefined;
+        }
+      }
+      const createdByOld = new Map();
+      for (const it of active) {
+        const created = create({title:String(it.title||rootTitle),content:String(it.content),kind:String(it.kind||"context"),importance:String(it.importance||"trivial"),parent_id:parent||undefined});
+        createdByOld.set(it.id, created);
+      }
+      let reattached = 0, orphaned = 0;
+      for (const it of active) {
+        const created = createdByOld.get(it.id);
+        if (!it.parent_id) {
+          created.parent_id = parent || undefined;
+        } else if (createdByOld.has(it.parent_id)) {
+          created.parent_id = createdByOld.get(it.parent_id).id;
+          reattached++;
+        } else {
+          created.parent_id = parent || undefined;
+          orphaned++;
+        }
+      }
+      return ok({root_title:rootTitle,imported:active.length,skipped:parsed.items.length-active.length,reattached,orphaned,parent});
     }
   };
 }

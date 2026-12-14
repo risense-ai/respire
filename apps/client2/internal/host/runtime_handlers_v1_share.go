@@ -96,6 +96,19 @@ func (m *Manager) executeV1ShareOperation(ctx context.Context, name, id string, 
 		}
 		return true, raw, err
 	}
-	out, err := desktopEnvelopeWithDetails("share-import", json.RawMessage(raw), map[string]any{})
+	var result runtimesdk.ShareImportResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return true, nil, err
+	}
+	status := "ok"
+	if result.Orphaned > 0 || result.Skipped > 0 {
+		status = "warn"
+	}
+	out, err := json.Marshal(map[string]any{
+		"command": "share-import",
+		"status":  status,
+		"summary": json.RawMessage(raw),
+		"details": map[string]any{},
+	})
 	return true, out, err
 }
