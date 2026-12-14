@@ -320,38 +320,12 @@ macro_rules! dispatch_light {
                     Ok(())
                 }
                 ModelAction::Engine { engine, model, expected_revision } => {
-                    use respire_app::memory::onnx;
-                    let selected = respire_app::embedding::saved_selection()?;
-                    respire_app::core_sdk::profiles::set_active(selected.clone());
-                    anyhow::ensure!(selected.is_none() || (engine.is_none() && model.is_none()),"library uses a model profile; use model switch instead of legacy engine settings");
-                    if let Some(engine) = engine {
-                        let revision = onnx::save_engine_with_variant_revision(
-                            onnx::Engine::parse(engine)?,
-                            model.as_deref(),
-                            expected_revision.as_deref(),
-                        )?;
-                        *EMBEDDER_SLOT
-                            .lock()
-                            .map_err(|_| anyhow!("embedder cache poisoned"))? = None;
-                        let summary = serde_json::json!({"engine":engine,
-                            "model":onnx::configured_variant(onnx::Engine::parse(engine)?)?.name,
-                            "revision":revision,"variants":crate::model_assets::variant_inventory()?,
-                            "active_selection":selected});
-                        emit_result(ResultEnvelope::new("model",OutputStatus::Ok,summary,vec![]))?;
-                        return Ok(());
-                    } else if let Some(model) = model.as_deref() {
-                        onnx::save_model_variant(model)?;
-                        *EMBEDDER_SLOT.lock().map_err(|_| anyhow!("embedder cache poisoned"))? = None;
-                    }
-                    let engine = onnx::configured_engine()?;
-                    emit_result(ResultEnvelope::new(
-                        "model",
-                        OutputStatus::Ok,
-                        serde_json::json!({"engine":engine,
-                            "model":onnx::configured_variant(engine)?.name,
-                            "variants":crate::model_assets::variant_inventory()?, "active_selection":selected}),
-                        vec![],
-                    ))?;
+                    let summary = model_engine_state(
+                        engine.as_deref(),
+                        model.as_deref(),
+                        expected_revision.as_deref(),
+                    )?;
+                    emit_result(ResultEnvelope::new("model", OutputStatus::Ok, summary, vec![]))?;
                     Ok(())
                 }
                 ModelAction::Load { engine, model } => {
@@ -435,4 +409,52 @@ macro_rules! dispatch_light {
         _ => {}
     }
     }};
+}
+
+pub(crate) fn model_engine_state(
+    engine: Option<&str>,
+    model: Option<&str>,
+    expected_revision: Option<&str>,
+) -> Result<serde_json::Value> {
+    use respire_app::memory::onnx;
+    let selected = respire_app::embedding::saved_selection()?;
+    respire_app::core_sdk::profiles::set_active(selected.clone());
+    anyhow::ensure!(
+        selected.is_none() || (engine.is_none() && model.is_none()),
+        "library uses a model profile; use model switch instead of legacy engine settings"
+    );
+    let mut revision = None;
+    let current = if let Some(engine) = engine {
+        let parsed = onnx::Engine::parse(engine)?;
+        revision = Some(onnx::save_engine_with_variant_revision(
+            parsed,
+            model,
+            expected_revision,
+        )?);
+        *EMBEDDER_SLOT
+            .lock()
+            .map_err(|_| anyhow!("embedder cache poisoned"))? = None;
+        parsed
+    } else {
+        if let Some(model) = model {
+            let next_revision = onnx::save_model_variant_revision(model, expected_revision)?;
+            *EMBEDDER_SLOT
+                .lock()
+                .map_err(|_| anyhow!("embedder cache poisoned"))? = None;
+            if expected_revision.is_some() {
+                revision = Some(next_revision);
+            }
+        }
+        onnx::configured_engine()?
+    };
+    let mut summary = serde_json::json!({
+        "engine": current,
+        "model": onnx::configured_variant(current)?.name,
+        "variants": crate::model_assets::variant_inventory()?,
+        "active_selection": selected,
+    });
+    if let Some(rev) = revision {
+        summary["revision"] = serde_json::json!(rev);
+    }
+    Ok(summary)
 }

@@ -191,14 +191,22 @@
     }
     /// Persist an explicit model variant selection without touching the engine.
     pub fn save_model_variant(model: &str) -> Result<()> {
+        save_model_variant_revision(model, None)?;
+        Ok(())
+    }
+    /// Persist an explicit model variant selection with optional revision fencing.
+    pub fn save_model_variant_revision(model: &str, expected_revision: Option<&str>) -> Result<String> {
         anyhow::ensure!(crate::profiles::current()?.is_none(),"library has an active model profile; use model switch to change it");
         let _gate = crate::model_selection::gate(true)?;
         let _config_lock = inference_config_lock()?;
+        let revision_path = settings_dir().join("inference.json");
+        if let Some(expected) = expected_revision { ensure_engine_revision(&revision_path, expected)?; }
         let (path, mut value) = read_inference_json()?;
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         value["model"] = json!(parse_variant(model)?.name);
         if value.get("engine").is_none() { value["engine"] = json!("cpu"); }
-        commit_engine_settings(&path, &value, || Ok(()))
+        commit_engine_settings(&path, &value, || Ok(()))?;
+        Ok(bytes_revision(&serde_json::to_vec_pretty(&value)?))
     }
     pub fn reset_sessions() -> Result<()> {
         let _gate = crate::model_selection::gate(true)?;
@@ -302,6 +310,36 @@
             ensure_engine_revision(&path, &bytes_revision(previous))?;
             assert!(ensure_engine_revision(&path, &bytes_revision(b"changed")).is_err());
             std::fs::remove_file(&path)?;
+            Ok(())
+        }
+        #[test]
+        fn revision_aware_model_only_persistence_preserves_engine_and_force_cpu() -> Result<()> {
+            struct DataDirGuard(Option<std::ffi::OsString>);
+            impl Drop for DataDirGuard {
+                fn drop(&mut self) {
+                    match self.0.take() {
+                        Some(prev) => std::env::set_var("RSRS_DATA_DIR", prev),
+                        None => std::env::remove_var("RSRS_DATA_DIR"),
+                    }
+                }
+            }
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+            let directory = std::env::temp_dir().join(format!("respire-model-revision-{}-{nonce}", std::process::id()));
+            std::fs::create_dir_all(&directory)?;
+            let _guard = DataDirGuard(std::env::var_os("RSRS_DATA_DIR"));
+            std::env::set_var("RSRS_DATA_DIR", &directory);
+            let path = directory.join("inference.json");
+            let initial = br#"{"engine":"gpu","force_cpu":true,"model":"quantized"}"#;
+            std::fs::write(&path, initial)?;
+            let expected = bytes_revision(initial);
+            let next_revision = save_model_variant_revision(" FP16 ", Some(&expected))?;
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            assert_eq!(saved["engine"], "gpu");
+            assert_eq!(saved["force_cpu"], true);
+            assert_eq!(saved["model"], "fp16");
+            assert_eq!(next_revision, bytes_revision(&std::fs::read(&path)?));
+            assert!(save_model_variant_revision("int8", Some(&expected)).is_err());
+            std::fs::remove_dir_all(directory)?;
             Ok(())
         }
     }

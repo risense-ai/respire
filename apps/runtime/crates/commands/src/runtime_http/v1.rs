@@ -33,6 +33,7 @@ mod backup_export;
 mod host_config;
 mod host_config_patch;
 mod model_actions;
+mod model_engine;
 mod models;
 pub(crate) mod operations;
 pub(super) mod owner_control;
@@ -98,6 +99,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(private_model_install::routes(bound))
         .merge(private_backup_route::routes(bound))
         .merge(model_actions::routes(bound))
+        .merge(model_engine::routes(bound))
         .merge(reads::routes(bound))
         .merge(diagnostics::routes(bound))
         .merge(materials::routes(bound))

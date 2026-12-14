@@ -488,6 +488,58 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/models/engine:
+    get:
+      operationId: getModelEngine
+      tags: [models]
+      summary: Inspect configured inference engine and legacy model variants
+      responses:
+        "200":
+          description: Configured inference engine state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelEngineResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+    patch:
+      operationId: setModelEngine
+      tags: [models]
+      summary: Update configured inference engine or legacy model variant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetModelEngineRequest"
+      responses:
+        "200":
+          description: Updated inference engine state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelEngineResponse"
+        "400":
+          description: Invalid engine or model variant request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Active model profile or revision conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/models/switch:
     post:
       operationId: switchModel
@@ -4031,3 +4083,29 @@ components:
           type: "array"
           items:
             type: "object"
+    SetModelEngineRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        engine:
+          type: "string"
+        model:
+          type: "string"
+        expected_revision:
+          type: "string"
+    ModelEngineResponse:
+      type: "object"
+      required: ["engine", "model", "variants"]
+      properties:
+        engine:
+          type: "string"
+        model:
+          type: "string"
+        revision:
+          type: "string"
+        variants:
+          type: "array"
+          items:
+            type: "object"
+        active_selection:
+          type: ["object", "null"]

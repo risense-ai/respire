@@ -40,7 +40,7 @@ const cases = [
   ["POST /v1/memories/{memoryId}/promote",200],
   ["GET /v1/tree",200], ["GET /v1/taxonomy",200], ["GET /v1/prompt",200], ["GET /v1/agent-config",200],
   ["GET /v1/reviews/due",200], ["GET /v1/organize/resort-status",200], ["GET /v1/organize/audit",200],
-  ["GET /v1/models/progress",200], ["GET /v1/diary/search",200,undefined,"query=field&mode=lexical"],
+  ["GET /v1/models/progress",200], ["GET /v1/models/engine",200], ["PATCH /v1/models/engine",200,{engine:"gpu"}], ["GET /v1/diary/search",200,undefined,"query=field&mode=lexical"],
   ["GET /v1/diary/fragment",200,undefined,"source_id=day-1&fragment_id=day-1%3A0"],
   ["POST /v1/query-log/mark",200,{request_id:"00000000-0000-4000-8000-000000000001",ids:["note-1"],good:true,source:"human"}],
   ["GET /v1/memory-revision",200], ["GET /v1/doctor",200],
@@ -81,9 +81,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 80 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,80);
-  assert.equal(cases.length,80);
+test("canonical parity is exactly 82 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,82);
+  assert.equal(cases.length,82);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
@@ -325,6 +325,7 @@ test("memory share advertises capability and exports multi-level subtrees with U
     assert.equal(byTitle.status,200);
     assert.equal(byTitle.json().root,"note");
     assert.ok(health.json().capabilities.includes("organize.v1.plan"));
+    assert.ok(health.json().capabilities.includes("models.v1.engine"));
     assert.ok(health.json().capabilities.includes("sessions.v1.import_preview"));
     assert.ok(health.json().capabilities.includes("sessions.v1.import_targets"));
     for (const bad of ["?limit=0", "?limit=2001"]) {
@@ -339,5 +340,21 @@ test("memory share advertises capability and exports multi-level subtrees with U
     assert.equal(exportedArchive.status,200);
     assert.equal(exportedArchive.json().exported,exportedArchive.json().items.length);
     assert.ok(exportedArchive.json().items.every(item=>item.space_id === "archive"));
+    assert.equal((await h.call("PATCH","/v1/models/engine",{engine:"gpu",extra:1})).status,400);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{engine:123})).status,400);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{engine:"CPU"})).status,400);
+    const modelOnly = await h.call("PATCH","/v1/models/engine",{model:" FP16 "});
+    assert.equal(modelOnly.status,200);
+    assert.equal(modelOnly.json().model,"fp16");
+    assert.equal(modelOnly.json().revision,undefined);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{model:"int8",expected_revision:"0"})).status,400);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{model:"int8",expected_revision:"f".repeat(64)})).status,409);
+    const engPatch = await h.call("PATCH","/v1/models/engine",{engine:"gpu"});
+    assert.equal(engPatch.status,200);
+    assert.match(engPatch.json().revision,/^[0-9a-f]{64}$/);
+    const revPatch = await h.call("PATCH","/v1/models/engine",{model:"int8",expected_revision:engPatch.json().revision});
+    assert.equal(revPatch.status,200);
+    assert.equal(revPatch.json().model,"int8");
+    assert.notEqual(revPatch.json().revision,engPatch.json().revision);
   } finally { h.close(); }
 });
