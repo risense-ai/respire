@@ -87,8 +87,9 @@ async fn get_preview(
     if !query.is_empty() {
         return Err(invalid());
     }
-    let value = rest_dispatch::submit(scope, Access::Read, move |_| {
-        let summary = respire_app::session_import::scan_sessions(
+    rest_dispatch::submit(scope, Access::Read, |_| Ok(())).await?;
+    let summary = tokio::task::spawn_blocking(move || {
+        respire_app::session_import::scan_sessions(
             id.as_deref(),
             since.as_deref(),
             cwd.as_deref(),
@@ -99,16 +100,17 @@ async fn get_preview(
             false,
             |_| {},
         )
-        .map_err(|_| invalid())?;
-        Ok(json!({
-            "scanned": summary.scanned,
-            "pending": summary.pending.len(),
-            "skipped_imported": summary.skipped_imported,
-            "deferred_by_limit": summary.deferred_by_limit,
-            "by_platform": summary.by_platform.iter().map(|(pid, count)| json!({"id": pid, "count": count})).collect::<Vec<_>>(),
-            "sessions": summary.pending.iter().map(|session| session.to_json()).collect::<Vec<_>>(),
-        }))
     })
-    .await?;
+    .await
+    .map_err(|_| transport::unavailable())?
+    .map_err(|_| invalid())?;
+    let value = json!({
+        "scanned": summary.scanned,
+        "pending": summary.pending.len(),
+        "skipped_imported": summary.skipped_imported,
+        "deferred_by_limit": summary.deferred_by_limit,
+        "by_platform": summary.by_platform.iter().map(|(pid, count)| json!({"id": pid, "count": count})).collect::<Vec<_>>(),
+        "sessions": summary.pending.iter().map(|session| session.to_json()).collect::<Vec<_>>(),
+    });
     transport::json_response(StatusCode::OK, value)
 }
