@@ -900,6 +900,131 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/materials/book:
+    get:
+      operationId: getBookMaterial
+      tags: [memories]
+      summary: Aggregate subtree material in book/chapter structure
+      parameters:
+        - name: root
+          in: query
+          required: true
+          schema:
+            type: "string"
+            minLength: 1
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: Book material aggregation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookMaterialResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Root memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Root prefix matches multiple memories
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/materials/portrait:
+    get:
+      operationId: getPortraitMaterial
+      tags: [memories]
+      summary: Aggregate portrait material (preferences, decisions, emotions, skills, themes, timeline)
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 10000
+            default: 10000
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: Portrait material aggregation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortraitMaterialResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/materials/tree:
+    get:
+      operationId: getTreeMaterial
+      tags: [memories]
+      summary: Export subtree material as Markdown
+      parameters:
+        - name: root
+          in: query
+          required: true
+          schema:
+            type: "string"
+            minLength: 1
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: Subtree markdown material
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TreeMaterialResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Root memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Root prefix matches multiple memories
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/host/config:
     get:
       operationId: getHostConfig
@@ -3221,3 +3346,103 @@ components:
             type: "string"
         details:
           type: "object"
+    MaterialNodeRef:
+      type: "object"
+      required: ["id", "title"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+    BookMaterialEntry:
+      type: "object"
+      required: ["id", "title", "kind", "content", "created_at"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        kind:
+          type: "string"
+        content:
+          type: "string"
+        created_at:
+          type: "string"
+    BookMaterialChapter:
+      type: "object"
+      required: ["id", "title", "entries"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        entries:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/BookMaterialEntry"
+    BookMaterialResponse:
+      type: "object"
+      required: ["root", "chapters", "total_entries", "total_chars"]
+      properties:
+        root:
+          $ref: "#/components/schemas/MaterialNodeRef"
+        chapters:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/BookMaterialChapter"
+        total_entries:
+          type: "integer"
+          minimum: 0
+        total_chars:
+          type: "integer"
+          minimum: 0
+    PortraitMaterialResponse:
+      type: "object"
+      required: ["preferences", "decisions", "emotions", "skills", "top_themes", "timeline", "total_entries"]
+      properties:
+        preferences:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/BookMaterialEntry"
+        decisions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/BookMaterialEntry"
+        emotions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/BookMaterialEntry"
+        skills:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/BookMaterialEntry"
+        top_themes:
+          type: "array"
+          items:
+            type: "array"
+            items:
+              oneOf:
+                - type: "string"
+                - type: "integer"
+        timeline:
+          type: "array"
+          items:
+            type: "array"
+            items:
+              oneOf:
+                - type: "string"
+                - type: "integer"
+        total_entries:
+          type: "integer"
+          minimum: 0
+    TreeMaterialResponse:
+      type: "object"
+      required: ["node", "count", "material"]
+      properties:
+        node:
+          type: "string"
+        count:
+          type: "integer"
+          minimum: 0
+        material:
+          type: "string"

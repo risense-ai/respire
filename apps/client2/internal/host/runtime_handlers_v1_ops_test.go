@@ -592,3 +592,63 @@ func TestExecuteV1AgentConfig(t *testing.T) {
 		t.Fatalf("agent_config without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1Materials(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","materials.v1"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/materials/book":
+			if r.URL.Query().Get("root") != "note-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"root":{"id":"note-1","title":"Root"},"chapters":[],"total_entries":0,"total_chars":0}`))
+		case "/v1/materials/portrait":
+			if r.URL.Query().Get("limit") != "40" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"preferences":[],"decisions":[],"emotions":[],"skills":[],"top_themes":[],"timeline":[],"total_entries":0}`))
+		case "/v1/materials/tree":
+			if r.URL.Query().Get("root") != "note-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"node":"note-1","count":1,"material":"# rsrs subtree material\n"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	if raw, handled, err := m.executeV1Operation(ctx, "book_material", "op-1", json.RawMessage(`{"root":"note-1"}`)); !handled || err != nil || !strings.Contains(string(raw), `"total_chars":0`) {
+		t.Fatalf("book_material: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if raw, handled, err := m.executeV1Operation(ctx, "portrait_material", "op-2", json.RawMessage(`{"limit":40}`)); !handled || err != nil || !strings.Contains(string(raw), `"preferences":[]`) {
+		t.Fatalf("portrait_material: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if raw, handled, err := m.executeV1Operation(ctx, "portrait_material", "op-2b", nil); !handled || err != nil || !strings.Contains(string(raw), `"preferences":[]`) {
+		t.Fatalf("portrait_material default limit=40: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "portrait_material", "op-2c", json.RawMessage(`{"limit":0}`)); handled || err != nil {
+		t.Fatalf("portrait_material limit=0 should fall back, got handled=%v err=%v", handled, err)
+	}
+	if raw, handled, err := m.executeV1Operation(ctx, "memory_material", "op-3", json.RawMessage(`{"root":"note-1"}`)); !handled || err != nil || !strings.Contains(string(raw), `"material":"# rsrs subtree material`) {
+		t.Fatalf("memory_material: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "memory_material", "op-4", json.RawMessage(`{}`)); handled || err != nil {
+		t.Fatalf("memory_material without root should fall back, got handled=%v err=%v", handled, err)
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "book_material", "op-5", json.RawMessage(`{"root":"note-1"}`)); handled || err != nil {
+		t.Fatalf("book_material without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}
