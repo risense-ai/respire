@@ -1097,6 +1097,33 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/memories/export:
+    get:
+      operationId: exportMemories
+      tags: [memories]
+      summary: Export all decrypted memories as JSON items
+      parameters:
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: Exported memory items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryExportResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/memories/share:
     get:
       operationId: shareMemorySubtree
@@ -3911,3 +3938,14 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/SessionImportTarget"
+    MemoryExportResponse:
+      type: "object"
+      required: ["exported", "items"]
+      properties:
+        exported:
+          type: "integer"
+          minimum: 0
+        items:
+          type: "array"
+          items:
+            type: "object"

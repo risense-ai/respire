@@ -47,6 +47,7 @@ const cases = [
   ["GET /v1/materials/book",200,undefined,"root=note-1"], ["GET /v1/materials/portrait",200],
   ["GET /v1/materials/tree",200,undefined,"root=note-1"],
   ["GET /v1/memories/share",200,undefined,"root=note-1"],
+  ["GET /v1/memories/export",200],
   ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
   ["GET /v1/organize/classify/plan",200],
   ["GET /v1/sessions/import/targets",200],
@@ -80,9 +81,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 78 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,78);
-  assert.equal(cases.length,78);
+test("canonical parity is exactly 79 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,79);
+  assert.equal(cases.length,79);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
@@ -325,5 +326,14 @@ test("memory share advertises capability and exports multi-level subtrees with U
     assert.equal(byTitle.json().root,"note");
     assert.ok(health.json().capabilities.includes("organize.v1.plan"));
     assert.ok(health.json().capabilities.includes("sessions.v1.import_targets"));
+    assert.ok(health.json().capabilities.includes("memories.v1.export"));
+    const exportedAll = await h.call("GET","/v1/memories/export?scenario=multi-account");
+    assert.equal(exportedAll.status,200);
+    assert.equal(exportedAll.json().exported,exportedAll.json().items.length);
+    assert.ok(exportedAll.json().items.some(item=>item.id === root.json().id));
+    const exportedArchive = await h.call("GET","/v1/memories/export?scenario=multi-account&space_id=archive");
+    assert.equal(exportedArchive.status,200);
+    assert.equal(exportedArchive.json().exported,exportedArchive.json().items.length);
+    assert.ok(exportedArchive.json().items.every(item=>item.space_id === "archive"));
   } finally { h.close(); }
 });
