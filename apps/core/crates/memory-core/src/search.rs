@@ -455,7 +455,7 @@ pub fn routing(query: &str, settings: &crate::query::QuerySettings) -> respire_p
 mod rerank;
 pub use rerank::{
     document_text, rerank_locally, rerank_semantic, rerank_semantic_with_settings,
-    rerank_semantic_with_settings_at, resolve_cos_gate,
+    rerank_semantic_with_settings_at, resolve_cos_bounds, resolve_cos_gate,
 };
 
 #[cfg(test)]
