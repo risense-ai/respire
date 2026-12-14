@@ -86,6 +86,9 @@ pub(super) fn capabilities(status: &str, scoped_auth: bool, dispatch_live: bool)
     }
     if scoped_auth {
         flags.push("auth.handshake.v1");
+        if dispatch_live {
+            flags.push("grants.v1.create");
+        }
     }
     flags
 }

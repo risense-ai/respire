@@ -22,6 +22,7 @@ use super::{
 pub(super) fn routes(state: super::V1State) -> Router {
     use super::registration::{bind, RouteSpec, Verb};
     let router = bind(Router::new(), RouteSpec::new(Verb::Get, "/v1/grants", "listAccessGrants"), list_grants);
+    let router = bind(router, RouteSpec::new(Verb::Post, "/v1/grants", "createAccessGrant"), create_grant);
     let router = bind(router, RouteSpec::new(Verb::Delete, "/v1/grants/{grantId}", "revokeAccessGrant"), revoke);
     let router = bind(router, RouteSpec::new(Verb::Get, "/v1/stats", "getLibraryStats"), stats);
     let router = bind(router, RouteSpec::new(Verb::Get, "/v1/query-log", "getQueryLog"), query_log);
@@ -34,6 +35,7 @@ pub(super) fn routes(state: super::V1State) -> Router {
 #[derive(Clone, Copy)]
 enum Endpoint {
     Grants,
+    CreateGrant,
     Revoke,
     Stats,
     QueryLog,
@@ -45,6 +47,7 @@ impl Endpoint {
     fn action(self) -> OwnerAction {
         match self {
             Self::Grants => OwnerAction::ReadGrants,
+            Self::CreateGrant => OwnerAction::CreateGrant,
             Self::Revoke => OwnerAction::RevokeGrant,
             Self::Stats => OwnerAction::ReadStats,
             Self::QueryLog => OwnerAction::ReadQueryLog,
@@ -55,6 +58,7 @@ impl Endpoint {
 
     fn method(self) -> Method {
         match self {
+            Self::CreateGrant => Method::POST,
             Self::Revoke => Method::DELETE,
             _ => Method::GET,
         }
@@ -97,6 +101,7 @@ impl Endpoint {
         }
         Ok(match self {
             Self::Grants => OwnerCall::ListGrants,
+            Self::CreateGrant => return Err(invalid()),
             Self::Revoke => OwnerCall::RevokeGrant {
                 grant_id: full_grant_id(&segment(uri, "/v1/grants/", "")?)
                     .map_err(|_| invalid())?,
@@ -140,6 +145,27 @@ fn segment(uri: &Uri, prefix: &str, suffix: &str) -> V1Result<String> {
     decode(raw, false)
 }
 
+const MAX_GRANT_CREATE_BODY: usize = 4096;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateGrantInput {
+    root_id: String,
+    label: String,
+}
+
+fn parse_create_grant_body(bytes: &[u8]) -> V1Result<OwnerCall> {
+    let input: CreateGrantInput = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let root_id = full_grant_id(&input.root_id).map_err(|_| invalid())?;
+    if input.label.trim().is_empty() || input.label.len() > 128 {
+        return Err(invalid());
+    }
+    Ok(OwnerCall::CreateGrant {
+        root_id,
+        label: input.label,
+    })
+}
+
 use super::transport::decode;
 
 async fn handle(
@@ -156,8 +182,9 @@ async fn handle(
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     let local = super::local_addr(&parts, state.bound);
+    let allow_lan = state.allow_lan && !matches!(endpoint, Endpoint::CreateGrant);
     let lan_candidate =
-        super::owner_request::admit_selected_with_lan(&parts, peer, local, state.allow_lan)?;
+        super::owner_request::admit_selected_with_lan(&parts, peer, local, allow_lan)?;
     let expires = tokio::time::Instant::from_std(deadline);
 
     // Check the credential under a shared permit before reading the body.
@@ -184,8 +211,38 @@ async fn handle(
         )
     })??;
 
-    let call = endpoint.parse(&parts.uri)?;
     let body_expires = expires.min(tokio::time::Instant::now() + crate::network::IO_WAIT);
+    if matches!(endpoint, Endpoint::CreateGrant) {
+        if parts.uri.query().is_some_and(|q| !q.is_empty()) {
+            return Err(invalid());
+        }
+        let bytes = match tokio::time::timeout_at(
+            body_expires,
+            body::to_bytes(body, MAX_GRANT_CREATE_BODY),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => {
+                return Err(Problem::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request_body_limit",
+                    "Request body exceeds limit",
+                ));
+            }
+            Err(_) => {
+                return Err(Problem::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request_body_timeout",
+                    "Request body incomplete",
+                ));
+            }
+        };
+        let call = parse_create_grant_body(&bytes)?;
+        return submit(call, auth, deadline).await;
+    }
+
+    let call = endpoint.parse(&parts.uri)?;
     match tokio::time::timeout_at(body_expires, body::to_bytes(body, 0)).await {
         Ok(Ok(_)) => submit(call, auth, deadline).await,
         Ok(Err(_)) => Err(invalid()),
@@ -210,6 +267,7 @@ macro_rules! handler {
 }
 
 handler!(list_grants, Grants);
+handler!(create_grant, CreateGrant);
 handler!(revoke, Revoke);
 handler!(stats, Stats);
 handler!(query_log, QueryLog);
@@ -283,5 +341,38 @@ mod tests {
         )
         .is_err());
         assert!(parse(Endpoint::Reviews, "/v1/memories/%ff/reviews").is_err());
+    }
+
+    #[tokio::test]
+    async fn create_grant_rejects_nonlocal_peer_and_lan_token_even_when_lan_enabled() -> anyhow::Result<()> {
+        use axum::response::IntoResponse;
+        let state = super::super::V1State {
+            bound: SocketAddr::from(([127, 0, 0, 1], 15169)),
+            allow_lan: true,
+        };
+        let remote_peer = SocketAddr::from(([192, 0, 2, 10], 4321));
+        let remote_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/grants")
+            .header("host", "192.0.2.1:15169")
+            .header("authorization", "Bearer rlan_synthetic")
+            .body(Body::from(r#"{"root_id":"00000000-0000-4000-8000-000000000001","label":"x"}"#))?;
+        let Err(err) = handle(Endpoint::CreateGrant, state.clone(), remote_peer, remote_req).await else {
+            anyhow::bail!("non-loopback create_grant must fail");
+        };
+        assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
+
+        let local_peer = SocketAddr::from(([127, 0, 0, 1], 4321));
+        let lan_token_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/grants")
+            .header("host", "127.0.0.1:15169")
+            .header("authorization", "Bearer rlan_synthetic")
+            .body(Body::from(r#"{"root_id":"00000000-0000-4000-8000-000000000001","label":"x"}"#))?;
+        let Err(err) = handle(Endpoint::CreateGrant, state, local_peer, lan_token_req).await else {
+            anyhow::bail!("LAN token on create_grant must fail");
+        };
+        assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
+        Ok(())
     }
 }

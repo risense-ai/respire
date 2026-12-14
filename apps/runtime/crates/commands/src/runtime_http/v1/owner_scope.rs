@@ -39,6 +39,7 @@ pub(super) enum OwnerAction {
     ReadQueryLog,
     ReadReviews,
     ReadSyncConflicts,
+    CreateGrant,
 }
 
 impl OwnerAction {
@@ -52,7 +53,7 @@ pub(super) struct ActionSet(u8);
 
 impl ActionSet {
     pub(super) fn try_from_unique(actions: &[OwnerAction]) -> Option<Self> {
-        if actions.is_empty() || actions.len() > 6 {
+        if actions.is_empty() || actions.len() > 7 {
             return None;
         }
         let mut set = 0;

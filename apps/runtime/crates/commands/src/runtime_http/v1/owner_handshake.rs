@@ -168,6 +168,7 @@ fn role(name: &str) -> Option<OwnerAction> {
         "query-log:read" => ReadQueryLog,
         "reviews:read" => ReadReviews,
         "sync-conflicts:read" => ReadSyncConflicts,
+        "grants:create" => CreateGrant,
         _ => return None,
     })
 }

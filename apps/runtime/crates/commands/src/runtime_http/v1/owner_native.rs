@@ -173,6 +173,7 @@ fn new_registry(binding: OwnerBinding) -> io::Result<OwnerLeaseRegistry> {
         ReadQueryLog,
         ReadReviews,
         ReadSyncConflicts,
+        CreateGrant,
     ])
     .ok_or_else(|| io::Error::other("owner action set unavailable"))?;
     OwnerLeaseRegistry::for_verified_connection(binding, allowed)

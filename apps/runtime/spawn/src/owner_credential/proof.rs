@@ -14,7 +14,7 @@ const NONCE_START: usize = EPOCH_LEN + TIME_LEN;
 const SCOPE_OFFSET: usize = NONCE_START + NONCE_LEN;
 const CLAIMS_LEN: usize = SCOPE_OFFSET + 1;
 const RAW_LEN: usize = CLAIMS_LEN + TAG_LEN;
-const VALID_SCOPES: u8 = 0b0011_1111;
+const VALID_SCOPES: u8 = 0b0111_1111;
 const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
 
 pub const PROOF_MAX_AGE_MS: u64 = 30_000;
@@ -118,8 +118,8 @@ pub fn verify_soft_logout(record: &[u8; 48], operation: &[u8; 16], instance: &[u
 }
 
 fn valid_scopes(scopes: u8) -> bool {
-    // Bits 0..=5: grants:read, grants:revoke, stats:read, query-log:read,
-    // reviews:read, sync-conflicts:read, in canonical contract enum order.
+    // Bits 0..=6: grants:read, grants:revoke, stats:read, query-log:read,
+    // reviews:read, sync-conflicts:read, grants:create, in canonical contract enum order.
     scopes != 0 && scopes & !VALID_SCOPES == 0
 }
 
@@ -236,11 +236,18 @@ mod tests {
         ] {
             assert!(verify(&record, &malformed, NOW).is_none());
         }
-        for mask in [0, 0x40, 0x80, 0xff] {
+        for mask in [0, 0x80, 0xff] {
             assert!(issue(&record, mask, NOW).is_none());
             let invalid = encode(&record, NOW, NONCE, mask).ok_or("fixture encoding failed")?;
             assert!(verify(&record, invalid.as_str(), NOW).is_none());
         }
+        let create_grant = issue(&record, 0x40, NOW).ok_or("grants:create proof issuance failed")?;
+        assert_eq!(
+            verify(&record, create_grant.as_str(), NOW)
+                .ok_or("grants:create proof verification failed")?
+                .scopes(),
+            0x40
+        );
         Ok(())
     }
 

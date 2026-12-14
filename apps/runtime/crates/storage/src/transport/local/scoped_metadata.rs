@@ -34,6 +34,15 @@ impl LocalStore {
         Ok(entries)
     }
 
+    /// Check whether an active, undeleted memory exists by exact primary key.
+    pub fn active_memory_exists(&self, full_id: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE id = ?1 AND deleted = 0)",
+            [full_id],
+            |row| row.get::<_, bool>(0),
+        )?)
+    }
+
     /// The caller must hold verified authority for this entire active library.
     pub fn active_memory_exact(
         &self,

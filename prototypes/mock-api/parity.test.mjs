@@ -3,7 +3,7 @@ import test from "node:test";
 import {methods,schemas,validate} from "./contract-check.mjs";
 import {harness,local,proofHeaders} from "./http-harness.mjs";
 
-const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
+const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read","grants:create"];
 const grant = "00000000-0000-4000-8000-000000000001";
 const cases = [
   ["GET /v1/health",200], ["GET /v1/status/light",200], ["GET /v1/memories",200],
@@ -26,6 +26,7 @@ const cases = [
   ["POST /v1/host/transactions/login",200,{mode:"offline_keygen"}], ["POST /v1/host/transactions/logout",200],
   ["GET /v1/host/config",200], ["PATCH /v1/host/config",200,{language:"en",proxy_url:null}],
   ["GET /v1/backups/export",200], ["POST /v1/backups/import",202], ["GET /v1/grants",200],
+  ["POST /v1/grants",201,{root_id:"00000000-0000-4000-8000-000000000002",label:"Fixture grant"}],
   ["DELETE /v1/grants/{grantId}",204], ["GET /v1/stats",200], ["GET /v1/query-log",200],
   ["GET /v1/memories/{memoryId}/reviews",200], ["GET /v1/sync/conflicts",200],
   ["POST /v1/auth/handshake",200,{scopes}],
@@ -81,9 +82,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 83 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,83);
-  assert.equal(cases.length,83);
+test("canonical parity is exactly 84 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,84);
+  assert.equal(cases.length,84);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));

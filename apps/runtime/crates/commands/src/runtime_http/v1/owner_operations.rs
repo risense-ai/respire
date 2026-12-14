@@ -12,6 +12,10 @@ use super::{
 };
 
 pub(super) enum OwnerCall {
+    CreateGrant {
+        root_id: String,
+        label: String,
+    },
     ListGrants,
     RevokeGrant {
         grant_id: String,
@@ -33,6 +37,7 @@ pub(super) enum OwnerCall {
 impl OwnerCall {
     pub(super) fn action(&self) -> OwnerAction {
         match self {
+            Self::CreateGrant { .. } => OwnerAction::CreateGrant,
             Self::ListGrants => OwnerAction::ReadGrants,
             Self::RevokeGrant { .. } => OwnerAction::RevokeGrant,
             Self::Stats => OwnerAction::ReadStats,
@@ -43,8 +48,10 @@ impl OwnerCall {
     }
 
     fn requires_writable(&self, service_paused: bool) -> bool {
-        matches!(self, Self::ListGrants | Self::RevokeGrant { .. })
-            || (service_paused && matches!(self, Self::Conflicts { .. }))
+        matches!(
+            self,
+            Self::CreateGrant { .. } | Self::ListGrants | Self::RevokeGrant { .. }
+        ) || (service_paused && matches!(self, Self::Conflicts { .. }))
     }
 
     fn check_policy(
@@ -79,6 +86,19 @@ impl OwnerCall {
             || respire_app::service::ensure_writable().is_ok(),
         )?;
         let reply = match self {
+            Self::CreateGrant { root_id, label } => {
+                let created =
+                    service::create_grant(store, &root_id, &label).map_err(service_error)?;
+                return Ok((
+                    StatusCode::CREATED,
+                    [
+                        (axum::http::header::CONTENT_TYPE, "application/json"),
+                        (axum::http::header::CACHE_CONTROL, "no-store"),
+                    ],
+                    created.to_string(),
+                )
+                    .into_response());
+            }
             Self::ListGrants => service::list_grants(store),
             Self::RevokeGrant { grant_id } => {
                 service::revoke_grant(store, &grant_id).map_err(service_error)?;
@@ -107,6 +127,10 @@ mod tests {
 
     #[test]
     fn readonly_and_memory_off_keep_legacy_policy() {
+        let create = OwnerCall::CreateGrant {
+            root_id: String::new(),
+            label: String::new(),
+        };
         let revoke = OwnerCall::RevokeGrant {
             grant_id: String::new(),
         };
@@ -114,7 +138,7 @@ mod tests {
             memory_id: None,
             include_processed: false,
         };
-        for action in [&revoke, &OwnerCall::ListGrants] {
+        for action in [&create, &revoke, &OwnerCall::ListGrants] {
             let denied = action
                 .check_policy(false, false, || false)
                 .err()
@@ -126,7 +150,7 @@ mod tests {
         assert!(OwnerCall::Stats
             .check_policy(false, false, || false)
             .is_ok());
-        for action in [&revoke, &OwnerCall::Stats, &conflict] {
+        for action in [&create, &revoke, &OwnerCall::Stats, &conflict] {
             assert!(action.check_policy(true, false, || true).is_err());
         }
     }
@@ -139,6 +163,11 @@ fn service_error(failure: service::ServiceError) -> Problem {
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Invalid request",
+        ),
+        NotFound => Problem::new(
+            StatusCode::NOT_FOUND,
+            "memory_not_found",
+            "Memory not found",
         ),
         StorageUnavailable | InvalidStoredMetadata => Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,

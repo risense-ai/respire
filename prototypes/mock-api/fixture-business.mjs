@@ -6,7 +6,7 @@ export function extendFixture(state) {
   const purged = new Set();
   const resortResetBaseline = new Map();
   const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
-  return function route({key,method,path,url,body,space,items,allItems,diary,itemById,text,validateMemory,ok,record,create,update}) {
+  return function route({key,method,path,url,body,space,items,allItems,diary,grants,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const unitMin = (fallback) => {
       const raw = url.searchParams.get("min");
@@ -387,6 +387,17 @@ export function extendFixture(state) {
       entry.good_count = [...detail.feedback.values()].filter(mark=>mark.good).length;
       entry.bad_count = detail.feedback.size-entry.good_count;
       return ok({request_id:body.request_id,revision});
+    }
+    if (key === "POST /v1/grants") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      if (Object.keys(body).some(k => k !== "root_id" && k !== "label")) problem(400,"invalid_request","Unknown grant field.");
+      if (typeof body.root_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.root_id)) problem(400,"invalid_request","Use a full grant root UUID.");
+      if (typeof body.label !== "string" || !body.label.trim() || new TextEncoder().encode(body.label).length > 128) problem(400,"invalid_request","Enter a valid grant label.");
+      const root = body.root_id.toLowerCase();
+      if (!items.some(m => m.id === root)) problem(404,"memory_not_found","Memory not found.");
+      const grant = {id:"00000000-0000-4000-8000-" + String(100 + grants.length).padStart(12, "0"), label:body.label, root_id:root, created_at:stamp, revoked:false};
+      grants.push(grant);
+      return ok({grant, token:"synthetic-grant-token-" + grants.length}, 201);
     }
   };
 }

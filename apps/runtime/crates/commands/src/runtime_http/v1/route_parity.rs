@@ -45,6 +45,9 @@ fn export_registered_routes() -> anyhow::Result<()> {
             ("POST", "/v1/models/delete", "deleteModelWeight"),
             ("GET", "/v1/memory-revision", "getMemoryRevision"),
             ("GET", "/v1/capabilities", "getCapabilities"),
+            ("GET", "/v1/grants", "listAccessGrants"),
+            ("POST", "/v1/grants", "createAccessGrant"),
+            ("DELETE", "/v1/grants/{grantId}", "revokeAccessGrant"),
             ("GET", "/v1/doctor", "getDoctor"),
             ("GET", "/v1/materials/book", "getBookMaterial"),
             ("GET", "/v1/materials/portrait", "getPortraitMaterial"),
@@ -216,7 +219,7 @@ fn health_catalog_flag_tracks_ready_verified_dispatch_without_broad_claims() {
         ready,
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "capabilities.v1.read", "diagnostics.v1", "materials.v1", "memories.v1.export", "memories.v1.share", "models.v1.engine", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_preview", "sessions.v1.import_targets", "auth.handshake.v1"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "capabilities.v1.read", "diagnostics.v1", "materials.v1", "memories.v1.export", "memories.v1.share", "models.v1.engine", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_preview", "sessions.v1.import_targets", "auth.handshake.v1", "grants.v1.create"]
     );
     for withheld in [
         "host.transactions.v1",

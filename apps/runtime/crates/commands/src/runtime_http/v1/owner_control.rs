@@ -319,6 +319,7 @@ pub(super) async fn submit(
     if Instant::now() >= deadline {
         return Err(busy());
     }
+    let is_create_grant = matches!(call, OwnerCall::CreateGrant { .. });
     let sender = QUEUE.get().ok_or_else(unavailable)?;
     let (reply, receiver) = oneshot::channel();
     sender
@@ -331,6 +332,11 @@ pub(super) async fn submit(
         .map_err(|_| busy())?;
     match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), receiver).await {
         Ok(Ok(result)) => result,
+        _ if is_create_grant => Err(Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "grant_create_outcome_unknown",
+            "Grant creation outcome unknown",
+        )),
         _ => Err(busy()),
     }
 }

@@ -56,7 +56,7 @@
       owners.set("demo",[null]);
     }
     const memories = Array.from({length:empty ? 0 : 1000}, (_, i) => ({
-      id:"note-" + (i + 1), space_id:multi && i % 2 ? "archive" : "studio",
+      id:i === 996 ? "00000000-0000-4000-8000-000000000002" : "note-" + (i + 1), space_id:multi && i % 2 ? "archive" : "studio",
       title:notes[i % notes.length] + " / " + (i + 1), category:topics[i % topics.length],
       content:["Group related observations before writing the synthesis.", "Keep the reading order clear across window sizes.",
         "Record the source and the question it helped answer.", "Review the decision after the next field session."][i % 4],
@@ -93,7 +93,7 @@
     const queryDetails = new Map();
     const receipts = new Map();
     const reviews = new Map();
-    const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
+    const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read","grants:create"];
     const leases = new Map();
     const challenges = new Map();
     let challengeSequence = 0;
@@ -249,14 +249,14 @@
         if (!challenges.delete(proof) || challengeExpires <= currentTime() || !account)
           problem(401,"owner_proof_rejected","Synthetic owner proof rejected.");
         if (Object.keys(body).some(k => k !== "scopes") || !Array.isArray(body.scopes) || !body.scopes.length ||
-            body.scopes.length > 6 || new Set(body.scopes).size !== body.scopes.length || body.scopes.some(s => !scopes.includes(s)))
+            body.scopes.length > 7 || new Set(body.scopes).size !== body.scopes.length || body.scopes.some(s => !scopes.includes(s)))
           problem(400,"invalid_scopes","Select distinct supported fixture scopes.");
         const access_token = "synthetic-owner-lease-" + scenario + "-" + (++leaseSequence);
         for (const [token,lease] of leases) if (lease.expires <= currentTime()) leases.delete(token);
         leases.set(access_token,{account,space:activeSpace(),scopes:[...body.scopes],expires:currentTime() + 300});
         return ok({access_token,token_type:"Bearer",expires_in:300,scopes:[...body.scopes]});
       }
-      const required = path === "/v1/grants" ? "grants:read" : /^\/v1\/grants\/[^/]+$/.test(path) ? "grants:revoke" :
+      const required = path === "/v1/grants" ? (method === "POST" ? "grants:create" : "grants:read") : /^\/v1\/grants\/[^/]+$/.test(path) ? "grants:revoke" :
         path === "/v1/stats" ? "stats:read" : path === "/v1/query-log" ? "query-log:read" :
         /^\/v1\/memories\/[^/]+\/reviews$/.test(path) ? "reviews:read" : path === "/v1/sync/conflicts" ? "sync-conflicts:read" : null;
       const lease = required && headers.authorization?.startsWith("Bearer ") ? leases.get(headers.authorization.slice(7)) : undefined;
@@ -297,12 +297,12 @@
         if (value.parent_id != null) itemById(value.parent_id);
       };
       const limit = () => integer(url.searchParams.get("limit") ?? 50,1,200,"limit");
-      const extended = extension?.({key,method,path,url,body,space,items,allItems,diary,itemById,text,validateMemory,ok,record,
+      const extended = extension?.({key,method,path,url,body,space,items,allItems,diary,grants,itemById,text,validateMemory,ok,record,
         create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;
       if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
-        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1","memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.plan","organize.v1.resort","sessions.v1.import_preview","sessions.v1.import_targets"]});
+        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.plan","organize.v1.resort","sessions.v1.import_preview","sessions.v1.import_targets"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
         return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});

@@ -27,6 +27,7 @@ const (
 	ownerScopeBitGrantsRevoke  byte = 1 << 1
 	ownerScopeBitQueryLogRead  byte = 1 << 3
 	ownerScopeBitConflictsRead byte = 1 << 5
+	ownerScopeBitGrantsCreate  byte = 1 << 6
 )
 
 var (
@@ -106,6 +107,8 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 	var scope runtimesdk.OwnerAccessScope
 	var scopeBit byte
 	switch name {
+	case "grant_create":
+		scope, scopeBit = runtimesdk.GrantsCreate, ownerScopeBitGrantsCreate
 	case "grant_list":
 		scope, scopeBit = runtimesdk.GrantsRead, ownerScopeBitGrantsRead
 	case "grant_revoke":
@@ -120,6 +123,8 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 
 	var in struct {
 		ID    string `json:"id"`
+		Root  string `json:"root"`
+		Label string `json:"label"`
 		All   bool   `json:"all"`
 		Limit *int   `json:"limit"`
 		Stats bool   `json:"stats"`
@@ -133,6 +138,21 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 		if in.Stats || (in.Limit != nil && (*in.Limit < 1 || *in.Limit > 200)) {
 			return false, nil, nil
 		}
+	}
+	var rootID uuid.UUID
+	if name == "grant_create" {
+		trimmedRoot := strings.TrimSpace(in.Root)
+		if trimmedRoot == "" {
+			return true, nil, errors.New("grant_create requires root")
+		}
+		parsed, err := uuid.Parse(trimmedRoot)
+		if err != nil {
+			return true, nil, fmt.Errorf("grant_create requires a valid root UUID: %w", err)
+		}
+		if strings.TrimSpace(in.Label) == "" || len(in.Label) > 128 {
+			return true, nil, errors.New("grant_create requires a label of 1-128 bytes")
+		}
+		rootID = parsed
 	}
 	var grantID uuid.UUID
 	if name == "grant_revoke" {
@@ -154,12 +174,30 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 	if health == nil || !slices.Contains(health.Capabilities, "openapi.v1") {
 		return false, nil, nil
 	}
+	if name == "grant_create" && !slices.Contains(health.Capabilities, "grants.v1.create") {
+		return false, nil, nil
+	}
 	authFn, err := m.ownerAuth(ctx, client, health, scope, scopeBit)
 	if err != nil {
 		if errors.Is(err, errOwnerHandshakeBypass) {
 			return false, nil, nil
 		}
 		return true, nil, err
+	}
+
+	if name == "grant_create" {
+		if err := m.markV1Operation(id, ""); err != nil {
+			return true, nil, err
+		}
+		raw, err := sdkJSON(client.CreateAccessGrant(ctx, runtimesdk.CreateAccessGrantJSONRequestBody{
+			RootId: rootID,
+			Label:  in.Label,
+		}, authFn))
+		if err != nil {
+			return true, raw, classifyV1WriteError(id, err)
+		}
+		out, err := desktopEnvelopeWithDetails(name, map[string]any{"action": "create"}, json.RawMessage(raw))
+		return true, out, err
 	}
 
 	if name == "grant_revoke" {
