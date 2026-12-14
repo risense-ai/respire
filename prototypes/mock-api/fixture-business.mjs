@@ -182,6 +182,10 @@ export function extendFixture(state) {
       const root = resolveRoot();
       return ok({node:root.id,count:1,material:`# rsrs subtree material\n\nNode: ${root.id}\nCount: 1\n\n## ${root.title||root.id.slice(0,8)}\n\n${root.content}\n\n`});
     }
+    if (key === "GET /v1/memories/export") {
+      if (!space) problem(409,"no_active_space","Create a space first.");
+      return ok({exported:items.length,items});
+    }
     if (key === "GET /v1/memories/share") {
       const root = resolveRoot();
       const children = new Map();

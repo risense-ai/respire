@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -51,6 +53,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "materials.v1"
 	case "memory_share":
 		capability = "memories.v1.share"
+	case "memory_export":
+		capability = "memories.v1.export"
 	case "organize_resort_preview":
 		capability = "organize.v1.resort"
 	case "organize_resort_apply":
@@ -318,6 +322,48 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			}
 		}
 		raw, err = sdkJSON(client.ShareMemorySubtree(ctx, &runtimesdk.ShareMemorySubtreeParams{Root: strings.TrimSpace(in.Root)}, m.authorizeRuntime))
+	case "memory_export":
+		var in struct {
+			Path string `json:"path"`
+		}
+		if err = json.Unmarshal(input, &in); err != nil {
+			return true, nil, err
+		}
+		exportPath := strings.TrimSpace(in.Path)
+		if exportPath == "" {
+			return true, nil, errors.New("memory_export requires path")
+		}
+		if info, statErr := os.Stat(filepath.Dir(exportPath)); statErr != nil || !info.IsDir() {
+			return true, nil, errors.New("memory_export output directory does not exist")
+		}
+		raw, err = sdkJSON(client.ExportMemories(ctx, nil, m.authorizeRuntime))
+		if err == nil {
+			var body struct {
+				Exported *int             `json:"exported"`
+				Items    []map[string]any `json:"items"`
+			}
+			if uErr := json.Unmarshal(raw, &body); uErr != nil || body.Exported == nil || body.Items == nil || *body.Exported != len(body.Items) {
+				return true, nil, errors.New("Runtime memory_export response is incomplete")
+			}
+			indented, iErr := json.MarshalIndent(body.Items, "", "  ")
+			if iErr != nil {
+				return true, nil, iErr
+			}
+			file, cErr := os.CreateTemp(filepath.Dir(exportPath), ".memory-export-*")
+			if cErr != nil {
+				return true, nil, cErr
+			}
+			defer os.Remove(file.Name())
+			_, writeErr := file.Write(indented)
+			if wErr := errors.Join(writeErr, file.Sync(), file.Close()); wErr != nil {
+				return true, nil, wErr
+			}
+			if rErr := os.Rename(file.Name(), exportPath); rErr != nil {
+				return true, nil, rErr
+			}
+			envelope, envErr := desktopEnvelope("export", map[string]any{"exported": *body.Exported, "path": exportPath})
+			return true, envelope, envErr
+		}
 	case "portrait_material":
 		var in struct {
 			Limit *int `json:"limit"`

@@ -842,3 +842,60 @@ func TestExecuteV1SessionImportTargets(t *testing.T) {
 		t.Fatalf("session_import_targets without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1MemoryExport(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","memories.v1.export"]`)
+	var exportBody atomic.Value
+	exportBody.Store(`{"exported":1,"items":[{"id":"n1","content":"exported body"}]}`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/memories/export":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(exportBody.Load().(string)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	outPath := filepath.Join(t.TempDir(), "memories.json")
+	payload, _ := json.Marshal(map[string]string{"path": outPath})
+	raw, handled, err := m.executeV1Operation(ctx, "memory_export", "op-1", payload)
+	if !handled || err != nil || !strings.Contains(string(raw), `"exported":1`) {
+		t.Fatalf("memory_export: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	written, err := os.ReadFile(outPath)
+	if err != nil || !strings.Contains(string(written), `"exported body"`) {
+		t.Fatalf("memory_export file read: err=%v content=%s", err, written)
+	}
+
+	for _, bad := range []string{
+		`{"exported":2,"items":[{"id":"n1"}]}`,
+		`{"exported":0,"items":null}`,
+		`{"exported":1,"items":[123]}`,
+	} {
+		exportBody.Store(bad)
+		if _, handled, err := m.executeV1Operation(ctx, "memory_export", "op-bad", payload); !handled || err == nil {
+			t.Fatalf("memory_export with malformed payload %s must fail, got handled=%v err=%v", bad, handled, err)
+		}
+		after, err := os.ReadFile(outPath)
+		if err != nil || string(after) != string(written) {
+			t.Fatalf("memory_export malformed response %s clobbered existing file: err=%v", bad, err)
+		}
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_export", "op-3", payload); handled || err != nil {
+		t.Fatalf("memory_export without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}
