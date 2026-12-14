@@ -4,6 +4,7 @@ export function extendFixture(state) {
   let feedbackRevision = 0;
   const journalVersions = new Map();
   const purged = new Set();
+  const resortResetBaseline = new Map();
   return function route({key,method,path,url,body,space,items,allItems,diary,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const unitMin = (fallback) => {
@@ -195,7 +196,44 @@ export function extendFixture(state) {
         .map(item=>({id:item.id,revision:reviews.get(item.id)?.[0]?.record_revision ?? "fixture-0",due_reasons:["expired"],reason_codes:["valid_until"]}));
       return ok({due,now:at,memory_revision:items.reduce((count,item)=>count+(reviews.get(item.id)?.length ?? 0),0),authority_errors:[]});
     }
-    if (key === "GET /v1/organize/resort-status") return ok({count:items.reduce((count,item)=>count+(reviews.get(item.id)?.length ?? 0),0),threshold:100});
+    const rawResortCount = () => items.reduce((count,item)=>count+(reviews.get(item.id)?.length ?? 0),0);
+    if (key === "GET /v1/organize/resort-status") return ok({count:Math.max(0, rawResortCount() - (resortResetBaseline.get(space) ?? 0)),threshold:100});
+    if (key === "POST /v1/organize/resort/preview" || key === "POST /v1/organize/resort/apply") {
+      if (!Array.isArray(body.ops) || !body.ops.length || body.ops.some(op => !op || typeof op.id !== "string" || typeof op.parent !== "string" || !op.id.trim() || !op.parent.trim()))
+        problem(400,"invalid_parameter","Invalid resort ops.");
+      const shortId = s => [...s].slice(0,8).join("");
+      const resolveByPrefix = raw => {
+        const trimmed = raw.trim().replace(/^#+/,"");
+        const exact = items.find(item => item.id === trimmed);
+        if (exact) return exact;
+        const byTitle = items.filter(item => item.title === trimmed);
+        if (byTitle.length === 1) return byTitle[0];
+        const p8 = shortId(trimmed);
+        const hits = items.filter(item => shortId(item.id) === p8);
+        if (!hits.length) problem(404,"memory_not_found","Memory not found.");
+        if (hits.length !== 1) problem(409,"ambiguous_prefix","Prefix matches multiple memories.");
+        return hits[0];
+      };
+      const parentOf = new Map(items.filter(item => item.parent_id).map(item => [item.id, item.parent_id]));
+      const resolved = body.ops.map(op => {
+        const child = resolveByPrefix(op.id), parent = resolveByPrefix(op.parent);
+        if (child.id === parent.id) problem(409,"tree_cycle","Cannot parent memory to itself.");
+        let cursor = parent.id, steps = 0;
+        while (cursor && steps++ <= items.length) {
+          if (cursor === child.id) problem(409,"tree_cycle","Reparenting would create a cycle.");
+          cursor = parentOf.get(cursor);
+        }
+        parentOf.set(child.id, parent.id);
+        return {child, parent};
+      });
+      const apply = key.endsWith("/apply");
+      if (apply) {
+        for (const {child, parent} of resolved) child.parent_id = parent.id;
+        if (resolved.length) resortResetBaseline.set(space, rawResortCount());
+      }
+      const out = resolved.map(({child, parent}) => ({id:child.id,short_id:shortId(child.id),parent_short_id:shortId(parent.id),title:child.title||""}));
+      return ok(apply ? {moved:out.length,applied:true,counter:"reset",items:out} : {moved:out.length,applied:false,items:out});
+    }
     if (key === "GET /v1/organize/audit") {
       const orphans = [], cycles = [], byTitle = new Map();
       for (const item of items) {

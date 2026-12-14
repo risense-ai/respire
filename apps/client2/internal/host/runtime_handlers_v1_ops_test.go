@@ -696,3 +696,40 @@ func TestExecuteV1OrganizeAnalysis(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteV1OrganizeResort(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","organize.v1.resort"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/organize/resort/preview":
+			_, _ = w.Write([]byte(`{"moved":1,"applied":false,"items":[{"id":"n2","short_id":"n2","parent_short_id":"n1","title":"Child"}]}`))
+		case "/v1/organize/resort/apply":
+			_, _ = w.Write([]byte(`{"moved":1,"applied":true,"counter":"reset","items":[{"id":"n2","short_id":"n2","parent_short_id":"n1","title":"Child"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	if raw, handled, err := m.executeV1Operation(ctx, "organize_resort_preview", "op-1", json.RawMessage(`{"spec":"{\"ops\":[{\"id\":\"n2\",\"parent\":\"n1\"}]}"}`)); !handled || err != nil || !strings.Contains(string(raw), `"applied":false`) {
+		t.Fatalf("organize_resort_preview: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if raw, handled, err := m.executeV1Operation(ctx, "organize_resort_apply", "op-2", json.RawMessage(`{"spec":{"ops":[{"id":"n2","parent":"n1"}]}}`)); !handled || err != nil || !strings.Contains(string(raw), `"counter":"reset"`) {
+		t.Fatalf("organize_resort_apply: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "organize_resort_apply", "op-3", json.RawMessage(`{"spec":{"ops":[{"id":"n2","parent":""}]}}`)); handled || err != nil {
+		t.Fatalf("organize_resort_apply empty parent should fall back, got handled=%v err=%v", handled, err)
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "organize_resort_preview", "op-4", json.RawMessage(`{"spec":{"ops":[{"id":"n2","parent":"n1"}]}}`)); handled || err != nil {
+		t.Fatalf("organize_resort_preview without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}

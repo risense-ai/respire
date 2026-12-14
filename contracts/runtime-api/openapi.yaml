@@ -1097,6 +1097,84 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/organize/resort/preview:
+    post:
+      operationId: previewOrganizeResort
+      tags: [organize]
+      summary: Preview reparenting operations without writing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResortRequest"
+      responses:
+        "200":
+          description: Resort preview outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResortResponse"
+        "400":
+          description: Invalid resort operations
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Ambiguous prefix or cycle
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/organize/resort/apply:
+    post:
+      operationId: applyOrganizeResort
+      tags: [organize]
+      summary: Apply reparenting operations and reset tidy counter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResortRequest"
+      responses:
+        "200":
+          description: Resort apply outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResortResponse"
+        "400":
+          description: Invalid resort operations
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Ambiguous prefix or cycle
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/host/config:
     get:
       operationId: getHostConfig
@@ -3598,3 +3676,51 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/TreeCureSuggest"
+    ResortOp:
+      type: "object"
+      required: ["id", "parent"]
+      properties:
+        id:
+          type: "string"
+          minLength: 1
+        parent:
+          type: "string"
+          minLength: 1
+    ResortRequest:
+      type: "object"
+      required: ["ops"]
+      properties:
+        ops:
+          type: "array"
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ResortOp"
+        space_id:
+          type: "string"
+    ResortItem:
+      type: "object"
+      required: ["id", "short_id", "parent_short_id", "title"]
+      properties:
+        id:
+          type: "string"
+        short_id:
+          type: "string"
+        parent_short_id:
+          type: "string"
+        title:
+          type: "string"
+    ResortResponse:
+      type: "object"
+      required: ["moved", "applied", "items"]
+      properties:
+        moved:
+          type: "integer"
+          minimum: 0
+        applied:
+          type: "boolean"
+        counter:
+          type: "string"
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ResortItem"
