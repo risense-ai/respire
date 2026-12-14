@@ -359,6 +359,78 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/organize/duplicates:
+    get:
+      operationId: getOrganizeDuplicates
+      tags: [organize]
+      summary: Analyze duplicate or near-duplicate memory clusters (read-only)
+      parameters:
+        - name: min
+          in: query
+          required: false
+          schema:
+            type: "number"
+            minimum: 0
+            maximum: 1
+        - name: top
+          in: query
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: Duplicate cluster analysis report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizeDuplicatesResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/organize/tree-cure:
+    get:
+      operationId: getOrganizeTreeCure
+      tags: [organize]
+      summary: Suggest parent attachments for orphan root memories (read-only)
+      parameters:
+        - name: top
+          in: query
+          required: false
+          schema:
+            type: "integer"
+            minimum: 1
+            maximum: 100
+        - name: min
+          in: query
+          required: false
+          schema:
+            type: "number"
+            minimum: 0
+            maximum: 1
+      responses:
+        "200":
+          description: Tree hygiene report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizeTreeCureResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/suggestions:
     get:
       operationId: getOrganizeSuggestions
@@ -3446,3 +3518,83 @@ components:
           minimum: 0
         material:
           type: "string"
+    DefragMember:
+      type: "object"
+      required: ["id", "title", "date", "depth"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        date:
+          type: "string"
+        depth:
+          type: "integer"
+    DefragCluster:
+      type: "object"
+      required: ["members"]
+      properties:
+        members:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DefragMember"
+    OrganizeDuplicatesResponse:
+      type: "object"
+      required: ["total", "roots", "orphans", "max_depth", "clusters", "settled"]
+      properties:
+        total:
+          type: "integer"
+        roots:
+          type: "integer"
+        orphans:
+          type: "integer"
+        max_depth:
+          type: "integer"
+        clusters:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DefragCluster"
+        settled:
+          type: "integer"
+    TreeCureNodeRef:
+      type: "object"
+      required: ["id", "title"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+    TreeCureRootStat:
+      type: "object"
+      required: ["id", "title", "descendants"]
+      properties:
+        id:
+          type: "string"
+        title:
+          type: "string"
+        descendants:
+          type: "integer"
+    TreeCureSuggest:
+      type: "object"
+      required: ["orphan", "target", "target_tree"]
+      properties:
+        orphan:
+          $ref: "#/components/schemas/TreeCureNodeRef"
+        target:
+          $ref: "#/components/schemas/TreeCureNodeRef"
+        target_tree:
+          $ref: "#/components/schemas/TreeCureNodeRef"
+    OrganizeTreeCureResponse:
+      type: "object"
+      required: ["roots", "lone_roots", "suggests"]
+      properties:
+        roots:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/TreeCureRootStat"
+        lone_roots:
+          type: "integer"
+        suggests:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/TreeCureSuggest"

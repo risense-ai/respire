@@ -6,6 +6,13 @@ export function extendFixture(state) {
   const purged = new Set();
   return function route({key,method,path,url,body,space,items,allItems,diary,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
+    const unitMin = (fallback) => {
+      const raw = url.searchParams.get("min");
+      if (raw === null) return fallback;
+      const v = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isFinite(v) || v < 0 || v > 1) problem(400,"invalid_parameter","Invalid min");
+      return v;
+    };
     const receipt = /^\/v1\/memories\/receipts\/([^/]+)$/.exec(path);
     if (method === "GET" && receipt) {
       const saved = receipts.get(space+"/"+receipt[1]);
@@ -166,6 +173,20 @@ export function extendFixture(state) {
     if (key === "GET /v1/materials/tree") {
       const root = resolveRoot();
       return ok({node:root.id,count:1,material:`# rsrs subtree material\n\nNode: ${root.id}\nCount: 1\n\n## ${root.title||root.id.slice(0,8)}\n\n${root.content}\n\n`});
+    }
+    if (key === "GET /v1/organize/duplicates") {
+      const min = unitMin(0.6);
+      const top = number("top",30,1,100);
+      const roots = items.filter(item => !item.parent_id).length;
+      const orphans = items.filter(item => !item.parent_id && !items.some(c => c.parent_id === item.id)).length;
+      const clusters = items.length > 1 && 0.95 >= min ? [{members:items.slice(0,2).map(m=>({id:m.id,title:m.title,date:m.created_at.slice(0,10),depth:0}))}].slice(0,top) : [];
+      return ok({total:items.length,roots,orphans,max_depth:1,clusters,settled:0});
+    }
+    if (key === "GET /v1/organize/tree-cure") {
+      unitMin(0);
+      number("top",50,1,100);
+      const roots = items.filter(item => !item.parent_id).map(item => ({id:item.id,title:item.title,descendants:items.filter(c=>c.parent_id===item.id).length}));
+      return ok({roots,lone_roots:roots.filter(r=>r.descendants===0).length,suggests:[]});
     }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");

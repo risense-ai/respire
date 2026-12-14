@@ -51,6 +51,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "materials.v1"
 	case "agent_config":
 		capability = "agent_config.v1"
+	case "organize_duplicates", "organize_suggestions":
+		capability = "organize.v1.analysis"
 	case "diary_search", "diary_fragment":
 		capability = "diary.fragments.v1"
 	case "query_mark":
@@ -322,6 +324,35 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			return false, nil, nil
 		}
 		raw, err = sdkJSON(client.GetTreeMaterial(ctx, &runtimesdk.GetTreeMaterialParams{Root: root}, m.authorizeRuntime))
+	case "organize_duplicates":
+		var in struct {
+			Min *float32 `json:"min"`
+			Top *int     `json:"top"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		var params *runtimesdk.GetOrganizeDuplicatesParams
+		if in.Min != nil || in.Top != nil {
+			params = &runtimesdk.GetOrganizeDuplicatesParams{Min: in.Min, Top: in.Top}
+		}
+		raw, err = sdkJSON(client.GetOrganizeDuplicates(ctx, params, m.authorizeRuntime))
+	case "organize_suggestions":
+		var in struct {
+			Top *int `json:"top"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		var params *runtimesdk.GetOrganizeTreeCureParams
+		if in.Top != nil {
+			params = &runtimesdk.GetOrganizeTreeCureParams{Top: in.Top}
+		}
+		raw, err = sdkJSON(client.GetOrganizeTreeCure(ctx, params, m.authorizeRuntime))
 	}
 
 	if err != nil {
@@ -349,7 +380,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "memory_chain":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)
 		return true, envelope, envErr
-	case "memory_tree", "book_material", "portrait_material", "memory_material":
+	case "memory_tree", "book_material", "portrait_material", "memory_material", "organize_duplicates", "organize_suggestions":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{}, raw)
 		return true, envelope, envErr
 	case "doctor":
