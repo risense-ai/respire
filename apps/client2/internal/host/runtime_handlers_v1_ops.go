@@ -49,6 +49,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "memories.v1.extended"
 	case "memory_revision", "doctor":
 		capability = "diagnostics.v1"
+	case "capabilities":
+		capability = "capabilities.v1.read"
 	case "book_material", "portrait_material", "memory_material":
 		capability = "materials.v1"
 	case "memory_share":
@@ -348,6 +350,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		raw, err = sdkJSON(client.MarkQueryLog(ctx, body, m.authorizeRuntime))
 	case "memory_revision":
 		raw, err = sdkJSON(client.GetMemoryRevision(ctx, m.authorizeRuntime))
+	case "capabilities":
+		raw, err = sdkJSON(client.GetCapabilities(ctx, m.authorizeRuntime))
 	case "doctor":
 		var in struct {
 			Remote *bool `json:"remote"`

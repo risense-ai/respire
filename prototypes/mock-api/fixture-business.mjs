@@ -235,6 +235,19 @@ export function extendFixture(state) {
         summary:{total:items.length,pool_total:items.length,trivial_skipped:0,proposed:0,dry_run:true}
       });
     }
+    if (key === "GET /v1/capabilities") {
+      return ok({
+        schema_version: 1,
+        cli_version: "2.0.0-mock",
+        capabilities: {
+          memory_list_metadata: true,
+          memory_metadata_flags: true,
+          memory_metadata_gate_default: false,
+          rerank: false,
+          model: { install: false, install_rerank: false, profile_contract: 1, transport_contract: 1, methods: ["model.catalog","model.configure","model.switch","model.resume","model.progress","model.probe"], selection_scope: "library" }
+        }
+      });
+    }
     if (key === "GET /v1/models/engine") {
       return ok({engine:engineState.engine,model:engineState.model,variants:[{name:"quantized"}],active_selection:null});
     }

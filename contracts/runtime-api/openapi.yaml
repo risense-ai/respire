@@ -996,6 +996,26 @@ paths:
                 $ref: "#/components/schemas/ProblemDetails"
         default:
           $ref: "#/components/responses/RuntimeProblem"
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [host]
+      summary: Read local runtime feature and contract capabilities
+      responses:
+        "200":
+          description: Local runtime feature and contract capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
 
   /v1/doctor:
     get:
@@ -4109,3 +4129,13 @@ components:
             type: "object"
         active_selection:
           type: ["object", "null"]
+    CapabilitiesResponse:
+      type: "object"
+      required: ["schema_version", "cli_version", "capabilities"]
+      properties:
+        schema_version:
+          type: "integer"
+        cli_version:
+          type: "string"
+        capabilities:
+          type: "object"
