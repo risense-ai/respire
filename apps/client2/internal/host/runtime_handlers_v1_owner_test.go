@@ -304,11 +304,14 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 	}
 	caps.Store(`["openapi.v1","auth.handshake.v1","grants.v1.create"]`)
 
-	// Missing .owner-credentials falls back cleanly
+	// Missing .owner-credentials falls back cleanly for grant_list, but fails closed for grant_create when grants.v1.create is advertised
 	if err := os.Remove(filepath.Join(credDir, "secret")); err != nil {
 		t.Fatal(err)
 	}
 	if _, handled, err := m.executeV1Operation(ctx, "grant_list", "op-1", nil); handled || err != nil {
-		t.Fatalf("missing owner credentials should fall back, got handled=%v err=%v", handled, err)
+		t.Fatalf("missing owner credentials should fall back for grant_list, got handled=%v err=%v", handled, err)
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "grant_create", "op-1", json.RawMessage(`{"root":"`+grantUUID.String()+`","label":"reader"}`)); !handled || err == nil {
+		t.Fatalf("missing owner credentials should fail closed for grant_create, got handled=%v err=%v", handled, err)
 	}
 }

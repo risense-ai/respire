@@ -158,7 +158,11 @@ struct CreateGrantInput {
 }
 
 fn parse_create_grant_body(bytes: &[u8]) -> V1Result<OwnerCall> {
-    let input: CreateGrantInput = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if !value.is_object() {
+        return Err(invalid());
+    }
+    let input: CreateGrantInput = serde_json::from_value(value).map_err(|_| invalid())?;
     let root_id = full_grant_id(&input.root_id).map_err(|_| invalid())?;
     if input.label.trim().is_empty() || input.label.len() > 128 {
         return Err(invalid());
@@ -369,6 +373,7 @@ mod tests {
         )
         .is_err());
         assert!(parse(Endpoint::Reviews, "/v1/memories/%ff/reviews").is_err());
+        assert!(parse_create_grant_body(br#"["00000000-0000-4000-8000-000000000001","label"]"#).is_err());
     }
 
     #[tokio::test]

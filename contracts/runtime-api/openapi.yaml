@@ -1546,6 +1546,12 @@ paths:
       responses:
         "201":
           description: Access grant created
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum: [no-store]
           content:
             application/json:
               schema:
@@ -2357,7 +2363,7 @@ components:
       type: apiKey
       in: header
       name: X-Respire-Handshake-Proof
-      description: Handshake-only single-use proof derived from the protected Runtime credential by the same OS user. It is not available from HTTP discovery, is not a bearer, and must never be populated automatically by an ordinary HTTP client.
+      description: Single-use proof derived from the protected Runtime credential by the same OS user (used by /v1/auth/handshake and POST /v1/grants). It is not available from HTTP discovery, is not a bearer, and must never be populated automatically by an ordinary HTTP client.
     scopedOwnerBearer:
       type: http
       scheme: bearer

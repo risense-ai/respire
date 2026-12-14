@@ -391,7 +391,7 @@ export function extendFixture(state) {
     if (key === "POST /v1/grants") {
       const proof = headers["x-respire-handshake-proof"];
       const challengeExpires = challenges.get(proof);
-      if (!challenges.delete(proof) || challengeExpires <= currentTime() || !account)
+      if (!challengeExpires || challengeExpires <= currentTime() || !account)
         problem(401,"owner_proof_rejected","Synthetic owner proof rejected.");
       if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
       if (Object.keys(body).some(k => k !== "root_id" && k !== "label")) problem(400,"invalid_request","Unknown grant field.");
@@ -399,6 +399,7 @@ export function extendFixture(state) {
       if (typeof body.label !== "string" || !body.label.trim() || new TextEncoder().encode(body.label).length > 128) problem(400,"invalid_request","Enter a valid grant label.");
       const root = body.root_id.toLowerCase();
       if (!items.some(m => m.id === root)) problem(404,"memory_not_found","Memory not found.");
+      challenges.delete(proof);
       const grant = {id:"00000000-0000-4000-8000-" + String(100 + grants.length).padStart(12, "0"), label:body.label, root_id:root, created_at:stamp, revoked:false};
       grants.push(grant);
       return ok({grant, token:"synthetic-grant-token-" + grants.length}, 201);

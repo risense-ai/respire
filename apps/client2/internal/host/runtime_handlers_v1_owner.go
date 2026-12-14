@@ -187,9 +187,6 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 		}
 		proof, err := m.signOwnerProof(health, scopeBit)
 		if err != nil {
-			if errors.Is(err, errOwnerHandshakeBypass) {
-				return false, nil, nil
-			}
 			return true, nil, err
 		}
 		if err := m.markV1Operation(id, ""); err != nil {

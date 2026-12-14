@@ -244,7 +244,7 @@ pub(super) mod service {
         count, decimal_id, full_grant_id, project_conflicts, project_grant, project_grants,
         project_stats, timestamp, ConflictMetadata, ConflictState, PageLimit, ProjectionError,
     };
-    use respire_app::transport::local::{ConflictMetadataState, LocalStore};
+    use respire_app::transport::local::{ConflictMetadataState, LocalStore, MissingGrantRoot};
     use respire_app::MemoryTransport;
     use serde_json::{json, Value};
 
@@ -274,10 +274,13 @@ pub(super) mod service {
         root_id: &str,
         label: &str,
     ) -> Result<Value, ServiceError> {
-        if !storage(store.active_memory_exists(root_id))? {
-            return Err(ServiceError::NotFound);
-        }
-        let (grant, token) = storage(store.create_grant(root_id, label))?;
+        let (grant, token) = store.create_grant(root_id, label).map_err(|err| {
+            if err.downcast_ref::<MissingGrantRoot>().is_some() {
+                ServiceError::NotFound
+            } else {
+                ServiceError::StorageUnavailable
+            }
+        })?;
         Ok(json!({
             "grant": project_grant(&grant)?,
             "token": token,
