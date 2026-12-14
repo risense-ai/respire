@@ -3,7 +3,8 @@ export function extendFixture(state) {
   const {problem,integer,stamp,config,deleted,queries,queryDetails,reviews,receipts,ops,canAccessOperation} = state;
   let feedbackRevision = 0;
   const journalVersions = new Map();
-  return function route({key,method,path,url,body,space,items,diary,itemById,text,validateMemory,ok,record,create,update}) {
+  const purged = new Set();
+  return function route({key,method,path,url,body,space,items,allItems,diary,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const receipt = /^\/v1\/memories\/receipts\/([^/]+)$/.exec(path);
     if (method === "GET" && receipt) {
@@ -72,6 +73,23 @@ export function extendFixture(state) {
       const input = {title:body.title};
       for (const field of ["operation_id","idempotency_key","expected_scope"]) if (field in body) input[field] = body[field];
       return update(retitle[1],input);
+    }
+    const lifecycle = /^\/v1\/memories\/([^/]+)\/(restore|purge|promote)$/.exec(path);
+    if (method === "POST" && lifecycle) {
+      const [,id,action] = lifecycle;
+      const item = allItems.find(entry => entry.id === id);
+      if (!item || (action !== "purge" && deleted.has(item.id) && purged.has(item.id))) problem(404,"memory_not_found","Unknown memory in this space.");
+      if (action === "promote") {
+        if (deleted.has(item.id) || !item.parent_id) return ok({id:item.id,new_parent:"",changed:false,reason:"already_root_or_deleted"});
+        const grandparent = items.find(entry => entry.id === item.parent_id)?.parent_id ?? "";
+        item.parent_id = grandparent || null; record(item,"promote");
+        return ok({id:item.id,new_parent:grandparent,changed:true});
+      }
+      if (action === "restore") {
+        if (deleted.delete(item.id)) record(item,"restore");
+        return ok({id:item.id,restored:true});
+      }
+      deleted.add(item.id); purged.add(item.id); record(item,"purge"); return ok({id:item.id,purged:true});
     }
     const chain = /^\/v1\/memories\/([^/]+)\/chain$/.exec(path);
     if (method === "GET" && chain) {

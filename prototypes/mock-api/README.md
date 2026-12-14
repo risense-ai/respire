@@ -30,7 +30,7 @@ Its deterministic proof and lease values are deliberately synthetic and must nev
 be used against a production Runtime. HTTP previews use a monotonic clock;
 direct fixture tests advance a deterministic clock explicitly.
 
-All 63 canonical method/templates are exercised through the HTTP adapter by the parity suite. Tests
+All 66 canonical method/templates are exercised through the HTTP adapter by the parity suite. Tests
 read `contracts/runtime-api/openapi.yaml` directly and check exact coverage,
 request schemas, success/problem status and media mappings, response schemas,
 and typed SSE `OperationEvent` frames. The small test-only parser supports the
