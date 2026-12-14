@@ -13,7 +13,10 @@ use std::{
 
 use super::{
     compatibility::full_grant_id,
-    owner_control::{admit_action, bounded_blocking, submit},
+    owner_control::{
+        admit_action, bounded_blocking, consume_create_grant_proof, screen_create_grant_proof,
+        submit,
+    },
     owner_operations::OwnerCall,
     owner_scope::OwnerAction,
     problem::{Problem, V1Result},
@@ -181,11 +184,66 @@ async fn handle(
         return Err(super::method_not_allowed().await);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    let local = super::local_addr(&parts, state.bound);
-    let allow_lan = state.allow_lan && !matches!(endpoint, Endpoint::CreateGrant);
-    let lan_candidate =
-        super::owner_request::admit_selected_with_lan(&parts, peer, local, allow_lan)?;
     let expires = tokio::time::Instant::from_std(deadline);
+    if matches!(endpoint, Endpoint::CreateGrant) {
+        super::owner_request::admit_loopback_only(&parts, peer, state.bound)?;
+        let (parts, proof) = tokio::time::timeout_at(
+            expires,
+            bounded_blocking(move || screen_create_grant_proof(&parts).map(|p| (parts, p))),
+        )
+        .await
+        .map_err(|_| {
+            Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "runtime_unavailable",
+                "Runtime unavailable",
+            )
+        })??;
+        if parts.uri.query().is_some_and(|q| !q.is_empty()) {
+            return Err(invalid());
+        }
+        let body_expires = expires.min(tokio::time::Instant::now() + crate::network::IO_WAIT);
+        let bytes = match tokio::time::timeout_at(
+            body_expires,
+            body::to_bytes(body, MAX_GRANT_CREATE_BODY),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => {
+                return Err(Problem::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request_body_limit",
+                    "Request body exceeds limit",
+                ));
+            }
+            Err(_) => {
+                return Err(Problem::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request_body_timeout",
+                    "Request body incomplete",
+                ));
+            }
+        };
+        let call = parse_create_grant_body(&bytes)?;
+        let auth = tokio::time::timeout_at(
+            expires,
+            bounded_blocking(move || consume_create_grant_proof(&proof)),
+        )
+        .await
+        .map_err(|_| {
+            Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "runtime_unavailable",
+                "Runtime unavailable",
+            )
+        })??;
+        return submit(call, auth, deadline).await;
+    }
+
+    let local = super::local_addr(&parts, state.bound);
+    let lan_candidate =
+        super::owner_request::admit_selected_with_lan(&parts, peer, local, state.allow_lan)?;
 
     // Check the credential under a shared permit before reading the body.
     let (parts, auth) = tokio::time::timeout_at(
@@ -211,38 +269,8 @@ async fn handle(
         )
     })??;
 
-    let body_expires = expires.min(tokio::time::Instant::now() + crate::network::IO_WAIT);
-    if matches!(endpoint, Endpoint::CreateGrant) {
-        if parts.uri.query().is_some_and(|q| !q.is_empty()) {
-            return Err(invalid());
-        }
-        let bytes = match tokio::time::timeout_at(
-            body_expires,
-            body::to_bytes(body, MAX_GRANT_CREATE_BODY),
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) => {
-                return Err(Problem::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "request_body_limit",
-                    "Request body exceeds limit",
-                ));
-            }
-            Err(_) => {
-                return Err(Problem::new(
-                    StatusCode::REQUEST_TIMEOUT,
-                    "request_body_timeout",
-                    "Request body incomplete",
-                ));
-            }
-        };
-        let call = parse_create_grant_body(&bytes)?;
-        return submit(call, auth, deadline).await;
-    }
-
     let call = endpoint.parse(&parts.uri)?;
+    let body_expires = expires.min(tokio::time::Instant::now() + crate::network::IO_WAIT);
     match tokio::time::timeout_at(body_expires, body::to_bytes(body, 0)).await {
         Ok(Ok(_)) => submit(call, auth, deadline).await,
         Ok(Err(_)) => Err(invalid()),
@@ -372,7 +400,7 @@ mod tests {
         let Err(err) = handle(Endpoint::CreateGrant, state, local_peer, lan_token_req).await else {
             anyhow::bail!("LAN token on create_grant must fail");
         };
-        assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
+        assert_eq!(err.into_response().status(), StatusCode::UNAUTHORIZED);
         Ok(())
     }
 }

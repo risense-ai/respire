@@ -3,7 +3,7 @@ import test from "node:test";
 import {methods,schemas,validate} from "./contract-check.mjs";
 import {harness,local,proofHeaders} from "./http-harness.mjs";
 
-const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read","grants:create"];
+const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
 const grant = "00000000-0000-4000-8000-000000000001";
 const cases = [
   ["GET /v1/health",200], ["GET /v1/status/light",200], ["GET /v1/memories",200],
@@ -115,7 +115,7 @@ for (const [key,expected,input,query] of cases) test(key + " maps success and RF
       assert.equal(owner.status,200);
       headers = {...local,authorization:"Bearer " + owner.json().access_token};
     }
-    if (template === "/v1/auth/handshake") headers = await issueProof(h);
+    if (template === "/v1/auth/handshake" || key === "POST /v1/grants") headers = await issueProof(h);
     if (methods.get(key).requestSchema && body !== undefined) validate(body,methods.get(key).requestSchema);
     const response = await h.call(method,url,body,headers);
     assert.equal(response.status,expected,response.text);

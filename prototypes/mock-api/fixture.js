@@ -93,7 +93,7 @@
     const queryDetails = new Map();
     const receipts = new Map();
     const reviews = new Map();
-    const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read","grants:create"];
+    const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
     const leases = new Map();
     const challenges = new Map();
     let challengeSequence = 0;
@@ -249,21 +249,21 @@
         if (!challenges.delete(proof) || challengeExpires <= currentTime() || !account)
           problem(401,"owner_proof_rejected","Synthetic owner proof rejected.");
         if (Object.keys(body).some(k => k !== "scopes") || !Array.isArray(body.scopes) || !body.scopes.length ||
-            body.scopes.length > 7 || new Set(body.scopes).size !== body.scopes.length || body.scopes.some(s => !scopes.includes(s)))
+            body.scopes.length > 6 || new Set(body.scopes).size !== body.scopes.length || body.scopes.some(s => !scopes.includes(s)))
           problem(400,"invalid_scopes","Select distinct supported fixture scopes.");
         const access_token = "synthetic-owner-lease-" + scenario + "-" + (++leaseSequence);
         for (const [token,lease] of leases) if (lease.expires <= currentTime()) leases.delete(token);
         leases.set(access_token,{account,space:activeSpace(),scopes:[...body.scopes],expires:currentTime() + 300});
         return ok({access_token,token_type:"Bearer",expires_in:300,scopes:[...body.scopes]});
       }
-      const required = path === "/v1/grants" ? (method === "POST" ? "grants:create" : "grants:read") : /^\/v1\/grants\/[^/]+$/.test(path) ? "grants:revoke" :
+      const required = key === "GET /v1/grants" ? "grants:read" : /^\/v1\/grants\/[^/]+$/.test(path) ? "grants:revoke" :
         path === "/v1/stats" ? "stats:read" : path === "/v1/query-log" ? "query-log:read" :
         /^\/v1\/memories\/[^/]+\/reviews$/.test(path) ? "reviews:read" : path === "/v1/sync/conflicts" ? "sync-conflicts:read" : null;
       const lease = required && headers.authorization?.startsWith("Bearer ") ? leases.get(headers.authorization.slice(7)) : undefined;
       if (required) {
         if (!lease || lease.account !== account || lease.space !== activeSpace() || lease.expires <= currentTime()) problem(401,"owner_token_required","Use an unexpired synthetic owner lease.");
         if (!lease.scopes.includes(required)) problem(403,"scope_denied","The fixture lease does not allow this operation.");
-      } else if (key !== "GET /v1/health" && headers.authorization !== "Bearer synthetic-preview-only") {
+      } else if (key !== "GET /v1/health" && key !== "POST /v1/grants" && headers.authorization !== "Bearer synthetic-preview-only") {
         problem(401,"unauthorized","Use the synthetic preview bearer.");
       }
       const spacePath = /^\/v1\/spaces\/([^/]+)(?:\/members)?$/.exec(path);
@@ -297,7 +297,7 @@
         if (value.parent_id != null) itemById(value.parent_id);
       };
       const limit = () => integer(url.searchParams.get("limit") ?? 50,1,200,"limit");
-      const extended = extension?.({key,method,path,url,body,space,items,allItems,diary,grants,itemById,text,validateMemory,ok,record,
+      const extended = extension?.({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,itemById,text,validateMemory,ok,record,
         create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;

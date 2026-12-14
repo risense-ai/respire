@@ -79,6 +79,7 @@ impl SoftLogout {
 
 pub(super) enum OwnerAuth {
     NativeLease(LeaseTicket),
+    VerifiedOwner(OwnerBinding),
     LanToken([u8; 32]),
 }
 
@@ -285,6 +286,40 @@ pub(super) fn admit_action(parts: &Parts, action: OwnerAction) -> V1Result<Lease
     })
 }
 
+const CREATE_GRANT_SCOPE_MASK: u8 = 1 << 6;
+
+pub(super) fn screen_create_grant_proof(parts: &Parts) -> V1Result<String> {
+    let proof = parts
+        .headers
+        .get("x-respire-handshake-proof")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(unauthorized)?
+        .to_owned();
+    with_active(|owner, live| {
+        if !owner.matches(live) {
+            return Err(unavailable());
+        }
+        let wall = wall_ms().ok_or_else(unavailable)?;
+        owner
+            .screen_scoped(live, &proof, CREATE_GRANT_SCOPE_MASK, wall)
+            .map_err(|_| unauthorized())?;
+        Ok(proof)
+    })
+}
+
+pub(super) fn consume_create_grant_proof(proof: &str) -> V1Result<OwnerAuth> {
+    with_active(|owner, live| {
+        if !owner.matches(live) {
+            return Err(unavailable());
+        }
+        let wall = wall_ms().ok_or_else(unavailable)?;
+        owner
+            .consume_scoped(live, proof, CREATE_GRANT_SCOPE_MASK, wall)
+            .map_err(|_| unauthorized())?;
+        Ok(OwnerAuth::VerifiedOwner(live.clone()))
+    })
+}
+
 /// No unbounded background queue of requests that hold owner/session I/O.
 pub(super) async fn bounded_blocking<T: Send + 'static>(
     run: impl FnOnce() -> V1Result<T> + Send + 'static,
@@ -393,6 +428,18 @@ fn service_work(work: Work, store: Option<&LocalStore>, ownership: &LibraryLock)
                         with_bound_native(&live, |owner, live| {
                             execute(&mut || {
                                 owner.recheck(live, &ticket, action).map_err(|_| unauthorized())
+                            })
+                        })
+                    }
+                    OwnerAuth::VerifiedOwner(bound) => {
+                        let live = binding(account, profile, instance, generation, vault_epoch);
+                        with_bound_native(&live, |owner, live| {
+                            execute(&mut || {
+                                if *live == bound && owner.matches(live) {
+                                    Ok(())
+                                } else {
+                                    Err(unauthorized())
+                                }
                             })
                         })
                     }

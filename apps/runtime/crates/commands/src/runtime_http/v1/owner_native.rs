@@ -89,6 +89,28 @@ impl NativeOwner {
             .map(|_| ())
     }
 
+    pub(super) fn screen_scoped(
+        &mut self,
+        live: &OwnerBinding,
+        proof: &str,
+        scope_mask: u8,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        self.registry
+            .screen_scoped_proof(Some(live), self.record.as_bytes(), proof, scope_mask, wall_ms)
+    }
+
+    pub(super) fn consume_scoped(
+        &mut self,
+        live: &OwnerBinding,
+        proof: &str,
+        scope_mask: u8,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        self.registry
+            .consume_scoped_proof(Some(live), self.record.as_bytes(), proof, scope_mask, wall_ms)
+    }
+
     /// Only a local native owner proof for the exact private model job may
     /// yield admission. Ordinary owner permits and /rpc tokens never enter here.
     pub(super) fn consume_model(

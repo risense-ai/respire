@@ -5,7 +5,7 @@ import {harness,local,proofHeaders} from "./http-harness.mjs";
 import {validate,schemas} from "./contract-check.mjs";
 import {extendFixture} from "./fixture-business.mjs";
 
-const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read","grants:create"];
+const scopes = ["grants:read","grants:revoke","stats:read","query-log:read","reviews:read","sync-conflicts:read"];
 const failure = status => e=>e.problem?.status === status;
 const challenge = f => proofHeaders(f.request("POST","/preview/owner-challenge").data.challenge);
 function owner(f,selected = scopes) {
@@ -423,21 +423,23 @@ test("grant revocation retains metadata and conflicts retain exact decimal revis
   const grant = call("GET","/v1/grants").data.items[0];
   assert.ok(f.request("GET","/v1/health").data.capabilities.includes("grants.v1.create"));
   assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("grants.v1.create"));
-  assert.throws(()=>f.request("POST","/v1/grants?unexpected=1",{root_id:"00000000-0000-4000-8000-000000000002",label:"Bad query"},auth),failure(400));
+  assert.throws(()=>f.request("POST","/v1/grants?unexpected=1",{root_id:"00000000-0000-4000-8000-000000000002",label:"Bad query"},challenge(f)),failure(400));
   assert.equal(call("GET","/v1/grants").data.items.length,1);
-  const created = f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Field reader"},auth);
+  const createProof = challenge(f);
+  const created = f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Field reader"},createProof);
   assert.equal(created.status,201);
   assert.ok(created.data.token);
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Replay"},createProof),failure(401));
   assert.equal(call("GET","/v1/grants").data.items.length,2);
-  assert.equal(f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"\u4e2d".repeat(42)},auth).status,201);
-  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"\u4e2d".repeat(43)},auth),failure(400));
-  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000099",label:"Missing"},auth),failure(404));
+  assert.equal(f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"\u4e2d".repeat(42)},challenge(f)).status,201);
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"\u4e2d".repeat(43)},challenge(f)),failure(400));
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000099",label:"Missing"},challenge(f)),failure(404));
   const emptyFixture = globalThis.RespireFixture.create("empty",{extend:extendFixture});
   emptyFixture.request("POST","/v1/host/transactions/login",{mode:"offline_keygen"});
-  assert.throws(()=>emptyFixture.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Empty"},owner(emptyFixture)),failure(404));
+  assert.throws(()=>emptyFixture.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Empty"},challenge(emptyFixture)),failure(404));
   const wrongSpace = globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
   wrongSpace.request("PATCH","/v1/spaces/archive",{active:true});
-  assert.throws(()=>wrongSpace.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Wrong space"},owner(wrongSpace)),failure(404));
+  assert.throws(()=>wrongSpace.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Wrong space"},challenge(wrongSpace)),failure(404));
   for (const id of [grant.id,grant.id,"00000000-0000-4000-8000-000000000099"])
     assert.equal(call("DELETE","/v1/grants/"+id).status,204);
   assert.equal(call("GET","/v1/grants").data.items[0].revoked,true);
@@ -458,7 +460,7 @@ test("grant revocation retains metadata and conflicts retain exact decimal revis
   assert.equal(lightAfterDelete.memory_count,499);
   assert.equal(lightAfterDelete.local_total,500);
   assert.equal(f.request("DELETE","/v1/memories/00000000-0000-4000-8000-000000000002").status,204);
-  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Deleted"},auth),failure(404));
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Deleted"},challenge(f)),failure(404));
 });
 test("cancelled operations retain data and stale organize targets fail explicitly",()=>{
   const f = globalThis.RespireFixture.create("rich-1k");

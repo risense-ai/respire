@@ -1534,10 +1534,9 @@ paths:
       operationId: createAccessGrant
       tags: [memories]
       summary: Create an access grant for a memory subtree in the active library
-      description: Requires an authenticated Runtime-local request bound to the active library. The bearer grant token is returned once at creation and never stored in plaintext.
+      description: Requires a one-shot loopback X-Respire-Handshake-Proof carrying scope mask 0x40 (bit 6) bound to the active library. The bearer grant token is returned once at creation with Cache-Control no-store and never stored in plaintext.
       security:
-        - scopedOwnerBearer: []
-      x-respire-required-scope: "grants:create"
+        - privateLocalOwnerProof: []
       requestBody:
         required: true
         content:
@@ -1551,8 +1550,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AccessGrantCreateResponse"
-        "401":
-          $ref: "#/components/responses/LocalBearerUnauthorized"
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
@@ -1724,8 +1721,8 @@ paths:
         8-byte big-endian Unix timestamp in milliseconds, a fresh 16-byte cryptographically random nonce,
         a one-byte scope mask, and a 32-byte HMAC-SHA-256 tag. The tag authenticates the ASCII domain
         respire-local-owner-proof-v1 followed by one NUL byte and then the preceding 41 bytes before the tag.
-        Scope mask bits 0 through 6 are grants:read, grants:revoke, stats:read, query-log:read, reviews:read,
-        sync-conflicts:read, and grants:create respectively. The mask must be nonzero and no other bits are accepted.
+        Scope mask bits 0 through 5 are grants:read, grants:revoke, stats:read, query-log:read, reviews:read,
+        and sync-conflicts:read respectively. The mask must be nonzero and no other bits are accepted.
         Reject future timestamps. Do not evict unexpired proof replay records to accept newer proofs.
         The Runtime derives the account, profile, instance, and generation from authoritative live state.
         A proof is bound to that exact state and exactly the approved scope set. The exchange grants all
@@ -3395,7 +3392,7 @@ components:
         scopes:
           type: array
           minItems: 1
-          maxItems: 7
+          maxItems: 6
           uniqueItems: true
           items:
             $ref: "#/components/schemas/OwnerAccessScope"
@@ -3420,14 +3417,14 @@ components:
         scopes:
           type: array
           minItems: 1
-          maxItems: 7
+          maxItems: 6
           uniqueItems: true
           items:
             $ref: "#/components/schemas/OwnerAccessScope"
 
     OwnerAccessScope:
       type: string
-      enum: ["grants:read", "grants:revoke", "stats:read", "query-log:read", "reviews:read", "sync-conflicts:read", "grants:create"]
+      enum: ["grants:read", "grants:revoke", "stats:read", "query-log:read", "reviews:read", "sync-conflicts:read"]
 
     ExpectedMemoryScope:
       type: "object"

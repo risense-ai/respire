@@ -24,7 +24,6 @@ pub(super) async fn check(app: &Router, alpha: &str, beta: &str, a: &Value, b: &
         Ok((create(alpha, a, "alpha-only grant")?, create(beta, b, "beta-only grant")?))
     }).await.map_err(|failure| anyhow::anyhow!("fixture grants: {failure:?}"))?;
     let native = obtain_owner_lease(app).await?;
-    let read_only = obtain_owner_lease_with_scopes(app, 1, &["grants:read"]).await?;
     let get = |path| request(app, "GET", path, Some(&native));
     let stats = json_response(get("/v1/stats").await?, StatusCode::OK).await?;
     assert_eq!(stats["local_total"], 1);
@@ -33,19 +32,26 @@ pub(super) async fn check(app: &Router, alpha: &str, beta: &str, a: &Value, b: &
     let grants = grants["items"].as_array().context("selected grant list")?;
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0]["id"], beta_grant);
-    let denied = send(app, "POST", "/v1/grants", Some(&read_only), Some(json!({"root_id": b_id, "label": "denied"}))).await?;
+    let wrong_mask = issue_owner_proof(app, 1).await?;
+    let denied = send_with_proof(app, "/v1/grants", &wrong_mask, json!({"root_id": b_id, "label": "denied"})).await?;
     assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    let bad_root = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": "not-a-uuid", "label": "bad"}))).await?;
+    let bearer_only = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": b_id, "label": "bearer"}))).await?;
+    assert_eq!(bearer_only.status(), StatusCode::UNAUTHORIZED);
+    let create_proof = issue_owner_proof(app, 1 << 6).await?;
+    let bad_root = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": "not-a-uuid", "label": "bad"})).await?;
     assert_eq!(bad_root.status(), StatusCode::BAD_REQUEST);
-    let empty_label = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": b_id, "label": "   "}))).await?;
+    let empty_label = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": b_id, "label": "   "})).await?;
     assert_eq!(empty_label.status(), StatusCode::BAD_REQUEST);
-    let extra_field = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": b_id, "label": "ok", "extra": 1}))).await?;
+    let extra_field = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": b_id, "label": "ok", "extra": 1})).await?;
     assert_eq!(extra_field.status(), StatusCode::BAD_REQUEST);
-    let missing = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": "00000000-0000-4000-8000-000000000099", "label": "missing"}))).await?;
+    let missing = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": "00000000-0000-4000-8000-000000000099", "label": "missing"})).await?;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
-    let created_res = send(app, "POST", "/v1/grants", Some(&native), Some(json!({"root_id": b_id, "label": "created via v1"}))).await?;
+    let create_proof = issue_owner_proof(app, 1 << 6).await?;
+    let created_res = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": b_id, "label": "created via v1"})).await?;
     assert_eq!(created_res.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("no-store"));
     let created = json_response(created_res, StatusCode::CREATED).await?;
+    let replay = send_with_proof(app, "/v1/grants", &create_proof, json!({"root_id": b_id, "label": "replay"})).await?;
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
     let created_id = created["grant"]["id"].as_str().context("created grant id")?.to_owned();
     assert_eq!(created["grant"]["root_id"], b_id);
     assert_eq!(created["grant"]["label"], "created via v1");
@@ -76,12 +82,17 @@ pub(super) async fn check(app: &Router, alpha: &str, beta: &str, a: &Value, b: &
     Ok(())
 }
 
-async fn obtain_owner_lease(app: &Router) -> Result<String> {
-    let scopes = ["grants:read", "grants:revoke", "stats:read", "query-log:read", "reviews:read", "sync-conflicts:read", "grants:create"];
-    obtain_owner_lease_with_scopes(app, 127, &scopes).await
+async fn send_with_proof(app: &Router, path: &str, proof: &str, body: Value) -> Result<Response> {
+    let request = Request::post(path)
+        .header(header::HOST, BOUND.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Respire-Handshake-Proof", proof)
+        .extension(ConnectInfo(crate::network::Peer(BOUND)))
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    Ok(app.clone().oneshot(request).await?)
 }
 
-async fn obtain_owner_lease_with_scopes(app: &Router, mask: u8, scopes: &[&str]) -> Result<String> {
+async fn issue_owner_proof(app: &Router, mask: u8) -> Result<String> {
     let health = json_response(request(app, "GET", "/v1/health", None).await?, StatusCode::OK).await?;
     let instance = health["instance_id"].as_str().context("serving instance ID")?;
     let base = crate::rpc_worker::runtime_dir();
@@ -94,12 +105,21 @@ async fn obtain_owner_lease_with_scopes(app: &Router, mask: u8, scopes: &[&str])
         }
     }).await.context("owner fixture did not publish its real private credential")?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
-    let challenge = proof::issue(record.as_bytes(), mask, u64::try_from(stamp)?)
-        .context("native owner proof")?;
+    Ok(proof::issue(record.as_bytes(), mask, u64::try_from(stamp)?)
+        .context("native owner proof")?.as_str().to_owned())
+}
+
+async fn obtain_owner_lease(app: &Router) -> Result<String> {
+    let scopes = ["grants:read", "grants:revoke", "stats:read", "query-log:read", "reviews:read", "sync-conflicts:read"];
+    obtain_owner_lease_with_scopes(app, 63, &scopes).await
+}
+
+async fn obtain_owner_lease_with_scopes(app: &Router, mask: u8, scopes: &[&str]) -> Result<String> {
+    let challenge = issue_owner_proof(app, mask).await?;
     let request = Request::post("/v1/auth/handshake")
         .header(header::HOST, BOUND.to_string())
         .header(header::CONTENT_TYPE, "application/json")
-        .header("X-Respire-Handshake-Proof", challenge.as_str())
+        .header("X-Respire-Handshake-Proof", challenge)
         .extension(ConnectInfo(crate::network::Peer(BOUND)))
         .body(Body::from(serde_json::to_vec(&json!({"scopes": scopes}))?))?;
     let response = app.clone().oneshot(request).await?;

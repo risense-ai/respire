@@ -79,8 +79,6 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 				expectedBit = 1 << 3
 			case "sync-conflicts:read":
 				expectedBit = 1 << 5
-			case "grants:create":
-				expectedBit = 1 << 6
 			default:
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -121,7 +119,16 @@ func TestExecuteV1OwnerOperations(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"items":[{"id":"` + grantUUID.String() + `","label":"codex","root_id":"` + grantUUID.String() + `","created_at":"2026-12-13T00:00:00Z","revoked":false}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/grants":
-			if r.Header.Get("Authorization") != "Bearer owner-token-grants:create" {
+			proof := r.Header.Get("X-Respire-Handshake-Proof")
+			rawProof, decErr := hex.DecodeString(strings.TrimPrefix(proof, "rhp1_"))
+			if !strings.HasPrefix(proof, "rhp1_") || decErr != nil || len(rawProof) != 73 || rawProof[40] != 1<<6 {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			mac := hmac.New(sha256.New, secret[0:32])
+			mac.Write([]byte("respire-local-owner-proof-v1\x00"))
+			mac.Write(rawProof[:41])
+			if !hmac.Equal(mac.Sum(nil), rawProof[41:]) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
