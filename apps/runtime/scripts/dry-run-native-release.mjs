@@ -48,8 +48,9 @@ assert.equal(/\[\[package\]\]\r?\nname = "respire_runtime"\r?\nversion = "([^"]+
   'Tag differs from checked-in Runtime lockfile');
 
 const work = mkdtempSync(join(nativeRealpath(env.RUNNER_TEMP), `runtime-release-${lane}-`));
-const targetDir = join(work, 'cargo-target'), cargoLog = join(work, 'cargo.jsonl');
-mkdirSync(targetDir);
+const targetDir = join(nativeRealpath(env.RUNNER_TEMP), `runtime-cargo-target-${lane}`);
+const cargoLog = join(work, 'cargo.jsonl');
+mkdirSync(targetDir, {recursive: true});
 
 async function hashFile(file) {
   const hash = createHash('sha256');
