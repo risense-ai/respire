@@ -131,6 +131,12 @@ export function extendFixture(state) {
       ({title,ai:false,gist:items.filter(item=>item.category === title).length+" fixture memories"}))});
     if (key === "GET /v1/prompt") return ok({instructions:`Use the fixture workspace ${space} (${items.length} active memories). Recall relevant notes and cite their IDs.`});
     if (key === "GET /v1/agent-config") return ok({source:"fixture",...config});
+    if (key === "GET /v1/memory-revision") return ok({profile:space,revision:"fixture-rev-"+allItems.reduce((n,m)=>n+(reviews.get(m.id)?.length??0),0)});
+    if (key === "GET /v1/doctor") {
+      const remote = url.searchParams.get("remote");
+      if (remote !== null && !["true","false"].includes(remote)) problem(400,"invalid_parameter","Invalid remote flag.");
+      return ok({command:"doctor",status:"ok",summary:{runtime_version:"fixture",scope:"runtime",pass:1,warn:0,fail:0,skip:0,total:1},items:[{name:"store",status:"ok",value:items.length+" entries"}],actions:[],errors:[],details:{remote_checked:remote === "true"}});
+    }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
       if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) problem(400,"invalid_parameter","Invalid review time.");

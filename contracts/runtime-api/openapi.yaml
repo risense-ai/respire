@@ -852,6 +852,54 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/memory-revision:
+    get:
+      operationId: getMemoryRevision
+      tags: [host]
+      summary: Read active local memory profile and revision without unlocking
+      responses:
+        "200":
+          description: Local memory profile and revision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryRevisionResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/doctor:
+    get:
+      operationId: getDoctor
+      tags: [host]
+      summary: Run read-only Runtime diagnostics
+      parameters:
+        - name: remote
+          in: query
+          required: false
+          schema:
+            type: "boolean"
+      responses:
+        "200":
+          description: Runtime diagnostic envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DoctorResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/host/config:
     get:
       operationId: getHostConfig
@@ -3127,3 +3175,49 @@ components:
           type: "boolean"
         reason:
           type: "string"
+    MemoryRevisionResponse:
+      type: "object"
+      required: ["profile", "revision"]
+      properties:
+        profile:
+          type: "string"
+        revision:
+          type: "string"
+    DoctorItem:
+      type: "object"
+      required: ["name", "status", "value"]
+      properties:
+        name:
+          type: "string"
+        status:
+          type: "string"
+          enum: ["ok", "warn", "fail", "skip", "pending"]
+        value:
+          type: "string"
+        action:
+          type: "string"
+    DoctorResponse:
+      type: "object"
+      required: ["command", "status", "summary", "items", "actions", "errors", "details"]
+      properties:
+        command:
+          type: "string"
+        status:
+          type: "string"
+          enum: ["ok", "warn", "fail", "skip", "pending"]
+        summary:
+          type: "object"
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/DoctorItem"
+        actions:
+          type: "array"
+          items:
+            type: "string"
+        errors:
+          type: "array"
+          items:
+            type: "string"
+        details:
+          type: "object"

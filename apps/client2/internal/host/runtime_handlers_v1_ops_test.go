@@ -498,3 +498,62 @@ func TestExecuteV1MemoryLifecycleOperations(t *testing.T) {
 		t.Fatalf("missing capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1DiagnosticsOperations(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","diagnostics.v1"]`)
+	var legacyCalled atomic.Bool
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/memory-revision":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"profile":"/tmp/respire","revision":"rev-42"}`))
+		case "/v1/doctor":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			remote := r.URL.Query().Get("remote")
+			_, _ = w.Write([]byte(`{"command":"doctor","status":"ok","summary":{"remote":"` + remote + `"},"items":[],"actions":[],"errors":[],"details":{}}`))
+		case "/api/rpc":
+			legacyCalled.Store(true)
+			_, _ = w.Write([]byte(`{"command":"doctor","status":"ok","summary":{"legacy":true},"items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	revRaw, handled, err := m.executeV1Operation(ctx, "memory_revision", "op-1", nil)
+	if !handled || err != nil || !strings.Contains(string(revRaw), `"revision":"rev-42"`) {
+		t.Fatalf("memory_revision: handled=%v err=%v raw=%s", handled, err, revRaw)
+	}
+
+	docRaw, handled, err := m.executeV1Operation(ctx, "doctor", "op-1", json.RawMessage(`{"remote":true}`))
+	if !handled || err != nil || !strings.Contains(string(docRaw), `"remote":"true"`) {
+		t.Fatalf("doctor execute: handled=%v err=%v raw=%s", handled, err, docRaw)
+	}
+
+	rpcRaw, err := m.RPC("doctor")
+	if err != nil || !strings.Contains(string(rpcRaw), `"command":"doctor"`) || legacyCalled.Load() {
+		t.Fatalf("RPC(doctor) with diagnostics.v1: err=%v legacy=%v raw=%s", err, legacyCalled.Load(), rpcRaw)
+	}
+
+	// Missing diagnostics.v1 falls back cleanly to legacy CLI / RPC
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_revision", "op-2", nil); handled || err != nil {
+		t.Fatalf("missing capability should fall back for memory_revision, got handled=%v err=%v", handled, err)
+	}
+	if _, err := m.RPC("doctor"); err != nil || !legacyCalled.Load() {
+		t.Fatalf("RPC(doctor) without diagnostics.v1 should fall back to /api/rpc, got err=%v legacy=%v", err, legacyCalled.Load())
+	}
+}

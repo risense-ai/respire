@@ -216,7 +216,7 @@ fn doctor_reports_retained_switch_slots_and_inspection_errors() -> Result<()> {
     Ok(())
 }
 
-fn run_runtime_doctor(check_remote: bool) -> Result<()> {
+pub(crate) fn runtime_doctor_envelope(check_remote: bool) -> Result<ResultEnvelope> {
     let mut rows = Vec::new();
     let generation = crate::rpc_worker::sync_generation();
     let roots = respire_app::service::resolved_roots()?;
@@ -288,7 +288,12 @@ fn run_runtime_doctor(check_remote: bool) -> Result<()> {
         "host_checks": "Run host CLI diagnostics for credentials, injection, installation and CLI updates"
     }), rows);
     result.details = serde_json::json!({"model_operation": model_task, "retrieval_index": index_state});
-    emit_result(result)
+    result.ensure_failure_diagnostics();
+    Ok(result)
+}
+
+fn run_runtime_doctor(check_remote: bool) -> Result<()> {
+    emit_result(runtime_doctor_envelope(check_remote)?)
 }
 
 /// One bounded network pass on the runtime synchronization worker.
