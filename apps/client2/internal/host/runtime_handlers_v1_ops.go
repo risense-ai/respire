@@ -49,6 +49,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "diagnostics.v1"
 	case "book_material", "portrait_material", "memory_material":
 		capability = "materials.v1"
+	case "memory_share":
+		capability = "memories.v1.share"
 	case "organize_resort_preview":
 		capability = "organize.v1.resort"
 	case "organize_resort_apply":
@@ -298,6 +300,16 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			return true, nil, err
 		}
 		raw, err = sdkJSON(client.GetBookMaterial(ctx, &runtimesdk.GetBookMaterialParams{Root: strings.TrimSpace(in.Root)}, m.authorizeRuntime))
+	case "memory_share":
+		var in struct {
+			Root string `json:"root"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		raw, err = sdkJSON(client.ShareMemorySubtree(ctx, &runtimesdk.ShareMemorySubtreeParams{Root: strings.TrimSpace(in.Root)}, m.authorizeRuntime))
 	case "portrait_material":
 		var in struct {
 			Limit *int `json:"limit"`
@@ -420,7 +432,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "memory_chain":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)
 		return true, envelope, envErr
-	case "memory_tree", "book_material", "portrait_material", "memory_material", "organize_duplicates", "organize_suggestions":
+	case "memory_tree", "book_material", "portrait_material", "memory_material", "memory_share", "organize_duplicates", "organize_suggestions":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{}, raw)
 		return true, envelope, envErr
 	case "doctor":

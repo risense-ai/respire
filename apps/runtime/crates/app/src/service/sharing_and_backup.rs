@@ -8,6 +8,15 @@ pub fn export_subtree_payload(root_prefix: &str) -> Result<(crate::share::ShareP
     let keys = auth::load_local_session()
         .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
+    export_subtree_payload_from_store(&store, &keys, root_prefix)
+}
+
+/// Export a subtree from an already-opened store and session keys.
+pub fn export_subtree_payload_from_store(
+    store: &LocalStore,
+    keys: &crate::memory::SessionKeys,
+    root_prefix: &str,
+) -> Result<(crate::share::SharePayload, String)> {
     let all = store.all(false)?;
     let root_id = resolve_prefix(&all, root_prefix)?;
     let members = subtree_members(&all, &root_id);
@@ -21,18 +30,7 @@ pub fn export_subtree_payload(root_prefix: &str) -> Result<(crate::share::ShareP
                 .push(m.id.as_str());
         }
     }
-    let mut order: Vec<String> = Vec::with_capacity(members.len());
-    let mut stack = vec![root_id.clone()];
-    while let Some(cur) = stack.pop() {
-        if !members.contains(&cur) {
-            continue;
-        }
-        order.push(cur.clone());
-        if let Some(kids) = children_of.get(cur.as_str()) {
-            // Push reversed so pop yields original order (same as subtree_ids)
-            stack.extend(kids.iter().rev().map(|s| s.to_string()));
-        }
-    }
+    let order = subtree_preorder(&root_id, &members, &children_of);
     let by_id: HashMap<&str, &crate::memory::model::StoredMemory> =
         all.iter().map(|m| (m.id.as_str(), m)).collect();
     let lookup = |id: &str| -> Option<MemoryEntry> {
@@ -385,3 +383,24 @@ pub(crate) fn sanitize_detached_backup(backup: &mut rusqlite::Connection) -> Res
 #[cfg(test)]
 #[path = "backup_copy_tests.rs"]
 mod backup_copy_tests;
+
+fn subtree_preorder(
+    root_id: &str,
+    members: &std::collections::HashSet<String>,
+    children_of: &HashMap<&str, Vec<&str>>,
+) -> Vec<String> {
+    let mut order = Vec::with_capacity(members.len());
+    let mut visited = std::collections::HashSet::with_capacity(members.len());
+    let mut stack = vec![root_id.to_owned()];
+    while let Some(cur) = stack.pop() {
+        if !members.contains(&cur) || !visited.insert(cur.clone()) {
+            continue;
+        }
+        order.push(cur.clone());
+        if let Some(kids) = children_of.get(cur.as_str()) {
+            // Push reversed so pop yields original order (same as subtree_ids)
+            stack.extend(kids.iter().rev().map(|s| (*s).to_owned()));
+        }
+    }
+    order
+}
