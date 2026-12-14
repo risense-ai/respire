@@ -389,7 +389,7 @@ fn tiered_recall_reuses_full_pool_bounds_on_768d_high_baseline() -> anyhow::Resu
     assert!(!hits.is_empty());
     assert_eq!(settings.diagnostics.borrow().tiers, vec!["important", "normal"]);
     assert_eq!(hits[0].1.id, "norm-target");
-    let bounds = settings.resolved_cos_bounds.get().expect("full-pool bounds cached");
+    let bounds = settings.resolved_cos_bounds.get().ok_or_else(|| anyhow::anyhow!("full-pool bounds cached"))?;
     assert!((bounds.0 - 0.80).abs() < 1e-6 && (bounds.1 - 0.90).abs() < 1e-6);
     assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 2);
     Ok(())
@@ -484,8 +484,8 @@ fn centered_mmr_preserves_distinct_topics_on_high_baseline_768d() -> anyhow::Res
     let raw_order = rerank_semantic_with_settings(&row_refs, &qvec, "unrelated query", &Default::default(), &settings);
     let raw_picked = crate::rank::mmr_select(&raw_order, 2, 0.50, |a, b| {
         cosine_similarity(
-            rows[a].local_embedding.as_deref().unwrap(),
-            rows[b].local_embedding.as_deref().unwrap(),
+            rows[a].local_embedding.as_deref().unwrap_or(&[]),
+            rows[b].local_embedding.as_deref().unwrap_or(&[]),
         ).max(0.0)
     });
     assert_eq!(rows[raw_picked[1]].id, "dup-2", "raw MMR fails to suppress near-duplicate under high baseline");
