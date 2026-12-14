@@ -45,6 +45,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		isWrite = true
 	case "memory_chain", "memory_tree":
 		capability = "memories.v1.extended"
+	case "memory_revision", "doctor":
+		capability = "diagnostics.v1"
 	case "agent_config":
 		capability = "agent_config.v1"
 	case "diary_search", "diary_fragment":
@@ -263,6 +265,22 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			Source:    runtimesdk.Human,
 		}
 		raw, err = sdkJSON(client.MarkQueryLog(ctx, body, m.authorizeRuntime))
+	case "memory_revision":
+		raw, err = sdkJSON(client.GetMemoryRevision(ctx, m.authorizeRuntime))
+	case "doctor":
+		var in struct {
+			Remote *bool `json:"remote"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		var params *runtimesdk.GetDoctorParams
+		if in.Remote != nil {
+			params = &runtimesdk.GetDoctorParams{Remote: in.Remote}
+		}
+		raw, err = sdkJSON(client.GetDoctor(ctx, params, m.authorizeRuntime))
 	}
 
 	if err != nil {
@@ -293,6 +311,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "memory_tree":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{}, raw)
 		return true, envelope, envErr
+	case "doctor":
+		return true, raw, nil
 	case "diary_list":
 		var body struct {
 			Entries []json.RawMessage `json:"entries"`

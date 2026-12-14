@@ -163,5 +163,10 @@ func (m *Manager) RPC(command string) (json.RawMessage, error) {
 	if command == "status" {
 		return m.RuntimeStatus(ctx)
 	}
+	if client, supported, err := m.runtimeSDK(ctx, "diagnostics.v1"); err != nil {
+		return nil, err
+	} else if supported {
+		return sdkJSON(client.GetDoctor(ctx, nil, m.authorizeRuntime))
+	}
 	return m.legacyRPCRequest(ctx, map[string]any{"v": 1, "id": fmt.Sprintf("client2-%d", time.Now().UnixNano()), "method": "cli.exec", "args": []string{"--json", command}})
 }
