@@ -5,6 +5,7 @@ export function extendFixture(state) {
   const journalVersions = new Map();
   const purged = new Set();
   const resortResetBaseline = new Map();
+  const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
   return function route({key,method,path,url,body,space,items,allItems,diary,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const unitMin = (fallback) => {
@@ -233,6 +234,35 @@ export function extendFixture(state) {
         applied:0,
         summary:{total:items.length,pool_total:items.length,trivial_skipped:0,proposed:0,dry_run:true}
       });
+    }
+    if (key === "GET /v1/models/engine") {
+      return ok({engine:engineState.engine,model:engineState.model,variants:[{name:"quantized"}],active_selection:null});
+    }
+    if (key === "PATCH /v1/models/engine") {
+      if (!body || typeof body !== "object" || Array.isArray(body)) problem(400,"invalid_parameter","Invalid request body.");
+      for (const k of Object.keys(body)) {
+        if (!["engine","model","expected_revision"].includes(k)) problem(400,"invalid_parameter","Unknown field.");
+      }
+      for (const k of ["engine","model","expected_revision"]) {
+        if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") problem(400,"invalid_parameter","Invalid field type.");
+      }
+      const nextEngine = typeof body.engine === "string" ? body.engine.trim() : "";
+      const nextModel = typeof body.model === "string" ? body.model.trim().toLowerCase() : "";
+      const expectedRevision = typeof body.expected_revision === "string" ? body.expected_revision.trim() : "";
+      if (!nextEngine && !nextModel) problem(400,"invalid_parameter","Specify engine or model.");
+      if (nextEngine && !["cpu","gpu","npu"].includes(nextEngine)) problem(400,"invalid_parameter","Unknown engine.");
+      if (nextModel && !["quantized","fp16","int8","uint8","q4","q4f16"].includes(nextModel)) problem(400,"invalid_parameter","Unknown model variant.");
+      if (expectedRevision) {
+        if (!/^[0-9a-f]{64}$/.test(expectedRevision)) problem(400,"invalid_parameter","engine revision must be a lowercase SHA-256 digest");
+        if (expectedRevision !== engineState.revision) problem(409,"model_engine_conflict","Model engine configuration conflicts with active state.");
+      }
+      if (nextEngine) engineState.engine = nextEngine;
+      if (nextModel) engineState.model = nextModel;
+      engineState.revSeq += 1;
+      engineState.revision = String(engineState.revSeq).padStart(64, "0");
+      const out = {engine:engineState.engine,model:engineState.model,variants:[{name:"quantized"}],active_selection:null};
+      if (nextEngine || expectedRevision) out.revision = engineState.revision;
+      return ok(out);
     }
     if (key === "GET /v1/sessions/import/targets") {
       return ok({count:1,installed:1,targets:[{id:"codex",name:"Codex",installed:true,roots:["/mock/.codex/sessions"]}]});

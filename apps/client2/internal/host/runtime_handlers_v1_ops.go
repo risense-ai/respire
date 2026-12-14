@@ -66,6 +66,11 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "organize.v1.analysis"
 	case "organize_plan":
 		capability = "organize.v1.plan"
+	case "model_engine":
+		capability = "models.v1.engine"
+	case "model_engine_set":
+		capability = "models.v1.engine"
+		isWrite = true
 	case "session_import_preview":
 		capability = "sessions.v1.import_preview"
 	case "session_import_targets":
@@ -148,6 +153,30 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		raw, err = sdkJSON(client.GetOrganizeAudit(ctx, nil, m.authorizeRuntime))
 	case "organize_plan":
 		raw, err = sdkJSON(client.GetOrganizeClassifyPlan(ctx, nil, m.authorizeRuntime))
+	case "model_engine":
+		raw, err = sdkJSON(client.GetModelEngine(ctx, m.authorizeRuntime))
+	case "model_engine_set":
+		var in struct {
+			Engine           string `json:"engine"`
+			Model            string `json:"model"`
+			ExpectedRevision string `json:"expected_revision"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		body := runtimesdk.SetModelEngineJSONRequestBody{}
+		if v := strings.TrimSpace(in.Engine); v != "" {
+			body.Engine = &v
+		}
+		if v := strings.TrimSpace(in.Model); v != "" {
+			body.Model = &v
+		}
+		if v := strings.TrimSpace(in.ExpectedRevision); v != "" {
+			body.ExpectedRevision = &v
+		}
+		raw, err = sdkJSON(client.SetModelEngine(ctx, body, m.authorizeRuntime))
 	case "session_import_preview":
 		var in struct {
 			ID    string `json:"id"`
@@ -520,6 +549,9 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		return true, envelope, envErr
 	case "doctor":
 		return true, raw, nil
+	case "model_engine", "model_engine_set":
+		envelope, envErr := desktopEnvelope("model", raw)
+		return true, envelope, envErr
 	case "session_import_preview":
 		var body struct {
 			Scanned         int               `json:"scanned"`

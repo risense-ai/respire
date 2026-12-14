@@ -965,3 +965,57 @@ func TestExecuteV1SessionImportPreview(t *testing.T) {
 		t.Fatalf("session_import_preview without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1ModelEngine(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","models.v1.engine"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/models/engine":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"engine":"cpu","model":"bge-m3","variants":[{"name":"bge-m3"}],"active_selection":null}`))
+				return
+			}
+			if r.Method == http.MethodPatch {
+				var req map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["engine"] != "gpu" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"engine":"gpu","model":"bge-m3","revision":"2","variants":[{"name":"bge-m3"}],"active_selection":null}`))
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	raw, handled, err := m.executeV1Operation(ctx, "model_engine", "op-1", nil)
+	if !handled || err != nil || !strings.Contains(string(raw), `"engine":"cpu"`) {
+		t.Fatalf("model_engine: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	raw, handled, err = m.executeV1Operation(ctx, "model_engine_set", "op-2", json.RawMessage(`{"engine":"gpu"}`))
+	if !handled || err != nil || !strings.Contains(string(raw), `"engine":"gpu"`) || !strings.Contains(string(raw), `"revision":"2"`) {
+		t.Fatalf("model_engine_set: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "model_engine", "op-3", nil); handled || err != nil {
+		t.Fatalf("model_engine without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+	if _, handled, err := m.executeV1Operation(ctx, "model_engine_set", "op-4", json.RawMessage(`{"engine":"gpu"}`)); handled || err != nil {
+		t.Fatalf("model_engine_set without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}
