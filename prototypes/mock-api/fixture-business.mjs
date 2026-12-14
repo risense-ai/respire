@@ -230,6 +230,9 @@ export function extendFixture(state) {
         summary:{total:items.length,pool_total:items.length,trivial_skipped:0,proposed:0,dry_run:true}
       });
     }
+    if (key === "GET /v1/sessions/import/targets") {
+      return ok({count:1,installed:1,targets:[{id:"codex",name:"Codex",installed:true,roots:["/mock/.codex/sessions"]}]});
+    }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
       if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) problem(400,"invalid_parameter","Invalid review time.");
