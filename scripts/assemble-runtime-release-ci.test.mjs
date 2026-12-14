@@ -30,31 +30,33 @@ const caseResults = [
   ["mcp-initialize-tools-list","initialize","tools/list","tools/call:memory_status","same-process-after-call"],
 ].flatMap(([testID,...names])=>names.map(name=>({test_id:"runtime."+testID,name,status:"passed"})));
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
+  const {laneAttempts = {}, defaultAttempt = "2"} = options;
   const root = await mkdtemp(join(tmpdir(),"native-assembly-synthetic-"));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const evidence = join(root,"evidence"), payload = join(root,"payload"), output = join(root,"assembled");
   await mkdir(evidence);
   await mkdir(payload);
-  async function stage([lane,target,os,arch,loader]) {
-    const e=join(evidence,`runtime-${lane}-evidence-12345-2`), p=join(payload,`runtime-${lane}-payload-12345-2`);
+  async function stage([lane,target,os,arch,loader], attempt = laneAttempts[lane] ?? defaultAttempt, variant = "") {
+    const laneProvenance = {...provenance, run_attempt: attempt};
+    const e=join(evidence,`runtime-${lane}-evidence-12345-${attempt}`), p=join(payload,`runtime-${lane}-payload-12345-${attempt}`);
     await mkdir(e);
     await mkdir(p);
     const image=`rsrs-runtime-${target}${os==="Windows"?".exe":""}`, arc=`rsrs-runtime-${target}.tar.gz`;
-    const binary="synthetic binary "+target, packageBytes="synthetic archive "+target;
+    const binary=`synthetic binary ${target}${variant}`, packageBytes=`synthetic archive ${target}${variant}`;
     await writeFile(join(p,image),binary);
     await writeFile(join(p,arc),packageBytes);
     const meta=`runtime-build-${target}.json`;
     const data=JSON.stringify({schema_version:2,runtime_version:"2.0.0-dev.31",tag:"v2.0.0-dev.31",channel:"dev",
-      target_triple:target,source_commit:provenance.source,archive_file:arc,archive_sha256:digest(packageBytes),
+      target_triple:target,source_commit:laneProvenance.source,archive_file:arc,archive_sha256:digest(packageBytes),
       binary_file:image,binary_sha256:digest(binary)});
     await writeFile(join(p,meta),data);
-    await writeFile(join(e,`runtime-${lane}.json`),JSON.stringify({schema:1,mode:"dry-run",...provenance,
+    await writeFile(join(e,`runtime-${lane}.json`),JSON.stringify({schema:1,mode:"dry-run",...laneProvenance,
       target,tag,native_identity:{runner_os:os,runner_arch:arch.toUpperCase(),node_arch:arch,rust_host:target.replace(/-musl$/,"-gnu")},
       native_loader:loader,provider_archive_sha256:lane.startsWith("linux-gnu")
         ?"769d1d3ea8ab6cd69f737c9dd4d4462aa4ad0ccfa106eaf506efc40d7bead5db":lane==="macos-intel"?"9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c":"e".repeat(64),
-      packaged_inference:lane==="macos-intel"?{scope:"packaged-runtime-offline-intel-inference",source:provenance.source,
-        run_id:provenance.run_id,attempt:provenance.run_attempt,selected:"CPU",dimensions:4,cosine:1,
+      packaged_inference:lane==="macos-intel"?{scope:"packaged-runtime-offline-intel-inference",source:laneProvenance.source,
+        run_id:laneProvenance.run_id,attempt:laneProvenance.run_attempt,selected:"CPU",dimensions:4,cosine:1,
         loaded_provider_sha256:"2d2306de2ea691044b0afa552d1b8ffb0e51baee3172d0988be587f0b68f27a0",
         fixture_sha256:"291f57d2f44100a02bf83ed0339318e399f6d4d9fb5f2bea536e481824dd8a2d",tokenizer_sha256:"849c6e6797d8fe1b0b78f1fef1357d33c0d76b58c258c52be9fd1815aa59ac5a",
         binary_sha256:digest(binary),archive_sha256:digest(packageBytes)}:undefined,
@@ -63,13 +65,13 @@ async function fixture(t) {
     }));
   }
   for (const profile of profiles) await stage(profile);
-  async function alter(lane, change) {
-    const path=join(evidence,`runtime-${lane}-evidence-12345-2`,`runtime-${lane}.json`);
+  async function alter(lane, change, attempt = laneAttempts[lane] ?? defaultAttempt) {
+    const path=join(evidence,`runtime-${lane}-evidence-12345-${attempt}`,`runtime-${lane}.json`);
     const body=JSON.parse(await readFile(path,"utf8"));
     change(body);
     await writeFile(path,JSON.stringify(body));
   }
-  return {evidence,payload,output,alter,run:(identity=provenance)=>assembleRuntimeNative({
+  return {evidence,payload,output,stage,alter,run:(identity=provenance)=>assembleRuntimeNative({
     tag,provenance:identity,evidenceRoot:evidence,payloadRoot:payload,output,
   })};
 }
@@ -89,8 +91,9 @@ test("synthetic complete native matrix binds each asset and writes exact mirror 
     const file = join(evidence, `runtime-${lane}-evidence-12345-2`, `runtime-${lane}.json`);
     assert.equal(result.native_receipt_sha256[lane], digest(await readFile(file)));
   }
-  assert.equal(JSON.parse(await readFile(join(output,"component-release-receipt.json"),"utf8")).scope,
-    "same-attempt-native-runtime-and-local-byte-parity");
+  const receipt = JSON.parse(await readFile(join(output,"component-release-receipt.json"),"utf8"));
+  assert.equal(receipt.scope, "same-run-native-runtime-and-local-byte-parity");
+  assert.deepEqual(receipt.native_lane_attempts, Object.fromEntries(profiles.map(([lane]) => [lane, "2"])));
 });
 
 test("missing target, foreign attempt, fork event, duplicate case and wrong native architecture fail closed",async t=>{
@@ -154,5 +157,78 @@ test("Intel proof must describe the assembled archive, binary, provider and fixt
     await alter("macos-intel", body => { body.packaged_inference[key] = "0".repeat(64); });
     await assert.rejects(run(), /RUNTIME_NATIVE_RECEIPT_FAILED/);
     await assert.rejects(access(output), {code:"ENOENT"});
+  }
+});
+
+test("cross-attempt rerun under the same run_id and source SHA assembles verified lanes", async t => {
+  const {run, output, evidence} = await fixture(t, {defaultAttempt: "1", laneAttempts: {"macos-arm64": "2"}});
+  const result = await run();
+  assert.equal(result.scope, "same-run-native-runtime-and-local-byte-parity");
+  assert.deepEqual(result.provenance, provenance);
+  assert.deepEqual(result.native_lane_attempts, {
+    "windows-x64": "1",
+    "windows-arm64": "1",
+    "linux-gnu-x64": "1",
+    "linux-gnu-arm64": "1",
+    "macos-intel": "1",
+    "macos-arm64": "2",
+  });
+  const armReceipt = join(evidence, "runtime-macos-arm64-evidence-12345-2", "runtime-macos-arm64.json");
+  assert.equal(result.native_receipt_sha256["macos-arm64"], digest(await readFile(armReceipt)));
+  const written = JSON.parse(await readFile(join(output, "component-release-receipt.json"), "utf8"));
+  assert.equal(written.scope, "same-run-native-runtime-and-local-byte-parity");
+  assert.deepEqual(written.native_lane_attempts, result.native_lane_attempts);
+});
+
+test("when a lane has multiple attempts in the same run, assembly selects the latest verified attempt", async t => {
+  const {run, stage, evidence} = await fixture(t, {defaultAttempt: "1"});
+  const armProfile = profiles.find(([lane]) => lane === "macos-arm64");
+  await stage(armProfile, "2", "-attempt2");
+  const result = await run();
+  assert.equal(result.native_lane_attempts["macos-arm64"], "2");
+  const armReceipt = join(evidence, "runtime-macos-arm64-evidence-12345-2", "runtime-macos-arm64.json");
+  assert.equal(result.native_receipt_sha256["macos-arm64"], digest(await readFile(armReceipt)));
+  assert.equal(result.receipt.assets["rsrs-runtime-aarch64-apple-darwin"].sha256,
+    digest("synthetic binary aarch64-apple-darwin-attempt2"));
+});
+
+test("cross-attempt mismatch, future attempt, foreign run_id, and source SHA mismatch fail closed", async t => {
+  {
+    const {run, output, stage} = await fixture(t, {defaultAttempt: "1"});
+    const armProfile = profiles.find(([lane]) => lane === "macos-arm64");
+    await stage(armProfile, "2", "-attempt2");
+    await assert.rejects(
+      run({...provenance, run_attempt: "1"}),
+      /RUNTIME_NATIVE_RECEIPT_FAILED/,
+    );
+    await assert.rejects(access(output), {code: "ENOENT"});
+  }
+  {
+    const {run, output, payload} = await fixture(t, {defaultAttempt: "1", laneAttempts: {"macos-arm64": "2"}});
+    await rename(
+      join(payload, "runtime-macos-arm64-payload-12345-2"),
+      join(payload, "runtime-macos-arm64-payload-12345-1"),
+    );
+    await assert.rejects(run(), /RUNTIME_NATIVE_RECEIPT_FAILED/);
+    await assert.rejects(access(output), {code: "ENOENT"});
+  }
+  {
+    const {run, output, evidence, payload} = await fixture(t, {defaultAttempt: "1"});
+    await rename(
+      join(evidence, "runtime-windows-x64-evidence-12345-1"),
+      join(evidence, "runtime-windows-x64-evidence-99999-1"),
+    );
+    await rename(
+      join(payload, "runtime-windows-x64-payload-12345-1"),
+      join(payload, "runtime-windows-x64-payload-99999-1"),
+    );
+    await assert.rejects(run(), /RUNTIME_NATIVE_RECEIPT_FAILED/);
+    await assert.rejects(access(output), {code: "ENOENT"});
+  }
+  {
+    const {run, output, alter} = await fixture(t, {defaultAttempt: "1", laneAttempts: {"macos-arm64": "2"}});
+    await alter("windows-x64", body => { body.source = "f".repeat(40); }, "1");
+    await assert.rejects(run(), /RUNTIME_NATIVE_RECEIPT_FAILED/);
+    await assert.rejects(access(output), {code: "ENOENT"});
   }
 });

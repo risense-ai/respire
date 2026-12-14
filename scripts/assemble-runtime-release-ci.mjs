@@ -100,7 +100,30 @@ function smokeEvidence(report, lane, tag, provenance, names) {
   return report.artifact_sha256;
 }
 
-// Inputs must be separate exact same-run/attempt downloads from GitHub Actions.
+async function selectLatestLaneFolders(root, kind, lanes, runId, maxAttempt) {
+  const allowedLanes = new Set(lanes);
+  const maxAttemptNum = BigInt(maxAttempt);
+  const pattern = /^runtime-([a-z0-9-]+)-(evidence|payload)-([1-9][0-9]*)-([1-9][0-9]*)$/;
+  const selected = new Map();
+  for (const entry of await readdir(root)) {
+    const match = pattern.exec(entry);
+    assert(match, "Unexpected native input entry");
+    const [, lane, entryKind, entryRunId, attempt] = match;
+    assert.equal(entryKind, kind, "Unexpected native input kind");
+    assert(allowedLanes.has(lane), "Unsupported Runtime lane");
+    assert.equal(entryRunId, runId, "Foreign workflow run input");
+    const attemptNum = BigInt(attempt);
+    assert(attemptNum <= maxAttemptNum, "Future workflow attempt input");
+    const previous = selected.get(lane);
+    if (!previous || attemptNum > previous.attemptNum) {
+      selected.set(lane, {folder: entry, attempt, attemptNum});
+    }
+  }
+  assert.equal(selected.size, lanes.length, "Incomplete native input set");
+  return selected;
+}
+
+// Inputs must be separate same-run downloads from GitHub Actions for the same source SHA.
 // This verifies the resulting evidence and bytes, not the transport or supplier.
 async function verifyRuntime({tag, provenance, evidenceRoot, payloadRoot, output}) {
   assert.equal(parseComponentTag(tag).component, "runtime", "Expected a Runtime component tag");
@@ -112,15 +135,17 @@ async function verifyRuntime({tag, provenance, evidenceRoot, payloadRoot, output
     "Native profile inventory differs from release plan");
   const evidence = await directory(evidenceRoot), payload = await directory(payloadRoot);
   assert(evidence !== payload && !below(evidence,payload) && !below(payload,evidence), "Native inputs overlap");
-  const suffix = "-" + provenance.run_id + "-" + provenance.run_attempt;
-  const receiptFolders = lanes.map(lane=>"runtime-" + lane + "-evidence" + suffix);
-  const payloadFolders = lanes.map(lane=>"runtime-" + lane + "-payload" + suffix);
-  await exactNames(evidence, receiptFolders);
-  await exactNames(payload, payloadFolders);
-  const batches = [], claims = {}, nativeReceipts = {};
-  for (const [index, lane] of lanes.entries()) {
-    const receipts = await directory(join(evidence, receiptFolders[index]));
-    const artifacts = await directory(join(payload, payloadFolders[index]));
+  const evidencePicks = await selectLatestLaneFolders(evidence, "evidence", lanes, provenance.run_id, provenance.run_attempt);
+  const payloadPicks = await selectLatestLaneFolders(payload, "payload", lanes, provenance.run_id, provenance.run_attempt);
+  const batches = [], claims = {}, nativeReceipts = {}, laneAttempts = {};
+  for (const lane of lanes) {
+    const evidencePick = evidencePicks.get(lane);
+    const payloadPick = payloadPicks.get(lane);
+    assert.equal(evidencePick.attempt, payloadPick.attempt, "Lane evidence and payload attempt mismatch");
+    const laneAttempt = evidencePick.attempt;
+    const laneProvenance = {...provenance, run_attempt: laneAttempt};
+    const receipts = await directory(join(evidence, evidencePick.folder));
+    const artifacts = await directory(join(payload, payloadPick.folder));
     const receiptName = "runtime-" + lane + ".json", names = namesFor(profiles[lane][0]);
     await exactNames(receipts, [receiptName]);
     await exactNames(artifacts, names);
@@ -141,7 +166,8 @@ async function verifyRuntime({tag, provenance, evidenceRoot, payloadRoot, output
     }
     const report = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
     nativeReceipts[lane] = createHash("sha256").update(bytes).digest("hex");
-    Object.assign(claims, smokeEvidence(report, lane, tag, provenance, names));
+    laneAttempts[lane] = laneAttempt;
+    Object.assign(claims, smokeEvidence(report, lane, tag, laneProvenance, names));
     batches.push({tag, source: provenance.source, kind: "github", directory: artifacts});
   }
   assert(isAbsolute(output) && resolve(output) === output, "Expected a normalized output path");
@@ -151,8 +177,8 @@ async function verifyRuntime({tag, provenance, evidenceRoot, payloadRoot, output
   return finalizeComponent({tag, source: provenance.source, batches, output, makeResult(receipt) {
     assert.deepEqual(Object.fromEntries(Object.entries(receipt.assets).map(([name, asset])=>[name, asset.sha256])),
       claims);
-    return {schema: 1, scope:"same-attempt-native-runtime-and-local-byte-parity", provenance, receipt,
-      native_receipt_sha256: nativeReceipts, fanout: localFanoutPlan(receipt)};
+    return {schema: 1, scope:"same-run-native-runtime-and-local-byte-parity", provenance, receipt,
+      native_receipt_sha256: nativeReceipts, native_lane_attempts: laneAttempts, fanout: localFanoutPlan(receipt)};
   }});
 }
 
@@ -166,7 +192,7 @@ export async function assembleRuntimeNative(inputs) {
 
 async function run() {
   assert.equal(process.argv.length, 6,
-    "Usage: assemble-runtime-release-ci.mjs <tag> <same-attempt-evidence-root> <same-attempt-payload-root> <fresh-output>");
+    "Usage: assemble-runtime-release-ci.mjs <tag> <same-run-evidence-root> <same-run-payload-root> <fresh-output>");
   const [tag, evidenceRoot, payloadRoot, output] = process.argv.slice(2);
   const env = process.env;
   assert(isAbsolute(env.GITHUB_EVENT_PATH ?? ""), "Missing GitHub event path");
