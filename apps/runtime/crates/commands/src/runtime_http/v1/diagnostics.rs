@@ -13,7 +13,10 @@ use axum::{
     Router,
 };
 use serde_json::Value;
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
+use tokio::sync::Semaphore;
+
+static DOCTOR_BUDGET: Semaphore = Semaphore::const_new(2);
 
 pub(super) fn routes(bound: SocketAddr) -> Router {
     let router = bind(
@@ -66,10 +69,18 @@ async fn doctor(
     if !query.is_empty() {
         return Err(invalid());
     }
-    let value = rest_dispatch::submit(scope, Access::Read, move |_| {
-        let envelope = crate::engine::runtime_doctor_envelope(remote).map_err(write_failure)?;
-        serde_json::to_value(envelope).map_err(|err| write_failure(err.into()))
-    })
-    .await?;
+    let permit = DOCTOR_BUDGET.try_acquire().map_err(|_| transport::unavailable())?;
+    let value = tokio::time::timeout(
+        Duration::from_secs(180),
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let envelope = crate::engine::runtime_doctor_envelope(remote).map_err(write_failure)?;
+            serde_json::to_value(envelope).map_err(|err| write_failure(err.into()))
+        }),
+    )
+    .await
+    .map_err(|_| transport::unavailable())?
+    .map_err(|_| transport::unavailable())??;
+    rest_dispatch::submit(scope, Access::Read, |_| Ok(Value::Null)).await?;
     transport::json_response(StatusCode::OK, value)
 }
