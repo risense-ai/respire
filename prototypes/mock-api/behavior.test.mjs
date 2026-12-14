@@ -618,7 +618,19 @@ test("memory share preview and import enforce payload, parent, and conflict cont
       { id: "o1", title: "Orphan", content: "orphan body", parent_id: "s1" }
     ]
   }))).toString("base64");
-  const treeRes = f.request("POST","/v1/memories/share/import",{payload:encoded,force:true}).data;
+  const wrapped = `-----BEGIN respire SHARE-----\n${encoded}\n-----END respire SHARE-----`;
+  const wrappedPreview = f.request("POST","/v1/memories/share/preview",{payload:wrapped}).data;
+  assert.equal(wrappedPreview.count,4);
+  const treeRes = f.request("POST","/v1/memories/share/import",{payload:wrapped,parent:"note-1",force:true}).data;
   assert.equal(treeRes.imported,3); assert.equal(treeRes.skipped,1);
   assert.equal(treeRes.reattached,1); assert.equal(treeRes.orphaned,1);
+  const stored = f.request("GET","/v1/memories").data.items;
+  const importedRoot = stored.find(m => m.title === "Root");
+  const importedChild = stored.find(m => m.title === "Child");
+  const importedOrphan = stored.find(m => m.title === "Orphan");
+  assert.equal(importedRoot.parent_id,"note-1");
+  assert.equal(importedChild.parent_id,importedRoot.id);
+  assert.equal(importedOrphan.parent_id,"note-1");
+  const reExport = f.request("GET",`/v1/memories/share?root=${importedRoot.id}`).data;
+  assert.equal(reExport.count,2);
 });

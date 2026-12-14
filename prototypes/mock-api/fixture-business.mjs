@@ -212,7 +212,7 @@ export function extendFixture(state) {
         for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
       }
       const chars = subtree.reduce((n, item) => n + [...item.content].length, 0);
-      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,title:i.title,content:i.content}))});
+      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,parent_id:i.parent_id||"",title:i.title,content:i.content}))});
       const prompt = `Share ${root.title||root.id.slice(0,8)} (${subtree.length} items):\n${payload}`;
       return ok({root:root.title||root.id.slice(0,8),count:subtree.length,chars,prompt_chars:[...prompt].length,prompt,payload});
     }
@@ -548,9 +548,10 @@ export function extendFixture(state) {
       }
       if (typeof body.payload !== "string" || !body.payload.trim()) problem(400,"invalid_request","Supply a share payload.");
       let rawPayload = body.payload.trim();
-      if (rawPayload.startsWith("1MEMSHARE1:")) {
+      const shareMatch = rawPayload.match(/1MEMSHARE1:([A-Za-z0-9+/=\s]+)/);
+      if (shareMatch) {
         try {
-          rawPayload = gunzipSync(Buffer.from(rawPayload.slice("1MEMSHARE1:".length).replace(/\s+/g, ""), "base64")).toString("utf8");
+          rawPayload = gunzipSync(Buffer.from(shareMatch[1].replace(/\s+/g, ""), "base64")).toString("utf8");
         } catch { problem(400,"invalid_request","Invalid share payload."); }
       }
       let parsed;
@@ -592,21 +593,21 @@ export function extendFixture(state) {
         }
       }
       const createdByOld = new Map();
-      for (const it of active) {
-        const created = create({title:String(it.title||rootTitle),content:String(it.content),kind:String(it.kind||"context"),importance:String(it.importance||"trivial"),parent_id:parent||undefined});
-        createdByOld.set(it.id, created);
-      }
       let reattached = 0, orphaned = 0;
-      for (const it of active) {
-        const created = createdByOld.get(it.id);
-        if (!it.parent_id) {
-          created.parent_id = parent || undefined;
-        } else if (createdByOld.has(it.parent_id)) {
-          created.parent_id = createdByOld.get(it.parent_id).id;
-          reattached++;
-        } else {
-          created.parent_id = parent || undefined;
-          orphaned++;
+      while (createdByOld.size < active.length) {
+        for (const it of active) {
+          if (createdByOld.has(it.id)) continue;
+          const hasInternalParent = Boolean(it.parent_id && oldIndex.has(it.parent_id));
+          if (hasInternalParent && !createdByOld.has(it.parent_id)) continue;
+          let attachId = parent || undefined;
+          if (hasInternalParent) {
+            attachId = createdByOld.get(it.parent_id);
+            reattached++;
+          } else if (it.parent_id) {
+            orphaned++;
+          }
+          const created = create({title:String(it.title||rootTitle),content:String(it.content),kind:String(it.kind||"context"),importance:String(it.importance||"trivial"),parent_id:attachId});
+          createdByOld.set(it.id, created.data.id);
         }
       }
       return ok({root_title:rootTitle,imported:active.length,skipped:parsed.items.length-active.length,reattached,orphaned,parent});
