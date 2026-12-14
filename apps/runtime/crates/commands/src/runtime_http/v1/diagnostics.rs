@@ -24,6 +24,11 @@ pub(super) fn routes(bound: SocketAddr) -> Router {
         RouteSpec::new(Verb::Get, "/v1/memory-revision", "getMemoryRevision"),
         memory_revision,
     );
+    let router = bind(
+        router,
+        RouteSpec::new(Verb::Get, "/v1/capabilities", "getCapabilities"),
+        capabilities,
+    );
     bind(
         router,
         RouteSpec::new(Verb::Get, "/v1/doctor", "getDoctor"),
@@ -46,6 +51,24 @@ async fn memory_revision(
     let value = rest_dispatch::submit(scope, Access::Read, move |_| {
         let rev = respire_app::service::memory_revision().map_err(write_failure)?;
         serde_json::to_value(rev).map_err(|err| write_failure(err.into()))
+    })
+    .await?;
+    transport::json_response(StatusCode::OK, value)
+}
+
+async fn capabilities(
+    State(bound): State<SocketAddr>,
+    ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>,
+    request: Request,
+) -> V1Result<Response> {
+    let (parts, body) = request.into_parts();
+    let scope = transport::authorize(&parts, peer, bound).await?;
+    if parts.uri.query().is_some() {
+        return Err(invalid());
+    }
+    transport::json_optional::<Value>(body, 0).await?;
+    let value = rest_dispatch::submit(scope, Access::Read, move |_| {
+        Ok(crate::engine::capabilities_summary())
     })
     .await?;
     transport::json_response(StatusCode::OK, value)

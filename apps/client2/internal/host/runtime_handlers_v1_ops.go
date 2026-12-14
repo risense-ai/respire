@@ -49,6 +49,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "memories.v1.extended"
 	case "memory_revision", "doctor":
 		capability = "diagnostics.v1"
+	case "capabilities":
+		capability = "capabilities.v1.read"
 	case "book_material", "portrait_material", "memory_material":
 		capability = "materials.v1"
 	case "memory_share":
@@ -348,6 +350,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		raw, err = sdkJSON(client.MarkQueryLog(ctx, body, m.authorizeRuntime))
 	case "memory_revision":
 		raw, err = sdkJSON(client.GetMemoryRevision(ctx, m.authorizeRuntime))
+	case "capabilities":
+		raw, err = sdkJSON(client.GetCapabilities(ctx, m.authorizeRuntime))
 	case "doctor":
 		var in struct {
 			Remote *bool `json:"remote"`
@@ -564,15 +568,10 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		if err := json.Unmarshal(raw, &body); err != nil || body.ByPlatform == nil || body.Sessions == nil || body.Pending != len(body.Sessions) {
 			return true, nil, errors.New("Runtime session_import_preview response is incomplete")
 		}
-		summary := map[string]any{
-			"dry_run":           true,
-			"scanned":           body.Scanned,
-			"pending":           body.Pending,
-			"skipped_imported":  body.SkippedImported,
-			"deferred_by_limit": body.DeferredByLimit,
-			"by_platform":       body.ByPlatform,
-		}
-		envelope, envErr := desktopEnvelopeWithDetails("extract", summary, map[string]any{"sessions": body.Sessions})
+		envelope, envErr := desktopEnvelopeWithDetails("extract", map[string]any{
+			"dry_run": true, "scanned": body.Scanned, "pending": body.Pending,
+			"skipped_imported": body.SkippedImported, "deferred_by_limit": body.DeferredByLimit, "by_platform": body.ByPlatform,
+		}, map[string]any{"sessions": body.Sessions})
 		return true, envelope, envErr
 	case "session_import_targets":
 		var body struct {

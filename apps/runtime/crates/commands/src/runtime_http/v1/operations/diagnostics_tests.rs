@@ -52,5 +52,26 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         StatusCode::BAD_REQUEST
     );
 
+    assert!(health["capabilities"]
+        .as_array()
+        .context("capabilities array")?
+        .iter()
+        .any(|c| c == "capabilities.v1.read"));
+
+    let caps = json_response(
+        request(app, "GET", "/v1/capabilities", Some(TOKEN)).await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(caps["schema_version"], json!(1));
+    assert!(caps["cli_version"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(caps["capabilities"].is_object());
+    assert_eq!(
+        request(app, "GET", "/v1/capabilities?extra=1", Some(TOKEN))
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
     Ok(())
 }
