@@ -59,8 +59,10 @@ pub(crate) fn dispatch_with_transport(state: &mut State, operation: &str, mut in
             let name = text(&input, "model")?;
             if state.config.as_ref().is_some_and(|config| config["backend"].as_str() == Some("host_transport")) {
                 let (provider, _lease) = state.model_with_transport(name, transport)?;
+                let start = std::time::Instant::now();
                 provider.try_embed_query(text(&input,"text")?)?;
-                return Ok(json!({"selected":"host_transport","ready":true,"dimensions":provider.dims(),"model":name}));
+                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                return Ok(json!({"selected":"host_transport","backend":"host_transport","fallbacks":[],"ready":true,"dimensions":provider.dims(),"elapsed_ms":elapsed,"model":name}));
             }
             let (_, provider) = state.provider.as_ref().filter(|(model, provider)| model == name || provider.index_identity() == name)
                 .context("model bytes have not been supplied by the host")?;

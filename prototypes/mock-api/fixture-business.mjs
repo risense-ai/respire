@@ -6,7 +6,7 @@ export function extendFixture(state) {
   const purged = new Set();
   const resortResetBaseline = new Map();
   const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
-  return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,itemById,text,validateMemory,ok,record,create,update}) {
+  return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active,activeEngine,activeModel,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const unitMin = (fallback) => {
       const raw = url.searchParams.get("min");
@@ -403,6 +403,14 @@ export function extendFixture(state) {
       const grant = {id:"00000000-0000-4000-8000-" + String(100 + grants.length).padStart(12, "0"), label:body.label, root_id:root, created_at:stamp, revoked:false};
       grants.push(grant);
       return ok({grant, token:"synthetic-grant-token-" + grants.length}, 201);
+    }
+    if (key === "POST /v1/models/active/probe") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      if (Array.isArray(body) || Object.keys(body).some(k => k !== "text")) problem(400,"invalid_request","Invalid active model probe request.");
+      if ("text" in body && typeof body.text !== "string") problem(400,"invalid_request","Probe text must be a string.");
+      const eng = activeEngine?.() ?? "cpu";
+      const mod = activeModel?.();
+      return ok({selected:eng.toUpperCase(), backend:eng==="mlx"?"mlx":"onnx", fallbacks:[], fallbacks_scope:"engine_selection", cpu_node_fallback:eng==="cpu"?"not_applicable":"allowed", node_assignment:"not_measured", ready:true, dimensions:mod?.dimensions ?? 1024, elapsed_ms:4, cosine:1, reference:"CPU", model:mod?.id ?? active?.() ?? "m3"});
     }
   };
 }

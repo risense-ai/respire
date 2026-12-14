@@ -602,6 +602,30 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/models/active/probe:
+    post:
+      operationId: probeActiveModel
+      tags: [models]
+      summary: Probe the active serving embedding model
+      description: Run trial inference on the active serving model (including CPU-reference comparison when supported by the backend) and return timing and selection telemetry.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActiveModelProbeRequest"
+      responses:
+        "200":
+          description: Active model trial inference result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActiveModelProbeResponse"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/models/probe:
     post:
       operationId: probeModel
@@ -2901,6 +2925,47 @@ components:
           type: boolean
         active:
           type: boolean
+
+    ActiveModelProbeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+
+    ActiveModelProbeResponse:
+      type: object
+      additionalProperties: false
+      required: [selected, ready, dimensions, elapsed_ms, model]
+      properties:
+        selected:
+          type: string
+        backend:
+          type: string
+        fallbacks:
+          type: array
+          items:
+            type: string
+        fallbacks_scope:
+          type: string
+        cpu_node_fallback:
+          type: string
+        node_assignment:
+          type: string
+        ready:
+          type: boolean
+        dimensions:
+          type: integer
+          minimum: 1
+        elapsed_ms:
+          type: integer
+          minimum: 0
+        cosine:
+          type: number
+        reference:
+          type: string
+        model:
+          type: string
 
     ModelProbeRequest:
       type: object
