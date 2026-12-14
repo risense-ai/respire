@@ -1097,6 +1097,51 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/memories/share:
+    get:
+      operationId: shareMemorySubtree
+      tags: [memories]
+      summary: Export a memory subtree as a share prompt and payload
+      parameters:
+        - name: root
+          in: query
+          required: true
+          schema:
+            type: "string"
+            minLength: 1
+        - name: space_id
+          in: query
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: Exported subtree share prompt and payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareSubtreeResponse"
+        "400":
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Root memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Root prefix matches multiple memories
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/resort/preview:
     post:
       operationId: previewOrganizeResort
@@ -3724,3 +3769,22 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/ResortItem"
+    ShareSubtreeResponse:
+      type: "object"
+      required: ["root", "count", "chars", "prompt_chars", "prompt", "payload"]
+      properties:
+        root:
+          type: "string"
+        count:
+          type: "integer"
+          minimum: 0
+        chars:
+          type: "integer"
+          minimum: 0
+        prompt_chars:
+          type: "integer"
+          minimum: 0
+        prompt:
+          type: "string"
+        payload:
+          type: "string"

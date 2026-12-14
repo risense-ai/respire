@@ -531,7 +531,7 @@ func TestRuntimeSDKSnapshotWithoutSSEAndLegacyModelControl(t *testing.T) {
 
 func TestRuntimeSDKRetainsUnrepresentedOperations(t *testing.T) {
 	manager := &Manager{}
-	for _, name := range []string{"session_import_apply", "memory_share", "grant_create", "model_uninstall", "account_use", "memory_export"} {
+	for _, name := range []string{"session_import_apply", "memory_share_preview", "grant_create", "model_uninstall", "account_use", "memory_export"} {
 		if _, handled, err := manager.executeV1Operation(context.Background(), name, "id", nil); err != nil || handled {
 			t.Fatalf("%s entered V1 dispatcher: %v", name, err)
 		}

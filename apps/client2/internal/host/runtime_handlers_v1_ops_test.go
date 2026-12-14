@@ -733,3 +733,36 @@ func TestExecuteV1OrganizeResort(t *testing.T) {
 		t.Fatalf("organize_resort_preview without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1MemoryShare(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","memories.v1.share"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/memories/share":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" || r.URL.Query().Get("root") != "n1" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"root":"Share Root","count":2,"chars":42,"prompt_chars":80,"prompt":"Share prompt","payload":"encoded-payload"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	if raw, handled, err := m.executeV1Operation(ctx, "memory_share", "op-1", json.RawMessage(`{"root":"n1"}`)); !handled || err != nil || !strings.Contains(string(raw), `"payload":"encoded-payload"`) {
+		t.Fatalf("memory_share: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_share", "op-2", json.RawMessage(`{"root":"n1"}`)); handled || err != nil {
+		t.Fatalf("memory_share without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}

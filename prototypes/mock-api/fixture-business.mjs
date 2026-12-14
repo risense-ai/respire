@@ -145,16 +145,23 @@ export function extendFixture(state) {
       if (remote !== null && !["true","false"].includes(remote)) problem(400,"invalid_parameter","Invalid remote flag.");
       return ok({command:"doctor",status:"ok",summary:{runtime_version:"fixture",scope:"runtime",pass:1,warn:0,fail:0,skip:0,total:1},items:[{name:"store",status:"ok",value:items.length+" entries"}],actions:[],errors:[],details:{remote_checked:remote === "true"}});
     }
+    const shortId = s => [...s].slice(0,8).join("");
+    const resolveByPrefix = raw => {
+      const trimmed = raw.trim().replace(/^#+/,"");
+      const exact = items.find(item => item.id === trimmed);
+      if (exact) return exact;
+      const byTitle = items.filter(item => item.title === trimmed);
+      if (byTitle.length === 1) return byTitle[0];
+      const p8 = shortId(trimmed);
+      const hits = items.filter(item => shortId(item.id) === p8);
+      if (!hits.length) problem(404,"memory_not_found","Memory not found.");
+      if (hits.length !== 1) problem(409,"ambiguous_prefix","Prefix matches multiple memories.");
+      return hits[0];
+    };
     const resolveRoot = () => {
       const root = url.searchParams.get("root");
       text(root,"root");
-      const trimmed = root.trim().replace(/^#/,"");
-      const exact = items.find(item => item.id === trimmed);
-      if (exact) return exact;
-      const matches = items.filter(item => item.id.startsWith(trimmed) || item.title === trimmed);
-      if (!matches.length) problem(404,"memory_not_found","Memory not found.");
-      if (matches.length !== 1) problem(409,"ambiguous_prefix","Prefix matches multiple memories.");
-      return matches[0];
+      return resolveByPrefix(root);
     };
     if (key === "GET /v1/materials/book") {
       const root = resolveRoot();
@@ -174,6 +181,32 @@ export function extendFixture(state) {
     if (key === "GET /v1/materials/tree") {
       const root = resolveRoot();
       return ok({node:root.id,count:1,material:`# rsrs subtree material\n\nNode: ${root.id}\nCount: 1\n\n## ${root.title||root.id.slice(0,8)}\n\n${root.content}\n\n`});
+    }
+    if (key === "GET /v1/memories/share") {
+      const root = resolveRoot();
+      const children = new Map();
+      for (const item of items) {
+        if (item.parent_id) {
+          const list = children.get(item.parent_id) ?? [];
+          list.push(item);
+          children.set(item.parent_id, list);
+        }
+      }
+      const subtree = [];
+      const seen = new Set();
+      const stack = [root];
+      while (stack.length) {
+        const cur = stack.pop();
+        if (seen.has(cur.id)) continue;
+        seen.add(cur.id);
+        subtree.push(cur);
+        const kids = children.get(cur.id) ?? [];
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+      const chars = subtree.reduce((n, item) => n + [...item.content].length, 0);
+      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,title:i.title,content:i.content}))});
+      const prompt = `Share ${root.title||root.id.slice(0,8)} (${subtree.length} items):\n${payload}`;
+      return ok({root:root.title||root.id.slice(0,8),count:subtree.length,chars,prompt_chars:[...prompt].length,prompt,payload});
     }
     if (key === "GET /v1/organize/duplicates") {
       const min = unitMin(0.6);
@@ -201,19 +234,6 @@ export function extendFixture(state) {
     if (key === "POST /v1/organize/resort/preview" || key === "POST /v1/organize/resort/apply") {
       if (!Array.isArray(body.ops) || !body.ops.length || body.ops.some(op => !op || typeof op.id !== "string" || typeof op.parent !== "string" || !op.id.trim() || !op.parent.trim()))
         problem(400,"invalid_parameter","Invalid resort ops.");
-      const shortId = s => [...s].slice(0,8).join("");
-      const resolveByPrefix = raw => {
-        const trimmed = raw.trim().replace(/^#+/,"");
-        const exact = items.find(item => item.id === trimmed);
-        if (exact) return exact;
-        const byTitle = items.filter(item => item.title === trimmed);
-        if (byTitle.length === 1) return byTitle[0];
-        const p8 = shortId(trimmed);
-        const hits = items.filter(item => shortId(item.id) === p8);
-        if (!hits.length) problem(404,"memory_not_found","Memory not found.");
-        if (hits.length !== 1) problem(409,"ambiguous_prefix","Prefix matches multiple memories.");
-        return hits[0];
-      };
       const parentOf = new Map(items.filter(item => item.parent_id).map(item => [item.id, item.parent_id]));
       const resolved = body.ops.map(op => {
         const child = resolveByPrefix(op.id), parent = resolveByPrefix(op.parent);

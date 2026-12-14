@@ -16,6 +16,8 @@ mod health;
 mod diagnostics;
 #[path = "v1/materials.rs"]
 mod materials;
+#[path = "v1/memory_share.rs"]
+mod memory_share;
 #[path = "v1/organize_analysis.rs"]
 mod organize_analysis;
 #[path = "v1/organize_resort.rs"]
@@ -93,6 +95,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(reads::routes(bound))
         .merge(diagnostics::routes(bound))
         .merge(materials::routes(bound))
+        .merge(memory_share::routes(bound))
         .merge(organize_analysis::routes(bound))
         .merge(organize_resort::routes(bound))
         .merge(host_config::routes(bound))
