@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
+#[path = "memory_lifecycle.rs"]
+mod memory_lifecycle;
 #[path = "memory_merge.rs"]
 mod memory_merge;
 
@@ -40,6 +42,7 @@ pub(super) fn routes() -> Router<SocketAddr> {
         ),
         super::update,
     )
+    .merge(memory_lifecycle::routes())
 }
 
 #[derive(Deserialize)]

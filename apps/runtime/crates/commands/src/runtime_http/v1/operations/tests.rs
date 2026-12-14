@@ -24,8 +24,8 @@ mod route_fixture_helpers;
 use route_fixture_helpers::check_light_status_and_legacy_aliases;
 #[path = "host_config_tests.rs"]
 mod host_config_tests;
-#[path = "space_members_tests.rs"]
-mod space_members_tests;
+#[path = "space_members_tests.rs"] mod space_members_tests;
+#[path = "memory_lifecycle_tests.rs"] mod memory_lifecycle_tests;
 const TEST: &str = "runtime_http::v1::operations::tests::scoped_sync_sse_on_production_router";
 const DEEPEN_TEST: &str = "runtime_http::v1::operations::tests::scoped_deepen_on_production_router";
 const SPACE_TEST: &str = "runtime_http::v1::operations::tests::device_local_space_patch_on_production_router";
@@ -422,6 +422,7 @@ async fn check_resource_routes(app: &Router) -> Result<()> {
         StatusCode::NOT_FOUND
     );
     assert_eq!(json_response(recall(Some(TOKEN), query).await?, StatusCode::OK).await?["hits"], json!([]));
+    memory_lifecycle_tests::check(app, created["id"].as_str().context("created id")?).await?;
 
     let add_diary = |content| {
         send(

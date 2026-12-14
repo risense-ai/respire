@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -426,5 +428,73 @@ func TestExecuteV1Part4bOperationsAndFallbacks(t *testing.T) {
 	dropDelete = true
 	if _, handled, err := m.executeV1Operation(ctx, "memory_delete", "op-1", json.RawMessage(`{"id":"m-1"}`)); !handled || !errors.As(err, &unconf) {
 		t.Fatalf("memory_delete transport drop should be unconfirmedError, got handled=%v err=%v", handled, err)
+	}
+}
+
+func TestExecuteV1MemoryLifecycleOperations(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","memories.v1.lifecycle"]`)
+	var dropWrite atomic.Bool
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/health" {
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+			return
+		}
+		if r.URL.Path == "/v1/health" {
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if dropWrite.Load() && r.Method == http.MethodPost {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, hjErr := hj.Hijack(); hjErr == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/memories/m-1/restore":
+			_, _ = w.Write([]byte(`{"id":"m-1","restored":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/memories/m-1/purge":
+			_, _ = w.Write([]byte(`{"id":"m-1","purged":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/memories/m-1/promote":
+			_, _ = w.Write([]byte(`{"id":"m-1","new_parent":"m-root","changed":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	for _, tc := range []struct {
+		op, want string
+	}{
+		{"memory_restore", `"restored":true`},
+		{"memory_purge", `"purged":true`},
+		{"memory_promote", `"new_parent":"m-root"`},
+	} {
+		raw, handled, err := m.executeV1Operation(ctx, tc.op, "op-1", json.RawMessage(`{"id":"m-1"}`))
+		if !handled || err != nil || !strings.Contains(string(raw), tc.want) {
+			t.Fatalf("%s: handled=%v err=%v raw=%s", tc.op, handled, err, raw)
+		}
+	}
+
+	// Transport drop on write wraps unconfirmedError
+	var unconf *unconfirmedError
+	dropWrite.Store(true)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_purge", "op-1", json.RawMessage(`{"id":"m-1"}`)); !handled || !errors.As(err, &unconf) {
+		t.Fatalf("expected unconfirmedError on transport drop, got handled=%v err=%v", handled, err)
+	}
+	dropWrite.Store(false)
+
+	// Missing memories.v1.lifecycle falls back cleanly to legacy CLI
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "memory_restore", "op-1", json.RawMessage(`{"id":"m-1"}`)); handled || err != nil {
+		t.Fatalf("missing capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
