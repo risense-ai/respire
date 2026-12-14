@@ -27,6 +27,7 @@ const (
 	ownerScopeBitGrantsRevoke  byte = 1 << 1
 	ownerScopeBitQueryLogRead  byte = 1 << 3
 	ownerScopeBitConflictsRead byte = 1 << 5
+	ownerScopeBitGrantsCreate  byte = 1 << 6
 )
 
 var (
@@ -34,12 +35,12 @@ var (
 	errOwnerHandshakeBypass = errors.New("owner handshake unavailable")
 )
 
-func (m *Manager) ownerAuth(ctx context.Context, client *runtimesdk.Client, health *runtimesdk.HealthResponse, scope runtimesdk.OwnerAccessScope, scopeBit byte) (runtimesdk.RequestEditorFn, error) {
+func (m *Manager) signOwnerProof(health *runtimesdk.HealthResponse, scopeBit byte) (string, error) {
 	if health == nil || !slices.Contains(health.Capabilities, "auth.handshake.v1") {
-		return nil, errOwnerHandshakeBypass
+		return "", errOwnerHandshakeBypass
 	}
 	if !validOwnerInstanceID.MatchString(health.InstanceId) {
-		return nil, errors.New("Runtime returned an unsafe instance identifier")
+		return "", errors.New("Runtime returned an unsafe instance identifier")
 	}
 	credDir := filepath.Join(m.DataRoot, "runtime", ".owner-credentials-"+health.InstanceId)
 	credFile := filepath.Join(credDir, "secret")
@@ -47,37 +48,44 @@ func (m *Manager) ownerAuth(ctx context.Context, client *runtimesdk.Client, heal
 		info, err := os.Lstat(p)
 		if err != nil {
 			if os.IsNotExist(err) {
-				return nil, errOwnerHandshakeBypass
+				return "", errOwnerHandshakeBypass
 			}
-			return nil, err
+			return "", err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("owner credential path must not be a symlink")
+			return "", errors.New("owner credential path must not be a symlink")
 		}
 	}
 	secret, err := os.ReadFile(credFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, errOwnerHandshakeBypass
+			return "", errOwnerHandshakeBypass
 		}
-		return nil, err
+		return "", err
 	}
 	if len(secret) != 48 {
-		return nil, errors.New("invalid owner credential record")
+		return "", errors.New("invalid owner credential record")
 	}
 
 	payload := make([]byte, 41)
 	copy(payload[0:16], secret[32:48])
 	binary.BigEndian.PutUint64(payload[16:24], uint64(time.Now().UnixMilli()))
 	if _, err := rand.Read(payload[24:40]); err != nil {
-		return nil, err
+		return "", err
 	}
 	payload[40] = scopeBit
 
 	mac := hmac.New(sha256.New, secret[0:32])
 	mac.Write([]byte("respire-local-owner-proof-v1\x00"))
 	mac.Write(payload)
-	proof := "rhp1_" + hex.EncodeToString(append(payload, mac.Sum(nil)...))
+	return "rhp1_" + hex.EncodeToString(append(payload, mac.Sum(nil)...)), nil
+}
+
+func (m *Manager) ownerAuth(ctx context.Context, client *runtimesdk.Client, health *runtimesdk.HealthResponse, scope runtimesdk.OwnerAccessScope, scopeBit byte) (runtimesdk.RequestEditorFn, error) {
+	proof, err := m.signOwnerProof(health, scopeBit)
+	if err != nil {
+		return nil, err
+	}
 
 	raw, err := sdkJSON(client.ExchangePrivateOwnerProof(ctx, runtimesdk.OwnerHandshakeRequest{
 		Scopes: []runtimesdk.OwnerAccessScope{scope},
@@ -106,6 +114,8 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 	var scope runtimesdk.OwnerAccessScope
 	var scopeBit byte
 	switch name {
+	case "grant_create":
+		scopeBit = ownerScopeBitGrantsCreate
 	case "grant_list":
 		scope, scopeBit = runtimesdk.GrantsRead, ownerScopeBitGrantsRead
 	case "grant_revoke":
@@ -120,6 +130,8 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 
 	var in struct {
 		ID    string `json:"id"`
+		Root  string `json:"root"`
+		Label string `json:"label"`
 		All   bool   `json:"all"`
 		Limit *int   `json:"limit"`
 		Stats bool   `json:"stats"`
@@ -133,6 +145,21 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 		if in.Stats || (in.Limit != nil && (*in.Limit < 1 || *in.Limit > 200)) {
 			return false, nil, nil
 		}
+	}
+	var rootID uuid.UUID
+	if name == "grant_create" {
+		trimmedRoot := strings.TrimSpace(in.Root)
+		if trimmedRoot == "" {
+			return true, nil, errors.New("grant_create requires root")
+		}
+		parsed, err := uuid.Parse(trimmedRoot)
+		if err != nil {
+			return true, nil, fmt.Errorf("grant_create requires a valid root UUID: %w", err)
+		}
+		if strings.TrimSpace(in.Label) == "" || len(in.Label) > 128 {
+			return true, nil, errors.New("grant_create requires a label of 1-128 bytes")
+		}
+		rootID = parsed
 	}
 	var grantID uuid.UUID
 	if name == "grant_revoke" {
@@ -153,6 +180,30 @@ func (m *Manager) executeV1OwnerOperation(ctx context.Context, name, id string, 
 	}
 	if health == nil || !slices.Contains(health.Capabilities, "openapi.v1") {
 		return false, nil, nil
+	}
+	if name == "grant_create" {
+		if !slices.Contains(health.Capabilities, "grants.v1.create") {
+			return false, nil, nil
+		}
+		proof, err := m.signOwnerProof(health, scopeBit)
+		if err != nil {
+			return true, nil, err
+		}
+		if err := m.markV1Operation(id, ""); err != nil {
+			return true, nil, err
+		}
+		raw, err := sdkJSON(client.CreateAccessGrant(ctx, runtimesdk.CreateAccessGrantJSONRequestBody{
+			RootId: rootID,
+			Label:  in.Label,
+		}, func(_ context.Context, req *http.Request) error {
+			req.Header.Set("X-Respire-Handshake-Proof", proof)
+			return nil
+		}))
+		if err != nil {
+			return true, raw, classifyV1WriteError(id, err)
+		}
+		out, err := desktopEnvelopeWithDetails(name, map[string]any{"action": "create"}, json.RawMessage(raw))
+		return true, out, err
 	}
 	authFn, err := m.ownerAuth(ctx, client, health, scope, scopeBit)
 	if err != nil {

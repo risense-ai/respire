@@ -70,21 +70,23 @@ pub(super) fn full_grant_id(raw: &str) -> Result<String, ProjectionError> {
         .ok_or(ProjectionError::InvalidRequest)
 }
 
+pub(super) fn project_grant(row: &AccessGrant) -> Result<Value, ProjectionError> {
+    if exact_uuid(&row.id).is_none() || exact_uuid(&row.root_id).is_none() {
+        return Err(ProjectionError::InvalidStoredMetadata);
+    }
+    Ok(json!({
+        "id": row.id,
+        "label": row.label,
+        "root_id": row.root_id,
+        "created_at": timestamp(&row.created_at)?,
+        "revoked": row.revoked,
+    }))
+}
+
 pub(super) fn project_grants(grants: &[AccessGrant]) -> Result<Value, ProjectionError> {
     let items = grants
         .iter()
-        .map(|row| {
-            if exact_uuid(&row.id).is_none() || exact_uuid(&row.root_id).is_none() {
-                return Err(ProjectionError::InvalidStoredMetadata);
-            }
-            Ok(json!({
-                "id": row.id,
-                "label": row.label,
-                "root_id": row.root_id,
-                "created_at": timestamp(&row.created_at)?,
-                "revoked": row.revoked,
-            }))
-        })
+        .map(project_grant)
         .collect::<Result<Vec<_>, ProjectionError>>()?;
     Ok(json!({"items": items}))
 }
@@ -239,16 +241,17 @@ mod tests;
 /// owner/profile/instance/action fence held until the operation completes.
 pub(super) mod service {
     use super::{
-        count, decimal_id, full_grant_id, project_conflicts, project_grants, project_stats,
-        timestamp, ConflictMetadata, ConflictState, PageLimit, ProjectionError,
+        count, decimal_id, full_grant_id, project_conflicts, project_grant, project_grants,
+        project_stats, timestamp, ConflictMetadata, ConflictState, PageLimit, ProjectionError,
     };
-    use respire_app::transport::local::{ConflictMetadataState, LocalStore};
+    use respire_app::transport::local::{ConflictMetadataState, LocalStore, MissingGrantRoot};
     use respire_app::MemoryTransport;
     use serde_json::{json, Value};
 
     #[derive(Debug)]
     pub(in super::super) enum ServiceError {
         InvalidRequest,
+        NotFound,
         StorageUnavailable,
         InvalidStoredMetadata,
     }
@@ -264,6 +267,24 @@ pub(super) mod service {
 
     fn storage<T>(result: anyhow::Result<T>) -> Result<T, ServiceError> {
         result.map_err(|_| ServiceError::StorageUnavailable)
+    }
+
+    pub(in super::super) fn create_grant(
+        store: &LocalStore,
+        root_id: &str,
+        label: &str,
+    ) -> Result<Value, ServiceError> {
+        let (grant, token) = store.create_grant(root_id, label).map_err(|err| {
+            if err.downcast_ref::<MissingGrantRoot>().is_some() {
+                ServiceError::NotFound
+            } else {
+                ServiceError::StorageUnavailable
+            }
+        })?;
+        Ok(json!({
+            "grant": project_grant(&grant)?,
+            "token": token,
+        }))
     }
 
     pub(in super::super) fn list_grants(store: &LocalStore) -> Result<Value, ServiceError> {

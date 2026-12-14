@@ -1530,6 +1530,35 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+    post:
+      operationId: createAccessGrant
+      tags: [memories]
+      summary: Create an access grant for a memory subtree in the active library
+      description: Requires a one-shot loopback X-Respire-Handshake-Proof carrying scope mask 0x40 (bit 6) bound to the active library. The bearer grant token is returned once at creation with Cache-Control no-store and never stored in plaintext.
+      security:
+        - privateLocalOwnerProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessGrantCreateRequest"
+      responses:
+        "201":
+          description: Access grant created
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessGrantCreateResponse"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/grants/{grantId}:
     delete:
       operationId: revokeAccessGrant
@@ -2334,7 +2363,7 @@ components:
       type: apiKey
       in: header
       name: X-Respire-Handshake-Proof
-      description: Handshake-only single-use proof derived from the protected Runtime credential by the same OS user. It is not available from HTTP discovery, is not a bearer, and must never be populated automatically by an ordinary HTTP client.
+      description: Single-use proof derived from the protected Runtime credential by the same OS user (used by /v1/auth/handshake and POST /v1/grants). It is not available from HTTP discovery, is not a bearer, and must never be populated automatically by an ordinary HTTP client.
     scopedOwnerBearer:
       type: http
       scheme: bearer
@@ -3163,6 +3192,31 @@ components:
           type: string
         proxy_url:
           type: [string, "null"]
+
+    AccessGrantCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [root_id, label]
+      properties:
+        root_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Non-empty grant label, 1 to 128 UTF-8 bytes (matches storage limit).
+
+    AccessGrantCreateResponse:
+      type: object
+      additionalProperties: false
+      required: [grant, token]
+      properties:
+        grant:
+          $ref: "#/components/schemas/AccessGrantItem"
+        token:
+          type: string
+          minLength: 1
 
     AccessGrantListResponse:
       type: object

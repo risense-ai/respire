@@ -36,6 +36,7 @@ mod conflicts;
 mod conflict_metadata;
 pub use conflict_metadata::{ConflictMetadata, ConflictMetadataState};
 mod grants;
+pub use grants::MissingGrantRoot;
 mod retrieval;
 mod model_switch_shadow;
 pub use model_switch_shadow::ModelSwitchArtifact;
