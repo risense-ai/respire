@@ -568,15 +568,10 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		if err := json.Unmarshal(raw, &body); err != nil || body.ByPlatform == nil || body.Sessions == nil || body.Pending != len(body.Sessions) {
 			return true, nil, errors.New("Runtime session_import_preview response is incomplete")
 		}
-		summary := map[string]any{
-			"dry_run":           true,
-			"scanned":           body.Scanned,
-			"pending":           body.Pending,
-			"skipped_imported":  body.SkippedImported,
-			"deferred_by_limit": body.DeferredByLimit,
-			"by_platform":       body.ByPlatform,
-		}
-		envelope, envErr := desktopEnvelopeWithDetails("extract", summary, map[string]any{"sessions": body.Sessions})
+		envelope, envErr := desktopEnvelopeWithDetails("extract", map[string]any{
+			"dry_run": true, "scanned": body.Scanned, "pending": body.Pending,
+			"skipped_imported": body.SkippedImported, "deferred_by_limit": body.DeferredByLimit, "by_platform": body.ByPlatform,
+		}, map[string]any{"sessions": body.Sessions})
 		return true, envelope, envErr
 	case "session_import_targets":
 		var body struct {
