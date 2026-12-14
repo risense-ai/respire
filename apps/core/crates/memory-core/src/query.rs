@@ -256,6 +256,8 @@ pub struct QuerySettings {
     #[serde(skip)]
     pub resolved_cos_min: std::cell::Cell<Option<f32>>,
     #[serde(skip)]
+    pub resolved_cos_bounds: std::cell::Cell<Option<(f32, f32)>>,
+    #[serde(skip)]
     pub lexical_scores: std::cell::RefCell<Option<std::collections::HashMap<String, f32>>>,
     #[serde(skip)]
     pub lexical_indexes: std::cell::RefCell<Option<std::sync::Arc<crate::rank::LexicalIndexCache>>>,
@@ -326,12 +328,12 @@ impl Default for QuerySettings {
             sim_min: 0.10,
             cos_relative_ratio: None,
             cos_margin: None,
-            lexical_weight: 0.30,
-            semantic_power: 1.3,
+            lexical_weight: 0.50,
+            semantic_power: 1.0,
             bm25: true,
             max_fusion: false,
             normalize_ablation: true,
-            aux_cap_ratio: Some(0.85),
+            aux_cap_ratio: Some(0.25),
             rrf_cap: 0.0,
             fusion: "legacy".into(),
             fusion_alpha: 0.20,
@@ -345,6 +347,7 @@ impl Default for QuerySettings {
             heat_cap: 8,
             debug_score: false,
             resolved_cos_min: Default::default(),
+            resolved_cos_bounds: Default::default(),
             lexical_scores: Default::default(),
             lexical_indexes: Default::default(),
             diagnostics: Default::default(),

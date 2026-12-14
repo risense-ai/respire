@@ -26,17 +26,43 @@ fn entry_cosine(entry: &StoredMemory, query: &[f32]) -> Option<f32> {
         .reduce(f32::max)
 }
 
+pub fn resolve_cos_bounds(entries: &[&StoredMemory], query: &[f32], cos_min: f32) -> (f32, f32) {
+    let cosines: Vec<_> = entries.iter().map(|entry| entry_cosine(entry, query)).collect();
+    admitted_cos_bounds(&cosines, cos_min)
+}
+
+fn admitted_cos_bounds(cosines: &[Option<f32>], cos_min: f32) -> (f32, f32) {
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    if cos_min <= 0.0 {
+        return (min, max);
+    }
+    for cos in cosines.iter().flatten().copied() {
+        if cos >= cos_min {
+            min = min.min(cos);
+            max = max.max(cos);
+        }
+    }
+    (min, max)
+}
+
 /// Relative gates use the complete authorized query pool, before mailbox tiers.
 pub fn resolve_cos_gate(entries: &[&StoredMemory], query: &[f32], settings: &crate::query::QuerySettings) -> f32 {
-    let absolute = settings.cos_min.unwrap_or(match query.len() { 1024 => 0.42, 768 => 0.38, _ => 0.40 });
-    if settings.cos_relative_ratio.is_none() && settings.cos_margin.is_none() { return absolute; }
+    let absolute = settings.cos_min.unwrap_or(0.40);
+    if settings.cos_min.is_some() && settings.cos_relative_ratio.is_none() && settings.cos_margin.is_none() {
+        return absolute;
+    }
     let mut values: Vec<f32> = entries.iter().filter_map(|entry| entry_cosine(entry, query)).collect();
     values.sort_by(f32::total_cmp);
     let Some(top) = values.last().copied() else { return absolute; };
     let middle = values.len() / 2;
     let median = if values.len() % 2 == 0 { (values[middle - 1] + values[middle]) / 2.0 } else { values[middle] };
     if settings.cos_margin.is_some_and(|margin| top - median < margin) { return 1.0 + f32::EPSILON; }
-    absolute.max(settings.cos_relative_ratio.map_or(0.0, |ratio| ratio * top))
+    let mut gate = absolute.max(settings.cos_relative_ratio.map_or(0.0, |ratio| ratio * top));
+    if settings.cos_min.is_none() && values.len() >= 4 {
+        gate = gate.max(median);
+    }
+    gate
 }
 
 pub fn rerank_semantic_with_settings(
@@ -86,6 +112,8 @@ fn rerank_semantic_with_time_source(
     } else { Vec::new() };
     let cosines: Vec<_> = entries.iter().map(|entry| entry_cosine(entry, query_vec)).collect();
     let cos_min = settings.resolved_cos_min.get().unwrap_or_else(|| resolve_cos_gate(entries, query_vec, settings));
+    let (admitted_min, admitted_max) = settings.resolved_cos_bounds.get().unwrap_or_else(|| admitted_cos_bounds(&cosines, cos_min));
+    let pool_span = if admitted_max > admitted_min { admitted_max - admitted_min } else { 0.0 };
     let consensus = if settings.rrf_cap > 0.0 && !ablate.contains("kw") && !ablate.contains("semantic") {
         let mut vector_order: Vec<usize> = (0..entries.len()).filter(|&i| cosines[i].is_some_and(|cos| cos > 0.0)).collect();
         vector_order.sort_by(|&a, &b| cosines[b].partial_cmp(&cosines[a]).unwrap_or(std::cmp::Ordering::Equal));
@@ -93,10 +121,10 @@ fn rerank_semantic_with_time_source(
         lexical_order.sort_by(|&a, &b| lexical[b].total_cmp(&lexical[a]));
         crate::rank::rrf(&[&vector_order, &lexical_order], 60.0)
     } else { Default::default() };
-    let w_sem = if ablate.contains("semantic") { 0.0 } else { 0.60 };
-    let w_rec = if ablate.contains("recency") || (routing.route_on && !routing.temporal) { 0.0 } else { 0.20 };
-    let w_hot = if ablate.contains("hot") { 0.0 } else { 0.10 };
-    let w_tree = if ablate.contains("tree") { 0.0 } else if routing.route_on { 0.02 } else { 0.08 };
+    let w_sem = if ablate.contains("semantic") { 0.0 } else { 0.80 };
+    let w_rec = if ablate.contains("recency") || (routing.route_on && !routing.temporal) { 0.0 } else { 0.10 };
+    let w_hot = if ablate.contains("hot") { 0.0 } else { 0.08 };
+    let w_tree = if ablate.contains("tree") { 0.0 } else if routing.route_on { 0.01 } else { 0.02 };
     let w_rrf = if consensus.is_empty() { 0.0 } else { settings.rrf_cap };
     // Emotion is deliberately disabled; a dead axis must not dilute ablation normalization.
     let total = if settings.normalize_ablation { (w_sem + w_rec + w_hot + w_tree + w_rrf).max(f32::EPSILON) } else { 1.0 };
@@ -130,8 +158,11 @@ fn rerank_semantic_with_time_source(
         let exact_pending = pending && !ablate.contains("kw") && !exact_query.is_empty()
             && [&entry.local_title, &entry.local_tags, &entry.local_content_head].iter()
                 .any(|field| exact_phrase_matches(&field.to_lowercase(), &exact_query));
-        let span = if query_vec.len() == 1024 { 0.65 } else { 0.50 };
-        let stretch = ((cosine - 0.20) / span).clamp(0.0, 1.0);
+        let stretch = if cos_min > 0.0 && pool_span > 1e-6 {
+            ((cosine - admitted_min) / pool_span).clamp(0.0, 1.0)
+        } else {
+            ((cosine - 0.20) / 0.80).clamp(0.0, 1.0)
+        };
         let fused = if exact_pending { 1.0 }
             else if pending { kw.max(if ablate.contains("kw") { 0.0 } else { legacy_kw }) }
             else if ablate.contains("kw") && settings.normalize_ablation { stretch }
@@ -148,16 +179,18 @@ fn rerank_semantic_with_time_source(
         let (depth, latest) = tree.get(&entry.id).copied().unwrap_or((0, 0));
         let active = latest > 0 && now().timestamp_millis() - latest <= 7 * 24 * 3600 * 1000;
         let tree_axis = if w_tree == 0.0 { 0.0 } else {
-            ((match depth { 0 => 0.04, 1 => 0.02, _ => 0.0 }) + if active { 0.04 } else { 0.0 })
-                * if routing.route_on { 0.25 } else { 1.0 }
+            ((match depth { 0 => 0.5, 1 => 0.25, _ => 0.0 }) + if active { 0.5 } else { 0.0 }) * w_tree
         };
         let rrf = consensus.get(&idx).copied().unwrap_or(0.0) * 61.0 / 2.0 * settings.rrf_cap;
         let aux_raw = w_rec * recency + w_hot * hot + tree_axis + rrf;
         let aux = if w_sem > 0.0 { settings.aux_cap_ratio.map_or(aux_raw, |ratio| aux_raw.min(ratio * semantic)) } else { aux_raw };
         let legacy_score = (w_sem * semantic + aux) / total;
-        // Pending recall keeps the established lexical admission test; it has no cosine.
-        let admitted = if pending { exact_pending || (!ablate.contains("kw") && legacy_kw >= 0.50) }
-            else { cos_min == 0.0 || cosine >= cos_min };
+        let adaptive_median_only = settings.cos_min.is_none()
+            && settings.cos_relative_ratio.is_none()
+            && settings.cos_margin.is_none();
+        // Pending or model-free recall falls back seamlessly to BM25 / lexical admission.
+        let admitted = if pending { exact_pending || (!ablate.contains("kw") && (legacy_kw >= 0.50 || (settings.bm25 && kw > 0.0 && kw >= settings.sim_min))) }
+            else { cos_min == 0.0 || cosine >= cos_min || (adaptive_median_only && cosine >= 0.40 && !ablate.contains("kw") && settings.bm25 && kw >= 0.50) };
         diagnostics.examined += 1;
         if !pending { diagnostics.best_cos = Some(diagnostics.best_cos.unwrap_or(0.0).max(cosine)); }
         rows.push(HeadRow {

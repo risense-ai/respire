@@ -289,3 +289,284 @@ fn rerank_locally_fallback() {
     let ranked = rerank_locally(&entries, "rust");
     assert_eq!(ranked[0], 1);
 }
+
+#[test]
+fn high_baseline_768d_granite_distribution_separates_target_and_filters_noise() {
+    fn vec768_with_cos(cos: f32) -> Vec<f32> {
+        let mut v = vec![0.0f32; 768];
+        v[0] = cos;
+        v[1] = (1.0 - cos * cos).max(0.0).sqrt();
+        v
+    }
+    let query_vec = vec768_with_cos(1.0);
+    let now = chrono::Utc::now();
+    let recent = now.to_rfc3339();
+    let older = (now - chrono::Duration::days(60)).to_rfc3339();
+    let make_row = |id: &str, cos: f32, parent_id: &str, created: &str, title: &str| {
+        let mut row = StoredMemory::new_pending(id.into());
+        row.local_embedding = Some(vec768_with_cos(cos));
+        row.local_parent_id = parent_id.into();
+        row.local_created_at = created.into();
+        row.updated_at = created.into();
+        row.local_title = title.into();
+        row
+    };
+    let rows = vec![
+        make_row("root-a", 0.72, "", &recent, "Category A"),
+        make_row("root-b", 0.75, "", &recent, "Category B"),
+        make_row("noise-1", 0.74, "root-a", &recent, "Unrelated recent 1"),
+        make_row("noise-2", 0.78, "root-a", &recent, "Unrelated recent 2"),
+        make_row("noise-3", 0.82, "root-b", &recent, "Unrelated recent 3"),
+        make_row("target", 0.90, "root-b", &older, "Target older leaf"),
+    ];
+    let refs: Vec<&StoredMemory> = rows.iter().collect();
+    let tree = crate::engine::build_tree_meta(&refs);
+    let settings = crate::query::QuerySettings::default();
+    let ranked = rerank_semantic_with_settings_at(&refs, &query_vec, "query without exact lexical match", &tree, &settings, now);
+    assert!(settings.diagnostics.borrow().cos_gate >= 0.76, "median-floored gate must adapt to high-baseline distribution");
+    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 3, "median-floored gate must filter background anisotropy noise");
+    assert_eq!(ranked[0].0, 5, "older leaf target (cos=0.90) must rank first over recent roots and noise");
+    let noise3 = ranked.iter().find(|(idx, _)| *idx == 4).map(|(_, s)| *s).unwrap_or(0.0);
+    assert!(ranked[0].1 > noise3 + 0.15, "target score {} must clearly separate from cos=0.82 noise {}", ranked[0].1, noise3);
+}
+
+#[test]
+fn tiered_recall_reuses_full_pool_bounds_on_768d_high_baseline() -> anyhow::Result<()> {
+    struct Fixed768Embedder;
+    impl Embedder for Fixed768Embedder {
+        fn dims(&self) -> usize { 768 }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            let mut v = vec![0.0f32; 768];
+            v[0] = 1.0;
+            v
+        }
+    }
+    fn vec768_with_cos(cos: f32) -> Vec<f32> {
+        let mut v = vec![0.0f32; 768];
+        v[0] = cos;
+        v[1] = (1.0 - cos * cos).max(0.0).sqrt();
+        v
+    }
+    let now = chrono::Utc::now();
+    let recent = now.to_rfc3339();
+    let older = (now - chrono::Duration::days(60)).to_rfc3339();
+    let make_row = |id: &str, cos: f32, imp: &str, created: &str, title: &str| -> anyhow::Result<(StoredMemory, crate::MemoryEntry)> {
+        let mut row = StoredMemory::new_pending(id.into());
+        row.local_embedding = Some(vec768_with_cos(cos));
+        row.local_importance = imp.into();
+        row.local_created_at = created.into();
+        row.updated_at = created.into();
+        row.local_title = title.into();
+        let entry: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "kind": "Context",
+            "tags": [],
+            "title": title,
+            "content": title,
+            "user": "test",
+            "computer": "test",
+            "project": "",
+            "created_at": created,
+            "updated_at": created,
+            "emotion": -1.0,
+            "parent_id": "",
+            "importance": imp
+        }))?;
+        Ok((row, entry))
+    };
+    let pairs = vec![
+        make_row("imp-noise", 0.80, "important", &recent, "Important recent noise")?,
+        make_row("norm-target", 0.90, "normal", &older, "Normal older target")?,
+        make_row("norm-noise-1", 0.72, "normal", &recent, "Normal noise 1")?,
+        make_row("norm-noise-2", 0.75, "normal", &recent, "Normal noise 2")?,
+    ];
+    let rows: Vec<StoredMemory> = pairs.iter().map(|(r, _)| r.clone()).collect();
+    let keys: std::collections::HashMap<String, crate::MemoryEntry> = pairs.into_iter().map(|(_, e)| (e.id.clone(), e)).collect();
+    let mut settings = crate::query::QuerySettings::default();
+    settings.now = Some(now);
+    let query = crate::MemoryQuery::new("unrelated query").limit(5);
+    let hits = crate::query::MemoryEngine::recall_local_scored(&keys, &Fixed768Embedder, &rows, &query, &settings)?;
+    assert!(!hits.is_empty());
+    assert_eq!(settings.diagnostics.borrow().tiers, vec!["important", "normal"]);
+    assert_eq!(hits[0].1.id, "norm-target");
+    let bounds = settings.resolved_cos_bounds.get().ok_or_else(|| anyhow::anyhow!("full-pool bounds cached"))?;
+    assert!((bounds.0 - 0.80).abs() < 1e-6 && (bounds.1 - 0.90).abs() < 1e-6);
+    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 2);
+    Ok(())
+}
+
+#[test]
+fn no_model_empty_embeddings_degrades_cleanly_to_bm25() {
+    let mut hit = StoredMemory::new_pending("hit".into());
+    hit.local_title = "Order cue limit 500".into();
+    let mut noise = StoredMemory::new_pending("noise".into());
+    noise.local_title = "Frontend build timeout".into();
+    let rows = [&noise, &hit];
+    let query = "cue alpha";
+    let mut legacy_only = crate::query::QuerySettings::default();
+    legacy_only.bm25 = false;
+    assert!(
+        rerank_semantic_with_settings(&rows, &[], query, &Default::default(), &legacy_only).is_empty(),
+        "legacy exact_pending / legacy_kw alone must not admit single-term multi-word query"
+    );
+    let settings = crate::query::QuerySettings::default();
+    let ranked = rerank_semantic_with_settings(&rows, &[], query, &Default::default(), &settings);
+    assert_eq!(ranked.len(), 1);
+    assert_eq!(ranked[0].0, 1);
+    let mut zero_floor = crate::query::QuerySettings::default();
+    zero_floor.sim_min = 0.0;
+    let ranked_zero = rerank_semantic_with_settings(&rows, &[], query, &Default::default(), &zero_floor);
+    assert_eq!(ranked_zero.len(), 1, "sim_min=0.0 must still reject zero-overlap entries");
+    assert_eq!(ranked_zero[0].0, 1);
+}
+
+#[test]
+fn centered_mmr_preserves_distinct_topics_on_high_baseline_768d() -> anyhow::Result<()> {
+    fn vec768_high_baseline(v1: f32, v2: f32, v3: f32, v4: f32) -> Vec<f32> {
+        let mut v = vec![0.0f32; 768];
+        v[0] = 0.965;
+        let s = (1.0 - 0.965f32 * 0.965).sqrt();
+        v[1] = s * v1;
+        v[2] = s * v2;
+        v[3] = s * v3;
+        v[4] = s * v4;
+        v
+    }
+    struct QueryEmbedder;
+    impl Embedder for QueryEmbedder {
+        fn dims(&self) -> usize { 768 }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            let mut v = vec![0.0f32; 768];
+            v[0] = 0.90;
+            v[1] = 0.34;
+            v[3] = 0.22;
+            v[4] = 0.05;
+            let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            v.into_iter().map(|x| x / n).collect()
+        }
+    }
+    let now = chrono::Utc::now();
+    let ts = now.to_rfc3339();
+    let make_row = |id: &str, emb: Vec<f32>| -> anyhow::Result<(StoredMemory, crate::MemoryEntry)> {
+        let mut row = StoredMemory::new_pending(id.into());
+        row.local_embedding = Some(emb);
+        row.local_importance = "important".into();
+        row.local_created_at = ts.clone();
+        row.updated_at = ts.clone();
+        row.local_title = id.into();
+        let entry: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "Context", "tags": [], "title": id, "content": id,
+            "user": "t", "computer": "t", "project": "", "created_at": ts, "updated_at": ts,
+            "emotion": -1.0, "parent_id": "", "importance": "important"
+        }))?;
+        Ok((row, entry))
+    };
+    let pairs = vec![
+        make_row("dup-1", vec768_high_baseline(1.0, 0.0, 0.0, 0.0))?,
+        make_row("dup-2", vec768_high_baseline(0.99, (1.0 - 0.99f32 * 0.99).sqrt(), 0.0, 0.0))?,
+        make_row("distinct", vec768_high_baseline(0.0, 0.0, 1.0, 0.0))?,
+        make_row("filler", vec768_high_baseline(0.0, 0.0, 0.0, 1.0))?,
+    ];
+    let rows: Vec<StoredMemory> = pairs.iter().map(|(r, _)| r.clone()).collect();
+    let keys: std::collections::HashMap<String, crate::MemoryEntry> = pairs.into_iter().map(|(_, e)| (e.id.clone(), e)).collect();
+    let mut settings = crate::query::QuerySettings::default();
+    settings.now = Some(now);
+    settings.cos_min = Some(0.40);
+    settings.mmr_lambda = 0.50;
+    let query = crate::MemoryQuery::new("unrelated query").limit(2);
+    let hits = crate::query::MemoryEngine::recall_local_scored(&keys, &QueryEmbedder, &rows, &query, &settings)?;
+    assert_eq!(hits.len(), 2);
+    let ids: Vec<_> = hits.iter().map(|(_, e)| e.id.as_str()).collect();
+    assert_eq!(ids, vec!["dup-1", "distinct"]);
+
+    let row_refs: Vec<&StoredMemory> = rows.iter().collect();
+    let qvec = QueryEmbedder.embed("unrelated query");
+    let raw_order = rerank_semantic_with_settings(&row_refs, &qvec, "unrelated query", &Default::default(), &settings);
+    let raw_picked = crate::rank::mmr_select(&raw_order, 2, 0.50, |a, b| {
+        cosine_similarity(
+            rows[a].local_embedding.as_deref().unwrap_or(&[]),
+            rows[b].local_embedding.as_deref().unwrap_or(&[]),
+        ).max(0.0)
+    });
+    assert_eq!(rows[raw_picked[1]].id, "dup-2", "raw MMR fails to suppress near-duplicate under high baseline");
+    Ok(())
+}
+
+#[test]
+fn disabled_cos_gate_preserves_absolute_calibration_on_low_similarity_pool() {
+    let mut query = vec![0.0f32; 768];
+    query[0] = 1.0;
+    let make_low_row = |id: &str, cos: f32| {
+        let mut row = StoredMemory::new_pending(id.into());
+        let mut v = vec![0.0f32; 768];
+        v[0] = cos;
+        v[1] = (1.0 - cos * cos).sqrt();
+        row.local_embedding = Some(v);
+        row.local_title = "unrelated topic".into();
+        row
+    };
+    let r_low = make_low_row("low", 0.10);
+    let r_mid = make_low_row("mid", 0.25);
+    let r_top = make_low_row("top", 0.30);
+    let rows = [&r_low, &r_mid, &r_top];
+    let mut settings = crate::query::QuerySettings::default();
+    settings.cos_min = Some(0.0);
+    settings.fusion = "legacy".into();
+    settings.now = Some(chrono::Utc::now());
+    let ranked_filtered = rerank_semantic_with_settings(&rows, &query, "completely different query", &Default::default(), &settings);
+    assert!(ranked_filtered.is_empty(), "low-similarity pool must stay below default sim_min instead of stretching to 1.0");
+    settings.sim_min = 0.0;
+    let ranked = rerank_semantic_with_settings(&rows, &query, "completely different query", &Default::default(), &settings);
+    assert_eq!(ranked.len(), 3);
+    assert_eq!(ranked[0].0, 2);
+    assert_eq!(ranked[1].0, 1);
+    assert_eq!(ranked[2].0, 0);
+    assert!(ranked[0].1 < 0.20, "low-similarity pool must keep calibrated low score, got {}", ranked[0].1);
+    assert!((ranked[0].1 - ranked[2].1) < 0.20, "must not stretch low-similarity pool to [0, 1]");
+}
+
+#[test]
+fn strong_lexical_match_bypasses_median_cosine_gate() {
+    let mut query = vec![0.0f32; 768];
+    query[0] = 1.0;
+    let make_row = |id: &str, cos: f32, title: &str| {
+        let mut row = StoredMemory::new_pending(id.into());
+        let mut v = vec![0.0f32; 768];
+        v[0] = cos;
+        v[1] = (1.0 - cos * cos).sqrt();
+        row.local_embedding = Some(v);
+        row.local_title = title.into();
+        row
+    };
+    let r0 = make_row("noise-low", 0.72, "Unrelated storage note");
+    let r1 = make_row("exact-title", 0.75, "Order export timeout");
+    let r2 = make_row("noise-mid", 0.80, "Frontend layout guide");
+    let r3 = make_row("noise-high", 0.90, "Database migration log");
+    let rows = [&r0, &r1, &r2, &r3];
+
+    let mut settings = crate::query::QuerySettings::default();
+    settings.now = Some(chrono::Utc::now());
+    let ranked = rerank_semantic_with_settings(&rows, &query, "Order export timeout", &Default::default(), &settings);
+    assert!((settings.diagnostics.borrow().cos_gate - 0.775).abs() < 1e-5);
+    assert!(ranked.iter().any(|(idx, _)| *idx == 1), "strong BM25 match at 0.75 must bypass 0.775 median gate");
+
+    let mut kw_ablated = crate::query::QuerySettings::default();
+    kw_ablated.now = Some(chrono::Utc::now());
+    kw_ablated.ablate = "kw".into();
+    let ranked_ablated = rerank_semantic_with_settings(&rows, &query, "Order export timeout", &Default::default(), &kw_ablated);
+    assert!(!ranked_ablated.iter().any(|(idx, _)| *idx == 1), "kw ablation must still enforce median cosine gate");
+
+    let mut margin_gated = crate::query::QuerySettings::default();
+    margin_gated.now = Some(chrono::Utc::now());
+    margin_gated.cos_margin = Some(0.20);
+    assert!(
+        rerank_semantic_with_settings(&rows, &query, "Order export timeout", &Default::default(), &margin_gated).is_empty(),
+        "explicit cos_margin must reject low-margin pool even when kw >= 0.50"
+    );
+
+    let mut ratio_gated = crate::query::QuerySettings::default();
+    ratio_gated.now = Some(chrono::Utc::now());
+    ratio_gated.cos_relative_ratio = Some(0.90);
+    let ranked_ratio = rerank_semantic_with_settings(&rows, &query, "Order export timeout", &Default::default(), &ratio_gated);
+    assert!(!ranked_ratio.iter().any(|(idx, _)| *idx == 1), "explicit cos_relative_ratio must not be bypassed");
+}
