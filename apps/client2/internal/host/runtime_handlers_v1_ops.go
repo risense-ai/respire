@@ -47,6 +47,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "memories.v1.extended"
 	case "memory_revision", "doctor":
 		capability = "diagnostics.v1"
+	case "agent_config":
+		capability = "agent_config.v1"
 	case "diary_search", "diary_fragment":
 		capability = "diary.fragments.v1"
 	case "query_mark":
@@ -158,6 +160,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		case "memory_promote":
 			raw, err = sdkJSON(client.PromoteMemory(ctx, memID, m.authorizeRuntime))
 		}
+	case "agent_config":
+		raw, err = sdkJSON(client.GetAgentConfig(ctx, nil, m.authorizeRuntime))
 	case "memory_chain":
 		memID = strings.TrimSpace(chainIn.ID)
 		if memID == "" {
@@ -297,6 +301,9 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		}
 	case "memory_show":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, map[string]json.RawMessage{"entry": raw})
+		return true, envelope, envErr
+	case "agent_config":
+		envelope, envErr := desktopEnvelope("agent-config", raw)
 		return true, envelope, envErr
 	case "memory_chain":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)

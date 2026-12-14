@@ -557,3 +557,38 @@ func TestExecuteV1DiagnosticsOperations(t *testing.T) {
 		t.Fatalf("RPC(doctor) without diagnostics.v1 should fall back to /api/rpc, got err=%v legacy=%v", err, legacyCalled.Load())
 	}
 }
+
+func TestExecuteV1AgentConfig(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","agent_config.v1"]`)
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/agent-config":
+			if r.Header.Get("Authorization") != "Bearer test-bearer-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"workspace_mode":"normal","diary_mode":"concise"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	// agent_config wraps response under summary
+	if raw, handled, err := m.executeV1Operation(ctx, "agent_config", "op-1", nil); !handled || err != nil || !strings.Contains(string(raw), `"workspace_mode":"normal"`) {
+		t.Fatalf("agent_config: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+
+	// Missing capability falls back cleanly to legacy CLI
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "agent_config", "op-2", nil); handled || err != nil {
+		t.Fatalf("agent_config without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}
