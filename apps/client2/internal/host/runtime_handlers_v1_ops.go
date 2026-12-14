@@ -47,6 +47,8 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "memories.v1.extended"
 	case "memory_revision", "doctor":
 		capability = "diagnostics.v1"
+	case "book_material", "portrait_material", "memory_material":
+		capability = "materials.v1"
 	case "agent_config":
 		capability = "agent_config.v1"
 	case "diary_search", "diary_fragment":
@@ -281,6 +283,45 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			params = &runtimesdk.GetDoctorParams{Remote: in.Remote}
 		}
 		raw, err = sdkJSON(client.GetDoctor(ctx, params, m.authorizeRuntime))
+	case "book_material":
+		var in struct {
+			Root string `json:"root"`
+		}
+		if err = json.Unmarshal(input, &in); err != nil {
+			return true, nil, err
+		}
+		raw, err = sdkJSON(client.GetBookMaterial(ctx, &runtimesdk.GetBookMaterialParams{Root: strings.TrimSpace(in.Root)}, m.authorizeRuntime))
+	case "portrait_material":
+		var in struct {
+			Limit *int `json:"limit"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		if in.Limit != nil && *in.Limit == 0 {
+			return false, nil, nil
+		}
+		limit := 40
+		if in.Limit != nil {
+			limit = *in.Limit
+		}
+		raw, err = sdkJSON(client.GetPortraitMaterial(ctx, &runtimesdk.GetPortraitMaterialParams{Limit: &limit}, m.authorizeRuntime))
+	case "memory_material":
+		var in struct {
+			Root string `json:"root"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		root := strings.TrimSpace(in.Root)
+		if root == "" {
+			return false, nil, nil
+		}
+		raw, err = sdkJSON(client.GetTreeMaterial(ctx, &runtimesdk.GetTreeMaterialParams{Root: root}, m.authorizeRuntime))
 	}
 
 	if err != nil {
@@ -308,7 +349,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 	case "memory_chain":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{"id": memID}, raw)
 		return true, envelope, envErr
-	case "memory_tree":
+	case "memory_tree", "book_material", "portrait_material", "memory_material":
 		envelope, envErr := desktopEnvelopeWithDetails(name, map[string]any{}, raw)
 		return true, envelope, envErr
 	case "doctor":

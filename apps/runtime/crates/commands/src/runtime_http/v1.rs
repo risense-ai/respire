@@ -14,6 +14,8 @@ mod compatibility;
 mod health;
 #[path = "v1/diagnostics.rs"]
 mod diagnostics;
+#[path = "v1/materials.rs"]
+mod materials;
 mod diary;
 mod backup_export;
 mod host_config;
@@ -86,6 +88,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(model_actions::routes(bound))
         .merge(reads::routes(bound))
         .merge(diagnostics::routes(bound))
+        .merge(materials::routes(bound))
         .merge(host_config::routes(bound))
         .merge(recall::routes(bound))
         .merge(diary::routes(bound))

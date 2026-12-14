@@ -410,37 +410,18 @@ pub fn open_app_status() -> Option<respire_app::service::StatusInfo> {
 pub fn run_tree_material(prefix: &str) -> Result<()> {
     let session = build_session()?;
     let store = build_local()?;
-    let all = store.all(false)?;
-    let root_id = respire_app::service::resolve_prefix(&all, prefix)?;
-    let members = respire_app::service::subtree_members(&all, &root_id);
-    let mut entries: Vec<respire_app::MemoryEntry> = all
-        .iter()
-        .filter(|m| members.contains(&m.id))
-        .filter_map(|s| MemoryEngine::open(&session, s).ok())
-        .collect();
-    entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    let mut md = String::new();
-    md.push_str("# rsrs subtree material\n\n");
-    md.push_str(&format!("Node: {root_id}\nCount: {}\n\n", entries.len()));
-    for e in &entries {
-        let title = if e.title.is_empty() {
-            short_id(&e.id)
-        } else {
-            e.title.clone()
-        };
-        md.push_str(&format!("## {title}\n\n{}\n\n", e.content));
-    }
+    let tm = respire_app::service::tree_material_from_store(&store, &session, prefix)?;
     let mut result = ResultEnvelope::new(
         "tree-material",
         OutputStatus::Ok,
-        serde_json::json!({"node": root_id, "count": entries.len()}),
+        serde_json::json!({"node": tm.node, "count": tm.count}),
         vec![OutputItem::new(
             "material",
             OutputStatus::Ok,
-            format!("{} entries", entries.len()),
+            format!("{} entries", tm.count),
         )],
     );
-    result.details = serde_json::json!({"material": md});
+    result.details = serde_json::json!({"material": tm.material});
     emit_result(result)
 }
 

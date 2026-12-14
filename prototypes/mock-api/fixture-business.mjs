@@ -137,6 +137,36 @@ export function extendFixture(state) {
       if (remote !== null && !["true","false"].includes(remote)) problem(400,"invalid_parameter","Invalid remote flag.");
       return ok({command:"doctor",status:"ok",summary:{runtime_version:"fixture",scope:"runtime",pass:1,warn:0,fail:0,skip:0,total:1},items:[{name:"store",status:"ok",value:items.length+" entries"}],actions:[],errors:[],details:{remote_checked:remote === "true"}});
     }
+    const resolveRoot = () => {
+      const root = url.searchParams.get("root");
+      text(root,"root");
+      const trimmed = root.trim().replace(/^#/,"");
+      const exact = items.find(item => item.id === trimmed);
+      if (exact) return exact;
+      const matches = items.filter(item => item.id.startsWith(trimmed) || item.title === trimmed);
+      if (!matches.length) problem(404,"memory_not_found","Memory not found.");
+      if (matches.length !== 1) problem(409,"ambiguous_prefix","Prefix matches multiple memories.");
+      return matches[0];
+    };
+    if (key === "GET /v1/materials/book") {
+      const root = resolveRoot();
+      const chapters = items.filter(item => item.parent_id === root.id).map(d => ({
+        id: d.id, title: d.title || d.id.slice(0,8),
+        entries: [{id:d.id,title:d.title||d.id.slice(0,8),kind:d.kind||"fact",content:d.content,created_at:d.created_at}]
+      }));
+      const total_entries = chapters.reduce((n,c) => n + c.entries.length, 0);
+      const total_chars = chapters.reduce((n,c) => n + c.entries.reduce((m,e) => m + e.content.length, 0), 0);
+      return ok({root:{id:root.id,title:root.title||root.id.slice(0,8)},chapters,total_entries,total_chars});
+    }
+    if (key === "GET /v1/materials/portrait") {
+      const limit = number("limit",10000,1,10000);
+      const pick = k => items.filter(i => i.kind === k).slice(0,limit).map(i => ({id:i.id,title:i.title||i.id.slice(0,8),kind:i.kind||k,content:i.content,created_at:i.created_at}));
+      return ok({preferences:pick("preference"),decisions:pick("decision"),emotions:pick("emotion"),skills:pick("skill"),top_themes:[],timeline:[],total_entries:items.length});
+    }
+    if (key === "GET /v1/materials/tree") {
+      const root = resolveRoot();
+      return ok({node:root.id,count:1,material:`# rsrs subtree material\n\nNode: ${root.id}\nCount: 1\n\n## ${root.title||root.id.slice(0,8)}\n\n${root.content}\n\n`});
+    }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
       if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) problem(400,"invalid_parameter","Invalid review time.");
