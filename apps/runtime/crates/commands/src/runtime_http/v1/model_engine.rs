@@ -151,6 +151,7 @@ async fn probe_active(
         return Err(invalid());
     }
     let text = parse_probe_active_text(transport::json_optional::<Value>(body, 32 * 1024).await?)?;
+    let probe_scope = scope.clone();
     let (model, selection) = rest_dispatch::submit(scope, Access::Read, |ctx| {
         reads::with_memory_store(ctx, None, |store, _| {
             let model = store.retrieval_model().map_err(|_| unavailable())?;
@@ -159,12 +160,16 @@ async fn probe_active(
         })
     })
     .await?;
-    let value = tokio::task::spawn_blocking(move || {
-        respire_app::core_sdk::profiles::scoped(selection, || {
-            respire_app::memory::bge::BgeEmbedder::load_model(&model)?.probe(&text)
-        })
-    })
+    let value = tokio::time::timeout(
+        std::time::Duration::from_secs(180),
+        tokio::task::spawn_blocking(move || {
+            respire_app::core_sdk::profiles::scoped(selection, || {
+                respire_app::memory::bge::BgeEmbedder::load_model(&model)?.probe(&text)
+            })
+        }),
+    )
     .await
+    .map_err(|_| unavailable())?
     .map_err(|_| unavailable())?
     .map_err(|_| {
         Problem::new(
@@ -173,6 +178,9 @@ async fn probe_active(
             "Active model probe failed",
         )
     })?;
+    if !probe_scope.bearer_is_current() {
+        return Err(transport::unauthorized());
+    }
     transport::json_response(StatusCode::OK, value)
 }
 
