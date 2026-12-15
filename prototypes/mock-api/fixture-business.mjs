@@ -547,6 +547,10 @@ export function extendFixture(state) {
         problem(400,"invalid_request","Invalid share import request.");
       }
       if (typeof body.payload !== "string" || !body.payload.trim()) problem(400,"invalid_request","Supply a share payload.");
+      if (isImport && body.force !== undefined && typeof body.force !== "boolean") problem(400,"invalid_request","Invalid force flag.");
+      for (const k of ["parent","title","space_id"]) {
+        if (body[k] !== undefined && typeof body[k] !== "string") problem(400,"invalid_request",`Invalid ${k}.`);
+      }
       const rawPayload = body.payload.trim();
       let parsed;
       try { parsed = JSON.parse(rawPayload); } catch { parsed = undefined; }
@@ -587,6 +591,9 @@ export function extendFixture(state) {
       for (const it of active) {
         if (typeof it.id !== "string" || !it.id) problem(400,"invalid_request","Invalid share payload item id.");
         if (oldIndex.has(it.id)) problem(400,"invalid_request","Duplicate id in share payload.");
+        if ((Array.isArray(it.see_also) && it.see_also.includes(it.id)) || it.supersedes === it.id || it.superseded_by === it.id || (it.supersedes && it.supersedes === it.superseded_by)) {
+          problem(400,"invalid_request","Invalid share memory relation.");
+        }
         oldIndex.set(it.id, it);
       }
       for (const it of active) {

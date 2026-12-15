@@ -604,6 +604,10 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload,parent:"missing-id"}),failure(404));
   f.request("POST","/v1/memories",{title:"Note One",content:"existing"});
   assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload}),failure(409));
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload,force:"false"}),failure(400));
+  const selfRel = JSON.stringify({v:1,kind:"subtree",items:[{id:"s1",title:"Self",content:"body",see_also:["s1"]}]});
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:selfRel,force:true}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:JSON.stringify({v:1,items:[]})}),failure(400));
   const forced = f.request("POST","/v1/memories/share/import",{payload,force:true}).data;
   assert.equal(forced.imported,1);
   const attached = f.request("POST","/v1/memories/share/import",{payload,parent:"note-1"}).data;
