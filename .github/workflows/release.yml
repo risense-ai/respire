@@ -3,6 +3,8 @@ name: Component native release
 on:
   push:
     tags: ['runtime-v*', 'cli-v*', 'client2-v*']
+  schedule:
+    - cron: '0 */6 * * *'
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -23,7 +25,7 @@ env:
   PYTHONUTF8: '1'
 
 concurrency:
-  group: component-release-dry-run-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'schedule' && format('mirror-health-{0}', github.repository) || format('component-release-dry-run-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -817,3 +819,40 @@ jobs:
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          node "$GITHUB_WORKSPACE/scripts/installer-manifest.mjs" generate \
+            --dist "$RUNNER_TEMP/release-assets" \
+            --mirrors "$GITHUB_WORKSPACE/scripts/installer-mirrors.json" \
+            --tag "$RELEASE_TAG" \
+            --output "$RUNNER_TEMP/installer-manifest.json"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/installer-manifest.json" --repo risense-ai/respire --clobber
+  mirror-health:
+    if: github.repository == 'risense-ai/respire' && github.event_name == 'schedule'
+    permissions: { contents: write }
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '22' }
+      - name: Probe candidate mirrors and refresh installer-manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate --slurp "repos/risense-ai/respire/releases?per_page=30" |
+            jq -r '[.[][] | select(.draft == false and (.tag_name | startswith("client2-v")))] | .[0] | select(any(.assets[]?; .name == "installer-manifest.json")) | .tag_name // empty')
+          if [[ -z "$tag" ]]; then
+            echo "No published client2-v* release with installer-manifest.json found; skipping."
+            exit 0
+          fi
+          work="$RUNNER_TEMP/mirror-check"
+          mkdir -p "$work"
+          gh release download "$tag" --repo risense-ai/respire \
+            -p "installer-manifest.json" -D "$work"
+          node scripts/installer-manifest.mjs refresh-mirrors \
+            --manifest "$work/installer-manifest.json" \
+            --mirrors scripts/installer-mirrors.json \
+            --output "$work/installer-manifest.json"
+          gh release upload "$tag" "$work/installer-manifest.json" --repo risense-ai/respire --clobber
