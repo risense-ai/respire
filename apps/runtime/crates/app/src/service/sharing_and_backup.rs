@@ -341,7 +341,8 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
     }
     let relation_ids: HashMap<String,String> = active_items.iter().zip(new_ids.iter())
         .map(|(item,id)| (item.id.clone(),id.clone())).collect();
-    remap_relations(&mut entries,&relation_ids)?;
+    remap_relations(&mut entries,&relation_ids)
+        .map_err(|err| crate::share::InvalidSharePayload(err.to_string()))?;
     let report = ImportReport {
         imported: entries.len(),
         skipped,
