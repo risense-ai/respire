@@ -178,7 +178,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             }
             if test == memory_share_tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
-                return memory_share_tests::check(&app).await;
+                return memory_share_tests::check_import(&app).await;
             }
             if test == super::model_download::tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
