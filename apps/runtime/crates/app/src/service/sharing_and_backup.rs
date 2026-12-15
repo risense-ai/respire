@@ -370,6 +370,7 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
     store.import_batch(&stored)?;
     if embedder.is_none() && !stored.is_empty() {
         crate::service::notify_index();
+        crate::service::notify_autosync();
     }
     Ok(report)
 }

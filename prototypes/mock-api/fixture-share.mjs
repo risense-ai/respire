@@ -23,7 +23,7 @@ export function handleShareImportRoute({ key, body, items, ok, create, problem }
     const shareMatch = window.match(/1MEMSHARE1:([A-Za-z0-9+/=\s]+)/);
     if (!shareMatch) problem(400, "invalid_request", "Invalid share payload.");
     try {
-      parsed = JSON.parse(gunzipSync(Buffer.from(shareMatch[1].replace(/\s+/g, ""), "base64")).toString("utf8"));
+      parsed = JSON.parse(gunzipSync(Buffer.from(shareMatch[1].replace(/\s+/g, ""), "base64"), { maxOutputLength: 16 * 1024 * 1024 }).toString("utf8"));
     } catch { problem(400, "invalid_request", "Invalid share payload."); }
   }
   if (!parsed || parsed.v !== 1 || typeof parsed.kind !== "string" || !Array.isArray(parsed.items) || parsed.items.length === 0) problem(400, "invalid_request", "Invalid share payload.");
