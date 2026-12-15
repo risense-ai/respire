@@ -129,9 +129,8 @@
   border-radius: 10px;
   background: var(--panel);
   white-space: normal;
-  block-size: 6rem;
-  align-items: safe center;
-  overflow: auto;
+  min-block-size: 6rem;
+  align-items: center;
 }
 
 .wizard-choice-copy {
@@ -170,7 +169,7 @@
 }
 
 .wizard-model-grid .wizard-choice {
-  block-size: 4.5rem;
+  min-block-size: 4.5rem;
 }
 
 .wizard-mirror {
