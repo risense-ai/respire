@@ -38,6 +38,18 @@ open SQLite, access keyrings, or perform production filesystem/network I/O.
 Inference errors preserve their cause across the ABI rather than becoming empty
 successful results (`inference_error_keeps_the_underlying_cause_in_the_abi_response`).
 
+Retrieval scoring in `rerank.rs` is model-agnostic: `resolve_cos_gate` applies an
+adaptive median-floored cosine gate (`max(0.40, median)` when `pool >= 4` and no
+explicit `cos_min` override is set) rather than dimension-hardcoded thresholds,
+semantic normalization uses pool-relative min-max stretch over admitted
+candidates (`(cosine - min) / (max - min)` when `max - min > 1e-6`, falling back
+to `(cosine - 0.20) / 0.80` when all admitted cosines are equal), default hybrid fusion uses
+`lexical_weight = 0.50` with `semantic_power = 1.0`, and auxiliary priors
+(`recency`, `hot`, `tree_axis`) are bounded tie-breakers (`aux_cap_ratio = 0.25`,
+`w_sem = 0.80`), MMR deduplication uses pool-centered cosine (`centered_cosine`)
+to prevent high-baseline anisotropy false-kills, and queries without embeddings
+degrade cleanly to BM25 lexical admission.
+
 ## Failure/compatibility rules
 
 <a id="req-model-001"></a>

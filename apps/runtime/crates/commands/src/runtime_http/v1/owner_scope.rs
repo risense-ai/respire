@@ -39,6 +39,7 @@ pub(super) enum OwnerAction {
     ReadQueryLog,
     ReadReviews,
     ReadSyncConflicts,
+    CreateGrant,
 }
 
 impl OwnerAction {
@@ -52,7 +53,7 @@ pub(super) struct ActionSet(u8);
 
 impl ActionSet {
     pub(super) fn try_from_unique(actions: &[OwnerAction]) -> Option<Self> {
-        if actions.is_empty() || actions.len() > 6 {
+        if actions.is_empty() || actions.len() > 7 {
             return None;
         }
         let mut set = 0;
@@ -238,6 +239,57 @@ impl OwnerLeaseRegistry {
             return Err(Denied::UnusableCredential);
         }
         Ok(verified)
+    }
+
+    pub(super) fn screen_handshake(
+        &mut self,
+        live: Option<&OwnerBinding>,
+        record: &[u8; 48],
+        supplied: &str,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        let verified = self.screen_signed(live, record, supplied, wall_ms)?;
+        if verified.scopes() & !0b0011_1111 != 0 {
+            return Err(Denied::UnusableCredential);
+        }
+        Ok(())
+    }
+
+    pub(super) fn screen_scoped_proof(
+        &mut self,
+        live: Option<&OwnerBinding>,
+        record: &[u8; 48],
+        supplied: &str,
+        scope_mask: u8,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        let verified = self.screen_signed(live, record, supplied, wall_ms)?;
+        if verified.scopes() != scope_mask {
+            return Err(Denied::UnusableCredential);
+        }
+        Ok(())
+    }
+
+    pub(super) fn consume_scoped_proof(
+        &mut self,
+        live: Option<&OwnerBinding>,
+        record: &[u8; 48],
+        supplied: &str,
+        scope_mask: u8,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        let verified = self.screen_signed(live, record, supplied, wall_ms)?;
+        if verified.scopes() != scope_mask {
+            return Err(Denied::UnusableCredential);
+        }
+        let expires = verified
+            .issued_at_ms()
+            .checked_add(respire_spawn::owner_credential::proof::PROOF_MAX_AGE_MS)
+            .ok_or(Denied::UnusableCredential)?;
+        if !self.replay.consume(verified.nonce(), expires) {
+            return Err(Denied::UnusableCredential);
+        }
+        Ok(())
     }
 
     #[cfg(test)]

@@ -82,9 +82,9 @@ export function server({interval = 700} = {}) {
         for await (const chunk of req) chunks.push(chunk);
         const bytes = Buffer.concat(chunks);
         const binary = path === "/v1/backups/import";
-        const optional = ["/v1/host/transactions/logout","/v1/sync/trigger"].includes(path);
+        const optional = ["/v1/host/transactions/logout","/v1/sync/trigger","/v1/models/active/probe","/v1/index/rebuild"].includes(path) || /^\/v1\/memories\/[^/]+\/(restore|purge|promote)$/.test(path);
         const expected = binary ? "application/octet-stream" : "application/json";
-        if ((bytes.length || !optional) && req.headers["content-type"]?.split(";")[0] !== expected) problem(415,"unsupported_media","Send " + expected + ".");
+        if ((bytes.length || !optional) && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== expected) problem(415,"unsupported_media","Send " + expected + ".");
         if (binary) body = bytes;
         else if (bytes.length || !optional) {
           try { body = JSON.parse(bytes.toString()); }

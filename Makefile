@@ -7,7 +7,7 @@ $(error Run make from the Respire repository root: apps/runtime/Cargo.toml is mi
 endif
 
 .DEFAULT_GOAL := check
-.PHONY: setup check test-core test-runtime test-cli test-client2 test-ui dev dev-stack clean
+.PHONY: setup check pre-push test-core test-runtime test-cli test-client2 test-ui dev dev-stack clean
 
 LINUX_TAGS := production,gtk3
 CLIENT2_TAGS = $(if $(filter linux,$(shell go env GOOS)),$(LINUX_TAGS),production)
@@ -19,6 +19,9 @@ check:
 	node scripts/check-guardrails.mjs
 	node scripts/check-docs.mjs
 	node --test scripts/check-docs.test.mjs scripts/check-runtime-identity-flags.test.mjs scripts/bump-version.test.mjs scripts/release-notes.test.mjs scripts/dev-stack.test.mjs scripts/verify.test.mjs scripts/pr-merge-ready.test.mjs
+
+pre-push:
+	node scripts/verify.mjs --pre-push
 
 test-core:
 	cargo test --locked --manifest-path apps/core/Cargo.toml

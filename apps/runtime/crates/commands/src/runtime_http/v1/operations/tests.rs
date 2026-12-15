@@ -22,10 +22,10 @@ mod model_switch_tests;
 #[path = "route_fixture_helpers.rs"]
 mod route_fixture_helpers;
 use route_fixture_helpers::check_light_status_and_legacy_aliases;
-#[path = "host_config_tests.rs"]
-mod host_config_tests;
-#[path = "space_members_tests.rs"]
-mod space_members_tests;
+#[path = "host_config_tests.rs"] mod host_config_tests;
+#[path = "space_members_tests.rs"] mod space_members_tests;
+#[path = "memory_lifecycle_tests.rs"] mod memory_lifecycle_tests;
+#[path = "diagnostics_tests.rs"] mod diagnostics_tests; #[path = "materials_tests.rs"] mod materials_tests; #[path = "memory_export_tests.rs"] mod memory_export_tests; #[path = "memory_share_tests.rs"] mod memory_share_tests; #[path = "model_engine_tests.rs"] mod model_engine_tests; #[path = "organize_analysis_tests.rs"] mod organize_analysis_tests; #[path = "organize_plan_tests.rs"] mod organize_plan_tests; #[path = "organize_resort_tests.rs"] mod organize_resort_tests; #[path = "session_import_tests.rs"] mod session_import_tests;
 const TEST: &str = "runtime_http::v1::operations::tests::scoped_sync_sse_on_production_router";
 const DEEPEN_TEST: &str = "runtime_http::v1::operations::tests::scoped_deepen_on_production_router";
 const SPACE_TEST: &str = "runtime_http::v1::operations::tests::device_local_space_patch_on_production_router";
@@ -166,6 +166,19 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             if test == model_switch_tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
                 return model_switch_tests::check_routes(&app).await;
+            }
+            if test == session_import_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                session_import_tests::check(&app).await?;
+                return session_import_tests::check_apply(&app).await;
+            }
+            if test == organize_plan_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                return organize_plan_tests::check(&app).await;
+            }
+            if test == memory_share_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                return memory_share_tests::check_import(&app).await;
             }
             if test == super::model_download::tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
@@ -359,6 +372,7 @@ async fn json_response(response: Response, status: StatusCode) -> Result<Value> 
 }
 
 async fn check_resource_routes(app: &Router) -> Result<()> {
+    organize_analysis_tests::check(app).await?;
     space_members_tests::check(app).await?;
     host_config_tests::check(app).await?;
     super::model_download::tests::check_routes(app).await?;
@@ -413,6 +427,8 @@ async fn check_resource_routes(app: &Router) -> Result<()> {
     let ranked = json_response(recall(Some(TOKEN), query.clone()).await?, StatusCode::OK).await?;
     assert_eq!(ranked["hits"][0]["memory"], expected);
     assert!(ranked["hits"][0]["score"].is_number());
+    materials_tests::check(app, created["id"].as_str().context("created id")?).await?;
+    organize_resort_tests::check(app).await?; memory_export_tests::check(app).await?; memory_share_tests::check(app).await?; model_engine_tests::check(app).await?; organize_plan_tests::check(app).await?; session_import_tests::check(app).await?;
     assert_eq!(
         request(app, "DELETE", &path, Some(TOKEN)).await?.status(),
         StatusCode::NO_CONTENT
@@ -422,7 +438,9 @@ async fn check_resource_routes(app: &Router) -> Result<()> {
         StatusCode::NOT_FOUND
     );
     assert_eq!(json_response(recall(Some(TOKEN), query).await?, StatusCode::OK).await?["hits"], json!([]));
-
+    memory_lifecycle_tests::check(app, created["id"].as_str().context("created id")?).await?;
+    diagnostics_tests::check(app).await?;
+    organize_analysis_tests::check(app).await?;
     let add_diary = |content| {
         send(
             app,

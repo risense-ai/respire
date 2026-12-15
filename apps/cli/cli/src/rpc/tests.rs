@@ -276,7 +276,6 @@ fn command_names_ignore_flags() {
 
 #[test]
 fn compatible_requires_version_and_bin() -> Result<()> {
-    use clap::Parser;
     let mut response = test_response("s");
     assert!(compatible(&response));
     response.v = 99;
@@ -286,42 +285,6 @@ fn compatible_requires_version_and_bin() -> Result<()> {
     assert!(compatible(&response));
     response.code = Some("protocol_version_mismatch".into());
     assert!(!compatible(&response));
-
-    let command = crate::Cli::try_parse_from(["rsrs", "remember", "private content"])?
-        .command.context("remember command missing")?;
-    let veto = if cfg!(windows) {
-        "echo {\"verdict\":\"block\",\"reason\":\"private data\"}"
-    } else {
-        "echo '{\"verdict\":\"block\",\"reason\":\"private data\"}'"
-    };
-    let config = serde_json::from_value(json!({"hooks": {"pre-remember": [
-        {"cmd": veto, "on_error": "skip"}
-    ]}}))?;
-    let blocked = run_plugin_hooks(&command, &config, || panic!("vetoed write reached Runtime"));
-    assert!(blocked.err().context("pre hook did not veto")?.to_string().contains("private data"));
-    let config = serde_json::from_value(json!({"hooks": {"pre-remember": [
-        {"cmd": "exit 1", "on_error": "block"}
-    ]}}))?;
-    assert!(run_plugin_hooks(&command, &config, || panic!("failed pre hook reached Runtime")).is_err());
-
-    let config = serde_json::from_value(json!({"hooks": {"post-remember": [
-        {"cmd": veto}, {"cmd": "exit 1", "on_error": "warn"}
-    ]}}))?;
-    for failed_after_commit in [false, true] {
-        let mut response = test_response("committed");
-        response.ok = !failed_after_commit;
-        response.exit = if failed_after_commit { 1 } else { 0 };
-        response.envelope = Some(ResultEnvelope::new("remember",
-            if failed_after_commit { OutputStatus::Fail } else { OutputStatus::Ok },
-            json!({"host_plugin_events": [{"event": "post-remember", "data": {"id": "committed"}}]}), Vec::new()));
-        let result = run_plugin_hooks(&command, &config, || Ok(response))?;
-        assert_eq!(result.ok, !failed_after_commit);
-        assert_eq!(result.exit, if failed_after_commit { 1 } else { 2 });
-        let envelope = result.envelope.context("missing command result")?;
-        assert_eq!(envelope.errors.len(), 2, "a post veto must not suppress later hooks");
-        assert_eq!(envelope.summary["host_plugin_events"][0]["data"]["id"], "committed");
-    }
-    assert!(run_plugin_hooks(&command, &config, || Ok(test_response("missing-receipts"))).is_err());
     Ok(())
 }
 
@@ -492,19 +455,6 @@ fn offline_entry_and_endpoint_roundtrip() -> Result<()> {
         Some(value) => std::env::set_var("RSRS_RPC_PORT", value),
         None => std::env::remove_var("RSRS_RPC_PORT"),
     }
-    Ok(())
-}
-
-#[test]
-fn progress_queries_keep_stale_without_exposing_another_task() -> Result<()> {
-    let stale = serde_json::json!({"active":true,"stale":true});
-    assert_eq!(model_progress_for_task(stale.clone(), "original", true)?, stale);
-    let foreign = serde_json::json!({"active":true,"id":"other","phase":"private-progress"});
-    assert_eq!(model_progress_for_task(foreign.clone(), "original", false)?, stale);
-    assert!(model_progress_for_task(foreign, "original", true).is_err());
-    let own = serde_json::json!({"active":true,"id":"original","cancelled":true});
-    assert_eq!(model_progress_for_task(own.clone(), "original", true)?, own);
-    assert!(model_progress_for_task(serde_json::Value::Null, "original", false).is_err());
     Ok(())
 }
 

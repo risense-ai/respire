@@ -22,14 +22,11 @@ $($first)*
         #[arg(long, default_value_t = 0.55)]
         min: f32,
     },
-    /// Distribute the inject source: --targets lists 14 hosts; --id <target> injects; --remove --id <target> uninstalls; no args in a TTY opens the picker
+    /// Distribute the inject source: --targets lists 14 hosts; --id <target> injects; --remove --id <target> uninstalls
     Inject {
         #[arg(long)]
         targets: bool,
-        /// Force the interactive TUI picker (errors if there is no TTY)
-        #[arg(long, conflicts_with_all = ["targets", "id", "preview", "expected"])]
-        tui: bool,
-        /// Inject every detected target (skip the TUI; same as no-args when there is no TTY)
+        /// Inject every detected target
         #[arg(long, conflicts_with_all = ["id", "preview", "expected"])]
         all: bool,
         /// Target id (dsh/opencode/codex/claude/codebuddy/workbuddy/kylinbot/pi/zigcode/deepseek/qwen/doubao/generic)
@@ -442,9 +439,6 @@ $($first)*
         /// List agent sources and whether a local session store exists
         #[arg(long)]
         targets: bool,
-        /// Force the interactive TUI picker (needs a TTY)
-        #[arg(long, conflicts_with_all = ["targets", "id", "all", "dry_run"])]
-        tui: bool,
         /// Extract from every detected source (default when --id is omitted)
         #[arg(long, conflicts_with = "id")]
         all: bool,

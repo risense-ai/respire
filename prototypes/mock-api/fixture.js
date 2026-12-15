@@ -56,7 +56,7 @@
       owners.set("demo",[null]);
     }
     const memories = Array.from({length:empty ? 0 : 1000}, (_, i) => ({
-      id:"note-" + (i + 1), space_id:multi && i % 2 ? "archive" : "studio",
+      id:i === 996 ? "00000000-0000-4000-8000-000000000002" : "note-" + (i + 1), space_id:multi && i % 2 ? "archive" : "studio",
       title:notes[i % notes.length] + " / " + (i + 1), category:topics[i % topics.length],
       content:["Group related observations before writing the synthesis.", "Keep the reading order clear across window sizes.",
         "Record the source and the question it helped answer.", "Review the decision after the next field session."][i % 4],
@@ -140,6 +140,7 @@
     function start(kind, target, space) {
       if ([...ops.values()].some(o => o.kind === kind && o.state === "running" && canAccessOperation(o)))
         problem(409, "operation_in_progress", "An operation of this kind is already running.");
+      if (kind === "model_download" || kind === "model_switch") for (const o of ops.values()) if (o.kind === "index_rebuild" && o.state === "running" && canAccessOperation(o)) { o.state = "cancelled"; delete o.phase; delete o.done; delete o.total; delete o.target; }
       const operation_id = "op-" + (++seq);
       ops.set(operation_id, {operation_id, kind, state:"running", progress_percent:0, target, space, syncAccount:kind === "sync" ? account : undefined});
       return {operation_id, status:"running"};
@@ -175,11 +176,11 @@
           }
           if (op.progress_percent === 75) Object.assign(op, {phase:"switch-diary",done:8,total:8});
         }
+        if (op.kind === "index_rebuild") { Object.assign(op, {phase:"index",done:Math.floor((op.target.reembedded * op.progress_percent) / 100),total:op.target.reembedded}); }
         if (op.progress_percent === 100) {
-          delete op.phase;
-          delete op.done;
-          delete op.total;
+          delete op.phase; delete op.done; delete op.total;
           op.state = "completed";
+          if (op.kind === "index_rebuild") { op.target.commit?.(); op.result = {reembedded:op.target.reembedded,dims:op.target.dims}; delete op.target; }
           if (op.kind === "backup_import" && !spaces.some(s => s.id === op.target.space)) {
             op.state = "failed";
             op.error = {type:"about:blank",title:"Conflict",status:409,code:"space_deleted",detail:"The restore destination was deleted."};
@@ -256,14 +257,14 @@
         leases.set(access_token,{account,space:activeSpace(),scopes:[...body.scopes],expires:currentTime() + 300});
         return ok({access_token,token_type:"Bearer",expires_in:300,scopes:[...body.scopes]});
       }
-      const required = path === "/v1/grants" ? "grants:read" : /^\/v1\/grants\/[^/]+$/.test(path) ? "grants:revoke" :
+      const required = key === "GET /v1/grants" ? "grants:read" : /^\/v1\/grants\/[^/]+$/.test(path) ? "grants:revoke" :
         path === "/v1/stats" ? "stats:read" : path === "/v1/query-log" ? "query-log:read" :
         /^\/v1\/memories\/[^/]+\/reviews$/.test(path) ? "reviews:read" : path === "/v1/sync/conflicts" ? "sync-conflicts:read" : null;
       const lease = required && headers.authorization?.startsWith("Bearer ") ? leases.get(headers.authorization.slice(7)) : undefined;
       if (required) {
         if (!lease || lease.account !== account || lease.space !== activeSpace() || lease.expires <= currentTime()) problem(401,"owner_token_required","Use an unexpired synthetic owner lease.");
         if (!lease.scopes.includes(required)) problem(403,"scope_denied","The fixture lease does not allow this operation.");
-      } else if (key !== "GET /v1/health" && headers.authorization !== "Bearer synthetic-preview-only") {
+      } else if (key !== "GET /v1/health" && key !== "POST /v1/grants" && headers.authorization !== "Bearer synthetic-preview-only") {
         problem(401,"unauthorized","Use the synthetic preview bearer.");
       }
       const spacePath = /^\/v1\/spaces\/([^/]+)(?:\/members)?$/.exec(path);
@@ -297,15 +298,15 @@
         if (value.parent_id != null) itemById(value.parent_id);
       };
       const limit = () => integer(url.searchParams.get("limit") ?? 50,1,200,"limit");
-      const extended = extension?.({key,method,path,url,body,space,items,diary,itemById,text,validateMemory,ok,record,
+      const extended = extension?.({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active:()=>active,activeEngine:()=>activeEngine,activeModel:()=>models.find(m=>m.id===active),startOperation:(kind,target)=>start(kind,target,space),itemById,text,validateMemory,ok,record,
         create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;
       if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
-        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1"]});
+        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe","index.v1.rebuild","memories.v1.share.import"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.classify","organize.v1.plan","organize.v1.resort","sessions.v1.import_apply","sessions.v1.import_preview","sessions.v1.import_targets"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
-        return ok({space_id:space, memory_count:items.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
+        return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
       }
       if (key === "GET /v1/memories") {
         const offset = integer(url.searchParams.get("cursor") ?? 0, 0, Number.MAX_SAFE_INTEGER, "cursor");
@@ -317,7 +318,7 @@
         if (!selected) problem(409,"no_active_space","Create a space first.");
         validateMemory(body);
         const item = {id:"draft-" + (++seq), space_id:space, title:body.title ?? "Session note", content:body.content, category:body.category ?? "Inbox", parent_id:body.parent_id ?? null, tags:body.tags ?? [], created_at:stamp, updated_at:stamp};
-        for (const field of ["project","importance","valid_until"]) if (field in body) item[field] = body[field];
+        for (const field of ["kind","project","importance","valid_until"]) if (field in body) item[field] = body[field];
         memories.unshift(item);
         record(item,"create");
         return ok(committed(item,body,space),201);
@@ -391,7 +392,7 @@
         if (grant) grant.revoked = true;
         return ok(undefined,204);
       }
-      if (key === "GET /v1/stats") return ok({local_total:allItems.length,local_alive:items.length,remote_configured:multi,...(allItems.length ? {max_updated_at:stamp} : {})});
+      if (key === "GET /v1/stats") return ok({local_total:allItems.length,local_alive:items.length,remote_configured:Boolean(account),...(allItems.length ? {max_updated_at:stamp} : {})});
       if (key === "GET /v1/query-log") {
         const entries = queries.get(space) ?? [];
         return ok({items:entries.slice(0,limit()),stats:{total:entries.length,with_adopted:0,empty_candidates:entries.filter(e => !e.candidate_count).length,
@@ -492,10 +493,15 @@
         op.state = "cancelled";
         delete op.phase;
         delete op.done;
-        delete op.total;
+        delete op.total; if (op.kind === "index_rebuild") delete op.target;
         return ok(snapshot(id),202);
       }
-      if (key === "GET /v1/sync/status") return ok({state:account && [...ops.values()].some(o=>o.kind === "sync" && o.state === "running" && canAccessOperation(o)) ? "syncing" : "idle",pending_outbox:outbox.get(account) ?? 0,last_synced_at:account && !empty ? stamp : null});
+      if (key === "GET /v1/sync/status") {
+        if (!selected) problem(409,"no_active_space","Create a space first.");
+        const remote = Boolean(account);
+        const state = !remote ? "offline" : [...ops.values()].some(o=>o.kind === "sync" && o.state === "running" && canAccessOperation(o)) ? "syncing" : "idle";
+        return ok({space_id:space,state,pending_outbox:outbox.get(account) ?? 0,conflicts:0,remote_alive:remote ? items.length : 0,remote_configured:remote,autosync:remote,last_synced_at:account && !empty ? stamp : null});
+      }
       if (key === "POST /v1/sync/trigger") {
         if (!account) problem(401,"account_required","Sign in to sync the fixture account.");
         return ok(start("sync"),202);

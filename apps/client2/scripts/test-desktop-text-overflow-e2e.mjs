@@ -140,6 +140,9 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "l
       { text: `${overviewModels} .overview-serving-model strong:first-child`, card: overviewModels, inject: true },
     ]);
 
+    const brandLoaded = await page.locator("#brand-icon").evaluate(img => img.complete && img.naturalWidth > 0);
+    assert.ok(brandLoaded, "Expected #brand-icon SVG to load with non-zero dimensions");
+
     const narrow = width <= 1100;
     const memoryTitle = '.memory-title[data-select="long-title"]';
     await navigate("memories", memoryTitle);
@@ -189,5 +192,14 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "l
       { text: `${choice} strong`, card: choice, inject: true },
       { text: ".wizard-step-content", card: ".wizard-step-content", elementOnly: true },
     ]);
+    const modelCards = await page.locator(".wizard-model-grid .wizard-choice").evaluateAll(nodes =>
+      nodes.map(el => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight })),
+    );
+    assert.ok(modelCards.length > 0, "Expected at least one onboarding model card");
+    assert.equal(
+      modelCards.filter(card => card.scrollHeight > card.clientHeight).length,
+      0,
+      "Expected onboarding model cards to expand without vertical scrollbars",
+    );
   });
 }

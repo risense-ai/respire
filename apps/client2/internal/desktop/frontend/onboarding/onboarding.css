@@ -129,9 +129,8 @@
   border-radius: 10px;
   background: var(--panel);
   white-space: normal;
-  block-size: 6rem;
-  align-items: safe center;
-  overflow: auto;
+  min-block-size: 6rem;
+  align-items: center;
 }
 
 .wizard-choice-copy {
@@ -170,7 +169,7 @@
 }
 
 .wizard-model-grid .wizard-choice {
-  block-size: 4.5rem;
+  min-block-size: 4.5rem;
 }
 
 .wizard-mirror {
@@ -192,6 +191,7 @@
 .wizard-engines .wizard-choice {
   justify-content: center;
   block-size: 2.5rem;
+  min-block-size: 2.5rem;
   padding: 0.375rem;
 }
 
@@ -213,6 +213,7 @@
 
 .wizard-weights .wizard-choice {
   block-size: 100%;
+  min-block-size: 0;
   padding: 0.375rem 0.5rem;
   font-size: 0.875rem;
   overflow-wrap: anywhere;

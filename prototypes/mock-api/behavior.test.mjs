@@ -384,10 +384,10 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
     if (http) await call("GET",operation+"/events",undefined,404);
     for (const [method,path,body] of [
       ["POST",memories,{content}],["POST",diary,{date:entry.date,content}],
+      ["GET","/v1/sync/status"],
       ["GET",backups+"export"],["POST",backups+"import",archive]
     ]) assert.equal((await call(method,path,body,409)).code,"no_active_space");
     assert.deepEqual((await call("GET","/preview/library")).operations,[]);
-    assert.deepEqual(await call("GET","/v1/sync/status"),{state:"idle",pending_outbox:0,last_synced_at:null});
     await call("POST","/v1/sync/trigger",undefined,401);
     await call("POST",switchAccount,{id:"studio"},401);
     await call("POST",challengePath,{},401);
@@ -395,6 +395,7 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
     for (const auth of [{},studioAuth,archiveAuth]) await call("GET",stats,undefined,401,auth);
 
     const demo = await call("POST",spaces,{name:"Guest demo fixture"},201);
+    assert.equal((await call("GET","/v1/sync/status")).state,"offline");
     assert.equal(await active(),demo.id);
     assert.deepEqual((await call("GET",spaces)).spaces.map(space=>space.id),[demo.id]);
     await call("POST",backups+"import",archive,400);
@@ -417,13 +418,36 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
   });
 }
 test("grant revocation retains metadata and conflicts retain exact decimal revisions",()=>{
-  const f = globalThis.RespireFixture.create("multi-account"), auth = owner(f);
+  const f = globalThis.RespireFixture.create("multi-account",{extend:extendFixture}), auth = owner(f);
   const call = (method,path)=>f.request(method,path,{},auth);
   const grant = call("GET","/v1/grants").data.items[0];
+  assert.ok(f.request("GET","/v1/health").data.capabilities.includes("grants.v1.create"));
+  assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("grants.v1.create"));
+  assert.throws(()=>f.request("POST","/v1/grants?unexpected=1",{root_id:"00000000-0000-4000-8000-000000000002",label:"Bad query"},challenge(f)),failure(400));
+  assert.equal(call("GET","/v1/grants").data.items.length,1);
+  const createProof = challenge(f);
+  const created = f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Field reader"},createProof);
+  assert.equal(created.status,201);
+  assert.ok(created.data.token);
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Replay"},createProof),failure(401));
+  assert.equal(call("GET","/v1/grants").data.items.length,2);
+  assert.equal(f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"\u4e2d".repeat(42)},challenge(f)).status,201);
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"\u4e2d".repeat(43)},challenge(f)),failure(400));
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000099",label:"Missing"},challenge(f)),failure(404));
+  const emptyFixture = globalThis.RespireFixture.create("empty",{extend:extendFixture});
+  emptyFixture.request("POST","/v1/host/transactions/login",{mode:"offline_keygen"});
+  assert.throws(()=>emptyFixture.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Empty"},challenge(emptyFixture)),failure(404));
+  const wrongSpace = globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
+  wrongSpace.request("PATCH","/v1/spaces/archive",{active:true});
+  assert.throws(()=>wrongSpace.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Wrong space"},challenge(wrongSpace)),failure(404));
   for (const id of [grant.id,grant.id,"00000000-0000-4000-8000-000000000099"])
     assert.equal(call("DELETE","/v1/grants/"+id).status,204);
   assert.equal(call("GET","/v1/grants").data.items[0].revoked,true);
-  assert.equal(f.request("GET","/v1/status/light").data.memory_count,500);
+  assert.equal(call("GET","/v1/stats").data.remote_configured,true);
+  assert.equal(f.request("GET","/v1/sync/status").data.remote_configured,true);
+  const lightBeforeDelete = f.request("GET","/v1/status/light").data;
+  assert.equal(lightBeforeDelete.memory_count,500);
+  assert.equal(lightBeforeDelete.local_total,500);
   assert.throws(()=>call("DELETE","/v1/grants/0000"),failure(400));
   const pending = call("GET","/v1/sync/conflicts").data;
   assert.equal(pending.items[0].revision,"9007199254740993");
@@ -431,6 +455,64 @@ test("grant revocation retains metadata and conflicts retain exact decimal revis
   assert.equal(call("GET","/v1/sync/conflicts?include_processed=true").data.items.length,2);
   assert.equal(call("GET","/v1/sync/conflicts?memory_id=note-3").data.items.length,0);
   validate(pending,schemas.SyncConflictListResponse);
+  assert.equal(f.request("DELETE","/v1/memories/note-1").status,204);
+  const lightAfterDelete = f.request("GET","/v1/status/light").data;
+  assert.equal(lightAfterDelete.memory_count,499);
+  assert.equal(lightAfterDelete.local_total,500);
+  assert.equal(f.request("DELETE","/v1/memories/00000000-0000-4000-8000-000000000002").status,204);
+  assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Deleted"},challenge(f)),failure(404));
+});
+test("active model probe advertises capability and rejects invalid requests",()=>{
+  const f = globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
+  const catalog = f.request("GET","/v1/models/catalog").data;
+  const activeEntry = catalog.models.find(m=>m.id === catalog.active_model_id);
+  const probe = f.request("POST","/v1/models/active/probe",{text:"bench"});
+  assert.equal(probe.status,200);
+  assert.equal(probe.data.ready,true);
+  assert.equal(probe.data.model,activeEntry.id);
+  assert.equal(probe.data.dimensions,activeEntry.dimensions);
+  assert.equal(probe.data.cpu_node_fallback,"not_applicable");
+  assert.ok(f.request("GET","/v1/health").data.capabilities.includes("models.v1.active_probe"));
+  assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("models.v1.active_probe"));
+  assert.throws(()=>f.request("POST","/v1/models/active/probe?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/models/active/probe",{unknown:true}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/models/active/probe",{text:null}),failure(400));
+});
+test("index rebuild advertises capability, enforces conflict, and rejects invalid requests",()=>{
+  const f = globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
+  const finishRebuild = () => { const op = f.request("POST","/v1/index/rebuild",{}); assert.equal(op.status,202); return finish(f,op.data).at(-1).result; };
+  const cancelled = f.request("POST","/v1/index/rebuild",{}); assert.equal(cancelled.status,202);
+  assert.equal(f.request("DELETE","/v1/operations/"+cancelled.data.operation_id).status,202);
+  assert.equal(f.tick(cancelled.data.operation_id).state,"cancelled");
+  const preempted = f.request("POST","/v1/index/rebuild",{}); assert.equal(preempted.status,202);
+  const dl = f.request("POST","/v1/models/downloads",{model_id:"granite-97m-r2"}); assert.equal(dl.status,202);
+  assert.equal(f.request("GET","/v1/operations/"+preempted.data.operation_id).data.state,"cancelled");
+  finish(f,dl.data);
+  assert.deepEqual(finishRebuild(),{reembedded:500,dims:768});
+  assert.deepEqual(finishRebuild(),{reembedded:0,dims:768});
+  const created = f.request("POST","/v1/memories",{content:"new pending memory",title:"Rebuild delta"}).data;
+  assert.equal(finishRebuild().reembedded,1);
+  for (const patch of [{content:"edited pending memory"},{title:"edited pending title"},{tags:["changed"]},{title:"A:B",content:"C"},{title:"A",content:"B:C"}]) {
+    f.request("PATCH","/v1/memories/"+created.id,patch);
+    assert.equal(finishRebuild().reembedded,1);
+  }
+  const archive = f.request("GET","/v1/backups/export").data;
+  f.request("PATCH","/v1/memories/"+created.id,{content:"before backup restore"});
+  assert.equal(finishRebuild().reembedded,1);
+  const restored = f.request("POST","/v1/backups/import",archive,{...local,"content-type":"application/octet-stream"});
+  assert.equal(restored.status,202);
+  finish(f,restored.data);
+  assert.equal(finishRebuild().reembedded,1);
+  assert.equal(finishRebuild().reembedded,0);
+  f.request("DELETE","/v1/memories/"+created.id);
+  f.request("POST","/v1/memories",{content:"replacement memory",title:"Replacement"});
+  assert.equal(finishRebuild().reembedded,1);
+  assert.ok(f.request("GET","/v1/health").data.capabilities.includes("index.v1.rebuild"));
+  assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("index.v1.rebuild"));
+  assert.throws(()=>f.request("POST","/v1/index/rebuild?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/index/rebuild",{unknown:true}),failure(400));
+  f.request("POST","/v1/models/downloads",{model_id:"granite-97m-r2"});
+  assert.throws(()=>f.request("POST","/v1/index/rebuild",{}),failure(409));
 });
 test("cancelled operations retain data and stale organize targets fail explicitly",()=>{
   const f = globalThis.RespireFixture.create("rich-1k");
@@ -450,6 +532,8 @@ test("cancelled operations retain data and stale organize targets fail explicitl
     assert.equal(call("GET","/v1/host/account").transaction_state,state);
   }
   const sync = call("POST","/v1/sync/trigger");
+  assert.equal(f.request("GET","/v1/stats",{},owner(f)).data.remote_configured,true);
+  assert.equal(call("GET","/v1/sync/status").remote_configured,true);
   assert.equal(call("GET","/v1/sync/status").state,"syncing");
   finish(f,sync); assert.equal(call("GET","/v1/sync/status").state,"idle");
 });
@@ -466,7 +550,47 @@ test("HTTP byte export and restore change synthetic state after asynchronous com
     await h.call("GET","/v1/operations/"+op.json().operation_id+"/events");
     assert.deepEqual((await h.call("GET","/v1/memories/note-1")).json(),original);
     assert.equal((await h.call("POST","/v1/host/transactions/login?scenario=empty",{mode:"offline_keygen"})).status,200);
-    const foreign = await h.call("POST","/v1/backups/import?scenario=empty",archive.bytes,{...local,"content-type":"application/octet-stream"});
-    assert.equal(foreign.status,400);
+    assert.equal((await h.call("POST","/v1/backups/import?scenario=empty",archive.bytes,{...local,"content-type":"application/octet-stream"})).status,400);
+    for (const hdr of [{authorization:local.authorization},local]) {
+      const r = await h.call("POST","/v1/models/active/probe",undefined,hdr);
+      assert.equal(r.status,200); assert.equal(r.json().ready,true);
+    }
+    for (const [bodyArg,hdr] of [[undefined,{authorization:local.authorization}],[undefined,local],[{},{authorization:local.authorization,"content-type":"Application/JSON; charset=utf-8"}]]) {
+      const r = await h.call("POST","/v1/index/rebuild",bodyArg,hdr);
+      assert.equal(r.status,202);
+      await h.call("GET","/v1/operations/"+r.json().operation_id+"/events");
+    }
+    assert.equal((await h.call("POST","/v1/index/rebuild",{},{authorization:local.authorization,"content-type":"text/plain"})).status,415);
   } finally { h.close(); }
+});
+
+test("session import preview and apply share cursor state and validate filters",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  for (const q of ["?extra=1","?since=","?id=codex&id=bad"]) assert.throws(()=>f.request("GET","/v1/sessions/import/preview"+q),failure(400));
+  for (const b of [{id:"unknown-platform"},{since:""},{since:"not-a-date"},{since:"2h"},{limit:"1"},{cwd:false},{since:"2099-01-01",limit:null},{id:null}])
+    assert.throws(()=>f.request("POST","/v1/sessions/import/apply",b),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply?extra=1",{}),failure(400));
+  assert.equal(f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01"}).data.imported,0);
+  assert.equal(f.request("GET","/v1/sessions/import/preview?since=yesterday").data.scanned,0);
+  const before = f.request("GET","/v1/sessions/import/preview?since=2026-10-01").data;
+  assert.equal(before.pending,1); assert.equal(before.skipped_imported,0);
+  const applied = f.request("POST","/v1/sessions/import/apply",{id:"codex",since:"2026-10-01"}).data;
+  assert.equal(applied.imported,1); assert.equal(applied.skipped_imported,0);
+  const after = f.request("GET","/v1/sessions/import/preview").data;
+  assert.equal(after.pending,0); assert.equal(after.skipped_imported,1);
+  const again = f.request("POST","/v1/sessions/import/apply",{}).data;
+  assert.equal(again.imported,0); assert.equal(again.skipped_imported,1);
+});
+test("organize classify validates request filters and root resolution",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  assert.throws(()=>f.request("POST","/v1/organize/classify?extra=1",{}),failure(400));
+  for (const b of [{limit:0},{backend:"bad"},{auto:"yes"},{limit:null},{root:null,auto:true}])
+    assert.throws(()=>f.request("POST","/v1/organize/classify",b),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{root:"missing-root"}),failure(404));
+  const sample = f.request("GET","/v1/memories?limit=1").data.items[0];
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{root:sample.id.slice(0,4)}),failure(404));
+  assert.equal(f.request("POST","/v1/organize/classify",{root:` #${sample.id.slice(0,8)} `,backend:"jev"}).data.backend,"typesafe");
+  assert.equal(f.request("POST","/v1/organize/classify",{root:` ${sample.title} `}).data.mode,"standard");
+  const res = f.request("POST","/v1/organize/classify",{backend:"ds",auto:true}).data;
+  assert.equal(res.mode,"auto"); assert.equal(res.backend,"ds"); assert.equal(res.applied,0);
 });

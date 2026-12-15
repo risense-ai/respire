@@ -50,6 +50,10 @@ func startupControlFixture() int {
 	if err := writeJSON(filepath.Join(request.InstallationRoot, "fixture-helper.json"), map[string]int{"pid": os.Getpid()}); err != nil {
 		return 15
 	}
+	if mode == "early-stderr" {
+		_, _ = os.Stderr.WriteString("rsrs-runtime: synthetic startup failure\n")
+		return 2
+	}
 	if mode == "wait" {
 		time.Sleep(time.Hour)
 		return 7
@@ -340,6 +344,25 @@ func TestStartupControlRejectsHeldIdentity(t *testing.T) {
 			requireFixtureHelperExited(t, m)
 		})
 	}
+	t.Run("early-stderr", func(t *testing.T) {
+		t.Setenv("RESPIRE_TEST_STARTUP_CONTROL", "early-stderr")
+		guard, err := m.acquireStartup(startupTestContext(t), info)
+		if err == nil || guard != nil {
+			t.Fatalf("expected startup failure, got guard=%v err=%v", guard, err)
+		}
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("expected wrapped io.EOF, got %v", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("ordinary startup failure must not wrap context.Canceled: %v", err)
+		}
+		if !strings.Contains(err.Error(), "Runtime startup control:") ||
+			!strings.Contains(err.Error(), "exit status 2") ||
+			!strings.Contains(err.Error(), "synthetic startup failure") {
+			t.Fatalf("expected exit status 2 and stderr diagnostic in error, got %q", err.Error())
+		}
+		requireFixtureHelperExited(t, m)
+	})
 	t.Run("cancel acquisition", func(t *testing.T) {
 		t.Setenv("RESPIRE_TEST_STARTUP_CONTROL", "wait")
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)

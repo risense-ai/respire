@@ -1,9 +1,12 @@
-use super::RuntimeLibrary;
+use super::{RuntimeLibrary, SessionKeys};
 use crate::{lock::LibraryLock, memory::crypto, service, transport::local::LocalStore};
 use anyhow::{ensure, Context, Result};
 use respire_spawn::owner_credential::LocalSpaceNamespace;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use uuid::Uuid;
 
 #[path = "device_space_state.rs"]
@@ -14,6 +17,14 @@ const DOMAIN: &[u8] = b"rsrs:device-local-space-owner:1";
 const LIMIT: usize = 4096;
 const CATALOG_LIMIT: usize = 256;
 const LOCK_WAIT: Duration = Duration::from_millis(150);
+
+#[derive(Clone)]
+pub struct DeviceSpaceTarget {
+    pub(super) installation: PathBuf,
+    pub(super) profile: PathBuf,
+    pub(super) account: String,
+    pub(super) raw: String,
+}
 
 #[derive(Serialize)]
 pub struct DeviceSpace {
@@ -178,38 +189,30 @@ impl RuntimeLibrary<'_> {
         Ok(Some(found))
     }
 
+    pub fn device_space_target(&self, ownership: &LibraryLock, raw: &str) -> Result<DeviceSpaceTarget> {
+        Ok(DeviceSpaceTarget {
+            installation: self.device_space_installation(ownership)?,
+            profile: self.2.to_path_buf(),
+            account: self.1.to_owned(),
+            raw: raw.to_owned(),
+        })
+    }
+
     /// Resolve and hold a committed device-local library, without changing
     /// the active profile or retaining Core index state on this thread.
     pub fn with_device_space_store<T>(
         &self, ownership: &LibraryLock, raw: &str, current: impl Fn() -> bool,
         run: impl FnOnce(&LocalStore) -> T,
     ) -> Result<Option<T>> {
-        let Some(id) = id_from_path(raw) else { return Ok(None) };
-        let Some(area) = LocalSpaceNamespace::open_existing(
+        with_device_space_store_in(
+            self.0,
+            self.1,
+            self.2,
             &self.device_space_installation(ownership)?,
-        )? else { return Ok(None) };
-        let Some(installation) = area.existing_installation()? else { return Ok(None) };
-        let key = crypto::derive_subkey(&self.0.urk, DOMAIN)?;
-        let candidate = id.simple().to_string();
-        area.with_library_receipt(
-            &candidate,
-            |receipt| self.verify_device_space(receipt, installation, &key, id).is_some(),
-            |path| {
-                if !current() {
-                    return Err(DeviceSpaceAuthorityChanged.into());
-                }
-                ensure!(path.canonicalize()? == path, "device local library path changed");
-                let lock = LibraryLock::try_acquire_device_space(path)?;
-                ensure!(lock.protects(path)?, "device local library ownership changed");
-                respire_core_sdk::with_index_root(Some(path), || {
-                    let store = LocalStore::open_existing_device_space(&path.join("onememory.db"))?;
-                    if !current() {
-                        return Err(DeviceSpaceAuthorityChanged.into());
-                    }
-                    Ok(run(&store))
-                })
-            },
-        )?.transpose()
+            raw,
+            current,
+            run,
+        )
     }
 
     fn read_device_space(
@@ -225,28 +228,78 @@ impl RuntimeLibrary<'_> {
         Ok(self.verify_device_space(&receipt, installation, key, id))
     }
 
-    fn verify_device_space(
-        &self, receipt: &[u8], installation: [u8; 16], key: &[u8; 32], id: Uuid,
+    pub(super) fn verify_device_space(
+        &self,
+        receipt: &[u8],
+        installation: [u8; 16],
+        key: &[u8; 32],
+        id: Uuid,
     ) -> Option<DeviceSpace> {
-        let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(receipt).ok()?;
-        if nonce.len() != 24 || sealed.len() > 2 * (LIMIT + 16) {
-            return None;
-        }
-        let Ok(bytes) = crypto::decrypt_bytes(key, &sealed, &nonce) else {
-            return None;
-        };
-        if bytes.len() > LIMIT {
-            return None;
-        }
-        let Ok(claim) = serde_json::from_slice::<Claim>(&bytes) else {
-            return None;
-        };
-        (claim.version == 1
-            && claim.installation == Uuid::from_bytes(installation).to_string()
-            && claim.profile == self.2
-            && claim.account == self.1
-            && claim.space == id.to_string()
-            && valid_device_space_name(&claim.name))
-            .then(|| item(id, claim.name))
+        verify_device_space_claim(receipt, installation, key, self.2, self.1, id)
     }
+}
+
+pub(super) fn with_device_space_store_in<T>(
+    keys: &SessionKeys,
+    account: &str,
+    profile: &Path,
+    installation_dir: &Path,
+    raw: &str,
+    current: impl Fn() -> bool,
+    run: impl FnOnce(&LocalStore) -> T,
+) -> Result<Option<T>> {
+    let Some(id) = id_from_path(raw) else { return Ok(None) };
+    let Some(area) = LocalSpaceNamespace::open_existing(installation_dir)? else { return Ok(None) };
+    let Some(installation) = area.existing_installation()? else { return Ok(None) };
+    let key = crypto::derive_subkey(&keys.urk, DOMAIN)?;
+    let candidate = id.simple().to_string();
+    area.with_library_receipt(
+        &candidate,
+        |receipt| verify_device_space_claim(receipt, installation, &key, profile, account, id).is_some(),
+        |path| {
+            if !current() {
+                return Err(DeviceSpaceAuthorityChanged.into());
+            }
+            ensure!(path.canonicalize()? == path, "device local library path changed");
+            let lock = LibraryLock::try_acquire_device_space(path)?;
+            ensure!(lock.protects(path)?, "device local library ownership changed");
+            respire_core_sdk::with_index_root(Some(path), || {
+                let store = LocalStore::open_existing_device_space(&path.join("onememory.db"))?;
+                if !current() {
+                    return Err(DeviceSpaceAuthorityChanged.into());
+                }
+                Ok(run(&store))
+            })
+        },
+    )?.transpose()
+}
+
+fn verify_device_space_claim(
+    receipt: &[u8],
+    installation: [u8; 16],
+    key: &[u8; 32],
+    profile: &Path,
+    account: &str,
+    id: Uuid,
+) -> Option<DeviceSpace> {
+    let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(receipt).ok()?;
+    if nonce.len() != 24 || sealed.len() > 2 * (LIMIT + 16) {
+        return None;
+    }
+    let Ok(bytes) = crypto::decrypt_bytes(key, &sealed, &nonce) else {
+        return None;
+    };
+    if bytes.len() > LIMIT {
+        return None;
+    }
+    let Ok(claim) = serde_json::from_slice::<Claim>(&bytes) else {
+        return None;
+    };
+    (claim.version == 1
+        && claim.installation == Uuid::from_bytes(installation).to_string()
+        && claim.profile == profile
+        && claim.account == account
+        && claim.space == id.to_string()
+        && valid_device_space_name(&claim.name))
+        .then(|| item(id, claim.name))
 }

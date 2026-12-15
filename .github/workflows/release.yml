@@ -3,6 +3,8 @@ name: Component native release
 on:
   push:
     tags: ['runtime-v*', 'cli-v*', 'client2-v*']
+  schedule:
+    - cron: '0 */6 * * *'
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -23,7 +25,7 @@ env:
   PYTHONUTF8: '1'
 
 concurrency:
-  group: component-release-dry-run-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'schedule' && format('mirror-health-{0}', github.repository) || format('component-release-dry-run-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -83,6 +85,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.lane == 'macos-intel' && 135 || 50 }}
     env:
+      CARGO_INCREMENTAL: '0'
       RUNTIME_COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}
       RUNTIME_DRY_RUN_LANE: ${{ matrix.lane }}
       RUST_HOST: ${{ matrix.target }}
@@ -110,6 +113,17 @@ jobs:
       - name: Select reviewed Intel SDK
         if: matrix.lane == 'macos-intel'
         run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+      - name: Cache Runtime Cargo build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/runtime-cargo-target-${{ matrix.lane }}
+          key: release-runtime-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/runtime/Cargo.lock', 'apps/core/Cargo.lock') }}
+          restore-keys: |
+            release-runtime-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build, stage and smoke the reviewed Runtime source
         run: node apps/runtime/scripts/dry-run-native-release.mjs
       - name: Keep the source-bound coverage envelope
@@ -133,7 +147,7 @@ jobs:
           retention-days: 3
 
   runtime-assembly:
-    name: Verify six native Runtime lanes from this attempt
+    name: Verify six native Runtime lanes from this run
     needs: [native, tag-plan]
     if: ${{ !cancelled() && needs.native.result == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-22.04
@@ -158,12 +172,12 @@ jobs:
           fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: runtime-*-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: runtime-*-evidence-${{ github.run_id }}-*
           path: ${{ runner.temp }}/runtime-evidence
           merge-multiple: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: runtime-*-payload-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: runtime-*-payload-${{ github.run_id }}-*
           path: ${{ runner.temp }}/runtime-payload
           merge-multiple: false
       - run: >-
@@ -217,6 +231,7 @@ jobs:
         shell: bash
         working-directory: apps/cli
     env:
+      CARGO_INCREMENTAL: '0'
       NATIVE_ARCH: ${{ matrix.node_arch }}
       RUST_HOST: ${{ matrix.host }}
       CLI_TARGET: ${{ matrix.target }}
@@ -233,6 +248,17 @@ jobs:
         run: |
           rustup set default-host "$RUST_HOST"
           rustup toolchain install 1.95.0 --profile minimal
+      - name: Cache CLI Cargo build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/cli/target/ci
+          key: release-cli-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/cli/Cargo.lock') }}
+          restore-keys: |
+            release-cli-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and verify the actual CLI executable
         run: |
           set -euo pipefail
@@ -758,10 +784,70 @@ jobs:
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+  bootstrap-installer:
+    needs: [tag-plan]
+    if: ${{ !cancelled() && needs.tag-plan.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: apps/installer/go.mod
+          cache-dependency-path: apps/installer/go.sum
+      - name: Prepare Apple Developer signing credentials
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: bash apps/client2/scripts/macos-signing.sh prepare
+      - name: Build and sign cross-platform bootstrap installers
+        working-directory: apps/installer
+        env:
+          CGO_ENABLED: "0"
+          RELEASE_VERSION: ${{ needs.tag-plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          source ../client2/scripts/macos-signing.sh
+          macos_signing_available || macos_die "Missing Apple Developer signing credentials for bootstrap installer release"
+          macos_require_complete_configuration
+          out="$RUNNER_TEMP/bootstrap-assets"
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          mkdir -p "$out" "$dmg_stage"
+          ldflags="-s -w -X main.installerVersion=$RELEASE_VERSION"
+          GOOS=windows GOARCH=amd64 go build -ldflags="$ldflags" -o "$out/Respire-Setup.exe" .
+          GOOS=linux GOARCH=amd64 go build -ldflags="$ldflags" -o "$out/respire-installer-linux-amd64" .
+          GOOS=linux GOARCH=arm64 go build -ldflags="$ldflags" -o "$out/respire-installer-linux-arm64" .
+          GOOS=darwin GOARCH=amd64 go build -ldflags="$ldflags" -o "$RUNNER_TEMP/respire-installer-darwin-amd64" .
+          GOOS=darwin GOARCH=arm64 go build -ldflags="$ldflags" -o "$RUNNER_TEMP/respire-installer-darwin-arm64" .
+          lipo -create -output "$dmg_stage/Respire-Installer" \
+            "$RUNNER_TEMP/respire-installer-darwin-amd64" \
+            "$RUNNER_TEMP/respire-installer-darwin-arm64"
+          chmod +x "$dmg_stage/Respire-Installer"
+          sign_macos_bundle "$dmg_stage/Respire-Installer"
+          hdiutil create -volname "Respire Installer" -srcfolder "$dmg_stage" -ov -format UDZO "$out/Respire-Installer.dmg"
+          sign_macos_dmg "$out/Respire-Installer.dmg"
+          notarize_macos_dmg "$out/Respire-Installer.dmg"
+          (cd "$out" && shasum -a 256 Respire-Setup.exe Respire-Installer.dmg respire-installer-linux-amd64 respire-installer-linux-arm64 > installer-SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bootstrap-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bootstrap-assets/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Remove Apple Developer signing credentials
+        if: always()
+        run: bash apps/client2/scripts/macos-signing.sh cleanup
+
   publish-client2:
     concurrency: { group: "release-publish-${{ github.repository }}-client2", cancel-in-progress: false }
-    needs: [tag-plan, desktop-assembly]
-    if: ${{ !cancelled() && needs.tag-plan.result == 'success' && needs.desktop-assembly.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
+    needs: [tag-plan, desktop-assembly, bootstrap-installer]
+    if: ${{ !cancelled() && needs.tag-plan.result == 'success' && needs.desktop-assembly.result == 'success' && needs.bootstrap-installer.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
     permissions: {contents: write}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -777,6 +863,10 @@ jobs:
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bootstrap-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bootstrap-assets
       - name: Publish the verified component assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -785,6 +875,19 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/component-release-plan.mjs verify-publication "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
+          (
+            cd "$RUNNER_TEMP/bootstrap-assets"
+            expected=$'Respire-Installer.dmg\nRespire-Setup.exe\nrespire-installer-linux-amd64\nrespire-installer-linux-arm64'
+            test "$(wc -l < installer-SHA256SUMS)" -eq 4
+            actual=$(sed -E 's/^[0-9a-f]{64}  //' installer-SHA256SUMS | LC_ALL=C sort)
+            diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
+            sha256sum --strict --check installer-SHA256SUMS
+            for f in $expected installer-SHA256SUMS; do
+              test -s "$f"
+              test ! -e "$RUNNER_TEMP/release-assets/$f"
+              cp "$f" "$RUNNER_TEMP/release-assets/$f"
+            done
+          )
           node scripts/release-notes.mjs notes "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
           published_tags=$(gh api --paginate --slurp "repos/risense-ai/respire/releases" | jq -c '[.[][] | select(.draft == false) | .tag_name]')
           latest_flag=$(node scripts/release-notes.mjs is-latest "$RELEASE_TAG" "$published_tags")
@@ -793,3 +896,40 @@ jobs:
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+          node "$GITHUB_WORKSPACE/scripts/installer-manifest.mjs" generate \
+            --dist "$RUNNER_TEMP/release-assets" \
+            --mirrors "$GITHUB_WORKSPACE/scripts/installer-mirrors.json" \
+            --tag "$RELEASE_TAG" \
+            --output "$RUNNER_TEMP/installer-manifest.json"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/installer-manifest.json" --repo risense-ai/respire --clobber
+  mirror-health:
+    if: github.repository == 'risense-ai/respire' && github.event_name == 'schedule'
+    permissions: { contents: write }
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '22' }
+      - name: Probe candidate mirrors and refresh installer-manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate --slurp "repos/risense-ai/respire/releases?per_page=30" |
+            jq -r '[.[][] | select(.draft == false and (.tag_name | startswith("client2-v")))] | .[0] | select(any(.assets[]?; .name == "installer-manifest.json")) | .tag_name // empty')
+          if [[ -z "$tag" ]]; then
+            echo "No published client2-v* release with installer-manifest.json found; skipping."
+            exit 0
+          fi
+          work="$RUNNER_TEMP/mirror-check"
+          mkdir -p "$work"
+          gh release download "$tag" --repo risense-ai/respire \
+            -p "installer-manifest.json" -D "$work"
+          node scripts/installer-manifest.mjs refresh-mirrors \
+            --manifest "$work/installer-manifest.json" \
+            --mirrors scripts/installer-mirrors.json \
+            --output "$work/installer-manifest.json"
+          gh release upload "$tag" "$work/installer-manifest.json" --repo risense-ai/respire --clobber

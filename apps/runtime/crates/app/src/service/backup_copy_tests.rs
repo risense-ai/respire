@@ -130,3 +130,10 @@ fn failed_portable_export_removes_only_its_new_destination() -> anyhow::Result<(
     assert_eq!(fs::read_dir(root.path())?.count(), 2);
     Ok(())
 }
+
+#[test]
+fn subtree_preorder_breaks_cycles() {
+    let members = std::collections::HashSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+    let children_of = std::collections::HashMap::from([("a", vec!["b", "c"]), ("b", vec!["a"])]);
+    assert_eq!(super::subtree_preorder("a", &members, &children_of), vec!["a", "b", "c"]);
+}

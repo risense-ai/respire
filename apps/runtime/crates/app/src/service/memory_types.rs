@@ -111,12 +111,53 @@ pub fn candidate_report<E: crate::memory::search::Embedder>(
     all: &[crate::memory::model::StoredMemory],
     content: &str,
 ) -> Result<CandidateReport> {
+    candidate_report_for_model(keys, embedder.model_name(), all, content)
+}
+
+pub fn candidate_report_for_model(
+    keys: &crate::memory::SessionKeys,
+    model: &str,
+    all: &[crate::memory::model::StoredMemory],
+    content: &str,
+) -> Result<CandidateReport> {
     respire_core_sdk::execute(
         "candidate_report",
         serde_json::json!({
-            "model":embedder.model_name(), "snapshots":respire_crypto::engine::snapshots(keys, all)?, "content":content,
+            "model":model, "snapshots":respire_crypto::engine::snapshots(keys, all)?, "content":content,
         }),
     )
+}
+
+fn reparent_stored(
+    keys: &SessionKeys,
+    store: &LocalStore,
+    stored: &crate::StoredMemory,
+    new_parent: &str,
+) -> Result<(String, String)> {
+    anyhow::ensure!(!stored.deleted, "cannot reparent deleted entry");
+    if stored.id == new_parent {
+        anyhow::bail!("cannot attach to self");
+    }
+    for anc in store.ancestor_chain(new_parent)? {
+        if anc == stored.id {
+            anyhow::bail!("cycle: new parent is a descendant of this entry");
+        }
+    }
+    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
+    let stamp = store.edit_stamp(&stored.id)?;
+    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
+    store.put(&out)?;
+    Ok((stored.id.clone(), new_parent.to_owned()))
+}
+
+/// Exact-ID reparent without full-table scan or `#`/prefix resolution.
+pub fn reparent_exact(
+    keys: &SessionKeys,
+    store: &LocalStore,
+    stored: &crate::StoredMemory,
+    new_parent: &str,
+) -> Result<(String, String)> {
+    reparent_stored(keys, store, stored, new_parent)
 }
 
 /// Attach (change parent) — reseal ciphertext: payload.parent_id and the plaintext column change together so the two sources cannot drift.
@@ -132,19 +173,110 @@ pub fn reparent(
     let Some(stored) = all.iter().find(|m| m.id == id && !m.deleted) else {
         anyhow::bail!("no such entry: {id_prefix}");
     };
-    if id == new_parent {
-        anyhow::bail!("cannot attach to self");
+    reparent_stored(keys, store, stored, new_parent)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResortOp {
+    pub id: String,
+    pub parent: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResortItem {
+    pub id: String,
+    pub short_id: String,
+    pub parent_short_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResortOutcome {
+    pub moved: usize,
+    pub applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counter: Option<String>,
+    pub items: Vec<ResortItem>,
+}
+
+pub fn resort_from_store(
+    store: &LocalStore,
+    keys: Option<&SessionKeys>,
+    ops: &[ResortOp],
+    stamp: Option<&str>,
+) -> Result<ResortOutcome> {
+    if ops.is_empty() {
+        return Err(crate::input_error::InputError(
+            "spec has no ops (shape {\"ops\":[{\"id\":...,\"parent\":...}]})".into(),
+        )
+        .into());
     }
-    for anc in store.ancestor_chain(new_parent)? {
-        if anc == id {
-            anyhow::bail!("cycle: new parent is a descendant of this entry");
+    let all = store.all(true)?;
+    let mut parent_of: HashMap<String, String> = all
+        .iter()
+        .filter(|m| !m.deleted && !m.local_parent_id.is_empty())
+        .map(|m| (m.id.clone(), m.local_parent_id.clone()))
+        .collect();
+    let mut resolved = Vec::with_capacity(ops.len());
+    for (i, op) in ops.iter().enumerate() {
+        let child = resolve_prefix(&all, &op.id)?;
+        let parent = resolve_prefix(&all, &op.parent)?;
+        if child == parent {
+            return Err(crate::input_error::InputError(format!(
+                "op#{i} cannot parent itself: {child}"
+            ))
+            .into());
         }
+        let mut cursor = Some(parent.as_str());
+        let mut steps = 0usize;
+        while let Some(cur) = cursor {
+            if cur == child {
+                return Err(crate::input_error::InputError(format!(
+                    "op#{i} cycle: new parent {} is a descendant of {}",
+                    short_id(&parent),
+                    short_id(&child)
+                ))
+                .into());
+            }
+            steps += 1;
+            if steps > all.len() {
+                break;
+            }
+            cursor = parent_of.get(cur).map(String::as_str);
+        }
+        parent_of.insert(child.clone(), parent.clone());
+        let title = all
+            .iter()
+            .find(|m| m.id == child)
+            .map(|m| m.local_title.clone())
+            .unwrap_or_default();
+        resolved.push((child, parent, title));
     }
-    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
-    let stamp = store.edit_stamp(&stored.id)?;
-    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
-    store.put(&out)?;
-    Ok((id, new_parent.to_owned()))
+    let applied = keys.is_some();
+    let mut items = Vec::with_capacity(resolved.len());
+    for (child, parent, title) in resolved {
+        if let Some(session) = keys {
+            reparent(session, store, &child, &parent)?;
+        }
+        items.push(ResortItem {
+            short_id: short_id(&child),
+            parent_short_id: short_id(&parent),
+            id: child,
+            title,
+        });
+    }
+    let counter = if applied && !items.is_empty() {
+        counter_reset(&maintenance_path(), stamp.unwrap_or_default())?;
+        Some("reset".to_owned())
+    } else {
+        None
+    };
+    Ok(ResortOutcome {
+        moved: items.len(),
+        applied,
+        counter,
+        items,
+    })
 }
 
 // ── accounts (no App state; session-level) ──

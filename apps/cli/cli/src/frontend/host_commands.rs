@@ -2,13 +2,6 @@ use super::*;
 
 pub(crate) fn host_command(args: &Cli) -> Option<Result<()>> {
     match args.command.as_ref() {
-        Some(command @ Command::Extract { .. }) => {
-            match respire_commands::cli_def::extract_uses_tui(command) {
-                Ok(true) => Some(run_extract_tui()),
-                Ok(false) => None,
-                Err(error) => Some(Err(error)),
-            }
-        }
         Some(Command::AgentConfig { set: None }) => Some(run_agent_config_read()),
         Some(Command::AgentConfig { set: Some(kv) }) => {
             Some(autostart::control_agent_config(kv).and_then(emit_result))
@@ -32,23 +25,14 @@ pub(crate) fn host_command(args: &Cli) -> Option<Result<()>> {
             targets,
             id,
             remove,
-            all,
+            all: _,
             preview,
             expected,
-            tui,
         }) => {
-            // Default interactive: no args + real TTY -> TUI; client child/script (no tty) -> original full inject, same behavior
-            let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin())
-                && std::io::IsTerminal::is_terminal(&std::io::stdout());
-            let bare = !*targets && id.is_none() && !*remove && !*preview && expected.is_none();
-            if *tui || (bare && !*all && interactive) {
-                return Some(respire::inject_tui::run());
-            }
             return Some(run_inject(
                 *targets,
                 id.as_deref(),
                 *remove,
-                *all,
                 *preview,
                 expected.as_deref(),
             ));
@@ -150,31 +134,6 @@ pub(super) fn run_agent_config_read() -> Result<()> {
     let rows = config.as_object().context("agent config must be an object")?.iter()
         .map(|(key, value)| OutputItem::new(key, OutputStatus::Ok, value.to_string())).collect();
     emit_result(ResultEnvelope::new("agent-config", OutputStatus::Ok, config, rows))
-}
-
-pub(super) fn run_extract_tui() -> Result<()> {
-    runtime_policy::require_host("extract source picker")?;
-    anyhow::ensure!(
-        std::io::IsTerminal::is_terminal(&std::io::stdin())
-            && std::io::IsTerminal::is_terminal(&std::io::stdout()),
-        "extract --tui needs a real terminal (stdin/stdout must both be tty)"
-    );
-    // Finish host lifecycle work before the UI enters raw terminal mode.
-    rpc::ensure_daemon()?;
-    respire::extract_tui::run(|full| {
-        let response = rpc::call_method("cli.exec", full, false)?;
-        anyhow::ensure!(
-            response.ok && response.exit == 0,
-            "extract sources failed: {}",
-            response
-                .error
-                .as_deref()
-                .unwrap_or("Runtime source query failed")
-        );
-        response
-            .envelope
-            .context("extract sources: Runtime response missing envelope")
-    })
 }
 
 fn run_passport() -> Result<()> {

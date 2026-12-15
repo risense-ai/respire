@@ -361,10 +361,10 @@ pub fn chrome_for(lang: Lang, key: &str) -> &'static str {
 
 pub fn text(key: &str) -> &'static str {
     match (lang(), key) {
-        (Lang::Zh, "need_tty") => {
-            "\u{65e0}\u{53c2}\u{6570}\u{542f}\u{52a8}\u{9700}\u{8981}\u{7ec8}\u{7aef}\u{3002}\u{67e5}\u{770b}\u{72b6}\u{6001}\u{8bf7}\u{8fd0}\u{884c} rsrs status\u{3002}"
+        (Lang::Zh, "need_command") => {
+            "\u{8bf7}\u{6307}\u{5b9a}\u{5b50}\u{547d}\u{4ee4}\u{3002}\u{8bf7}\u{8fd0}\u{884c} rsrs --help \u{6216} rsrs status\u{3002}"
         }
-        (_, "need_tty") => "A terminal is required when no command is given. Use `rsrs status`.",
+        (_, "need_command") => "A subcommand is required. Run `rsrs --help` or `rsrs status`.",
         (Lang::Zh, "direct") => "\u{8b66}\u{544a}\u{ff1a}--direct \u{7ed5}\u{8fc7}\u{672c}\u{673a} runtime\u{ff0c}\u{76f4}\u{63a5}\u{6253}\u{5f00}\u{672c}\u{5730}\u{5e93}\u{3002}",
         (_, "direct") => "WARN: --direct bypasses the local runtime and opens the library itself.",
         (Lang::Zh, "web_down") => "\u{672c}\u{673a} runtime \u{6ca1}\u{6709}\u{5728}\u{8fd0}\u{884c}\u{3002}",
@@ -513,13 +513,13 @@ mod tests {
         assert_eq!(read_lang_file(), Some(Lang::Zh));
         assert_eq!(lang(), Lang::Zh);
         assert_eq!(chrome("summary"), "\u{6458}\u{8981}");
-        assert!(text("need_tty").contains("\u{7ec8}\u{7aef}"));
+        assert!(text("need_command").contains("\u{5b50}\u{547d}\u{4ee4}"));
         assert!(text("direct").contains("\u{8b66}\u{544a}"));
         assert!(text("web_down").contains("\u{6ca1}\u{6709}"));
         assert!(text("busy").contains("\u{957f}\u{4efb}\u{52a1}"));
         set_lang(Lang::En)?;
         assert_eq!(lang(), Lang::En);
-        assert!(text("need_tty").contains("terminal"));
+        assert!(text("need_command").contains("subcommand"));
         assert!(text("direct").contains("WARN"));
         assert!(text("web_down").contains("not running"));
         assert!(text("busy").contains("long task"));

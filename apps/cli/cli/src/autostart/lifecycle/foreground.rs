@@ -217,6 +217,7 @@ fn supervise_windows_runtime(config: &Registration) -> Result<()> {
             return Ok(());
         }
         let mut command = std::process::Command::new(&config.executable);
+        crate::mcp::remove_host_policy(&mut command);
         command
             .args([
                 "runtime",

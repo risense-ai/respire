@@ -20,7 +20,6 @@ mod profile_control;
 mod profile_discovery;
 mod rpc;
 mod runtime_fetch;
-mod shell;
 mod web;
 
 // Shared command surface extracted into the respire_commands crate; the bin
@@ -64,7 +63,7 @@ use dispatch::run;
 pub(crate) use dispatch::capture_run;
 #[path = "frontend/host_commands.rs"]
 mod host_commands;
-use host_commands::{host_command, run_agent_config_read, run_extract_tui, run_super_reset};
+use host_commands::{host_command, run_agent_config_read, run_super_reset};
 #[path = "frontend/host_actions.rs"]
 mod host_actions;
 use host_actions::*;

@@ -36,6 +36,7 @@ mod conflicts;
 mod conflict_metadata;
 pub use conflict_metadata::{ConflictMetadata, ConflictMetadataState};
 mod grants;
+pub use grants::MissingGrantRoot;
 mod retrieval;
 mod model_switch_shadow;
 pub use model_switch_shadow::ModelSwitchArtifact;
@@ -197,6 +198,13 @@ impl LocalStore {
         connection.busy_timeout(std::time::Duration::from_secs(30))?;
         witness::register_witness_functions(&connection)?;
         Ok(Self { connection })
+    }
+
+    pub fn database_path(&self) -> Option<std::path::PathBuf> {
+        self.connection
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
     }
 
     /// Write (dirty semantics same as put, mark dirty=1).

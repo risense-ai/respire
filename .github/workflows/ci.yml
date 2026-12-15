@@ -25,6 +25,7 @@ jobs:
       runtime: ${{ steps.detect.outputs.runtime }}
       cli: ${{ steps.detect.outputs.cli }}
       client2: ${{ steps.detect.outputs.client2 }}
+      installer: ${{ steps.detect.outputs.installer }}
       contracts: ${{ steps.detect.outputs.contracts }}
       resources: ${{ steps.detect.outputs.resources }}
       rust_changed: ${{ steps.detect.outputs.rust_changed }}
@@ -53,6 +54,7 @@ jobs:
             echo "runtime=true" >> "$GITHUB_OUTPUT"
             echo "cli=true" >> "$GITHUB_OUTPUT"
             echo "client2=true" >> "$GITHUB_OUTPUT"
+            echo "installer=true" >> "$GITHUB_OUTPUT"
             echo "contracts=true" >> "$GITHUB_OUTPUT"
             echo "resources=true" >> "$GITHUB_OUTPUT"
             echo "rust_changed=true" >> "$GITHUB_OUTPUT"
@@ -96,6 +98,7 @@ jobs:
           runtime=false
           cli=false
           client2=false
+          installer=false
           contracts=false
           resources=false
           rust_changed=false
@@ -106,6 +109,7 @@ jobs:
           if match_path '^apps/cli/'; then cli=true; fi
           if match_path '^apps/runtime/spawn/src/tcp_listener\.rs$'; then cli=true; fi
           if match_path '^apps/client2/'; then client2=true; fi
+          if match_path '^apps/installer/'; then installer=true; fi
           if match_path '^(contracts/|packages/|scripts/validate-runtime-fixtures\.mjs$)'; then
             contracts=true
           fi
@@ -122,6 +126,7 @@ jobs:
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
           echo "cli=$cli" >> "$GITHUB_OUTPUT"
           echo "client2=$client2" >> "$GITHUB_OUTPUT"
+          echo "installer=$installer" >> "$GITHUB_OUTPUT"
           echo "contracts=$contracts" >> "$GITHUB_OUTPUT"
           echo "resources=$resources" >> "$GITHUB_OUTPUT"
 
@@ -149,7 +154,7 @@ jobs:
           node scripts/check-docs.mjs
           node --test scripts/check-docs.test.mjs
           node --test scripts/bump-version.test.mjs
-          node --test scripts/release-notes.test.mjs scripts/dev-stack.test.mjs
+          node --test scripts/release-notes.test.mjs scripts/dev-stack.test.mjs scripts/installer-manifest.test.mjs
 
       - name: Verify tracked source line count ratchet
         id: ratchet
@@ -305,6 +310,9 @@ jobs:
         run: |
           node --test prototypes/mock-api/*.test.mjs
           node --test test-cases/runner.test.mjs
+          node --test scripts/e2e/cli-free-plugins.test.mjs
+          node --test packages/plugin-runtime-clients/js/respire-runtime-client.test.mjs
+          python3 -m unittest discover -s packages/plugin-runtime-clients/py -p "test_*.py"
           python3 -m unittest discover -s scripts/pr-preview -p test_publish.py
 
   core-ci:
@@ -679,9 +687,39 @@ jobs:
         working-directory: apps/client2
         run: bash scripts/test-macos-signing.sh
 
+  installer-ci:
+    name: installer-ci
+    needs: detect-changes
+    if: needs.detect-changes.outputs.installer == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: apps/installer/go.mod
+          cache-dependency-path: apps/installer/go.sum
+
+      - name: Verify bootstrap installer tests and cross-compilation
+        working-directory: apps/installer
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go mod tidy -diff
+          go vet ./...
+          go test -v ./...
+          for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build -ldflags="-s -w" -o /dev/null .
+          done
+
   ci-gate:
     name: ci-gate
-    needs: [detect-changes, guardrails, contract-check, docs-and-fixtures-ci, core-ci, runtime-ci, cli-ci, client2-ci]
+    needs: [detect-changes, guardrails, contract-check, docs-and-fixtures-ci, core-ci, runtime-ci, cli-ci, client2-ci, installer-ci]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -697,10 +735,12 @@ jobs:
           RUNTIME: ${{ needs.runtime-ci.result }}
           CLI: ${{ needs.cli-ci.result }}
           CLIENT2: ${{ needs.client2-ci.result }}
+          INSTALLER: ${{ needs.installer-ci.result }}
           CORE_NEEDED: ${{ needs.detect-changes.outputs.core }}
           RUNTIME_NEEDED: ${{ needs.detect-changes.outputs.runtime }}
           CLI_NEEDED: ${{ needs.detect-changes.outputs.cli }}
           CLIENT2_NEEDED: ${{ needs.detect-changes.outputs.client2 }}
+          INSTALLER_NEEDED: ${{ needs.detect-changes.outputs.installer }}
           CONTRACTS_NEEDED: ${{ needs.detect-changes.outputs.contracts }}
           RESOURCES_NEEDED: ${{ needs.detect-changes.outputs.resources }}
         run: |
@@ -735,4 +775,5 @@ jobs:
           check_job RUNTIME "$RUNTIME_NEEDED" "$CORE_NEEDED" "$CONTRACTS_NEEDED"
           check_job CLI "$CLI_NEEDED" "$CONTRACTS_NEEDED"
           check_job CLIENT2 "$CLIENT2_NEEDED" "$CONTRACTS_NEEDED"
+          check_job INSTALLER "$INSTALLER_NEEDED"
           echo "All triggered CI jobs passed (untouched components skipped)."

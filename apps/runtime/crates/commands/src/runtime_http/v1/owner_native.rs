@@ -85,8 +85,29 @@ impl NativeOwner {
         wall_ms: u64,
     ) -> Result<(), Denied> {
         self.registry
-            .screen_signed(Some(live), self.record.as_bytes(), proof, wall_ms)
-            .map(|_| ())
+            .screen_handshake(Some(live), self.record.as_bytes(), proof, wall_ms)
+    }
+
+    pub(super) fn screen_scoped(
+        &mut self,
+        live: &OwnerBinding,
+        proof: &str,
+        scope_mask: u8,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        self.registry
+            .screen_scoped_proof(Some(live), self.record.as_bytes(), proof, scope_mask, wall_ms)
+    }
+
+    pub(super) fn consume_scoped(
+        &mut self,
+        live: &OwnerBinding,
+        proof: &str,
+        scope_mask: u8,
+        wall_ms: u64,
+    ) -> Result<(), Denied> {
+        self.registry
+            .consume_scoped_proof(Some(live), self.record.as_bytes(), proof, scope_mask, wall_ms)
     }
 
     /// Only a local native owner proof for the exact private model job may
@@ -173,6 +194,7 @@ fn new_registry(binding: OwnerBinding) -> io::Result<OwnerLeaseRegistry> {
         ReadQueryLog,
         ReadReviews,
         ReadSyncConflicts,
+        CreateGrant,
     ])
     .ok_or_else(|| io::Error::other("owner action set unavailable"))?;
     OwnerLeaseRegistry::for_verified_connection(binding, allowed)

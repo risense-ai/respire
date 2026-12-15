@@ -53,7 +53,6 @@ pub type MaterializeBin = fn() -> std::result::Result<PathBuf, String>;
 pub type ForegroundProgress = fn(&str) -> anyhow::Result<serde_json::Value>;
 pub type RuntimeBrief = fn() -> Option<(u32, String, String)>;
 pub type HostCommand = fn(&crate::cli_def::Cli) -> Option<anyhow::Result<()>>;
-pub type ExtractTuiRun = fn() -> anyhow::Result<()>;
 pub type RuntimeIsUp = fn() -> bool;
 pub type ChangeProfile = fn(Box<dyn FnOnce() -> anyhow::Result<()> + Send>) -> anyhow::Result<()>;
 pub type ManagedId = fn() -> Option<&'static str>;
@@ -77,7 +76,6 @@ pub struct HostHooks {
     pub foreground_progress: Option<ForegroundProgress>,
     pub runtime_brief: Option<RuntimeBrief>,
     pub host_command: Option<HostCommand>,
-    pub extract_tui_run: Option<ExtractTuiRun>,
     pub runtime_is_up: Option<RuntimeIsUp>,
     pub change_profile: Option<ChangeProfile>,
     pub managed_id: Option<ManagedId>,
@@ -100,7 +98,6 @@ static MATERIALIZE_BIN: OnceLock<MaterializeBin> = OnceLock::new();
 static FOREGROUND_PROGRESS: OnceLock<ForegroundProgress> = OnceLock::new();
 static RUNTIME_BRIEF: OnceLock<RuntimeBrief> = OnceLock::new();
 static HOST_COMMAND: OnceLock<HostCommand> = OnceLock::new();
-static EXTRACT_TUI_RUN: OnceLock<ExtractTuiRun> = OnceLock::new();
 static RUNTIME_IS_UP: OnceLock<RuntimeIsUp> = OnceLock::new();
 static CHANGE_PROFILE: OnceLock<ChangeProfile> = OnceLock::new();
 static MANAGED_ID: OnceLock<ManagedId> = OnceLock::new();
@@ -126,7 +123,6 @@ pub fn install(hooks: HostHooks) -> bool {
         foreground_progress,
         runtime_brief,
         host_command,
-        extract_tui_run,
         runtime_is_up,
         change_profile,
         managed_id,
@@ -149,7 +145,6 @@ pub fn install(hooks: HostHooks) -> bool {
         foreground_progress.map(|hook| FOREGROUND_PROGRESS.set(hook).is_ok()),
         runtime_brief.map(|hook| RUNTIME_BRIEF.set(hook).is_ok()),
         host_command.map(|hook| HOST_COMMAND.set(hook).is_ok()),
-        extract_tui_run.map(|hook| EXTRACT_TUI_RUN.set(hook).is_ok()),
         runtime_is_up.map(|hook| RUNTIME_IS_UP.set(hook).is_ok()),
         change_profile.map(|hook| CHANGE_PROFILE.set(hook).is_ok()),
         managed_id.map(|hook| MANAGED_ID.set(hook).is_ok()),
@@ -250,14 +245,6 @@ pub fn host_command(args: &crate::cli_def::Cli) -> Option<anyhow::Result<()>> {
     match HOST_COMMAND.get() {
         Some(hook) => hook(args),
         None => None,
-    }
-}
-
-/// Open the interactive extract TUI; host-owned terminal UI.
-pub fn extract_tui_run() -> anyhow::Result<()> {
-    match EXTRACT_TUI_RUN.get() {
-        Some(hook) => hook(),
-        None => Err(anyhow::anyhow!("the extract TUI runs in the host terminal")),
     }
 }
 

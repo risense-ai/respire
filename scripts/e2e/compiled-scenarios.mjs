@@ -8,6 +8,7 @@ import {prepareRecall, prepareSwitch, settledSwitchTarget} from './switch-fixtur
 import {runDownload} from './download-fixture.mjs';
 import {verifyPluginTransport} from './plugin-transport.mjs';
 import {verifyHeadlessCredentials} from './headless-credentials.mjs';
+import {verifyCliFreePlugins} from './cli-free-plugins.mjs';
 
 // The scenario runner reports "HTTP status mismatch" without the received status.
 channel('undici:request:headers').subscribe(({request, response}) => {
@@ -76,6 +77,13 @@ try {
 } catch (error) {
   failures++;
   console.error('FAIL COMPILED HEADLESS CREDENTIALS — '+error.message);
+}
+try {
+  await withRuntime(binary, {syntheticReady:true}, verifyCliFreePlugins, {deviceLocal:true});
+  console.log('PASS COMPILED CLI-FREE PLUGINS');
+} catch (error) {
+  failures++;
+  console.error('FAIL COMPILED CLI-FREE PLUGINS — '+error.message);
 }
 console.log(`SUMMARY passed=${passed} skipped=${skipped} failures=${failures} preflight=false`);
 process.exitCode=failures ? 1 : 0;

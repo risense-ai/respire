@@ -46,7 +46,9 @@ impl MemoryEngine {
 
         let q_vec = embedder.try_embed_query(&query.text)?;
         validate_embedding(&q_vec, embedder.dims())?;
-        settings.resolved_cos_min.set(Some(crate::search::resolve_cos_gate(&filtered, &q_vec, settings)));
+        let gate = crate::search::resolve_cos_gate(&filtered, &q_vec, settings);
+        settings.resolved_cos_min.set(Some(gate));
+        settings.resolved_cos_bounds.set(Some(crate::search::resolve_cos_bounds(&filtered, &q_vec, gate)));
         settings.lexical_scores.replace(if settings.bm25 {
             Some(filtered.iter().zip(settings.score_lexical(&filtered, &query.text)?)
                 .map(|(entry, score)| (entry.id.clone(), score)).collect())
@@ -94,7 +96,9 @@ impl MemoryEngine {
         // not filling a count — a low-score hit in the main zone is not found and we fall through; each tier returns once related hits reach half the quota.
         let q_vec = embedder.try_embed_query(&query.text)?;
         validate_embedding(&q_vec, embedder.dims())?;
-        settings.resolved_cos_min.set(Some(crate::search::resolve_cos_gate(&filtered, &q_vec, settings)));
+        let gate = crate::search::resolve_cos_gate(&filtered, &q_vec, settings);
+        settings.resolved_cos_min.set(Some(gate));
+        settings.resolved_cos_bounds.set(Some(crate::search::resolve_cos_bounds(&filtered, &q_vec, gate)));
         settings.lexical_scores.replace(if settings.bm25 {
             Some(filtered.iter().zip(settings.score_lexical(&filtered, &query.text)?)
                 .map(|(entry, score)| (entry.id.clone(), score)).collect())
@@ -171,10 +175,17 @@ impl MemoryEngine {
                 .take(limit)
                 .collect::<Vec<usize>>()
         } else {
-            // sim: cosine of in-library plaintext vectors (same-topic copies nearly coincide)
+            // sim: centered cosine removes anisotropy baseline so high-baseline models do not false-kill distinct topics.
             let emb_of = |i: usize| filtered[i].local_embedding.as_deref().unwrap_or(&[]);
-            crate::rank::mmr_select(&pool, limit, lambda, |a, b| {
-                crate::search::cosine_similarity(emb_of(a), emb_of(b)).max(0.0)
+            let pool_vecs: Vec<&[f32]> = pool.iter().map(|(i, _)| emb_of(*i)).filter(|v| !v.is_empty()).collect();
+            let mu = if pool_vecs.len() >= 3 {
+                crate::search::mean_vector(&pool_vecs)
+            } else {
+                None
+            };
+            crate::rank::mmr_select(&pool, limit, lambda, |a, b| match mu.as_deref() {
+                Some(mean) => crate::search::centered_cosine(emb_of(a), emb_of(b), mean).max(0.0),
+                None => crate::search::cosine_similarity(emb_of(a), emb_of(b)).max(0.0),
             })
         };
         let score_of: std::collections::HashMap<usize, f32> = order.iter().copied().collect();

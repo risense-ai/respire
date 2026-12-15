@@ -465,8 +465,12 @@ fn flight_loop() {
         SYNC_RUNNING.store(true, Ordering::Release);
         drop(admission);
         if let Some(ManualSync::V1(sync)) = manual {
+            let generation = sync.generation;
             if sync.run() {
-                SYNC_KICK.lock().unwrap_or_else(|error| error.into_inner()).record_success(true);
+                SYNC_KICK
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .record_success(generation, GENERATION.load(Ordering::Acquire), true);
             }
         } else if let Some(ManualSync::Legacy(job, generation, boundary)) = manual {
             let _scope_held = match SCOPE_EXECUTION.read() {
@@ -513,8 +517,10 @@ fn flight_loop() {
             let result = capture_authorized_locked(&job.scope, job.args, job.mcp.as_ref());
             if result.as_ref().is_ok_and(|captured| captured.exit == 0) {
                 let mut state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
-                state.blocked_generation = None;
-                state.backoff = 0;
+                if generation == GENERATION.load(Ordering::Acquire) {
+                    state.blocked_generation = None;
+                    state.backoff = 0;
+                }
             }
             let _ = job.reply.send(result.map_err(|error| format!("{error:#}")));
         } else {
@@ -527,12 +533,16 @@ fn flight_loop() {
                 crate::engine::background_sync_once()
             });
             let mut state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
+            let current_generation = GENERATION.load(Ordering::Acquire);
             match result {
-                Ok(synchronized) => state.record_success(synchronized),
+                Ok(synchronized) => state.record_success(generation, current_generation, synchronized),
                 Err(error) if error.is::<HostPluginFailure>() => {
                     // Core sync committed before the host observer failed; retain normal scheduling.
-                    state.record_success(true);
+                    state.record_success(generation, current_generation, true);
                     eprintln!("command=sync status=warn mode=auto core=completed host_plugin_error={error}");
+                }
+                Err(error) if generation != current_generation => {
+                    eprintln!("command=sync status=warn mode=auto error={error}");
                 }
                 Err(error)
                     if error
@@ -542,10 +552,6 @@ fn flight_loop() {
                     state.backoff = 0;
                     state.blocked_generation = None;
                     state.due = Some(Instant::now() + Duration::from_secs(3));
-                    eprintln!("command=sync status=warn mode=auto error={error}");
-                }
-                Err(error) if generation != GENERATION.load(Ordering::Acquire) => {
-                    state.backoff = 0;
                     eprintln!("command=sync status=warn mode=auto error={error}");
                 }
                 Err(error) => {

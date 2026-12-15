@@ -97,19 +97,22 @@ pub fn run_memory_revision() -> Result<()> {
     ))
 }
 
+pub(crate) fn capabilities_summary() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "cli_version": crate::app_version::embedded(),
+        "capabilities": {
+            "memory_list_metadata": true,
+            "memory_metadata_flags": true,
+            "memory_metadata_gate_default": false,
+            "rerank": false,
+            "model": {"install": false, "install_rerank": false, "profile_contract":1, "transport_contract":1, "methods":["model.catalog","model.configure","model.switch","model.resume","model.progress","model.probe"], "selection_scope":"library"}
+        }
+    })
+}
+
 pub fn run_capabilities() -> Result<()> {
-    emit_result(ResultEnvelope::new("capabilities", OutputStatus::Ok,
-        serde_json::json!({
-            "schema_version": 1,
-            "cli_version": crate::app_version::embedded(),
-            "capabilities": {
-                "memory_list_metadata": true,
-                "memory_metadata_flags": true,
-                "memory_metadata_gate_default": false,
-                "rerank": false,
-                "model": {"install": false, "install_rerank": false, "profile_contract":1, "transport_contract":1, "methods":["model.catalog","model.configure","model.switch","model.resume","model.progress","model.probe"], "selection_scope":"library"}
-            }
-        }), Vec::new()))
+    emit_result(ResultEnvelope::new("capabilities", OutputStatus::Ok, capabilities_summary(), Vec::new()))
 }
 
 pub fn run_metadata_status() -> Result<()> {

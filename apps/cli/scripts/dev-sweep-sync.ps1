@@ -44,7 +44,8 @@ Invoke-RuntimeCli 'runtime-cli-purge' @('purge', $runtimeId) | Out-Null
 $wantTools = @(
     'memory_status','memory_extract','memory_remember','memory_recall','memory_list','memory_show','memory_update',
     'memory_attach','memory_tree','memory_history','memory_diary','memory_chain','memory_query_log_mark',
-    'memory_taxonomy','memory_diary_search','memory_diary_fragment'
+    'memory_taxonomy','memory_diary_search','memory_diary_fragment','memory_prompt','memory_candidates',
+    'memory_agent_config','memory_retitle','memory_sync'
 )
 if ($mcpUrl) {
     try {
@@ -73,7 +74,7 @@ if ($mcpUrl) {
     if ($httpList -and $httpList.result.tools) { $httpNames = @($httpList.result.tools | ForEach-Object { [string]$_.name }) }
     $missingHttp = @($wantTools | Where-Object { $httpNames -notcontains $_ })
     $unexpectedHttp = @($httpNames | Where-Object { $wantTools -cnotcontains $_ })
-    Add-SweepRow 'mcp-http-tools-complete' ($missingHttp.Count -eq 0 -and $unexpectedHttp.Count -eq 0 -and $httpNames.Count -eq 16) ("have=$($httpNames.Count) missing=$($missingHttp -join ',')")
+    Add-SweepRow 'mcp-http-tools-complete' ($missingHttp.Count -eq 0 -and $unexpectedHttp.Count -eq 0 -and $httpNames.Count -eq $wantTools.Count) ("have=$($httpNames.Count) missing=$($missingHttp -join ',')")
     Invoke-McpHttpRpc 'mcp-http-ping' @{ jsonrpc='2.0'; id=3; method='ping' } | Out-Null
 }
 
@@ -92,7 +93,7 @@ $stdioNames = @()
 if ($mcpList -and $mcpList.result.tools) { $stdioNames = @($mcpList.result.tools | ForEach-Object { [string]$_.name }) }
 $missingStdio = @($wantTools | Where-Object { $stdioNames -notcontains $_ })
 $unexpectedStdio = @($stdioNames | Where-Object { $wantTools -cnotcontains $_ })
-Add-SweepRow 'mcp-stdio-tools-complete' ($missingStdio.Count -eq 0 -and $unexpectedStdio.Count -eq 0 -and $stdioNames.Count -eq 16) ("have=$($stdioNames.Count) missing=$($missingStdio -join ',')")
+Add-SweepRow 'mcp-stdio-tools-complete' ($missingStdio.Count -eq 0 -and $unexpectedStdio.Count -eq 0 -and $stdioNames.Count -eq $wantTools.Count) ("have=$($stdioNames.Count) missing=$($missingStdio -join ',')")
 Add-SweepRow 'mcp-stdio-ping' ($null -ne $mcpPing -and $null -ne $mcpPing.result) 'ping'
 
 $mcpMarker = "mcp-business-$stamp"
@@ -141,12 +142,8 @@ if ($mcpId) {
     }
     $defaultStdioRead = Invoke-McpStdioTool -Name 'mcp-stdio-default-denial-readback' -Tool 'memory_show' -Arguments @{ id = $mcpId } -DataDir $DirA
     Assert-Smoke 'mcp-stdio-default-denial-preserved-content' ([string]$defaultStdioRead.Envelope.details.entry.content -like "*$mcpMarker*")
-    $forgetTool = Invoke-McpStdioTool -Name 'mcp-stdio-forget' -Tool 'memory_forget' -Arguments @{ id = $mcpId } -DataDir $DirA -AllowDestructiveMcpFixture
-    Add-SweepRow 'mcp-stdio-forget-envelope' ($null -ne $forgetTool.Envelope -and [string]$forgetTool.Envelope.command -eq 'forget') ([string]$forgetTool.Envelope.command)
-    $restoreTool = Invoke-McpStdioTool -Name 'mcp-stdio-restore' -Tool 'memory_restore' -Arguments @{ id = $mcpId } -DataDir $DirA -AllowDestructiveMcpFixture
-    Add-SweepRow 'mcp-stdio-restore-envelope' ($null -ne $restoreTool.Envelope -and [string]$restoreTool.Envelope.command -eq 'restore') ([string]$restoreTool.Envelope.command)
 } else {
-    foreach ($n in @('mcp-stdio-show-hit','mcp-stdio-update-envelope','mcp-stdio-attach-envelope','mcp-stdio-history-envelope','mcp-stdio-chain-envelope','mcp-stdio-query-log-mark-ran','mcp-stdio-forget-envelope','mcp-stdio-restore-envelope')) {
+    foreach ($n in @('mcp-stdio-show-hit','mcp-stdio-update-envelope','mcp-stdio-attach-envelope','mcp-stdio-history-envelope','mcp-stdio-chain-envelope','mcp-stdio-query-log-mark-ran')) {
         Add-SweepRow $n $false 'no remember id'
     }
 }
@@ -214,35 +211,25 @@ foreach ($deniedTool in @('memory_forget','memory_restore')) {
 }
 $defaultHttpRead = Invoke-McpHttpTool 'mcp-http-default-denial-readback' 'memory_show' @{ id=$httpId } 'show'
 Assert-Smoke 'mcp-http-default-denial-preserved-content' ([string]$defaultHttpRead.details.entry.content -eq $httpMarker)
-function Update-McpFixtureEndpoint {
-    Get-OwnedRuntimeHealth $DirA | Out-Null
-    $endpoint = Get-Content -LiteralPath (Join-Path $DirA 'runtime/endpoint.json') -Raw | ConvertFrom-Json
-    $uri = [Uri][string]$endpoint.url
-    if ($uri.Scheme -ne 'http' -or $uri.Host -notin @('127.0.0.1','localhost','::1')) { throw 'MCP fixture endpoint is not loopback.' }
-    $script:origin = $uri.GetLeftPart([UriPartial]::Authority)
-    $script:mcpUrl = "$script:origin/mcp"
-    $script:mcpSse = "$script:origin/sse"
+function Invoke-McpHttpExplicitNarrowing {
+    $narrowHeaders = @{}
+    foreach ($entry in $mcpHeaders.GetEnumerator()) { $narrowHeaders[$entry.Key] = $entry.Value }
+    $narrowHeaders['X-Respire-Mcp-Allow'] = 'memory_show'
+    $body = @{ jsonrpc='2.0'; id=$script:Step; method='tools/list' } | ConvertTo-Json -Compress -Depth 12
+    $resp = Invoke-WebRequest -Uri $mcpUrl -Method POST -Headers $narrowHeaders -ContentType 'application/json; charset=utf-8' -Body $body -UseBasicParsing -TimeoutSec 30
+    return ($resp.Content | ConvertFrom-Json)
 }
-try {
-    Invoke-Om -Name 'mcp-http-stop-before-explicit-policy' -ArgList @('--runtime-internal','--stop') -DataDir $DirA -Raw | Out-Null
-    Invoke-Om -Name 'mcp-http-start-explicit-policy' -ArgList @('--json','status') -DataDir $DirA -AllowDestructiveMcpFixture | Out-Null
-    Update-McpFixtureEndpoint
-    $limited = Invoke-McpHttpRpc 'mcp-http-explicit-tools-list' @{jsonrpc='2.0';id=$script:Step;method='tools/list'}
-    $limitedNames = @($limited.result.tools | ForEach-Object { [string]$_.name })
-    $limitedWant = @('memory_show','memory_forget','memory_restore')
-    Assert-Smoke 'mcp-http-explicit-policy-limited' ($limitedNames.Count -eq 3 -and @($limitedWant | Where-Object { $limitedNames -cnotcontains $_ }).Count -eq 0 -and @($limitedNames | Where-Object { $limitedWant -cnotcontains $_ }).Count -eq 0)
-    Invoke-McpHttpTool 'mcp-http-forget' 'memory_forget' @{ id = $httpId } 'forget' | Out-Null
-    Invoke-McpHttpTool 'mcp-http-restore' 'memory_restore' @{ id = $httpId } 'restore' | Out-Null
-    $httpRestored = Invoke-McpHttpTool 'mcp-http-restore-readback' 'memory_show' @{ id = $httpId } 'show'
-    Assert-Smoke 'mcp-http-restore-content-persisted' ([string]$httpRestored.details.entry.content -eq $httpMarker)
-} finally {
-    Invoke-Om -Name 'mcp-http-stop-explicit-policy' -ArgList @('--runtime-internal','--stop') -DataDir $DirA -Raw | Out-Null
-    Invoke-Om -Name 'mcp-http-restart-default-policy' -ArgList @('--json','status') -DataDir $DirA | Out-Null
-    Update-McpFixtureEndpoint
-}
+$limited = Invoke-McpHttpExplicitNarrowing
+$limitedNames = @($limited.result.tools | ForEach-Object { [string]$_.name })
+Assert-Smoke 'mcp-http-explicit-policy-limited' ($limitedNames.Count -eq 1 -and $limitedNames[0] -ceq 'memory_show')
+$stdioNarrowRun = Invoke-Om -Name 'mcp-stdio-explicit-policy-narrowed' -ArgList @('mcp') -DataDir $DirA -Raw -TimeoutSec 30 -StdinText '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' -Note 'stdio narrowing-only' -AllowDestructiveMcpFixture
+$stdioNarrowList = Get-JsonRpc $stdioNarrowRun.Stdout 1
+$stdioNarrowNames = @()
+if ($stdioNarrowList -and $stdioNarrowList.result.tools) { $stdioNarrowNames = @($stdioNarrowList.result.tools | ForEach-Object { [string]$_.name }) }
+Assert-Smoke 'mcp-stdio-explicit-policy-narrowed' ($stdioNarrowNames.Count -eq 1 -and $stdioNarrowNames[0] -ceq 'memory_show')
 $restoredPolicy = Invoke-McpHttpRpc 'mcp-http-restored-default-list' @{jsonrpc='2.0';id=$script:Step;method='tools/list'}
 $restoredNames = @($restoredPolicy.result.tools | ForEach-Object { [string]$_.name })
-Assert-Smoke 'mcp-http-default-policy-restored' ($restoredNames.Count -eq 16 -and @($wantTools | Where-Object {$restoredNames -cnotcontains $_}).Count -eq 0 -and @($restoredNames | Where-Object {$wantTools -cnotcontains $_}).Count -eq 0)
+Assert-Smoke 'mcp-http-default-policy-restored' ($restoredNames.Count -eq $wantTools.Count -and @($wantTools | Where-Object {$restoredNames -cnotcontains $_}).Count -eq 0 -and @($restoredNames | Where-Object {$wantTools -cnotcontains $_}).Count -eq 0)
 $unknownHttp = Invoke-McpHttpRpc 'mcp-http-unknown-tool' @{ jsonrpc = '2.0'; id = 90; method = 'tools/call'; params = @{ name = 'memory_nope'; arguments = @{} } }
 Assert-Smoke 'mcp-http-unknown-tool-is-error' ($unknownHttp.result.isError -eq $true)
 Invoke-LocalSmoke -Name 'mcp-http-malformed-json' -Path '/mcp' -Payload '{' -RawBody -ExpectedStatus 400 | Out-Null

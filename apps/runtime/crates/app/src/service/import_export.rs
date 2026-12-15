@@ -5,14 +5,23 @@ pub fn export_json(path: &std::path::Path) -> Result<usize> {
     crate::input_error::validate_output_parent(path)?;
     let keys = auth::load_local_session()?;
     let store = open_store()?;
-    let blobs = store.all(false)?;
-    let mut items = Vec::new();
-    for s in &blobs {
-        let e = MemoryEngine::open(&keys, s)?;
-        items.push(serde_json::to_value(&e)?);
-    }
+    let items = export_json_from_store(&store, &keys)?;
     std::fs::write(path, serde_json::to_string_pretty(&items)?)?;
     Ok(items.len())
+}
+
+/// Export all plaintext memories from an already-opened store and session keys.
+pub fn export_json_from_store(
+    store: &LocalStore,
+    keys: &crate::memory::SessionKeys,
+) -> Result<Vec<serde_json::Value>> {
+    let blobs = store.all(false)?;
+    let mut items = Vec::with_capacity(blobs.len());
+    for s in &blobs {
+        let e = MemoryEngine::open(keys, s)?;
+        items.push(serde_json::to_value(&e)?);
+    }
+    Ok(items)
 }
 
 #[derive(serde::Deserialize)]

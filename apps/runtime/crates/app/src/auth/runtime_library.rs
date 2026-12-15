@@ -14,7 +14,10 @@ mod backup_vault;
 #[path = "device_spaces.rs"]
 mod device_spaces;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use device_spaces::{valid_device_space_name, DeviceSpaceAuthorityChanged, DeviceSpacePatch, DeviceSpaceRetirement};
+pub use device_spaces::{
+    valid_device_space_name, DeviceSpaceAuthorityChanged, DeviceSpacePatch, DeviceSpaceRetirement,
+    DeviceSpaceTarget,
+};
 
 pub fn with_runtime_library<T>(
     canonical_profile: &std::path::Path,
@@ -73,6 +76,35 @@ impl RuntimeLibrary<'_> {
 impl ModelSwitchVault {
     pub fn from_session(keys: SessionKeys) -> Self {
         Self(keys)
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub fn with_device_space_store<T>(
+        &self,
+        target: &DeviceSpaceTarget,
+        current: impl Fn() -> bool,
+        run: impl FnOnce(&LocalStore) -> T,
+    ) -> Result<Option<T>> {
+        device_spaces::with_device_space_store_in(
+            &self.0,
+            &target.account,
+            &target.profile,
+            &target.installation,
+            &target.raw,
+            current,
+            run,
+        )
+    }
+
+    /// Repair missing or outdated memory embeddings in `store` for `model` without activating yet.
+    pub fn rebuild_index_with_progress(
+        &self,
+        store: &LocalStore,
+        embedder: &impl Embedder,
+        model: &str,
+        progress: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<usize> {
+        store.build_index_with_progress(&self.0, embedder, model, false, progress)
     }
 
     pub fn build_main(

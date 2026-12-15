@@ -83,17 +83,15 @@ export async function mcpRoundTrip(binary, runtime, locale = "zh") {
     const recalled = unwrap(await request("tools/call", {
       name: "memory_recall", arguments: {query: note.title, limit: 10, related: false}
     }), "recall");
-    const hit = recalled.details.find(({entry}) => entry.id === id);
+    const hit = recalled.details.find(item => item.id === id);
     assert(hit, "Recall did not return the stored MCP memory ID");
     child.stdin.end();
     const result = await runner.closed;
     assert(!timeout.aborted && result.code === 0, "MCP did not exit cleanly");
     console.log("VERIFIED MCP memory_show full UTF-8 locale=" + locale +
       " bytes=" + Buffer.byteLength(note.content, "utf8") + "; recall stored ID matched; clean CLI exit");
-    assert.equal(typeof hit.entry.content, "string", "MCP recall content must be a string");
-    assert.equal(Buffer.byteLength(hit.entry.content, "utf8"), Buffer.byteLength(note.content, "utf8"),
-      "MCP recall UTF-8 length mismatch; truncation semantics UNCONFIRMED; strict acceptance failed");
-    exactBytes(hit.entry.content, note.content);
+    assert.equal(typeof hit.title, "string", "MCP recall title must be a string");
+    exactBytes(hit.title, note.title);
     return bytes;
   }, async () => {
     timeout.removeEventListener("abort", stopOnTimeout);

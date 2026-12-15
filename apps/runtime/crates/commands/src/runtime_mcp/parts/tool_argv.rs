@@ -231,10 +231,10 @@ pub(crate) fn tool_argv(tool: &str, args: &serde_json::Value) -> Result<Vec<Stri
             if let Some(max_chars) = bounded("max_chars", 512, 12000)? {
                 cmd.extend(["--max-chars".to_owned(), max_chars.to_string()]);
             }
-            if let Some(mode) = str_field("mode") {
-                if !matches!(mode.as_str(), "lexical" | "hybrid") {
-                    return Err("mode must be lexical or hybrid".to_owned());
-                }
+            if args.get("mode").is_some() {
+                let mode = str_field("mode")
+                    .filter(|mode| matches!(mode.as_str(), "lexical" | "hybrid"))
+                    .ok_or_else(|| "mode must be lexical or hybrid".to_owned())?;
                 cmd.extend(["--mode".to_owned(), mode]);
             }
             cmd.extend(["--".to_owned(), query]);

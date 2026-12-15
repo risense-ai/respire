@@ -12,11 +12,28 @@ use std::net::SocketAddr;
 mod compatibility;
 #[path = "v1/health.rs"]
 mod health;
+#[path = "v1/diagnostics.rs"]
+mod diagnostics;
+#[path = "v1/materials.rs"]
+mod materials;
+#[path = "v1/memory_export.rs"]
+mod memory_export;
+#[path = "v1/memory_share.rs"]
+mod memory_share;
+#[path = "v1/organize_analysis.rs"]
+mod organize_analysis;
+#[path = "v1/organize_plan.rs"]
+mod organize_plan;
+#[path = "v1/organize_resort.rs"]
+mod organize_resort;
+#[path = "v1/session_import.rs"]
+mod session_import;
 mod diary;
 mod backup_export;
 mod host_config;
 mod host_config_patch;
 mod model_actions;
+mod model_engine;
 mod models;
 pub(crate) mod operations;
 pub(super) mod owner_control;
@@ -82,7 +99,17 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(private_model_install::routes(bound))
         .merge(private_backup_route::routes(bound))
         .merge(model_actions::routes(bound))
+        .merge(model_engine::routes(bound))
+        .merge(operations::index_rebuild::routes(bound))
         .merge(reads::routes(bound))
+        .merge(diagnostics::routes(bound))
+        .merge(materials::routes(bound))
+        .merge(memory_export::routes(bound))
+        .merge(memory_share::routes(bound))
+        .merge(organize_analysis::routes(bound))
+        .merge(organize_plan::routes(bound))
+        .merge(organize_resort::routes(bound))
+        .merge(session_import::routes(bound))
         .merge(host_config::routes(bound))
         .merge(recall::routes(bound))
         .merge(diary::routes(bound))

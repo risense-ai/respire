@@ -138,13 +138,92 @@ fn completed_sync_preserves_pending_work_after_host_observer_failure() {
             blocked_generation: Some(7),
             manual: VecDeque::new(),
             last_success: None,
+            last_success_generation: None,
         };
-        schedule.record_success(true);
+        schedule.record_success(7, 7, true);
         assert_eq!(schedule.due, due, "observer failure must not schedule a replay or discard new work");
         assert_eq!(schedule.blocked_generation, None, "core autosync must remain eligible");
         assert_eq!(schedule.backoff, 0);
         assert!(schedule.last_success.is_some(), "core sync already committed");
+        assert_eq!(schedule.last_success_generation, Some(7));
     }
+}
+
+#[test]
+fn stale_generation_cannot_overwrite_sync_schedule_last_success() {
+    let mut schedule = SyncSchedule {
+        due: None,
+        backoff: 2,
+        blocked_generation: Some(9),
+        manual: VecDeque::new(),
+        last_success: Some(12345),
+        last_success_generation: Some(9),
+    };
+    schedule.record_success(8, 9, true);
+    assert_eq!(schedule.last_success, Some(12345));
+    assert_eq!(schedule.last_success_generation, Some(9));
+    assert_eq!(schedule.backoff, 2);
+    assert_eq!(schedule.blocked_generation, Some(9));
+}
+
+#[test]
+fn context_changed_clears_sync_live_and_last_success_and_rejects_late_result() {
+    fn sample_stats(pulled: usize, pushed: usize) -> respire_app::sync::SyncStats {
+        respire_app::sync::SyncStats {
+            protocol: 2,
+            pending: 1,
+            conflicts: 0,
+            undecodable: 0,
+            conflict_history: 0,
+            processed_conflicts: 0,
+            historical_conflicts: 0,
+            resolving_conflicts: 0,
+            resolution_supported: true,
+            pulled,
+            pushed,
+            remote_total: 10,
+            remote_alive: 10,
+        }
+    }
+    let _serial = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let g = GENERATION.load(Ordering::Acquire);
+    let ok_stats = sample_stats(3, 2);
+    crate::sync_flow::record_sync_result(g, Some(&Ok(ok_stats)));
+    {
+        let mut state = SYNC_KICK.lock().unwrap_or_else(|error| error.into_inner());
+        state.record_success(g, g, true);
+    }
+    assert_eq!(crate::sync_flow::sync_live().phase, "ok");
+    assert_eq!(crate::sync_flow::sync_live().pulled, 3);
+    assert!(sync_scheduler_status()["last_success_unix"].is_u64());
+
+    // Call context_changed() BEFORE advancing generation to prove physical reset,
+    // then advance generation while retaining stale thread-local SYNC_CONTEXT=(g, 0).
+    context_changed();
+    let after_clear = crate::sync_flow::sync_live();
+    assert_eq!(after_clear.phase, "");
+    assert_eq!(after_clear.pulled, 0);
+    assert!(after_clear.error.is_empty());
+    assert!(sync_scheduler_status()["last_success_unix"].is_null());
+
+    struct ClearSyncContext;
+    impl Drop for ClearSyncContext {
+        fn drop(&mut self) {
+            SYNC_CONTEXT.with(|ctx| ctx.set(None));
+        }
+    }
+    SYNC_CONTEXT.with(|ctx| ctx.set(Some((g, 0))));
+    let _reset_ctx = ClearSyncContext;
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+
+    // Late completion or error from the old generation (even with stale SYNC_CONTEXT) must not overwrite telemetry.
+    crate::sync_flow::record_sync_result(g, Some(&Ok(sample_stats(99, 88))));
+    crate::sync_flow::record_sync_result(g, Some(&Err(anyhow::anyhow!("late account A failure"))));
+    let late = crate::sync_flow::sync_live();
+    assert_eq!(late.phase, "");
+    assert_eq!(late.pulled, 0);
+    assert_eq!(late.pushed, 0);
+    assert!(late.error.is_empty());
 }
 
 #[test]

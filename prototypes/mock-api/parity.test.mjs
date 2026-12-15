@@ -16,6 +16,8 @@ const cases = [
   ["GET /v1/models/catalog",200], ["GET /v1/models/active-assets",200],
   ["POST /v1/models/switch",202,{model_id:"m3"}], ["POST /v1/models/downloads",202,{model_id:"granite-97m-r2"}],
   ["POST /v1/models/probe",200,{model_id:"granite-311m-r2",variant:"quint8_avx2",engine:"cpu"}],
+  ["POST /v1/models/active/probe",200,{text:"benchmark 0"}],
+  ["POST /v1/index/rebuild",202],
   ["POST /v1/models/delete",200,{model_id:"bge-base-zh-v1.5",variant:"quantized"}],
   ["GET /v1/operations/{operationId}",200], ["DELETE /v1/operations/{operationId}",202],
   ["GET /v1/operations/{operationId}/events",200], ["GET /v1/spaces",200], ["POST /v1/spaces",201,{name:"New space"}],
@@ -26,6 +28,7 @@ const cases = [
   ["POST /v1/host/transactions/login",200,{mode:"offline_keygen"}], ["POST /v1/host/transactions/logout",200],
   ["GET /v1/host/config",200], ["PATCH /v1/host/config",200,{language:"en",proxy_url:null}],
   ["GET /v1/backups/export",200], ["POST /v1/backups/import",202], ["GET /v1/grants",200],
+  ["POST /v1/grants",201,{root_id:"00000000-0000-4000-8000-000000000002",label:"Fixture grant"}],
   ["DELETE /v1/grants/{grantId}",204], ["GET /v1/stats",200], ["GET /v1/query-log",200],
   ["GET /v1/memories/{memoryId}/reviews",200], ["GET /v1/sync/conflicts",200],
   ["POST /v1/auth/handshake",200,{scopes}],
@@ -35,11 +38,28 @@ const cases = [
   ["POST /v1/memories/merge",201,{ids:["note-1","note-3"],content:"Merged field notes"}],
   ["GET /v1/memories/{memoryId}/chain",200],
   ["POST /v1/memories/{memoryId}/retitle",200,{title:"Retitled field notes"}],
+  ["POST /v1/memories/{memoryId}/restore",200],
+  ["POST /v1/memories/{memoryId}/purge",200],
+  ["POST /v1/memories/{memoryId}/promote",200],
   ["GET /v1/tree",200], ["GET /v1/taxonomy",200], ["GET /v1/prompt",200], ["GET /v1/agent-config",200],
   ["GET /v1/reviews/due",200], ["GET /v1/organize/resort-status",200], ["GET /v1/organize/audit",200],
-  ["GET /v1/models/progress",200], ["GET /v1/diary/search",200,undefined,"query=field&mode=lexical"],
+  ["GET /v1/models/progress",200], ["GET /v1/models/engine",200], ["PATCH /v1/models/engine",200,{engine:"gpu"}], ["GET /v1/diary/search",200,undefined,"query=field&mode=lexical"],
   ["GET /v1/diary/fragment",200,undefined,"source_id=day-1&fragment_id=day-1%3A0"],
-  ["POST /v1/query-log/mark",200,{request_id:"00000000-0000-4000-8000-000000000001",ids:["note-1"],good:true,source:"human"}]
+  ["POST /v1/query-log/mark",200,{request_id:"00000000-0000-4000-8000-000000000001",ids:["note-1"],good:true,source:"human"}],
+  ["GET /v1/memory-revision",200], ["GET /v1/capabilities",200], ["GET /v1/doctor",200],
+  ["GET /v1/materials/book",200,undefined,"root=note-1"], ["GET /v1/materials/portrait",200],
+  ["GET /v1/materials/tree",200,undefined,"root=note-1"],
+  ["GET /v1/memories/share",200,undefined,"root=note-1"],
+  ["POST /v1/memories/share/preview",200,{payload:JSON.stringify({v:1,kind:"subtree",root_title:"Preview",items:[{id:"s1",title:"Preview",content:"hello"}]})}],
+  ["POST /v1/memories/share/import",200,{payload:JSON.stringify({v:1,kind:"subtree",root_title:"Import",items:[{id:"s1",title:"Import Unique",content:"hello",kind:"context"}]}),force:true}],
+  ["GET /v1/memories/export",200],
+  ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
+  ["GET /v1/organize/classify/plan",200],
+  ["POST /v1/organize/classify",200,{}],
+  ["GET /v1/sessions/import/preview",200], ["GET /v1/sessions/import/targets",200],
+  ["POST /v1/sessions/import/apply",200,{}],
+  ["POST /v1/organize/resort/preview",200,{ops:[{id:"note-3",parent:"note-1"}]}],
+  ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}]
 ];
 async function issueProof(h,scenario = "multi-account") {
   const response = await h.call("POST","/preview/owner-challenge?scenario="+scenario,{});
@@ -68,9 +88,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 63 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,63);
-  assert.equal(cases.length,63);
+test("canonical parity is exactly 90 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,90);
+  assert.equal(cases.length,90);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));
@@ -101,7 +121,7 @@ for (const [key,expected,input,query] of cases) test(key + " maps success and RF
       assert.equal(owner.status,200);
       headers = {...local,authorization:"Bearer " + owner.json().access_token};
     }
-    if (template === "/v1/auth/handshake") headers = await issueProof(h);
+    if (template === "/v1/auth/handshake" || key === "POST /v1/grants") headers = await issueProof(h);
     if (methods.get(key).requestSchema && body !== undefined) validate(body,methods.get(key).requestSchema);
     const response = await h.call(method,url,body,headers);
     assert.equal(response.status,expected,response.text);
@@ -254,5 +274,94 @@ test("preview challenges and leases stay within their scenario",async()=>{
     const auth = {authorization:"Bearer "+owner.json().access_token};
     assert.equal((await h.call("GET",stats,undefined,auth)).status,401);
     assert.equal((await h.call("GET",stats+"?scenario=multi-account",undefined,auth)).status,200);
+  } finally { h.close(); }
+});
+test("organize analysis min query matches Runtime binary64 inclusive [0, 1] bounds",async()=>{
+  const h = harness();
+  try {
+    for (const path of ["/v1/organize/duplicates","/v1/organize/tree-cure"]) {
+      for (const okMin of ["0","1","-0"]) {
+        const res = await h.call("GET",`${path}?scenario=multi-account&min=${okMin}`);
+        assert.equal(res.status,200,`${path} min=${okMin}`);
+      }
+      for (const badMin of ["","%20","0x0","%200%20","-0.1","1.00000001","-1e-50","1.0000000596046447753906251","1.1","NaN","Infinity"]) {
+        const res = await h.call("GET",`${path}?scenario=multi-account&min=${badMin}`);
+        assert.equal(res.status,400,`${path} min=${badMin}`);
+      }
+    }
+  } finally { h.close(); }
+});
+test("organize resort rejects cyclic multi-operation plans in preview and apply",async()=>{
+  const h = harness();
+  try {
+    const cyclic = {ops:[{id:"note-3",parent:"note-1"},{id:"note-1",parent:"note-3"}]};
+    for (const path of ["/v1/organize/resort/preview","/v1/organize/resort/apply"]) {
+      const res = await h.call("POST",`${path}?scenario=multi-account`,cyclic);
+      assert.equal(res.status,409,`${path} cyclic`);
+      assert.equal(res.json().code,"tree_cycle");
+    }
+    const created = await h.call("POST","/v1/memories?scenario=multi-account",{title:"Unique Resort Target",content:"body"});
+    assert.equal(created.status,201);
+    const applied = await h.call("POST","/v1/organize/resort/apply?scenario=multi-account",{ops:[{id:"Unique Resort Target",parent:"note-1"}]});
+    assert.equal(applied.status,200);
+    const status = await h.call("GET","/v1/organize/resort-status?scenario=multi-account");
+    assert.equal(status.status,200);
+    assert.equal(status.json().count,0);
+    const shortMiss = await h.call("POST","/v1/organize/resort/preview?scenario=multi-account",{ops:[{id:"note",parent:"note-1"}]});
+    assert.equal(shortMiss.status,404);
+  } finally { h.close(); }
+});
+test("memory share advertises capability and exports multi-level subtrees with Unicode scalar counts",async()=>{
+  const h = harness();
+  try {
+    const health = await h.call("GET","/v1/health?scenario=multi-account");
+    assert.equal(health.status,200);
+    assert.ok(health.json().capabilities.includes("memories.v1.share"));
+    const root = await h.call("POST","/v1/memories?scenario=multi-account",{title:"Share L1",content:"😀"});
+    const child = await h.call("POST","/v1/memories?scenario=multi-account",{title:"Share L2",content:"ab",parent_id:root.json().id});
+    const grand = await h.call("POST","/v1/memories?scenario=multi-account",{title:"Share L3",content:"\u4e2d",parent_id:child.json().id});
+    assert.equal(grand.status,201);
+    const shared = await h.call("GET",`/v1/memories/share?scenario=multi-account&root=${root.json().id}`);
+    assert.equal(shared.status,200);
+    assert.equal(shared.json().count,3);
+    assert.equal(shared.json().chars,4);
+    assert.equal(JSON.parse(shared.json().payload).items.length,3);
+    assert.equal((await h.call("GET","/v1/memories/share?scenario=multi-account&root=not")).status,404);
+    await h.call("POST","/v1/memories?scenario=multi-account",{title:"note",content:"unique title"});
+    const byTitle = await h.call("GET","/v1/memories/share?scenario=multi-account&root=note");
+    assert.equal(byTitle.status,200);
+    assert.equal(byTitle.json().root,"note");
+    assert.ok(health.json().capabilities.includes("organize.v1.plan"));
+    assert.ok(health.json().capabilities.includes("models.v1.engine"));
+    assert.ok(health.json().capabilities.includes("sessions.v1.import_preview"));
+    assert.ok(health.json().capabilities.includes("sessions.v1.import_targets"));
+    for (const bad of ["?limit=0", "?limit=2001"]) {
+      assert.equal((await h.call("GET",`/v1/sessions/import/preview${bad}`)).status,400);
+    }
+    assert.ok(health.json().capabilities.includes("memories.v1.export"));
+    const exportedAll = await h.call("GET","/v1/memories/export?scenario=multi-account");
+    assert.equal(exportedAll.status,200);
+    assert.equal(exportedAll.json().exported,exportedAll.json().items.length);
+    assert.ok(exportedAll.json().items.some(item=>item.id === root.json().id));
+    const exportedArchive = await h.call("GET","/v1/memories/export?scenario=multi-account&space_id=archive");
+    assert.equal(exportedArchive.status,200);
+    assert.equal(exportedArchive.json().exported,exportedArchive.json().items.length);
+    assert.ok(exportedArchive.json().items.every(item=>item.space_id === "archive"));
+    assert.equal((await h.call("PATCH","/v1/models/engine",{engine:"gpu",extra:1})).status,400);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{engine:123})).status,400);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{engine:"CPU"})).status,400);
+    const modelOnly = await h.call("PATCH","/v1/models/engine",{model:" FP16 "});
+    assert.equal(modelOnly.status,200);
+    assert.equal(modelOnly.json().model,"fp16");
+    assert.equal(modelOnly.json().revision,undefined);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{model:"int8",expected_revision:"0"})).status,400);
+    assert.equal((await h.call("PATCH","/v1/models/engine",{model:"int8",expected_revision:"f".repeat(64)})).status,409);
+    const engPatch = await h.call("PATCH","/v1/models/engine",{engine:"gpu"});
+    assert.equal(engPatch.status,200);
+    assert.match(engPatch.json().revision,/^[0-9a-f]{64}$/);
+    const revPatch = await h.call("PATCH","/v1/models/engine",{model:"int8",expected_revision:engPatch.json().revision});
+    assert.equal(revPatch.status,200);
+    assert.equal(revPatch.json().model,"int8");
+    assert.notEqual(revPatch.json().revision,engPatch.json().revision);
   } finally { h.close(); }
 });

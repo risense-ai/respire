@@ -27,7 +27,7 @@ pub mod store;
 
 pub use convert::{scrub, session_entry, ConvertOptions};
 pub use cursor::Cursor;
-pub use store::import_entries;
+pub use store::{import_entries, import_entries_into_store};
 
 /// One normalized coding-agent session (platform-agnostic).
 #[derive(Debug, Clone, Default)]
@@ -277,6 +277,111 @@ pub fn cap_per_platform(mut sessions: Vec<Session>, limit: usize) -> Vec<Session
         }
     });
     sessions
+}
+
+pub struct SessionScanSummary {
+    pub no_installed_stores: bool,
+    pub scanned: usize,
+    pub skipped_imported: usize,
+    pub deferred_by_limit: usize,
+    pub pending: Vec<Session>,
+    pub by_platform: Vec<(String, usize)>,
+    pub cursor: Cursor,
+}
+
+/// Scan local coding-agent session stores without mutating the memory store or cursor.
+pub fn scan_sessions(
+    id: Option<&str>,
+    since: Option<&str>,
+    cwd: Option<&str>,
+    model: Option<&str>,
+    limit: usize,
+    session_filter: Option<&str>,
+    force: bool,
+    include_subagents: bool,
+    mut on_scanner: impl FnMut(&str),
+) -> anyhow::Result<SessionScanSummary> {
+    let scan_options = ScanOptions {
+        roots: Vec::new(),
+        cwd: cwd.map(str::to_owned),
+        model: model.map(str::to_owned),
+        since: match since {
+            None => None,
+            Some(value) => Some(scan_util::date_bound(value, false).ok_or_else(|| {
+                crate::input_error::InputError(format!(
+                    "invalid --since '{value}': use today|yesterday|Nd|YYYY-MM-DD"
+                ))
+            })?),
+        },
+        until: None,
+        limit,
+        include_subagents,
+    };
+
+    let scanners: Vec<Box<dyn SessionScanner>> = match id {
+        Some(id) => vec![find_scanner(id).ok_or_else(|| {
+            crate::input_error::InputError(format!(
+                "unknown platform '{id}' (run `rsrs extract --targets`)"
+            ))
+        })?],
+        None => scanners()
+            .into_iter()
+            .filter(|scanner| !scanner.roots().is_empty())
+            .collect(),
+    };
+
+    let cursor = Cursor::load();
+    if scanners.is_empty() {
+        return Ok(SessionScanSummary {
+            no_installed_stores: true,
+            scanned: 0,
+            skipped_imported: 0,
+            deferred_by_limit: 0,
+            pending: Vec::new(),
+            by_platform: Vec::new(),
+            cursor,
+        });
+    }
+
+    let mut sessions = Vec::new();
+    for scanner in &scanners {
+        on_scanner(scanner.name());
+        let mut found = scanner.scan(&scan_options);
+        found.retain(|session| scan_options.matches(session));
+        if let Some(filter) = session_filter {
+            found.retain(|session| session.id.contains(filter));
+        }
+        sessions.extend(found);
+    }
+    let sessions = dedupe(sessions);
+    let scanned = sessions.len();
+    let fresh: Vec<Session> = sessions
+        .into_iter()
+        .filter(|session| force || !cursor.is_imported(session))
+        .collect();
+    let not_imported = fresh.len();
+    let pending = cap_per_platform(fresh, scan_options.limit);
+    let by_platform = scanners
+        .iter()
+        .map(|scanner| {
+            let pid = scanner.id();
+            (
+                pid.to_owned(),
+                pending.iter().filter(|session| session.platform == pid).count(),
+            )
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect();
+
+    Ok(SessionScanSummary {
+        no_installed_stores: false,
+        scanned,
+        skipped_imported: scanned - not_imported,
+        deferred_by_limit: not_imported - pending.len(),
+        pending,
+        by_platform,
+        cursor,
+    })
 }
 
 fn linkage_score(session: &Session) -> u8 {

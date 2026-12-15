@@ -7,11 +7,15 @@ impl LocalStore {
         let id = id.trim_start_matches('#');
         let stamp = chrono::Utc::now().to_rfc3339();
         self.forget(id)?;
+        self.clear_entry_rows(id, &stamp, false)
+    }
+
+    pub(super) fn clear_entry_rows(&self, full_id: &str, stamp: &str, set_deleted: bool) -> Result<bool> {
         self.connection
-            .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![id])?;
+            .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![full_id])?;
         let n = self.connection.execute(
-            "UPDATE memories SET ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='', kind='', recall_count=0, dirty=1, updated_at=?2 WHERE id=?1",
-            params![id, stamp],
+            "UPDATE memories SET deleted = CASE WHEN ?3 THEN 1 ELSE deleted END, ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='', kind='', recall_count=0, dirty=1, updated_at=?2 WHERE id=?1",
+            params![full_id, stamp, set_deleted],
         )?;
         Ok(n > 0)
     }

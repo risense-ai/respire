@@ -4,11 +4,9 @@ pub(super) fn run_inject(
     targets_only: bool,
     id: Option<&str>,
     remove: bool,
-    all: bool,
     preview: bool,
     expected: Option<&str>,
 ) -> Result<()> {
-    let _ = all; // --all: explicit full inject (skip TUI; no-args in a real TTY opens TUI, otherwise same)
     if preview || expected.is_some() {
         if id != Some("codex") {
             anyhow::bail!("preview and revision check currently support --id codex only");

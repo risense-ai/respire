@@ -115,6 +115,15 @@ impl Operation {
         }
         Ok(operation)
     }
+
+    pub(crate) fn try_reserve_background_index(id: String) -> Result<Option<Self>> {
+        let _scope = TaskScope::new(Some(id));
+        let operation = Self::try_begin_inner("index-load", true, true, true)?.acquired();
+        if operation.is_some() {
+            TRACKED.set(false);
+        }
+        Ok(operation)
+    }
     pub fn enter_thread(&self) {
         TRACKED.set(true);
         OWNER_ID.set(Some(self.id.clone()));

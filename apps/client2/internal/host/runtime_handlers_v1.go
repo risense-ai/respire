@@ -9,14 +9,39 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	runtimesdk "github.com/risense-ai/respire/packages/runtime-sdk-go"
 )
 
 // Only contract-covered operations enter here. The frozen dispatcher retains
-// diary search, session import, memory tree/chain/share, grants and account custody.
+// session import, memory share, grants and account custody.
 func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input json.RawMessage) (json.RawMessage, bool, error) {
+	if handled, raw, err := m.executeV1MemoryOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1Part4aOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1OwnerOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1MiscOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1SessionImportApply(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1OrganizeClassify(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1IndexOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
+	if handled, raw, err := m.executeV1ShareOperation(ctx, name, id, input); handled || err != nil {
+		return raw, handled, err
+	}
 	capability := "openapi.v1"
 	switch name {
 	case "sync", "space_list", "space_create", "space_use", "space_remove", "model_progress", "model_cancel":
@@ -47,7 +72,16 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	if (name == "space_use" || name == "space_remove") && !strings.HasPrefix(args.Name, "v1:") {
 		return nil, false, nil
 	}
-	client, supported, err := m.runtimeSDK(ctx, capability)
+	var client *runtimesdk.Client
+	var health *runtimesdk.HealthResponse
+	var supported bool
+	var err error
+	if name == "space_create" {
+		client, health, err = m.runtimeDiscoveryAuth(ctx)
+		supported = health != nil && slices.Contains(health.Capabilities, capability)
+	} else {
+		client, supported, err = m.runtimeSDK(ctx, capability)
+	}
 	if err != nil {
 		if name == "space_list" && IsUnavailable(err) {
 			return nil, false, nil
@@ -61,30 +95,18 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 		return nil, false, nil
 	}
 	if name == "space_create" {
-		legacy, err := m.runtimeStatusLegacy(ctx)
+		summary, err := m.statusSummary(ctx, client, health)
 		if err != nil {
 			return nil, true, err
 		}
-		var status struct {
-			Summary struct {
-				DataDir          string `json:"data_dir"`
-				RemoteConfigured *bool  `json:"remote_configured"`
-				Session          struct {
-					Addr     string `json:"addr"`
-					HasToken bool   `json:"has_token"`
-				} `json:"session"`
-			} `json:"summary"`
-		}
-		if err := json.Unmarshal(legacy, &status); err != nil {
-			return nil, true, err
-		}
-		if status.Summary.RemoteConfigured == nil {
-			return nil, true, errors.New("Runtime did not report whether device-space selection is reversible")
-		}
-		if status.Summary.DataDir == "" {
+		dir, _ := summary["data_dir"].(string)
+		if dir == "" || summary["remote_configured"] == nil {
 			return nil, true, errors.New("Runtime did not identify the original space directory")
 		}
-		if !samePath(status.Summary.DataDir, m.DataRoot) || *status.Summary.RemoteConfigured || status.Summary.Session.Addr != "" || status.Summary.Session.HasToken {
+		session, _ := summary["session"].(map[string]any)
+		addr, _ := session["addr"].(string)
+		hasToken, _ := session["has_token"].(bool)
+		if !samePath(dir, m.DataRoot) || summary["remote_configured"] != false || addr != "" || hasToken {
 			return nil, false, nil // Account-backed spaces retain the native custody workflow.
 		}
 	}
@@ -201,9 +223,14 @@ func (m *Manager) recoverV1Operation(ctx context.Context, job Operation) (json.R
 	if job.RuntimeID == "" {
 		return nil, &unconfirmedError{job.ID, errors.New("Runtime returned no operation ID; inspect current state before retrying")}
 	}
+	var out json.RawMessage
 	_, stream, err := m.runtimeSDK(ctx, "sse.operations.v1")
 	if err == nil {
-		err = m.waitRuntimeOperation(ctx, runtimesdk.OperationAccepted{OperationId: job.RuntimeID}, stream, nil)
+		if job.Name == "index_rebuild" {
+			out, err = m.finishIndexRebuild(ctx, runtimesdk.OperationAccepted{OperationId: job.RuntimeID}, stream)
+		} else {
+			err = m.waitRuntimeOperation(ctx, runtimesdk.OperationAccepted{OperationId: job.RuntimeID}, stream, nil)
+		}
 	}
 	if err != nil {
 		var terminal *runtimeTerminalError
@@ -214,6 +241,9 @@ func (m *Manager) recoverV1Operation(ctx context.Context, job Operation) (json.R
 			return nil, err
 		}
 		return nil, &unconfirmedError{job.ID, err}
+	}
+	if out != nil {
+		return out, nil
 	}
 	return desktopEnvelope(job.Name, map[string]string{"operation_id": job.RuntimeID, "state": "completed"})
 }

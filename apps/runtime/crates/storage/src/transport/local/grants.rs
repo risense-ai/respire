@@ -9,6 +9,17 @@ use super::LocalStore;
 use crate::memory::{crypto::random_hex, model::StoredMemory};
 use crate::transport::MemoryTransport;
 
+#[derive(Debug)]
+pub struct MissingGrantRoot;
+
+impl std::fmt::Display for MissingGrantRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("grant root does not exist or is deleted")
+    }
+}
+
+impl std::error::Error for MissingGrantRoot {}
+
 #[derive(Serialize)]
 pub struct AccessGrant {
     pub id: String,
@@ -34,7 +45,7 @@ impl LocalStore {
             "SELECT EXISTS(SELECT 1 FROM memories WHERE id = ?1 AND deleted = 0)",
             params![root], |row| row.get::<_, bool>(0),
         )?;
-        if !exists { bail!("grant root does not exist or is deleted"); }
+        if !exists { return Err(anyhow::Error::new(MissingGrantRoot)); }
         let grant = AccessGrant {
             id: uuid::Uuid::new_v4().to_string(), label: label.to_owned(),
             root_id: root.to_owned(), created_at: chrono::Utc::now().to_rfc3339(),

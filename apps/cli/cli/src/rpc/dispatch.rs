@@ -71,16 +71,7 @@ pub(crate) fn foreground_progress(id: &str) -> Result<Value> {
 /// Starts the runtime if it is not up yet. The envelope is returned even when
 /// the command status is fail, so a dashboard can show the failing checks.
 pub fn query_json(args: Vec<String>) -> Result<serde_json::Value> {
-    query_json_with_start(args, true)
-}
-
-/// TUI polling must not start or replace a runtime while a host action is running.
-pub(crate) fn query_existing_json(args: Vec<String>) -> Result<serde_json::Value> {
-    query_json_with_start(args, false)
-}
-
-fn query_json_with_start(args: Vec<String>, auto_start: bool) -> Result<serde_json::Value> {
-    let (envelope, _) = query_command(args, auto_start)?;
+    let (envelope, _) = query_command(args, true)?;
     serde_json::to_value(envelope).context("runtime envelope could not be encoded")
 }
 
@@ -249,17 +240,6 @@ pub(crate) fn call_method(
     args: Vec<String>,
     auto_start: bool,
 ) -> Result<RpcResponse> {
-    let plugins = if method == "cli.exec"
-        && matches!(command_name(&args), Some("remember" | "recall" | "forget" | "sync"))
-    {
-        use clap::Parser;
-        let cli = crate::Cli::try_parse_from(std::iter::once("rsrs".to_owned()).chain(args.clone()))?;
-        let (_, profile) = respire_client_host::config::control_roots()?;
-        let config = respire_commands::hooks::read_config_at(&profile.join("plugins.json"))?;
-        cli.command.map(|command| (command, config))
-    } else {
-        None
-    };
     let auto = auto_start && !crate::net_rpc::no_autostart();
     // Validate/start the runtime for this data directory before submitting work.
     // Once submitted, a disconnect must not cause a mutating command to be replayed.
@@ -270,74 +250,9 @@ pub(crate) fn call_method(
         anyhow::ensure!(!crate::net_rpc::health()?.inference_stalled(),
             "inference is unresponsive after cancellation; run rsrs from the host terminal to recover the runtime; this request was not submitted");
     }
-    if let Some((command, config)) = plugins.as_ref().filter(|(_, config)| !config.hooks.is_empty()) {
-        // Old runtimes execute plugins themselves. Reject them before submitting
-        // business work so a host plugin cannot run twice.
-        let capabilities = http_roundtrip("cli.exec", &["--json".into(), "capabilities".into()])?;
-        anyhow::ensure!(compatible(&capabilities) && capabilities.ok
-            && capabilities.envelope.as_ref().is_some_and(|envelope| envelope.summary["host_plugin_events"].is_array()),
-            "runtime does not support host plugin events; command was not submitted");
-        return run_plugin_hooks(command, config, || {
-            let response = http_roundtrip(method, &args)?;
-            anyhow::ensure!(compatible(&response), "local runtime protocol/version mismatch");
-            Ok(response)
-        });
-    }
     let response = http_roundtrip(method, &args)?;
     if !compatible(&response) {
         bail!("local runtime protocol/version mismatch");
-    }
-    Ok(response)
-}
-
-/// The pre hook runs before submission; post receipts describe actual core events,
-/// including commits followed by a later command failure. Never replay the RPC.
-fn run_plugin_hooks(
-    command: &crate::Command,
-    config: &respire_commands::hooks::HooksConfig,
-    submit: impl FnOnce() -> Result<RpcResponse>,
-) -> Result<RpcResponse> {
-    use respire_commands::hooks::{self, HookEvent};
-    if let crate::Command::Remember { content, title, importance, r#type, project, .. } = command {
-        let verdict = hooks::fire_config(config, HookEvent::PreRemember,
-            hooks::remember_payload(title, importance, r#type.as_deref().unwrap_or("context"), project, content));
-        for warning in verdict.warnings {
-            eprintln!("WARN {warning}");
-        }
-        anyhow::ensure!(!verdict.blocked, "{}; write was not submitted", verdict.reason);
-    }
-    let mut response = submit()?;
-    let Some(envelope) = response.envelope.as_mut() else {
-        // Admission failures have no business events. A successful response must
-        // carry its event receipts, otherwise hook delivery is unknown.
-        anyhow::ensure!(!response.ok, "runtime omitted plugin event receipts; do not retry the command");
-        return Ok(response);
-    };
-    let events = envelope.summary.get("host_plugin_events")
-        .and_then(Value::as_array)
-        .context("runtime omitted plugin event receipts; do not retry the command")?;
-    let expected = match command {
-        crate::Command::Remember { .. } => HookEvent::PostRemember,
-        crate::Command::Recall { .. } => HookEvent::PostRecall,
-        crate::Command::Forget { .. } => HookEvent::PostForget,
-        crate::Command::Sync => HookEvent::PostSync,
-        _ => bail!("unsupported plugin command"),
-    };
-    // Validate the full receipt before launching any shell commands.
-    for receipt in events {
-        anyhow::ensure!(receipt["event"].as_str() == Some(expected.as_str()) && receipt["data"].is_object(),
-            "runtime returned invalid plugin event receipts; do not retry the command");
-    }
-    for receipt in events {
-        let verdict = hooks::fire_config(config, expected, receipt["data"].clone());
-        for warning in verdict.warnings {
-            eprintln!("WARN {warning}");
-            envelope.errors.push(warning);
-            if matches!(envelope.status, OutputStatus::Ok | OutputStatus::Skip) {
-                envelope.status = OutputStatus::Warn;
-                response.exit = respire_commands::output_state::status_exit_code(envelope.status);
-            }
-        }
     }
     Ok(response)
 }
@@ -354,42 +269,6 @@ pub(crate) fn call_method_outcome(
             envelope: response.envelope,
         }
     })
-}
-
-pub(crate) fn model_control(task_id: &str, cancel: bool) -> Result<Value> {
-    let (method, args) = if cancel {
-        ("model.control", vec![task_id.to_owned(), "true".to_owned()])
-    } else {
-        ("model.progress", Vec::new())
-    };
-    let response = call_method(method, args, false)?;
-    anyhow::ensure!(response.ok, "{}", response.error.unwrap_or_default());
-    let summary = response
-        .envelope
-        .map(|envelope| envelope.summary)
-        .ok_or_else(|| anyhow::anyhow!("runtime did not return model progress"))?;
-    let progress = if cancel {
-        summary
-    } else {
-        summary["operation"].clone()
-    };
-    model_progress_for_task(progress, task_id, cancel)
-}
-
-fn model_progress_for_task(progress: Value, task_id: &str, cancel: bool) -> Result<Value> {
-    anyhow::ensure!(
-        progress.get("active").and_then(Value::as_bool).is_some(),
-        "runtime returned invalid model progress"
-    );
-    if progress["active"] == true && progress["id"].as_str() != Some(task_id) {
-        // Keep the stale contract without exposing a different task's progress.
-        anyhow::ensure!(
-            !cancel || progress["stale"] == true,
-            "runtime returned a foreign model task"
-        );
-        return Ok(serde_json::json!({"active":true,"stale":true}));
-    }
-    Ok(progress)
 }
 
 pub(crate) fn profile_request(method: &str, args: Vec<String>) -> Result<Value> {

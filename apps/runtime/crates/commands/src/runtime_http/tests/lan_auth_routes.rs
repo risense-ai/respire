@@ -230,8 +230,24 @@ fn mcp_request_carries_lan_scope_and_policy() -> Result<()> {
             let value = payload(local, 200).await?;
             assert!(value["lan_fp"].is_null());
             assert!(value["scope"].is_null());
+            for name in ["X-Respire-Mcp-Allow", "X-Respire-Mcp-Deny"] {
+                for invalid in ["", "memory_status,", "memory_status,,memory_list", "unknown_tool"] {
+                    let response = send(&app, ("POST", "/mcp"), LOOPBACK, &[(name, invalid)], Body::from("{}")).await?;
+                    assert_eq!(response.status(), 400, "{name} = {invalid}");
+                }
+                let duplicate = [(name, "memory_status"), (name, "memory_list")];
+                let response = send(&app, ("POST", "/mcp"), LOOPBACK, &duplicate, Body::from("{}")).await?;
+                assert_eq!(response.status(), 400);
+            }
+            let narrowed = [("X-Respire-Mcp-Allow", "memory_list")];
+            let response = send(&app, ("POST", "/mcp"), LOOPBACK, &narrowed, Body::from("{}")).await?;
+            assert_eq!(payload(response, 200).await?["status_allowed"], json!({"Ok":false}));
+            let denied = [("X-Respire-Mcp-Allow", "*"), ("X-Respire-Mcp-Deny", "memory_status")];
+            let response = send(&app, ("POST", "/mcp"), LOOPBACK, &denied, Body::from("{}")).await?;
+            assert!(payload(response, 200).await?["status_allowed"].get("Err").is_some());
             std::env::set_var("RSRS_MCP_ALLOW", "memory_list");
-            let response = send(&app, ("POST", "/mcp"), LAN, &headers, Body::from("{}")).await?;
+            let wider = [headers[0], ("X-Respire-Mcp-Allow", "*,memory_status")];
+            let response = send(&app, ("POST", "/mcp"), LAN, &wider, Body::from("{}")).await?;
             assert_eq!(payload(response, 200).await?["status_allowed"], json!({"Ok":false}));
             std::env::set_var("RSRS_MCP_ALLOW", "invalid_tool");
             assert_eq!(send(&app, ("POST", "/mcp"), LAN, &headers, Body::from("{}")).await?.status(), 400);

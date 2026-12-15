@@ -70,6 +70,8 @@ See [acceptance scenarios](test-cases/README.md) for integration coverage.
 - Explain the problem, resulting behavior, affected contracts, and remaining risks.
 - Provide failure-path evidence and screenshots for UI behavior where relevant.
 - Update docs and record recurring lessons; use the PR template.
+- Run `node scripts/verify.mjs --pre-push` (or `make pre-push`) locally before pushing to run `check-guardrails.mjs`, `check-line-ratchet.mjs`, and `check-rust-panic.mjs` against `origin/main`.
+- Bundle version bumps with the final feature PR where practical to avoid extra CI round-trips.
 - Run `git diff --check` and inspect the final diff for accidental scope changes.
 - Request independent review and credit actual contributors with Co-authored-by.
 - Merge only the reviewed head; follow the exact-head discipline in code standards.
