@@ -253,9 +253,12 @@ async fn post_classify(
     let mut warnings = result.warnings;
     let mut applied = 0usize;
     if auto {
-        if actions_to_apply.len() > limit
+        if (!all && actions_to_apply.len() > limit)
             || scope_ids.as_ref().is_some_and(|allowed| {
-                actions_to_apply.iter().any(|action| !allowed.contains(&action.id))
+                actions_to_apply.iter().any(|action| {
+                    !allowed.contains(&action.id)
+                        || (!action.parent_id.is_empty() && !allowed.contains(&action.parent_id))
+                })
             })
         {
             return Err(Problem::new(

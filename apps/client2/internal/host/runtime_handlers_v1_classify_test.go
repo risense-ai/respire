@@ -66,6 +66,17 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Conflict","status":500,"detail":"Mismatch","code":"library_changed"}`))
+			case "trailing-garbage-problem":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Conflict","status":409,"detail":"Changed","code":"library_changed"}garbage`))
+			case "concat-problem":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Conflict","status":409,"detail":"Changed","code":"library_changed"}{"extra":1}`))
+			case "trailing-garbage-200":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":0,"summary":{},"items":[],"ops":[],"warnings":[]}garbage`))
 			case "valid-rejected":
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusConflict)
@@ -105,7 +116,7 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 		t.Fatalf("organize_classify fail report must preserve status/errors/report: handled=%v err=%v raw=%s", handled, err, rawFail)
 	}
 	var unconfirmed *unconfirmedError
-	for _, mMode := range []string{"incomplete", "bad-summary", "wrong-mode", "applied-mismatch", "op-null", "op-empty", "op-number", "op-dup", "unknown", "truncated-problem", "code-only-problem", "mismatched-status-problem", "bad-gateway", "truncated"} {
+	for _, mMode := range []string{"incomplete", "bad-summary", "wrong-mode", "applied-mismatch", "op-null", "op-empty", "op-number", "op-dup", "unknown", "truncated-problem", "code-only-problem", "mismatched-status-problem", "trailing-garbage-problem", "concat-problem", "trailing-garbage-200", "bad-gateway", "truncated"} {
 		mode.Store(mMode)
 		if _, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-"+mMode, json.RawMessage(`{"auto":true}`)); !handled || !errors.As(err, &unconfirmed) {
 			t.Fatalf("organize_classify auto %s must return unconfirmedError: handled=%v err=%v", mMode, handled, err)

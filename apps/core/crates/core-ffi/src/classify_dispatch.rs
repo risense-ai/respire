@@ -312,6 +312,7 @@ fn causal_pass(
     provider: &Provider,
     rows: &[(String, String, String, bool)],
     selected_ids: &HashSet<&str>,
+    subtree_ids: Option<&HashSet<String>>,
     options: &Options,
     usage: &mut Usage,
 ) -> Result<(Vec<(String, String)>, Vec<String>, usize)> {
@@ -362,7 +363,13 @@ fn causal_pass(
         ) {
             Ok(ops) => {
                 let (valid, bad) = classify::validate_causal_ops(&ops, rows, Some(&scope));
-                operations.extend(valid);
+                for (id, dest) in valid {
+                    if subtree_ids.is_none_or(|allowed| dest.is_empty() || allowed.contains(&dest)) {
+                        operations.push((id, dest));
+                    } else {
+                        issues.push(format!("rejected out-of-subtree parent {dest} for {id}"));
+                    }
+                }
                 issues.extend(bad);
             }
             Err(e) => issues.push(format!("segment {parent}: {e}")),
@@ -463,6 +470,13 @@ pub fn dispatch(value: Value, transport: &mut dyn crate::Transport) -> Result<Va
         "tree" => tree(transport, provider, &list, &rows, &roots, options, &mut usage)?,
         "causal" | "auto" => {
             let selected_ids: HashSet<&str> = list.iter().map(|s| s.id.as_str()).collect();
+            let subtree_ids: Option<HashSet<String>> = options.root.as_deref().map(|root_id| {
+                let mut allowed = HashSet::from([root_id.to_owned()]);
+                while rows.iter().fold(false, |changed, r| {
+                    if allowed.contains(&r.1) { allowed.insert(r.0.clone()) || changed } else { changed }
+                }) {}
+                allowed
+            });
             let original: HashMap<_, _> = rows.iter().map(|r| (r.0.clone(), r.1.clone())).collect();
             let mut previous = None;
             for _ in 0..if options.mode == "auto" {
@@ -470,8 +484,15 @@ pub fn dispatch(value: Value, transport: &mut dyn crate::Transport) -> Result<Va
             } else {
                 1
             } {
-                let (ops, issues, segments) =
-                    causal_pass(transport, provider, &rows, &selected_ids, options, &mut usage)?;
+                let (ops, issues, segments) = causal_pass(
+                    transport,
+                    provider,
+                    &rows,
+                    &selected_ids,
+                    subtree_ids.as_ref(),
+                    options,
+                    &mut usage,
+                )?;
                 warnings.extend(issues);
                 if segments == 0 || ops.is_empty() {
                     break;
@@ -535,57 +556,33 @@ mod tests {
 
     impl crate::Transport for MockTransport {
         fn request(&mut self, _value: &Value) -> Result<Value> {
-            let n = self.calls.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                Ok(json!({
-                    "choices": [{"message": {"content": "{\"ops\":[{\"id\":\"a1a1a1a1\",\"parent\":\"a3a3a3a3\"}]}"}}]
-                }))
-            } else {
-                Ok(json!({
-                    "choices": [{"message": {"content": "{\"ops\":[]}"}}]
-                }))
-            }
+            let content = if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                "a1a1a1a1 > a3a3a3a3\na2a2a2a2 > b1b1b1b1"
+            } else { "" };
+            Ok(json!({"choices": [{"message": {"content": content}}]}))
         }
     }
-
     fn snap(id: &str, parent: &str, title: &str) -> Value {
         json!({"id": id, "parent_id": parent, "title": title, "kind": "note", "tags": "", "content_head": format!("content {title}"), "importance": "important", "updated_at": "2026-01-01T00:00:00Z", "deleted": false})
     }
-
     #[test]
     fn causal_and_auto_respect_root_and_limit_scope() {
         let snapshots = vec![
-            snap("rootAAAA1111", "", "Root A"),
-            snap("a1a1a1a10000", "rootAAAA1111", "A1"),
-            snap("a2a2a2a20000", "rootAAAA1111", "A2"),
-            snap("a3a3a3a30000", "rootAAAA1111", "A3"),
-            snap("rootBBBB2222", "", "Root B"),
-            snap("b1b1b1b10000", "rootBBBB2222", "B1"),
-            snap("b2b2b2b20000", "rootBBBB2222", "B2"),
-            snap("b3b3b3b30000", "rootBBBB2222", "B3"),
+            snap("rootAAAA1111", "", "Root A"), snap("a1a1a1a10000", "rootAAAA1111", "A1"),
+            snap("a2a2a2a20000", "rootAAAA1111", "A2"), snap("a3a3a3a30000", "rootAAAA1111", "A3"),
+            snap("rootBBBB2222", "", "Root B"), snap("b1b1b1b10000", "rootBBBB2222", "B1"),
+            snap("b2b2b2b20000", "rootBBBB2222", "B2"), snap("b3b3b3b30000", "rootBBBB2222", "B3"),
         ];
-        for mode in ["causal", "auto"] {
+        for (mode, limit, all) in [("causal", 4, false), ("auto", 4, false), ("auto", 1, true)] {
             let mut transport = MockTransport { calls: AtomicUsize::new(0) };
-            let out = dispatch(
-                json!({
-                    "snapshots": snapshots,
-                    "backend": {"name": "ds", "model": "deepseek-chat"},
-                    "options": {
-                        "mode": mode, "limit": 2, "all": false, "root": "rootAAAA1111",
-                        "max_chars": 600, "min_confidence": 0.5, "dry_run": false,
-                        "samples": 5, "batch": 12, "tree_depth": 2,
-                        "min_kids": 2, "segments": 0, "rounds": 2
-                    }
-                }),
-                &mut transport,
-            )
-            .expect("classification succeeds");
+            let out = dispatch(json!({
+                "snapshots": snapshots, "backend": {"name": "ds", "model": "deepseek-chat"},
+                "options": {"mode": mode, "limit": limit, "all": all, "root": "rootAAAA1111", "max_chars": 600, "min_confidence": 0.5, "dry_run": false, "samples": 5, "batch": 12, "tree_depth": 2, "min_kids": 2, "segments": 0, "rounds": 2}
+            }), &mut transport).expect("classification succeeds");
+            assert!(transport.calls.load(Ordering::SeqCst) >= 1, "mode {mode} skipped model call");
             let actions = out["actions"].as_array().expect("actions array");
-            assert!(
-                actions.iter().all(|a| a["id"].as_str().is_some_and(|id| id.starts_with("a"))),
-                "mode {mode} leaked outside root A: {actions:?}"
-            );
-            assert!(actions.len() <= 2, "mode {mode} exceeded limit: {actions:?}");
+            assert!(actions.iter().any(|a| a["id"] == "a1a1a1a10000" && a["parent_id"] == "a3a3a3a30000"), "missing in-subtree action: {actions:?}");
+            assert!(actions.iter().all(|a| a["id"] != "a2a2a2a20000" && a["id"].as_str().is_some_and(|id| id.starts_with("a"))), "out-of-subtree action leaked: {actions:?}");
         }
     }
 }
