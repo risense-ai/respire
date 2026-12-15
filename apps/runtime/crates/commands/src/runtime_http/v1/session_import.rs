@@ -172,10 +172,13 @@ async fn post_apply(
     }
     let limit = req.limit.unwrap_or(200);
     let keys = transport::session_keys(scope.clone()).await?;
+    let auth_scope = scope.clone();
     let value = rest_dispatch::submit_publication(
         scope,
         move |store, admitted| {
             let selection = store.store.active_selection().map_err(write_failure)?;
+            let bearer_revoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let revoked_flag = bearer_revoked.clone();
             respire_app::core_sdk::profiles::scoped(selection, move || -> anyhow::Result<Value> {
                 let summary = respire_app::session_import::scan_sessions(
                     req.id.as_deref(),
@@ -245,20 +248,29 @@ async fn post_apply(
                         cursor.save()?;
                         Ok(())
                     },
-                    || store.may_commit() && admitted.admit(),
+                    || {
+                        if !auth_scope.bearer_is_current() {
+                            revoked_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return false;
+                        }
+                        store.may_commit() && admitted.admit()
+                    },
                     writes::notify,
                 )?;
+                let store_skipped = pending.len().saturating_sub(outcome.imported);
                 Ok(json!({
                     "imported": outcome.imported,
                     "scanned": summary.scanned,
-                    "skipped_imported": summary.skipped_imported,
+                    "skipped_imported": summary.skipped_imported + store_skipped,
                     "deferred_by_limit": not_imported - pending.len(),
                     "no_installed_stores": false,
                     "by_platform": by_platform,
                 }))
             })
             .map_err(|err| {
-                if err.is::<respire_app::input_error::InputError>() {
+                if bearer_revoked.load(std::sync::atomic::Ordering::Relaxed) {
+                    transport::unauthorized()
+                } else if err.is::<respire_app::input_error::InputError>() {
                     invalid()
                 } else {
                     write_failure(err)
