@@ -1,4 +1,5 @@
 // HTTP-only extensions share the file preview's actual in-memory fixture state.
+import { handleShareImportRoute } from "./fixture-share.mjs";
 export function extendFixture(state) {
   const {problem,integer,stamp,config,deleted,queries,queryDetails,reviews,receipts,ops,canAccessOperation} = state;
   let feedbackRevision = 0;
@@ -211,7 +212,7 @@ export function extendFixture(state) {
         for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
       }
       const chars = subtree.reduce((n, item) => n + [...item.content].length, 0);
-      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,title:i.title,content:i.content}))});
+      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,kind:i.kind||"context",parent_id:i.parent_id||"",title:i.title,content:i.content}))});
       const prompt = `Share ${root.title||root.id.slice(0,8)} (${subtree.length} items):\n${payload}`;
       return ok({root:root.title||root.id.slice(0,8),count:subtree.length,chars,prompt_chars:[...prompt].length,prompt,payload});
     }
@@ -538,6 +539,9 @@ export function extendFixture(state) {
           for (const [id, rev] of snapshot) seen.set(id, rev);
         },
       }),202);
+    }
+    if (key === "POST /v1/memories/share/preview" || key === "POST /v1/memories/share/import") {
+      return handleShareImportRoute({ key, body, items, ok, create, problem });
     }
   };
 }

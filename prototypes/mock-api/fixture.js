@@ -303,7 +303,7 @@
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;
       if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
-        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe","index.v1.rebuild"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.classify","organize.v1.plan","organize.v1.resort","sessions.v1.import_apply","sessions.v1.import_preview","sessions.v1.import_targets"]});
+        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe","index.v1.rebuild","memories.v1.share.import"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.classify","organize.v1.plan","organize.v1.resort","sessions.v1.import_apply","sessions.v1.import_preview","sessions.v1.import_targets"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
         return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
@@ -318,7 +318,7 @@
         if (!selected) problem(409,"no_active_space","Create a space first.");
         validateMemory(body);
         const item = {id:"draft-" + (++seq), space_id:space, title:body.title ?? "Session note", content:body.content, category:body.category ?? "Inbox", parent_id:body.parent_id ?? null, tags:body.tags ?? [], created_at:stamp, updated_at:stamp};
-        for (const field of ["project","importance","valid_until"]) if (field in body) item[field] = body[field];
+        for (const field of ["kind","project","importance","valid_until"]) if (field in body) item[field] = body[field];
         memories.unshift(item);
         record(item,"create");
         return ok(committed(item,body,space),201);
