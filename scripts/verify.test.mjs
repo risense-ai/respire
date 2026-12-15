@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -138,4 +138,11 @@ test('pre-push mode parses defaults, rejects conflicts, and runs rust panic guar
   const rustLinuxPlan = buildPlan(parseArgs(['--pre-push']), ['apps/core/src/lib.rs'], 'linux', refs);
   assert.equal(rustLinuxPlan.length, 8);
   assert.match(rustLinuxPlan[7].args[6], /respire-rust-panic-guard$/);
+});
+
+test('make check delegates to scripts/verify.mjs without duplicating test lists', () => {
+  const makefile = readFileSync(fileURLToPath(new URL('../Makefile', import.meta.url)), 'utf8');
+  const checkBlock = /(?:^|\r?\n)check:\r?\n((?:\t.*\r?\n?)*)/.exec(makefile)?.[1] ?? '';
+  assert.equal(checkBlock.trim(), 'node scripts/verify.mjs');
+  assert.doesNotMatch(makefile, /scripts\/[a-z0-9-]+\.test\.mjs/);
 });
