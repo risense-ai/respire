@@ -18,22 +18,30 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashSet, net::SocketAddr};
 
+fn non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClassifyRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     limit: Option<usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     root: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     backend: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     all: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     causal: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     auto: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     space_id: Option<String>,
 }
 
@@ -125,7 +133,7 @@ async fn post_classify(
     }
     require_json_media_type(&parts.headers)?;
     let req: ClassifyRequest = transport::json_object(body, 64 * 1024).await?;
-    let limit = req.limit.unwrap_or(100_000);
+    let limit = req.limit.unwrap_or(50);
     if !(1..=100_000).contains(&limit) {
         return Err(invalid());
     }
@@ -226,10 +234,11 @@ async fn post_classify(
         .map(|action| json!({"id": action.id, "parent": action.parent_id}))
         .collect();
     let actions_to_apply = result.actions.clone();
+    let mut warnings = result.warnings;
     let mut applied = 0usize;
     if auto {
         let keys = transport::session_keys(scope.clone()).await?;
-        applied = rest_dispatch::submit_publication(
+        let (committed, reset_warning) = rest_dispatch::submit_publication(
             scope,
             move |ctx, admission| {
                 reads::with_memory_store(ctx, space, |store, _| {
@@ -278,14 +287,17 @@ async fn post_classify(
                             Ok(())
                         })
                         .map_err(write_failure)?;
+                    let mut reset_warning = None;
                     if !actions_to_apply.is_empty() {
-                        let _ = respire_app::service::counter_reset(
+                        if let Err(err) = respire_app::service::counter_reset(
                             &respire_app::service::maintenance_path(),
                             &crate::util::now_stamp(),
-                        );
+                        ) {
+                            reset_warning = Some(format!("maintenance counter reset failed: {err}"));
+                        }
                         writes::notify();
                     }
-                    Ok(actions_to_apply.len())
+                    Ok((actions_to_apply.len(), reset_warning))
                 })
             },
             || {
@@ -298,6 +310,10 @@ async fn post_classify(
             true,
         )
         .await?;
+        applied = committed;
+        if let Some(warning) = reset_warning {
+            warnings.push(warning);
+        }
     }
 
     let mut payload = json!({
@@ -306,7 +322,7 @@ async fn post_classify(
         "summary": result.summary,
         "items": result.items,
         "ops": operations,
-        "warnings": result.warnings,
+        "warnings": warnings,
         "backend": backend_name,
         "api_base": backend_base,
         "model": backend_model,

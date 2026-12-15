@@ -48,6 +48,10 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         ("/v1/organize/classify", json!([])),
         ("/v1/organize/classify", json!({"unknown": 1})),
         ("/v1/organize/classify", json!({"limit": 0})),
+        ("/v1/organize/classify", json!({"limit": null})),
+        ("/v1/organize/classify", json!({"backend": null})),
+        ("/v1/organize/classify", json!({"auto": null})),
+        ("/v1/organize/classify", json!({"root": null, "auto": true})),
         ("/v1/organize/classify", json!({"backend": "invalid"})),
     ] {
         assert_eq!(

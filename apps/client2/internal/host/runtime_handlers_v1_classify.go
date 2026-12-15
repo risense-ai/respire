@@ -4,11 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
 	runtimesdk "github.com/risense-ai/respire/packages/runtime-sdk-go"
 )
+
+func classifyAutoWriteError(id string, err error) error {
+	var rejected *RuntimeHTTPError
+	if !errors.As(err, &rejected) || rejected == nil ||
+		strings.TrimSpace(rejected.Code) == "" ||
+		strings.HasSuffix(rejected.Code, "_outcome_unknown") ||
+		rejected.Status == http.StatusBadGateway ||
+		rejected.Status == http.StatusGatewayTimeout {
+		return &unconfirmedError{id, err}
+	}
+	return err
+}
 
 func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string, input json.RawMessage) (bool, json.RawMessage, error) {
 	if name != "organize_classify" {
@@ -53,25 +66,35 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 	raw, err := sdkJSON(client.ApplyOrganizeClassify(ctx, body, m.authorizeRuntime))
 	if err != nil {
 		if isAuto {
-			return true, raw, classifyV1WriteError(id, err)
+			return true, raw, classifyAutoWriteError(id, err)
 		}
 		return true, raw, err
 	}
-	var resp struct {
-		Mode     *string             `json:"mode"`
-		Applied  *int                `json:"applied"`
-		Summary  json.RawMessage     `json:"summary"`
-		Items    []json.RawMessage   `json:"items"`
-		Ops      []json.RawMessage   `json:"ops"`
-		Warnings []string            `json:"warnings"`
-		Backend  *string             `json:"backend"`
-		APIBase  *string             `json:"api_base"`
-		Model    *string             `json:"model"`
+	expectedMode := "standard"
+	if isAuto {
+		expectedMode = "auto"
+	} else if in.Causal != nil && *in.Causal {
+		expectedMode = "causal"
 	}
+	var resp struct {
+		Mode     *string           `json:"mode"`
+		Applied  *int              `json:"applied"`
+		Summary  json.RawMessage   `json:"summary"`
+		Items    []json.RawMessage `json:"items"`
+		Ops      []json.RawMessage `json:"ops"`
+		Warnings []string          `json:"warnings"`
+		Backend  *string           `json:"backend"`
+		APIBase  *string           `json:"api_base"`
+		Model    *string           `json:"model"`
+		Report   json.RawMessage   `json:"report"`
+	}
+	var summaryObj map[string]any
 	if err := json.Unmarshal(raw, &resp); err != nil ||
-		resp.Mode == nil || strings.TrimSpace(*resp.Mode) == "" ||
+		resp.Mode == nil || *resp.Mode != expectedMode ||
 		resp.Applied == nil || *resp.Applied < 0 ||
-		len(resp.Summary) == 0 || resp.Items == nil || resp.Ops == nil || resp.Warnings == nil {
+		(isAuto && *resp.Applied != len(resp.Ops)) ||
+		json.Unmarshal(resp.Summary, &summaryObj) != nil || summaryObj == nil ||
+		resp.Items == nil || resp.Ops == nil || resp.Warnings == nil {
 		incErr := errors.New("Runtime organize_classify response is incomplete")
 		if isAuto {
 			return true, nil, &unconfirmedError{id, incErr}
@@ -79,7 +102,21 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 		return true, nil, incErr
 	}
 	status := "ok"
-	if len(resp.Warnings) > 0 {
+	var reportErrors []string
+	if len(resp.Report) > 0 && string(resp.Report) != "null" {
+		var rep struct {
+			Status string   `json:"status"`
+			Errors []string `json:"errors"`
+		}
+		if err := json.Unmarshal(resp.Report, &rep); err == nil {
+			switch rep.Status {
+			case "fail", "warn", "skip", "pending":
+				status = rep.Status
+			}
+			reportErrors = rep.Errors
+		}
+	}
+	if status == "ok" && len(resp.Warnings) > 0 {
 		status = "warn"
 	}
 	details := map[string]any{
@@ -90,6 +127,9 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 		"warnings": resp.Warnings,
 		"applied":  *resp.Applied,
 	}
+	if len(resp.Report) > 0 && string(resp.Report) != "null" {
+		details["report"] = resp.Report
+	}
 	if resp.Backend != nil {
 		details["backend"] = *resp.Backend
 	}
@@ -99,11 +139,15 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 	if resp.Model != nil {
 		details["model"] = *resp.Model
 	}
-	out, err := json.Marshal(map[string]any{
+	envelope := map[string]any{
 		"command": "classify",
 		"status":  status,
 		"summary": resp.Summary,
 		"details": details,
-	})
+	}
+	if len(reportErrors) > 0 {
+		envelope["errors"] = reportErrors
+	}
+	out, err := json.Marshal(envelope)
 	return true, out, err
 }

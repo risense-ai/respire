@@ -242,27 +242,33 @@ export function extendFixture(state) {
       if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
         problem(400,"invalid_request","Invalid organize classify request.");
       }
-      if (body.limit !== undefined && body.limit !== null && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 100000)) {
+      if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 100000)) {
         problem(400,"invalid_parameter","Invalid limit.");
       }
-      if (body.backend !== undefined && body.backend !== null && body.backend !== "ds" && body.backend !== "jev") {
+      if (body.backend !== undefined && body.backend !== "ds" && body.backend !== "jev") {
         problem(400,"invalid_parameter","Invalid backend.");
       }
       for (const k of ["root","space_id"]) {
-        if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k}.`);
+        if (body[k] !== undefined && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k}.`);
       }
       for (const k of ["all","causal","auto"]) {
-        if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "boolean") problem(400,"invalid_parameter",`Invalid ${k}.`);
+        if (body[k] !== undefined && typeof body[k] !== "boolean") problem(400,"invalid_parameter",`Invalid ${k}.`);
       }
       if (typeof body.root === "string" && body.root.trim()) {
-        const needle = body.root.trim();
+        const needle = body.root.trim().replace(/^#+/, "");
         const exact = items.find(m => m.id === needle);
-        const hits = exact ? [exact] : items.filter(m => m.id.startsWith(needle));
-        if (!hits.length) problem(404,"memory_not_found","Root memory not found.");
-        if (hits.length > 1) problem(409,"ambiguous_prefix","Root prefix matches multiple memories.");
+        if (!exact) {
+          const byTitle = items.filter(m => m.title === needle);
+          if (byTitle.length !== 1) {
+            const p8 = Array.from(needle).slice(0, 8).join("");
+            const hits = items.filter(m => Array.from(m.id).slice(0, 8).join("") === p8);
+            if (!hits.length) problem(404,"memory_not_found","Root memory not found.");
+            if (hits.length > 1) problem(409,"ambiguous_prefix","Root prefix matches multiple memories.");
+          }
+        }
       }
       const mode = body.auto ? "auto" : body.causal ? "causal" : "standard";
-      const backend = body.backend || "jev";
+      const backend = body.backend === "ds" ? "ds" : "typesafe";
       return ok({
         mode,
         applied: 0,

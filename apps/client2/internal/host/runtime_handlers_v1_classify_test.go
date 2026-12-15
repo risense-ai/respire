@@ -34,10 +34,28 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 			case "incomplete":
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{}`))
+			case "fail-report":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"standard","applied":0,"summary":{"total":2,"matched":1,"mismatch":0,"unrooted":0,"low_confidence":0,"failed":1},"items":[],"ops":[],"warnings":[],"report":{"command":"classify","status":"fail","summary":{"total":2,"matched":1,"mismatch":0,"unrooted":0,"low_confidence":0,"failed":1},"items":[],"errors":["provider 503"]}}`))
+			case "bad-summary":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":0,"summary":null,"items":[],"ops":[],"warnings":[]}`))
+			case "wrong-mode":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"standard","applied":0,"summary":{"total":1},"items":[],"ops":[],"warnings":[]}`))
+			case "applied-mismatch":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[],"warnings":[]}`))
 			case "unknown":
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(`{"type":"about:blank","status":409,"code":"classify_outcome_unknown","title":"Unknown"}`))
+			case "truncated-problem":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","status":409`))
+			case "bad-gateway":
+				w.WriteHeader(http.StatusBadGateway)
 			case "truncated":
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"mode":"auto"`))
@@ -57,8 +75,13 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 	if !handled || err != nil || !strings.Contains(string(rawWarn), `"status":"warn"`) {
 		t.Fatalf("organize_classify warn: handled=%v err=%v raw=%s", handled, err, rawWarn)
 	}
+	mode.Store("fail-report")
+	rawFail, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-fail", nil)
+	if !handled || err != nil || !strings.Contains(string(rawFail), `"status":"fail"`) || !strings.Contains(string(rawFail), `"provider 503"`) || !strings.Contains(string(rawFail), `"report"`) {
+		t.Fatalf("organize_classify fail report must preserve status/errors/report: handled=%v err=%v raw=%s", handled, err, rawFail)
+	}
 	var unconfirmed *unconfirmedError
-	for _, mMode := range []string{"incomplete", "unknown", "truncated"} {
+	for _, mMode := range []string{"incomplete", "bad-summary", "wrong-mode", "applied-mismatch", "unknown", "truncated-problem", "bad-gateway", "truncated"} {
 		mode.Store(mMode)
 		if _, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-"+mMode, json.RawMessage(`{"auto":true}`)); !handled || !errors.As(err, &unconfirmed) {
 			t.Fatalf("organize_classify auto %s must return unconfirmedError: handled=%v err=%v", mMode, handled, err)
