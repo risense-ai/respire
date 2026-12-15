@@ -788,7 +788,7 @@ jobs:
     needs: [tag-plan]
     if: ${{ !cancelled() && needs.tag-plan.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -798,13 +798,24 @@ jobs:
         with:
           go-version-file: apps/installer/go.mod
           cache-dependency-path: apps/installer/go.sum
-      - name: Build cross-platform bootstrap installers
+      - name: Prepare Apple Developer signing credentials
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: bash apps/client2/scripts/macos-signing.sh prepare
+      - name: Build and sign cross-platform bootstrap installers
         working-directory: apps/installer
         env:
           CGO_ENABLED: "0"
           RELEASE_VERSION: ${{ needs.tag-plan.outputs.version }}
         run: |
           set -euo pipefail
+          source ../client2/scripts/macos-signing.sh
+          macos_signing_available || macos_die "Missing Apple Developer signing credentials for bootstrap installer release"
+          macos_require_complete_configuration
           out="$RUNNER_TEMP/bootstrap-assets"
           dmg_stage="$RUNNER_TEMP/dmg-stage"
           mkdir -p "$out" "$dmg_stage"
@@ -818,7 +829,10 @@ jobs:
             "$RUNNER_TEMP/respire-installer-darwin-amd64" \
             "$RUNNER_TEMP/respire-installer-darwin-arm64"
           chmod +x "$dmg_stage/Respire-Installer"
+          sign_macos_bundle "$dmg_stage/Respire-Installer"
           hdiutil create -volname "Respire Installer" -srcfolder "$dmg_stage" -ov -format UDZO "$out/Respire-Installer.dmg"
+          sign_macos_dmg "$out/Respire-Installer.dmg"
+          notarize_macos_dmg "$out/Respire-Installer.dmg"
           (cd "$out" && shasum -a 256 Respire-Setup.exe Respire-Installer.dmg respire-installer-linux-amd64 respire-installer-linux-arm64 > installer-SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -826,6 +840,9 @@ jobs:
           path: ${{ runner.temp }}/bootstrap-assets/
           if-no-files-found: error
           retention-days: 2
+      - name: Remove Apple Developer signing credentials
+        if: always()
+        run: bash apps/client2/scripts/macos-signing.sh cleanup
 
   publish-client2:
     concurrency: { group: "release-publish-${{ github.repository }}-client2", cancel-in-progress: false }
