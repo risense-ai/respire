@@ -28,41 +28,67 @@ pub struct SyncLive {
     pub error: String,
 }
 
-static SYNC_LIVE: Mutex<SyncLive> = Mutex::new(SyncLive {
-    phase: String::new(),
-    pulled: 0,
-    pushed: 0,
-    remote_alive: 0,
-    pending: 0,
-    conflicts: 0,
-    error: String::new(),
+struct SyncLiveState {
+    live: SyncLive,
+    generation: Option<usize>,
+}
+
+impl SyncLive {
+    const fn empty() -> Self {
+        Self {
+            phase: String::new(),
+            pulled: 0,
+            pushed: 0,
+            remote_alive: 0,
+            pending: 0,
+            conflicts: 0,
+            error: String::new(),
+        }
+    }
+}
+
+static SYNC_LIVE: Mutex<SyncLiveState> = Mutex::new(SyncLiveState {
+    live: SyncLive::empty(),
+    generation: None,
 });
 
 pub fn sync_live() -> SyncLive {
     let guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
-    SyncLive {
-        phase: guard.phase.clone(),
-        pulled: guard.pulled,
-        pushed: guard.pushed,
-        remote_alive: guard.remote_alive,
-        pending: guard.pending,
-        conflicts: guard.conflicts,
-        error: guard.error.clone(),
+    let current_gen = rpc::global_generation();
+    if guard.generation.is_some_and(|g| g != current_gen) {
+        return SyncLive::empty();
     }
+    SyncLive {
+        phase: guard.live.phase.clone(),
+        pulled: guard.live.pulled,
+        pushed: guard.live.pushed,
+        remote_alive: guard.live.remote_alive,
+        pending: guard.live.pending,
+        conflicts: guard.live.conflicts,
+        error: guard.live.error.clone(),
+    }
+}
+
+pub(crate) fn clear_sync_live() {
+    let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
+    guard.live = SyncLive::empty();
+    guard.generation = Some(rpc::global_generation());
 }
 
 #[cfg(test)]
 pub(crate) struct SyncLiveTestGuard {
     prev_conflicts: i64,
     prev_remote_alive: u64,
+    prev_generation: Option<usize>,
 }
 
 #[cfg(test)]
 impl Drop for SyncLiveTestGuard {
     fn drop(&mut self) {
         let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
-        guard.conflicts = self.prev_conflicts;
-        guard.remote_alive = self.prev_remote_alive;
+        guard.live.conflicts = self.prev_conflicts;
+        guard.live.remote_alive = self.prev_remote_alive;
+        guard.generation = self.prev_generation;
     }
 }
 
@@ -70,11 +96,13 @@ impl Drop for SyncLiveTestGuard {
 pub(crate) fn override_sync_live_counts_for_test(conflicts: i64, remote_alive: u64) -> SyncLiveTestGuard {
     let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
     let prev = SyncLiveTestGuard {
-        prev_conflicts: guard.conflicts,
-        prev_remote_alive: guard.remote_alive,
+        prev_conflicts: guard.live.conflicts,
+        prev_remote_alive: guard.live.remote_alive,
+        prev_generation: guard.generation,
     };
-    guard.conflicts = conflicts;
-    guard.remote_alive = remote_alive;
+    guard.live.conflicts = conflicts;
+    guard.live.remote_alive = remote_alive;
+    guard.generation = Some(rpc::global_generation());
     prev
 }
 
@@ -235,39 +263,45 @@ pub fn sync_tracked_boundary(
     remote: &RemoteTransport,
     boundary: i64,
 ) -> Result<SyncStats> {
+    let generation = rpc::sync_generation();
     {
         let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
-        guard.phase = "running".to_owned();
-        guard.error.clear();
+        if generation == rpc::global_generation() {
+            guard.live.phase = "running".to_owned();
+            guard.live.error.clear();
+            guard.generation = Some(generation);
+        }
     }
-    let control = RuntimeSyncControl {
-        generation: rpc::sync_generation(),
-    };
+    let control = RuntimeSyncControl { generation };
     let result = respire_app::sync::sync_controlled(session, local, remote, &control,
         rpc::worker_active().then_some(boundary));
-    record_sync_result(Some(&result));
+    record_sync_result(generation, Some(&result));
     result
 }
 
-pub(crate) fn record_sync_result(result: Option<&Result<SyncStats>>) {
+pub(crate) fn record_sync_result(generation: usize, result: Option<&Result<SyncStats>>) {
     let mut guard = SYNC_LIVE.lock().unwrap_or_else(|err| err.into_inner());
+    if generation != rpc::global_generation() {
+        return;
+    }
+    guard.generation = Some(generation);
     match result {
         Some(Ok(stats)) => {
-            guard.phase = "ok".to_owned();
-            guard.pulled = stats.pulled as u64;
-            guard.pushed = stats.pushed as u64;
-            guard.remote_alive = stats.remote_alive as u64;
-            guard.pending = stats.pending;
-            guard.conflicts = stats.conflicts;
-            guard.error.clear();
+            guard.live.phase = "ok".to_owned();
+            guard.live.pulled = stats.pulled as u64;
+            guard.live.pushed = stats.pushed as u64;
+            guard.live.remote_alive = stats.remote_alive as u64;
+            guard.live.pending = stats.pending;
+            guard.live.conflicts = stats.conflicts;
+            guard.live.error.clear();
         }
         Some(Err(error)) => {
-            guard.phase = "err".to_owned();
-            guard.error = format!("{error:#}");
+            guard.live.phase = "err".to_owned();
+            guard.live.error = format!("{error:#}");
         }
         None => {
-            guard.phase = "idle".to_owned();
-            guard.error.clear();
+            guard.live.phase = "idle".to_owned();
+            guard.live.error.clear();
         }
     }
 }
