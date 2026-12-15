@@ -121,6 +121,7 @@ pub(super) async fn check_apply(app: &Router) -> Result<()> {
         ("/v1/sessions/import/apply", json!(["codex"])),
         ("/v1/sessions/import/apply", json!({"unknown": 1})),
         ("/v1/sessions/import/apply", json!({"limit": 0})),
+        ("/v1/sessions/import/apply", json!({"id": null, "limit": null})),
         ("/v1/sessions/import/apply", json!({"id": "unknown-platform"})),
     ] {
         assert_eq!(

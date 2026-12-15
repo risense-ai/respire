@@ -16,18 +16,26 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
+fn non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplyRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     since: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     cwd: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     limit: Option<usize>,
 }
 
@@ -177,8 +185,6 @@ async fn post_apply(
         scope,
         move |store, admitted| {
             let selection = store.store.active_selection().map_err(write_failure)?;
-            let bearer_revoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let revoked_flag = bearer_revoked.clone();
             respire_app::core_sdk::profiles::scoped(selection, move || -> anyhow::Result<Value> {
                 let summary = respire_app::session_import::scan_sessions(
                     req.id.as_deref(),
@@ -248,13 +254,7 @@ async fn post_apply(
                         cursor.save()?;
                         Ok(())
                     },
-                    || {
-                        if !auth_scope.bearer_is_current() {
-                            revoked_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                            return false;
-                        }
-                        store.may_commit() && admitted.admit()
-                    },
+                    || store.may_commit() && admitted.admit(),
                     writes::notify,
                 )?;
                 let store_skipped = pending.len().saturating_sub(outcome.imported);
@@ -268,7 +268,7 @@ async fn post_apply(
                 }))
             })
             .map_err(|err| {
-                if bearer_revoked.load(std::sync::atomic::Ordering::Relaxed) {
+                if !auth_scope.bearer_is_current() {
                     transport::unauthorized()
                 } else if err.is::<respire_app::input_error::InputError>() {
                     invalid()

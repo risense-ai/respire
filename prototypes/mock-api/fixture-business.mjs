@@ -290,9 +290,9 @@ export function extendFixture(state) {
           problem(400,"invalid_request","Invalid session import request.");
         }
         for (const k of ["id","since","cwd","model"]) {
-          if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k} filter.`);
+          if (body[k] !== undefined && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k} filter.`);
         }
-        if (body.limit !== undefined && body.limit !== null && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
+        if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
           problem(400,"invalid_parameter","Invalid limit");
         }
       } else {

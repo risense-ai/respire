@@ -537,7 +537,9 @@ test("session import preview and apply share cursor state and validate filters",
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{limit:"1"}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{cwd:false}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply?extra=1",{}),failure(400));
-  assert.equal(f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01",limit:null}).data.imported,0);
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01",limit:null}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{id:null}),failure(400));
+  assert.equal(f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01"}).data.imported,0);
   assert.equal(f.request("GET","/v1/sessions/import/preview?since=yesterday").data.scanned,0);
   const before = f.request("GET","/v1/sessions/import/preview?since=2026-10-01").data;
   assert.equal(before.pending,1); assert.equal(before.skipped_imported,0);
