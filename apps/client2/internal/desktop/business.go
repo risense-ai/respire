@@ -159,7 +159,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		result = i18n.Messageb4504619611a78dc
 	case r.Method == "GET" && r.URL.Path == "/api/operation":
 		result, err = d.m.Operation(r.URL.Query().Get("id"))
-	case r.URL.Path == "/api/execute" || r.URL.Path == "/api/operation-recover" || r.URL.Path == "/api/operation-continue" || r.URL.Path == "/api/operation-ack" || r.URL.Path == "/api/recovery-material-ack" || r.URL.Path == "/api/file-dialog" || r.URL.Path == "/api/open-dashboard" || r.URL.Path == "/api/open-main" || r.URL.Path == "/api/window-hide" || r.URL.Path == "/api/window-quit" || r.URL.Path == "/api/panel-size" || r.URL.Path == "/api/cli-language" || r.URL.Path == "/api/plugin-install" || r.URL.Path == "/api/inject-set" || r.URL.Path == "/api/inject-mode" || r.URL.Path == "/api/preferences-export" || r.URL.Path == "/api/preferences-import" || r.URL.Path == "/api/diagnostics-export" || r.URL.Path == "/api/open-model-dir":
+	case isBusinessActionRoute(r.URL.Path):
 		if r.Method != "POST" || r.Header.Get("X-Respire-Client") != "1" || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusForbidden)
 			err = errors.New(i18n.Message0a8050e64dca06f2)
@@ -249,31 +249,8 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			d.mu.Lock()
 			clientVer := d.clientVersion
 			d.mu.Unlock()
-			clientURL := "https://github.com/risense-ai/respire/releases"
-			if clientVer != "" {
-				clientURL = "https://github.com/risense-ai/respire/releases/tag/client2-v" + clientVer
-			}
-			const monorepoReleases = "https://github.com/risense-ai/respire/releases"
-			url := map[string]string{
-				"client":        clientURL,
-				"client-mirror": "https://gh-proxy.com/" + clientURL,
-				"cli":           monorepoReleases,
-				"cli-mirror":    "https://gh-proxy.com/" + monorepoReleases,
-			}[input.Target]
-			if url == "" && strings.HasPrefix(input.Target, "plugin-") {
-				repo := strings.TrimPrefix(input.Target, "plugin-")
-				if strings.HasPrefix(repo, "mirror-") {
-					repo = strings.TrimPrefix(repo, "mirror-")
-					if _, ok := pluginByID(repo); ok {
-						url = "https://gh-proxy.com/https://github.com/risense-ai/" + repo
-					}
-				} else {
-					if _, ok := pluginByID(repo); ok {
-						url = "https://github.com/risense-ai/" + repo
-					}
-				}
-			}
-			if url == "" {
+			url, ok := resolveReleaseOpenURL(clientVer, input.Target)
+			if !ok {
 				err = errors.New(i18n.Message6cb2dab1c83226a7)
 				break
 			}
@@ -371,6 +348,48 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	}
 	return true
+}
+
+func isBusinessActionRoute(path string) bool {
+	switch path {
+	case "/api/execute", "/api/operation-recover", "/api/operation-continue",
+		"/api/operation-ack", "/api/recovery-material-ack", "/api/file-dialog",
+		"/api/open-dashboard", "/api/open-main", "/api/window-hide",
+		"/api/window-quit", "/api/panel-size", "/api/open-releases",
+		"/api/cli-language", "/api/plugin-install", "/api/open-model-dir",
+		"/api/inject-set", "/api/inject-mode", "/api/preferences-export",
+		"/api/preferences-import", "/api/diagnostics-export":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveReleaseOpenURL(clientVer, target string) (string, bool) {
+	const monorepoReleases = "https://github.com/risense-ai/respire/releases"
+	clientURL := monorepoReleases
+	if clientVer != "" {
+		clientURL = monorepoReleases + "/tag/client2-v" + clientVer
+	}
+	if targetURL, ok := map[string]string{
+		"client":        clientURL,
+		"client-mirror": "https://gh-proxy.com/" + clientURL,
+		"cli":           monorepoReleases,
+		"cli-mirror":    "https://gh-proxy.com/" + monorepoReleases,
+	}[target]; ok {
+		return targetURL, true
+	}
+	if repo, ok := strings.CutPrefix(target, "plugin-"); ok {
+		mirrorPrefix := ""
+		if stripped, mirrored := strings.CutPrefix(repo, "mirror-"); mirrored {
+			repo = stripped
+			mirrorPrefix = "https://gh-proxy.com/"
+		}
+		if _, found := pluginByID(repo); found {
+			return mirrorPrefix + "https://github.com/risense-ai/" + repo, true
+		}
+	}
+	return "", false
 }
 
 // preferencePatchKeys is the canonical allowlist of patchable preference
