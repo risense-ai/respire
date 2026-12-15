@@ -524,3 +524,18 @@ test("HTTP byte export and restore change synthetic state after asynchronous com
     assert.equal(emptyJson.json().ready,true);
   } finally { h.close(); }
 });
+
+test("session import preview and apply share cursor state and validate filters",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{id:"unknown-platform"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"not-a-date"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply?extra=1",{}),failure(400));
+  const before = f.request("GET","/v1/sessions/import/preview").data;
+  assert.equal(before.pending,1); assert.equal(before.skipped_imported,0);
+  const applied = f.request("POST","/v1/sessions/import/apply",{id:"codex",since:"today"}).data;
+  assert.equal(applied.imported,1); assert.equal(applied.skipped_imported,0);
+  const after = f.request("GET","/v1/sessions/import/preview").data;
+  assert.equal(after.pending,0); assert.equal(after.skipped_imported,1);
+  const again = f.request("POST","/v1/sessions/import/apply",{}).data;
+  assert.equal(again.imported,0); assert.equal(again.skipped_imported,1);
+});

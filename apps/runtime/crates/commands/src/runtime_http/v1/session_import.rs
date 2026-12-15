@@ -164,15 +164,7 @@ async fn post_apply(
         return Err(invalid());
     }
     require_json_media_type(&parts.headers)?;
-    let req: ApplyRequest = transport::json_optional(body, 64 * 1024)
-        .await?
-        .unwrap_or(ApplyRequest {
-            id: None,
-            since: None,
-            cwd: None,
-            model: None,
-            limit: None,
-        });
+    let req: ApplyRequest = transport::json(body, 64 * 1024).await?;
     if let Some(limit) = req.limit {
         if !(1..=2000).contains(&limit) {
             return Err(invalid());
@@ -253,7 +245,7 @@ async fn post_apply(
                         cursor.save()?;
                         Ok(())
                     },
-                    || admitted.admit(),
+                    || store.may_commit() && admitted.admit(),
                     || {},
                 )?;
                 Ok(json!({

@@ -530,4 +530,41 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn store_scoped_deferred_sealing_and_admission_rejection() -> Result<()> {
+        let (_isolate, app, mut entries) = fixture(1)?;
+        let denied = import_entries_into_store(
+            &app.store,
+            &app.keys,
+            None::<&crate::core_sdk::search::HashingEmbedder>,
+            &mut entries,
+            "",
+            |_, _| {},
+            |_, _| Ok(()),
+            || false,
+            || {},
+        );
+        assert!(denied.is_err());
+        assert!(app.store.all(true)?.is_empty());
+
+        let mut any_committed = false;
+        let err = import_entries_into_store(
+            &app.store,
+            &app.keys,
+            None::<&crate::core_sdk::search::HashingEmbedder>,
+            &mut entries,
+            "",
+            |_, _| {},
+            |_, _| anyhow::bail!("cursor write failed"),
+            || true,
+            || {
+                any_committed = true;
+            },
+        );
+        assert!(err.is_err());
+        assert!(any_committed);
+        assert_eq!(app.store.all(true)?.len(), 1);
+        Ok(())
+    }
 }

@@ -281,28 +281,37 @@ export function extendFixture(state) {
     if (key === "GET /v1/sessions/import/targets") {
       return ok({count:1,installed:1,targets:[{id:"codex",name:"Codex",installed:true,roots:["/mock/.codex/sessions"]}]});
     }
-    if (key === "GET /v1/sessions/import/preview") {
-      const id = url.searchParams.get("id");
-      integer(url.searchParams.get("limit") ?? 200,1,2000,"limit");
-      const cwd = url.searchParams.get("cwd"), model = url.searchParams.get("model");
-      const sessions = (!id || id === "codex") && !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
-      const by_platform = sessions.length ? [{id:"codex",count:1}] : [];
-      return ok({scanned:sessions.length,pending:sessions.length,skipped_imported:0,deferred_by_limit:0,by_platform,sessions});
-    }
-    if (key === "POST /v1/sessions/import/apply") {
-      const allowed = ["id","since","cwd","model","limit"];
-      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
-        problem(400,"invalid_request","Invalid session import request.");
+    if (key === "GET /v1/sessions/import/preview" || key === "POST /v1/sessions/import/apply") {
+      const isApply = key.endsWith("/apply");
+      if (isApply) {
+        if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+        const allowed = ["id","since","cwd","model","limit"];
+        if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+          problem(400,"invalid_request","Invalid session import request.");
+        }
       }
-      if (body.limit !== undefined) integer(body.limit, 1, 2000, "limit");
-      const matching = (!body.id || body.id === "codex") && !body.cwd && !body.model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
+      const id = isApply ? body.id : url.searchParams.get("id");
+      const since = isApply ? body.since : url.searchParams.get("since");
+      const cwd = isApply ? body.cwd : url.searchParams.get("cwd");
+      const model = isApply ? body.model : url.searchParams.get("model");
+      integer((isApply ? body.limit : url.searchParams.get("limit")) ?? 200, 1, 2000, "limit");
+      if (id !== undefined && id !== null && id !== "" && id !== "codex") problem(400,"invalid_parameter","Unknown session platform.");
+      if (since !== undefined && since !== null && since !== "" && since !== "today" && !/^\d+[dh]$/.test(since) && !Number.isFinite(Date.parse(since))) {
+        problem(400,"invalid_parameter","Invalid since filter.");
+      }
+      const matching = !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
       const pending = matching.filter(s => !importedSessions.has(`${space}:${s.id}`));
+      const skipped_imported = matching.length - pending.length;
+      if (!isApply) {
+        const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
+        return ok({scanned:matching.length,pending:pending.length,skipped_imported,deferred_by_limit:0,by_platform,sessions:pending});
+      }
       for (const s of pending) {
         importedSessions.add(`${space}:${s.id}`);
         create({title:s.title,content:"Imported mock session",kind:"context",importance:"trivial"});
       }
       const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
-      return ok({imported:pending.length,scanned:matching.length,skipped_imported:matching.length-pending.length,deferred_by_limit:0,no_installed_stores:false,by_platform});
+      return ok({imported:pending.length,scanned:matching.length,skipped_imported,deferred_by_limit:0,no_installed_stores:false,by_platform});
     }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");

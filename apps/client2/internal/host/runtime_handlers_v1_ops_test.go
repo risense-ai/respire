@@ -1084,6 +1084,12 @@ func TestExecuteV1SessionImportApply(t *testing.T) {
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(`{"type":"about:blank","status":409`))
+			case "incomplete_empty":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			case "incomplete_partial":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"by_platform":[]}`))
 			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1101,7 +1107,7 @@ func TestExecuteV1SessionImportApply(t *testing.T) {
 		t.Fatalf("session_import_apply skip: handled=%v err=%v raw=%s", handled, err, rawSkip)
 	}
 	var unconfirmed *unconfirmedError
-	for _, mMode := range []string{"unknown", "truncated"} {
+	for _, mMode := range []string{"unknown", "truncated", "incomplete_empty", "incomplete_partial"} {
 		mode.Store(mMode)
 		if _, handled, err := m.executeV1Operation(ctx, "session_import_apply", "op-"+mMode, nil); !handled || !errors.As(err, &unconfirmed) {
 			t.Fatalf("session_import_apply %s must return unconfirmedError: handled=%v err=%v", mMode, handled, err)
