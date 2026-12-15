@@ -1,6 +1,15 @@
-use super::{json_response, request, TOKEN};
+use super::{json_response, request, send, BOUND, TOKEN};
 use anyhow::{Context, Result};
 use axum::{http::StatusCode, Router};
+use serde_json::json;
+
+pub(super) const TEST: &str =
+    "runtime_http::v1::operations::tests::session_import_tests::session_import_on_production_router";
+
+#[test]
+fn session_import_on_production_router() -> Result<()> {
+    crate::runtime_http::v1::operations::tests::production_router_fixture(TEST)
+}
 
 pub(super) async fn check(app: &Router) -> Result<()> {
     assert_eq!(
@@ -55,5 +64,139 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         assert!(entry["id"].is_string());
         assert!(entry["count"].is_u64());
     }
+    Ok(())
+}
+
+pub(super) async fn check_apply(app: &Router) -> Result<()> {
+
+    assert_eq!(
+        request(app, "POST", "/v1/sessions/import/apply", Some(TOKEN)).await?.status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    use tower::ServiceExt as _;
+    let empty_json_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/sessions/import/apply")
+        .header(axum::http::header::HOST, BOUND.to_string())
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(crate::network::Peer(BOUND)))
+        .body(axum::body::Body::empty())?;
+    assert_eq!(
+        app.clone()
+            .oneshot(empty_json_req)
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for dup_body in [
+        r#"{"id":"codex","id":null}"#,
+        r#"{"since":"today","since":"yesterday"}"#,
+        r#"{"limit":1,"limit":2000}"#,
+    ] {
+        let dup_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/sessions/import/apply")
+            .header(axum::http::header::HOST, BOUND.to_string())
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("content-type", "application/json")
+            .extension(axum::extract::ConnectInfo(crate::network::Peer(BOUND)))
+            .body(axum::body::Body::from(dup_body))?;
+        assert_eq!(app.clone().oneshot(dup_req).await?.status(), StatusCode::BAD_REQUEST);
+    }
+    let huge_body = format!(r#"{{"id":"{}"}}"#, "a".repeat(65 * 1024));
+    let huge_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/sessions/import/apply")
+        .header(axum::http::header::HOST, BOUND.to_string())
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(crate::network::Peer(BOUND)))
+        .body(axum::body::Body::from(huge_body))?;
+    assert_eq!(app.clone().oneshot(huge_req).await?.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    for (path, body) in [
+        ("/v1/sessions/import/apply?extra=1", json!({})),
+        ("/v1/sessions/import/apply", json!([])),
+        ("/v1/sessions/import/apply", json!([null, null, null, null, null])),
+        ("/v1/sessions/import/apply", json!(["codex"])),
+        ("/v1/sessions/import/apply", json!({"unknown": 1})),
+        ("/v1/sessions/import/apply", json!({"limit": 0})),
+        ("/v1/sessions/import/apply", json!({"id": null, "limit": null})),
+        ("/v1/sessions/import/apply", json!({"id": "unknown-platform"})),
+    ] {
+        assert_eq!(
+            send(app, "POST", path, Some(TOKEN), Some(body)).await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let gjc_dir = tempfile::tempdir()?;
+    let session_dir = gjc_dir.path().join("gjc/sessions");
+    std::fs::create_dir_all(&session_dir)?;
+    std::fs::write(
+        session_dir.join("sess_http_1.jsonl"),
+        concat!(
+            "{\"timestamp\":\"2026-12-15T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-http-1\",\"cwd\":\"/tmp/http-test\"}}\n",
+            "{\"timestamp\":\"2026-12-15T10:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Persistent HTTP session import test\"}}\n"
+        ),
+    )?;
+    struct EnvGuard([(&'static str, Option<std::ffi::OsString>); 3]);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.0 {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+    let _gjc_env = EnvGuard([
+        ("XDG_DATA_HOME", std::env::var_os("XDG_DATA_HOME")),
+        ("PI_CONFIG_DIR", std::env::var_os("PI_CONFIG_DIR")),
+        ("PI_CODING_AGENT_DIR", std::env::var_os("PI_CODING_AGENT_DIR")),
+    ]);
+    std::env::set_var("XDG_DATA_HOME", gjc_dir.path());
+    std::env::remove_var("PI_CONFIG_DIR");
+    std::env::remove_var("PI_CODING_AGENT_DIR");
+
+    let apply_resp = send(
+        app,
+        "POST",
+        "/v1/sessions/import/apply",
+        Some(TOKEN),
+        Some(json!({"id": "gajae-code", "cwd": "/tmp/http-test", "limit": 10})),
+    )
+    .await?;
+    let apply_status = apply_resp.status();
+    let apply_bytes = axum::body::to_bytes(apply_resp.into_body(), 65536).await?;
+    anyhow::ensure!(
+        apply_status == StatusCode::OK,
+        "apply failed with {apply_status}: {}",
+        String::from_utf8_lossy(&apply_bytes)
+    );
+    let applied: serde_json::Value = serde_json::from_slice(&apply_bytes)?;
+    assert_eq!(applied["imported"], 1);
+    assert_eq!(applied["no_installed_stores"], false);
+    assert!(applied["by_platform"].is_array());
+
+    let repeated = json_response(
+        send(
+            app,
+            "POST",
+            "/v1/sessions/import/apply",
+            Some(TOKEN),
+            Some(json!({"id": "gajae-code", "cwd": "/tmp/http-test", "limit": 10})),
+        )
+        .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(repeated["imported"], 0);
+    assert!(repeated["skipped_imported"].as_u64().unwrap_or(0) >= 1);
+
+    respire_app::service::set_workspace_mode("readonly")?;
+    let ro = send(app, "POST", "/v1/sessions/import/apply", Some(TOKEN), Some(json!({}))).await?;
+    respire_app::service::set_workspace_mode("normal")?;
+    assert_eq!(ro.status(), StatusCode::FORBIDDEN);
     Ok(())
 }

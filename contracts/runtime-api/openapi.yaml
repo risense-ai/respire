@@ -1335,6 +1335,51 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/sessions/import/apply:
+    post:
+      operationId: applySessionImport
+      tags: [sessions]
+      summary: Import pending local coding-agent sessions into memories
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionImportApplyRequest"
+      responses:
+        "200":
+          description: Session import result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionImportApplyResponse"
+        "400":
+          description: Invalid session import request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Workspace is read-only
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Session import outcome unknown or conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "415":
+          description: Content-Type must be application/json
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/classify/plan:
     get:
       operationId: getOrganizeClassifyPlan
@@ -4211,6 +4256,44 @@ components:
           type: "array"
           items:
             type: "object"
+    SessionImportApplyRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        id:
+          type: "string"
+        since:
+          type: "string"
+        cwd:
+          type: "string"
+        model:
+          type: "string"
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 2000
+    SessionImportApplyResponse:
+      type: "object"
+      required: ["imported", "scanned", "skipped_imported", "deferred_by_limit", "no_installed_stores", "by_platform"]
+      properties:
+        imported:
+          type: "integer"
+          minimum: 0
+        scanned:
+          type: "integer"
+          minimum: 0
+        skipped_imported:
+          type: "integer"
+          minimum: 0
+        deferred_by_limit:
+          type: "integer"
+          minimum: 0
+        no_installed_stores:
+          type: "boolean"
+        by_platform:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/SessionImportPreviewPlatformCount"
     MemoryExportResponse:
       type: "object"
       required: ["exported", "items"]

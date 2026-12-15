@@ -1053,3 +1053,74 @@ func TestExecuteV1Capabilities(t *testing.T) {
 		t.Fatalf("capabilities without capability should fall back, got handled=%v err=%v", handled, err)
 	}
 }
+
+func TestExecuteV1SessionImportApply(t *testing.T) {
+	ctx := t.Context()
+	var caps atomic.Value
+	caps.Store(`["openapi.v1","sessions.v1.import_apply"]`)
+	var mode atomic.Value
+	mode.Store("ok")
+	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"server":"respire","v":1,"pid":42,"account_id":"acc","instance_id":"inst","generation":1}`))
+		case "/v1/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
+		case "/v1/sessions/import/apply":
+			switch mode.Load().(string) {
+			case "ok":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"imported":2,"scanned":3,"skipped_imported":1,"deferred_by_limit":0,"no_installed_stores":false,"by_platform":[{"id":"codex","count":2}]}`))
+			case "skip":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"imported":0,"scanned":1,"skipped_imported":1,"deferred_by_limit":0,"no_installed_stores":false,"by_platform":[]}`))
+			case "unknown":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","status":409,"code":"session_import_outcome_unknown","title":"Unknown"}`))
+			case "truncated":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","status":409`))
+			case "incomplete_empty":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			case "incomplete_partial":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"by_platform":[]}`))
+			case "incomplete_platform":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"imported":0,"scanned":1,"skipped_imported":0,"deferred_by_limit":0,"no_installed_stores":false,"by_platform":[{}]}`))
+			case "negative_count":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"imported":-1,"scanned":1,"skipped_imported":0,"deferred_by_limit":0,"no_installed_stores":false,"by_platform":[]}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	defer closeFn()
+
+	raw, handled, err := m.executeV1Operation(ctx, "session_import_apply", "op-1", json.RawMessage(`{"id":"codex","limit":50}`))
+	if !handled || err != nil || !strings.Contains(string(raw), `"status":"ok"`) || !strings.Contains(string(raw), `"imported":2`) {
+		t.Fatalf("session_import_apply ok: handled=%v err=%v raw=%s", handled, err, raw)
+	}
+	mode.Store("skip")
+	rawSkip, handled, err := m.executeV1Operation(ctx, "session_import_apply", "op-2", nil)
+	if !handled || err != nil || !strings.Contains(string(rawSkip), `"status":"skip"`) {
+		t.Fatalf("session_import_apply skip: handled=%v err=%v raw=%s", handled, err, rawSkip)
+	}
+	var unconfirmed *unconfirmedError
+	for _, mMode := range []string{"unknown", "truncated", "incomplete_empty", "incomplete_partial", "incomplete_platform", "negative_count"} {
+		mode.Store(mMode)
+		if _, handled, err := m.executeV1Operation(ctx, "session_import_apply", "op-"+mMode, nil); !handled || !errors.As(err, &unconfirmed) {
+			t.Fatalf("session_import_apply %s must return unconfirmedError: handled=%v err=%v", mMode, handled, err)
+		}
+	}
+	caps.Store(`["openapi.v1"]`)
+	if _, handled, err := m.executeV1Operation(ctx, "session_import_apply", "op-fb", nil); handled || err != nil {
+		t.Fatalf("session_import_apply without capability should fall back, got handled=%v err=%v", handled, err)
+	}
+}

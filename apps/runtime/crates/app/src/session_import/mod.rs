@@ -27,7 +27,7 @@ pub mod store;
 
 pub use convert::{scrub, session_entry, ConvertOptions};
 pub use cursor::Cursor;
-pub use store::import_entries;
+pub use store::{import_entries, import_entries_into_store};
 
 /// One normalized coding-agent session (platform-agnostic).
 #[derive(Debug, Clone, Default)]

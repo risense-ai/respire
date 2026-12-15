@@ -18,7 +18,8 @@ func classifyV1WriteError(id string, err error) error {
 	var rejected *RuntimeHTTPError
 	uncertain := !errors.As(err, &rejected)
 	if rejected != nil {
-		uncertain = strings.HasSuffix(rejected.Code, "_outcome_unknown")
+		uncertain = strings.HasSuffix(rejected.Code, "_outcome_unknown") ||
+			(rejected.Code == "" && (rejected.Status == 409 || rejected.Status >= 500))
 	}
 	if uncertain {
 		return &unconfirmedError{id, err}

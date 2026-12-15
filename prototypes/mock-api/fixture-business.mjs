@@ -5,6 +5,7 @@ export function extendFixture(state) {
   const journalVersions = new Map();
   const purged = new Set();
   const resortResetBaseline = new Map();
+  const importedSessions = new Set();
   const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
   return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active,activeEngine,activeModel,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
@@ -280,13 +281,68 @@ export function extendFixture(state) {
     if (key === "GET /v1/sessions/import/targets") {
       return ok({count:1,installed:1,targets:[{id:"codex",name:"Codex",installed:true,roots:["/mock/.codex/sessions"]}]});
     }
-    if (key === "GET /v1/sessions/import/preview") {
-      const id = url.searchParams.get("id");
-      integer(url.searchParams.get("limit") ?? 200,1,2000,"limit");
-      const cwd = url.searchParams.get("cwd"), model = url.searchParams.get("model");
-      const sessions = (!id || id === "codex") && !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
-      const by_platform = sessions.length ? [{id:"codex",count:1}] : [];
-      return ok({scanned:sessions.length,pending:sessions.length,skipped_imported:0,deferred_by_limit:0,by_platform,sessions});
+    if (key === "GET /v1/sessions/import/preview" || key === "POST /v1/sessions/import/apply") {
+      const isApply = key.endsWith("/apply");
+      const allowed = ["id","since","cwd","model","limit"];
+      if (isApply) {
+        if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+        if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+          problem(400,"invalid_request","Invalid session import request.");
+        }
+        for (const k of ["id","since","cwd","model"]) {
+          if (body[k] !== undefined && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k} filter.`);
+        }
+        if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
+          problem(400,"invalid_parameter","Invalid limit");
+        }
+      } else {
+        for (const k of new Set(url.searchParams.keys())) {
+          if (url.searchParams.getAll(k).length > 1) problem(400,"invalid_parameter","Duplicate query parameter.");
+        }
+        if ([...url.searchParams.keys()].some(k => k !== "scenario" && !allowed.includes(k))) {
+          problem(400,"invalid_parameter","Unexpected query parameter.");
+        }
+        integer(url.searchParams.get("limit") ?? 200, 1, 2000, "limit");
+      }
+      const id = isApply ? body.id : url.searchParams.get("id");
+      const since = isApply ? body.since : url.searchParams.get("since");
+      const cwd = isApply ? body.cwd : url.searchParams.get("cwd");
+      const model = isApply ? body.model : url.searchParams.get("model");
+      if (id !== undefined && id !== null && id !== "" && id !== "codex") problem(400,"invalid_parameter","Unknown session platform.");
+      let sinceMs = null;
+      if (since !== undefined && since !== null) {
+        const s = since.trim().toLowerCase();
+        if (!s) problem(400,"invalid_parameter","Invalid since filter.");
+        const now = new Date();
+        const todayMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        if (s === "today") sinceMs = todayMidnight;
+        else if (s === "yesterday") sinceMs = todayMidnight - 86400000;
+        else if (/^\d+d$/.test(s)) sinceMs = todayMidnight - Number(s.slice(0, -1)) * 86400000;
+        else if (/^\d{4}(?:-\d{1,2}(?:-\d{1,2})?)?$/.test(s)) {
+          const [y, m = 1, d = 1] = s.split("-").map(Number);
+          const dt = Date.UTC(y, m - 1, d);
+          const chk = new Date(dt);
+          if (chk.getUTCFullYear() !== y || chk.getUTCMonth() !== m - 1 || chk.getUTCDate() !== d) problem(400,"invalid_parameter","Invalid since filter.");
+          sinceMs = dt;
+        } else {
+          problem(400,"invalid_parameter","Invalid since filter.");
+        }
+      }
+      const sessionMs = Date.parse(stamp);
+      const matching = !cwd && !model && (sinceMs === null || sessionMs >= sinceMs)
+        ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
+      const pending = matching.filter(s => !importedSessions.has(`${space}:${s.id}`));
+      const skipped_imported = matching.length - pending.length;
+      if (!isApply) {
+        const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
+        return ok({scanned:matching.length,pending:pending.length,skipped_imported,deferred_by_limit:0,by_platform,sessions:pending});
+      }
+      for (const s of pending) {
+        importedSessions.add(`${space}:${s.id}`);
+        create({title:s.title,content:"Imported mock session",kind:"context",importance:"trivial"});
+      }
+      const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
+      return ok({imported:pending.length,scanned:matching.length,skipped_imported,deferred_by_limit:0,no_installed_stores:false,by_platform});
     }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");

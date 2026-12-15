@@ -524,3 +524,29 @@ test("HTTP byte export and restore change synthetic state after asynchronous com
     assert.equal(emptyJson.json().ready,true);
   } finally { h.close(); }
 });
+
+test("session import preview and apply share cursor state and validate filters",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  assert.throws(()=>f.request("GET","/v1/sessions/import/preview?extra=1"),failure(400));
+  assert.throws(()=>f.request("GET","/v1/sessions/import/preview?since="),failure(400));
+  assert.throws(()=>f.request("GET","/v1/sessions/import/preview?id=codex&id=bad"),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{id:"unknown-platform"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:""}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"not-a-date"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"2h"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{limit:"1"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{cwd:false}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01",limit:null}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{id:null}),failure(400));
+  assert.equal(f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01"}).data.imported,0);
+  assert.equal(f.request("GET","/v1/sessions/import/preview?since=yesterday").data.scanned,0);
+  const before = f.request("GET","/v1/sessions/import/preview?since=2026-10-01").data;
+  assert.equal(before.pending,1); assert.equal(before.skipped_imported,0);
+  const applied = f.request("POST","/v1/sessions/import/apply",{id:"codex",since:"2026-10-01"}).data;
+  assert.equal(applied.imported,1); assert.equal(applied.skipped_imported,0);
+  const after = f.request("GET","/v1/sessions/import/preview").data;
+  assert.equal(after.pending,0); assert.equal(after.skipped_imported,1);
+  const again = f.request("POST","/v1/sessions/import/apply",{}).data;
+  assert.equal(again.imported,0); assert.equal(again.skipped_imported,1);
+});
