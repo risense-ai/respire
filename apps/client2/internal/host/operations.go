@@ -202,7 +202,24 @@ func (m *Manager) Submit(name, id string, raw json.RawMessage, confirmed bool, s
 	if secret != "" && name != "classification_save" && !strings.HasPrefix(spec.method, "auth.") {
 		return Operation{}, errors.New(i18n.Message55f4aed7eef1e9e5)
 	}
-	argv, err := spec.build(raw)
+	buildRaw := raw
+	if name == "organize_classify" && len(raw) > 0 {
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return Operation{}, err
+		}
+		if v, ok := fields["space_id"]; ok {
+			if _, isStr := v.(string); !isStr {
+				return Operation{}, errors.New("space_id must be a string")
+			}
+			delete(fields, "space_id")
+			var mErr error
+			if buildRaw, mErr = json.Marshal(fields); mErr != nil {
+				return Operation{}, mErr
+			}
+		}
+	}
+	argv, err := spec.build(buildRaw)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -354,6 +371,15 @@ func (m *Manager) runOperation(spec commandSpec, args []string, secret, id, name
 	case spec.host:
 		err = errors.New(i18n.Message6fe3d2196bba4844)
 	default:
+		if name == "organize_classify" && len(raw) > 0 {
+			var fields struct {
+				SpaceID string `json:"space_id"`
+			}
+			if jsonErr := json.Unmarshal(raw, &fields); jsonErr == nil && strings.TrimSpace(fields.SpaceID) != "" {
+				err = errors.New("space_id requires Runtime organize.v1.classify capability")
+				break
+			}
+		}
 		method := spec.method
 		if method == "" {
 			method = "cli.exec"

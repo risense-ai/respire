@@ -3,10 +3,12 @@ package host
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestExecuteV1OrganizeClassify(t *testing.T) {
@@ -15,6 +17,8 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 	caps.Store(`["openapi.v1","organize.v1.classify"]`)
 	var mode atomic.Value
 	mode.Store("ok")
+	var lastReqBody atomic.Value
+	lastReqBody.Store("")
 	m, closeFn := setupV1TestManager(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/health":
@@ -24,6 +28,8 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":"ready","instance_id":"inst","pid":42,"capabilities":` + caps.Load().(string) + `}`))
 		case "/v1/organize/classify":
+			b, _ := io.ReadAll(r.Body)
+			lastReqBody.Store(string(b))
 			switch mode.Load().(string) {
 			case "ok":
 				w.Header().Set("Content-Type", "application/json")
@@ -129,5 +135,49 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 	caps.Store(`["openapi.v1"]`)
 	if _, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-fb", nil); handled || err != nil {
 		t.Fatalf("organize_classify without capability should fall back: handled=%v err=%v", handled, err)
+	}
+
+	caps.Store(`["openapi.v1","organize.v1.classify"]`)
+	mode.Store("ok")
+	m.mu.Lock()
+	m.Root = t.TempDir()
+	m.mu.Unlock()
+	op, err := m.Submit("organize_classify", "desktop-11111111-1111-4111-8111-111111111111", json.RawMessage(`{"backend":"ds","limit":10,"space_id":"space-2"}`), true, "")
+	if err != nil {
+		t.Fatalf("Submit organize_classify with space_id: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var cur Operation
+	for time.Now().Before(deadline) {
+		var opErr error
+		cur, opErr = m.Operation(op.ID)
+		if opErr == nil && cur.State == "done" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cur.State != "done" {
+		t.Fatalf("Submit organize_classify did not complete: state=%v err=%v", cur.State, cur.Error)
+	}
+	if !strings.Contains(lastReqBody.Load().(string), `"space_id":"space-2"`) {
+		t.Fatalf("expected space_id forwarded via Submit, got %s", lastReqBody.Load().(string))
+	}
+
+	caps.Store(`["openapi.v1"]`)
+	opFb, err := m.Submit("organize_classify", "desktop-22222222-2222-4222-8222-222222222222", json.RawMessage(`{"backend":"ds","space_id":"space-2"}`), true, "")
+	if err != nil {
+		t.Fatalf("Submit fallback organize_classify: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var opErr error
+		cur, opErr = m.Operation(opFb.ID)
+		if opErr == nil && cur.State == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cur.State != "failed" || !strings.Contains(cur.Error, "space_id") {
+		t.Fatalf("fallback organize_classify with space_id must fail explicitly: state=%v err=%v", cur.State, cur.Error)
 	}
 }
