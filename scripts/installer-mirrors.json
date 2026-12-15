@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "mirrors": [
+    { "id": "ghfast", "prefix": "https://ghfast.top" },
+    { "id": "gh-proxy", "prefix": "https://gh-proxy.com" },
+    { "id": "ghproxy-net", "prefix": "https://ghproxy.net" }
+  ]
+}

@@ -154,7 +154,7 @@ jobs:
           node scripts/check-docs.mjs
           node --test scripts/check-docs.test.mjs
           node --test scripts/bump-version.test.mjs
-          node --test scripts/release-notes.test.mjs scripts/dev-stack.test.mjs
+          node --test scripts/release-notes.test.mjs scripts/dev-stack.test.mjs scripts/installer-manifest.test.mjs
 
       - name: Verify tracked source line count ratchet
         id: ratchet
