@@ -670,4 +670,11 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   const competingPrompt = `Earlier share: ${encoded}\n-----BEGIN respire SHARE-----\n1MEMSHARE1:${gzipSync(Buffer.from(JSON.stringify({v:1,kind:"subtree",root_title:"MarkedOnly",items:[{id:"m1",kind:"context",title:"MarkedOnlyItem",content:"marked body"}]}))).toString("base64")}\n-----END respire SHARE-----`;
   const competingRes = f.request("POST","/v1/memories/share/import",{payload:competingPrompt,force:true}).data;
   assert.equal(competingRes.root_title,"MarkedOnly"); assert.equal(competingRes.imported,1);
+
+  const decisionShare = JSON.stringify({v:1,kind:"subtree",root_title:"Decide",items:[{id:"d1",kind:"decision",title:"DecisionKeep",content:"keep decision kind"}]});
+  assert.equal(f.request("POST","/v1/memories/share/import",{payload:decisionShare,force:true}).data.imported,1);
+  const decItem = f.request("GET","/v1/memories").data.items.find(m => m.title === "DecisionKeep");
+  assert.equal(decItem.kind,"decision");
+  const decExport = JSON.parse(f.request("GET",`/v1/memories/share?root=${decItem.id}`).data.payload);
+  assert.equal(decExport.items[0].kind,"decision");
 });

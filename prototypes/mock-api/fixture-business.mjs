@@ -634,7 +634,7 @@ export function extendFixture(state) {
           } else if (it.parent_id) {
             orphaned++;
           }
-          const created = create({title:String(it.title||rootTitle),content:String(it.content),kind:String(it.kind||"context"),importance:String(it.importance||"trivial"),parent_id:attachId});
+          const created = create({title:String(it.title||rootTitle),content:String(it.content),kind:it.kind.trim().toLowerCase(),importance:String(it.importance||"trivial"),parent_id:attachId});
           createdByOld.set(it.id, created.data.id);
         }
       }

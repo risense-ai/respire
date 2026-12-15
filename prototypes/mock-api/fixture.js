@@ -318,7 +318,7 @@
         if (!selected) problem(409,"no_active_space","Create a space first.");
         validateMemory(body);
         const item = {id:"draft-" + (++seq), space_id:space, title:body.title ?? "Session note", content:body.content, category:body.category ?? "Inbox", parent_id:body.parent_id ?? null, tags:body.tags ?? [], created_at:stamp, updated_at:stamp};
-        for (const field of ["project","importance","valid_until"]) if (field in body) item[field] = body[field];
+        for (const field of ["kind","project","importance","valid_until"]) if (field in body) item[field] = body[field];
         memories.unshift(item);
         record(item,"create");
         return ok(committed(item,body,space),201);
