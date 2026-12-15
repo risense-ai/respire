@@ -20,8 +20,8 @@ account, space, model, and storage authority.
   enforce the host's code boundaries. Run `make check` for repository checks.
 
 The migration baselines are
-`git show origin/main:openspec/specs/desktop-ui/spec.md` and
-`git show origin/main:openspec/specs/prototypes-and-e2e/spec.md`.
+`git show 4848d1b:openspec/specs/desktop-ui/spec.md` and
+`git show 4848d1b:openspec/specs/prototypes-and-e2e/spec.md`.
 
 ## Runtime paths
 

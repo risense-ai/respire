@@ -18,7 +18,7 @@ callbacks without opening a database or discovering files itself.
   define host custody and admission.
 
 The migration baseline is
-`git show origin/main:openspec/specs/storage-and-vault/spec.md`.
+`git show 4848d1b:openspec/specs/storage-and-vault/spec.md`.
 
 ## Runtime paths
 

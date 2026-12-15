@@ -18,7 +18,7 @@ supervision. It is a client of Runtime, not another storage or inference server.
   own host launch and custody details.
 
 The migration baseline is
-`git show origin/main:openspec/specs/cli-and-mcp/spec.md`.
+`git show 4848d1b:openspec/specs/cli-and-mcp/spec.md`.
 
 ## Runtime paths
 

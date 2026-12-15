@@ -5,7 +5,7 @@ and the golden fixtures in this repository. Never edit generated code by hand.
 
 ## Generate and Test
 
-After OpenSpec approval, update `contracts/runtime-api/openapi.yaml` in the same
+Update `contracts/runtime-api/openapi.yaml` in the same
 PR as its new endpoints and consuming app changes. Regenerate and test all
 three packages from the repository worktree:
 
