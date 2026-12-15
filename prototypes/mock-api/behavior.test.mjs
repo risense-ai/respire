@@ -550,3 +550,13 @@ test("session import preview and apply share cursor state and validate filters",
   const again = f.request("POST","/v1/sessions/import/apply",{}).data;
   assert.equal(again.imported,0); assert.equal(again.skipped_imported,1);
 });
+test("organize classify validates request filters and root resolution",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  assert.throws(()=>f.request("POST","/v1/organize/classify?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{limit:0}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{backend:"bad"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{auto:"yes"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{root:"missing-root"}),failure(404));
+  const res = f.request("POST","/v1/organize/classify",{backend:"ds",auto:true}).data;
+  assert.equal(res.mode,"auto"); assert.equal(res.backend,"ds"); assert.equal(res.applied,0);
+});

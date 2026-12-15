@@ -1407,6 +1407,63 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/organize/classify:
+    post:
+      operationId: applyOrganizeClassify
+      tags: [organize]
+      summary: Classify memories with configured model backend and optionally apply auto reparenting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizeClassifyRequest"
+      responses:
+        "200":
+          description: Classification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizeClassifyResponse"
+        "400":
+          description: Invalid classification request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Workspace is read-only
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Root memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Backend unconfigured, ambiguous root, library changed, or outcome unknown
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "413":
+          description: Request body exceeds limit
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "415":
+          description: Content-Type must be application/json
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/resort/preview:
     post:
       operationId: previewOrganizeResort
@@ -4195,6 +4252,58 @@ components:
           minimum: 0
         summary:
           $ref: "#/components/schemas/ClassifyPlanSummary"
+    OrganizeClassifyRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 100000
+        root:
+          type: "string"
+        backend:
+          type: "string"
+          enum: ["ds", "jev"]
+        all:
+          type: "boolean"
+        causal:
+          type: "boolean"
+        auto:
+          type: "boolean"
+        space_id:
+          type: "string"
+    OrganizeClassifyResponse:
+      type: "object"
+      required: ["mode", "applied", "summary", "items", "ops", "warnings"]
+      properties:
+        mode:
+          type: "string"
+        applied:
+          type: "integer"
+          minimum: 0
+        summary:
+          type: "object"
+        items:
+          type: "array"
+          items:
+            type: "object"
+        ops:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ClassifyPlanOp"
+        warnings:
+          type: "array"
+          items:
+            type: "string"
+        backend:
+          type: "string"
+        api_base:
+          type: "string"
+        model:
+          type: "string"
+        report:
+          type: "object"
     SessionImportTarget:
       type: "object"
       required: ["id", "name", "installed", "roots"]

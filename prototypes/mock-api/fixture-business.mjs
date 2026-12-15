@@ -236,6 +236,45 @@ export function extendFixture(state) {
         summary:{total:items.length,pool_total:items.length,trivial_skipped:0,proposed:0,dry_run:true}
       });
     }
+    if (key === "POST /v1/organize/classify") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      const allowed = ["limit","root","backend","all","causal","auto","space_id"];
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+        problem(400,"invalid_request","Invalid organize classify request.");
+      }
+      if (body.limit !== undefined && body.limit !== null && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 100000)) {
+        problem(400,"invalid_parameter","Invalid limit.");
+      }
+      if (body.backend !== undefined && body.backend !== null && body.backend !== "ds" && body.backend !== "jev") {
+        problem(400,"invalid_parameter","Invalid backend.");
+      }
+      for (const k of ["root","space_id"]) {
+        if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k}.`);
+      }
+      for (const k of ["all","causal","auto"]) {
+        if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "boolean") problem(400,"invalid_parameter",`Invalid ${k}.`);
+      }
+      if (typeof body.root === "string" && body.root.trim()) {
+        const needle = body.root.trim();
+        const exact = items.find(m => m.id === needle);
+        const hits = exact ? [exact] : items.filter(m => m.id.startsWith(needle));
+        if (!hits.length) problem(404,"memory_not_found","Root memory not found.");
+        if (hits.length > 1) problem(409,"ambiguous_prefix","Root prefix matches multiple memories.");
+      }
+      const mode = body.auto ? "auto" : body.causal ? "causal" : "standard";
+      const backend = body.backend || "jev";
+      return ok({
+        mode,
+        applied: 0,
+        summary: {total: items.length, matched: 0, mismatch: 0, unrooted: 0, low_confidence: 0},
+        items: [],
+        ops: [],
+        warnings: [],
+        backend,
+        api_base: backend === "ds" ? "https://api.deepseek.com/v1" : "https://api.typesafe.ai/v1/systemone",
+        model: backend === "ds" ? "deepseek-flash" : "jev-latest"
+      });
+    }
     if (key === "GET /v1/capabilities") {
       return ok({
         schema_version: 1,

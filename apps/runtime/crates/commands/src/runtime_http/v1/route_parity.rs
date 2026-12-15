@@ -59,6 +59,7 @@ fn export_registered_routes() -> anyhow::Result<()> {
             ("GET", "/v1/memories/share", "shareMemorySubtree"),
             ("GET", "/v1/memories/export", "exportMemories"),
             ("GET", "/v1/organize/classify/plan", "getOrganizeClassifyPlan"),
+            ("POST", "/v1/organize/classify", "applyOrganizeClassify"),
             ("GET", "/v1/models/engine", "getModelEngine"),
             ("PATCH", "/v1/models/engine", "setModelEngine"),
             ("POST", "/v1/models/active/probe", "probeActiveModel"),
@@ -214,14 +215,14 @@ fn health_catalog_flag_tracks_ready_verified_dispatch_without_broad_claims() {
         health_capabilities("ready", false, true),
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "capabilities.v1.read", "diagnostics.v1", "materials.v1", "memories.v1.export", "memories.v1.share", "models.v1.active_probe", "models.v1.engine", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_apply", "sessions.v1.import_preview", "sessions.v1.import_targets"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "capabilities.v1.read", "diagnostics.v1", "materials.v1", "memories.v1.export", "memories.v1.share", "models.v1.active_probe", "models.v1.engine", "organize.v1.analysis", "organize.v1.classify", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_apply", "sessions.v1.import_preview", "sessions.v1.import_targets"]
     );
     let ready = health_capabilities("ready", true, true);
     assert_eq!(
         ready,
         ["openapi.v1", "backups.v1", "sse.operations.v1", "model.catalog.v2",
             "memories.v1.extended", "memories.v1.lifecycle", "diary.fragments.v1", "query_log.mark.v1",
-            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "capabilities.v1.read", "diagnostics.v1", "materials.v1", "memories.v1.export", "memories.v1.share", "models.v1.active_probe", "models.v1.engine", "organize.v1.analysis", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_apply", "sessions.v1.import_preview", "sessions.v1.import_targets", "auth.handshake.v1", "grants.v1.create"]
+            "agent_config.v1", "models.progress.v1", "mcp.policy_headers.v1", "capabilities.v1.read", "diagnostics.v1", "materials.v1", "memories.v1.export", "memories.v1.share", "models.v1.active_probe", "models.v1.engine", "organize.v1.analysis", "organize.v1.classify", "organize.v1.plan", "organize.v1.resort", "sessions.v1.import_apply", "sessions.v1.import_preview", "sessions.v1.import_targets", "auth.handshake.v1", "grants.v1.create"]
     );
     for withheld in [
         "host.transactions.v1",
