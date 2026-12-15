@@ -547,15 +547,21 @@ export function extendFixture(state) {
         problem(400,"invalid_request","Invalid share import request.");
       }
       if (typeof body.payload !== "string" || !body.payload.trim()) problem(400,"invalid_request","Supply a share payload.");
-      let rawPayload = body.payload.trim();
-      const shareMatch = rawPayload.match(/1MEMSHARE1:([A-Za-z0-9+/=\s]+)/);
-      if (shareMatch) {
+      const rawPayload = body.payload.trim();
+      let parsed;
+      try { parsed = JSON.parse(rawPayload); } catch { parsed = undefined; }
+      if (!parsed || typeof parsed !== "object") {
+        const beginMark = "-----BEGIN respire SHARE-----";
+        const endMark = "-----END respire SHARE-----";
+        const begin = rawPayload.indexOf(beginMark);
+        const end = begin >= 0 ? rawPayload.indexOf(endMark, begin + beginMark.length) : -1;
+        const window = (begin >= 0 && end > begin) ? rawPayload.slice(begin + beginMark.length, end) : rawPayload;
+        const shareMatch = window.match(/1MEMSHARE1:([A-Za-z0-9+/=\s]+)/);
+        if (!shareMatch) problem(400,"invalid_request","Invalid share payload.");
         try {
-          rawPayload = gunzipSync(Buffer.from(shareMatch[1].replace(/\s+/g, ""), "base64")).toString("utf8");
+          parsed = JSON.parse(gunzipSync(Buffer.from(shareMatch[1].replace(/\s+/g, ""), "base64")).toString("utf8"));
         } catch { problem(400,"invalid_request","Invalid share payload."); }
       }
-      let parsed;
-      try { parsed = JSON.parse(rawPayload); } catch { problem(400,"invalid_request","Invalid share payload."); }
       if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.items)) problem(400,"invalid_request","Invalid share payload.");
       const rootTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : String(parsed.root_title || "Imported");
       if (!isImport) {

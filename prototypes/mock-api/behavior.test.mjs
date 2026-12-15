@@ -633,4 +633,21 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   assert.equal(importedOrphan.parent_id,"note-1");
   const reExport = f.request("GET",`/v1/memories/share?root=${importedRoot.id}`).data;
   assert.equal(reExport.count,2);
+  const reImported = f.request("POST","/v1/memories/share/import",{payload:reExport.payload,parent:"note-2",force:true}).data;
+  assert.equal(reImported.imported,2); assert.equal(reImported.reattached,1);
+  const afterReImport = f.request("GET","/v1/memories").data.items;
+  const reRoot = afterReImport.find(m => m.parent_id === "note-2" && m.title === "Root");
+  const reChild = afterReImport.find(m => m.parent_id === reRoot?.id && m.title === "Child");
+  assert.ok(reRoot && reChild);
+
+  const literalPrefix = JSON.stringify({v:1,kind:"subtree",root_title:"Literal",items:[{id:"l1",title:"LiteralPrefix",content:"1MEMSHARE1: example"}]});
+  assert.equal(f.request("POST","/v1/memories/share/preview",{payload:literalPrefix}).data.count,1);
+  assert.equal(f.request("POST","/v1/memories/share/import",{payload:literalPrefix,force:true}).data.imported,1);
+
+  const embeddedEncoded = JSON.stringify({v:1,kind:"subtree",root_title:"Outer",items:[{id:"e1",title:"OuterItem",content:`Contains ${encoded}`}]});
+  assert.equal(f.request("POST","/v1/memories/share/import",{payload:embeddedEncoded,force:true}).data.imported,1);
+
+  const competingPrompt = `Earlier share: ${encoded}\n-----BEGIN respire SHARE-----\n1MEMSHARE1:${gzipSync(Buffer.from(JSON.stringify({v:1,kind:"subtree",root_title:"MarkedOnly",items:[{id:"m1",title:"MarkedOnlyItem",content:"marked body"}]}))).toString("base64")}\n-----END respire SHARE-----`;
+  const competingRes = f.request("POST","/v1/memories/share/import",{payload:competingPrompt,force:true}).data;
+  assert.equal(competingRes.root_title,"MarkedOnly"); assert.equal(competingRes.imported,1);
 });
