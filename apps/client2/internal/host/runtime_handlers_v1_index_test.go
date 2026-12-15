@@ -91,7 +91,9 @@ func TestExecuteV1IndexRebuild(t *testing.T) {
 	var mPersistFail *Manager
 	mPersistFail = v1TestManager(t, []string{"openapi.v1", "index.v1.rebuild"}, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/index/rebuild" {
+			mPersistFail.mu.Lock()
 			mPersistFail.Root = blocker
+			mPersistFail.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"operation_id":"op-rebuild-3","status":"pending"}`))
