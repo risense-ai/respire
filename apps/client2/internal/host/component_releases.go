@@ -10,12 +10,34 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/semver"
 	"respire-client2/internal/i18n"
 )
 
-const monoReleaseRepo = "respire"
+const (
+	monoReleaseRepo         = "respire"
+	maxCachedCatalogEntries = 40
+)
+
+type cachedCatalogEntry struct {
+	etag string
+	body []byte
+}
+
+var componentCatalogCache = struct {
+	mu      sync.Mutex
+	entries map[string]cachedCatalogEntry
+}{
+	entries: make(map[string]cachedCatalogEntry),
+}
+
+func resetComponentCatalogCache() {
+	componentCatalogCache.mu.Lock()
+	defer componentCatalogCache.mu.Unlock()
+	componentCatalogCache.entries = make(map[string]cachedCatalogEntry)
+}
 
 var componentVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-dev\.(0|[1-9][0-9]*))?$`)
 
@@ -97,13 +119,25 @@ func fetchOfficialComponentCatalog(ctx context.Context, client *http.Client, url
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "Respire-Client2")
+	componentCatalogCache.mu.Lock()
+	cached, hasCached := componentCatalogCache.entries[url]
+	componentCatalogCache.mu.Unlock()
+	if hasCached && cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
 	response, err := official.Do(req)
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotModified && hasCached {
+		return json.Unmarshal(cached.body, out)
+	}
 	if response.StatusCode != http.StatusOK {
-		return &httpStatusError{code: response.StatusCode}
+		return &httpStatusError{
+			code:        response.StatusCode,
+			rateLimited: response.StatusCode == http.StatusForbidden && response.Header.Get("X-RateLimit-Remaining") == "0",
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20+1))
 	if err != nil {
@@ -112,7 +146,21 @@ func fetchOfficialComponentCatalog(ctx context.Context, client *http.Client, url
 	if len(body) > 2<<20 {
 		return errors.New("component release catalog exceeds response limit")
 	}
-	return json.Unmarshal(body, out)
+	if err := json.Unmarshal(body, out); err != nil {
+		return err
+	}
+	if etag := strings.TrimSpace(response.Header.Get("ETag")); etag != "" {
+		componentCatalogCache.mu.Lock()
+		if _, exists := componentCatalogCache.entries[url]; !exists && len(componentCatalogCache.entries) >= maxCachedCatalogEntries {
+			componentCatalogCache.entries = make(map[string]cachedCatalogEntry)
+		}
+		componentCatalogCache.entries[url] = cachedCatalogEntry{
+			etag: etag,
+			body: append([]byte(nil), body...),
+		}
+		componentCatalogCache.mu.Unlock()
+	}
+	return nil
 }
 
 // MetadataTag is the legacy-neutral wire tag retained in byte-identical mirrors.

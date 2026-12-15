@@ -20,7 +20,49 @@ import (
 	"unicode/utf8"
 )
 
-const startupFrameLimit = 16384
+const (
+	startupFrameLimit  = 16384
+	startupStderrLimit = 4096
+)
+
+type cappedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if remain := startupStderrLimit - b.buf.Len(); remain > 0 {
+		if len(p) > remain {
+			b.buf.Write(p[:remain])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func startupDiagnostic(waitErr error, killed bool, stderr *cappedBuffer) string {
+	var parts []string
+	if !killed && waitErr != nil {
+		parts = append(parts, waitErr.Error())
+	}
+	if stderr != nil {
+		text := strings.TrimSpace(strings.ToValidUTF8(stderr.String(), "?"))
+		text = strings.Join(strings.Fields(text), " ")
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, ": ")
+}
 
 type startupAcquire struct {
 	SchemaVersion    uint32 `json:"schema_version"`
@@ -76,6 +118,8 @@ type runtimeStartup struct {
 	finishing      bool
 	exited         chan struct{}
 	waitErr        error
+	killed         bool
+	stderr         *cappedBuffer
 	releaseProfile func()
 }
 
@@ -297,7 +341,8 @@ func (m *Manager) acquireStartup(ctx context.Context, info InstalledRuntime) (gu
 	configureCommand(cmd)
 	cmd.Env = runtimeServingCommand(image, root, "127.0.0.1", strconv.FormatUint(port, 10), "").Env
 	cmd.Env = append(cmd.Env, "RSRS_DATA_DIR="+root, "RSRS_RPC_PORT="+strconv.FormatUint(port, 10))
-	cmd.Stderr = os.Stderr
+	stderr := &cappedBuffer{}
+	cmd.Stderr = stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -323,7 +368,7 @@ func (m *Manager) acquireStartup(ctx context.Context, info InstalledRuntime) (gu
 	deadline, _ := childCtx.Deadline()
 	workCtx, stopWork := context.WithDeadline(ctx, deadline)
 	guard = &runtimeStartup{ctx: childCtx, cancel: cancel, workCtx: workCtx, stopWork: stopWork,
-		cmd: cmd, input: input, output: output, exited: make(chan struct{})}
+		cmd: cmd, input: input, output: output, exited: make(chan struct{}), stderr: stderr}
 	guard.releaseProfile = release
 	release = nil
 	child := guard
@@ -338,7 +383,13 @@ func (m *Manager) acquireStartup(ctx context.Context, info InstalledRuntime) (gu
 	}()
 	defer func() {
 		if err != nil {
-			err = errors.Join(fmt.Errorf("Runtime startup control: %w", err), childCtx.Err(), guard.Close())
+			ctxErr := childCtx.Err()
+			closeErr := guard.Close()
+			wrapped := fmt.Errorf("Runtime startup control: %w", err)
+			if detail := startupDiagnostic(guard.waitErr, guard.killed, guard.stderr); detail != "" {
+				wrapped = fmt.Errorf("Runtime startup control: %w (%s)", err, detail)
+			}
+			err = errors.Join(wrapped, ctxErr, closeErr)
 			guard = nil
 		}
 	}()
@@ -376,7 +427,13 @@ func (g *runtimeStartup) Finish(endpoint *startupEndpoint) (released startupRele
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, g.ctx.Err(), g.Close())
+			ctxErr := g.ctx.Err()
+			closeErr := g.Close()
+			wrapped := err
+			if detail := startupDiagnostic(g.waitErr, g.killed, g.stderr); detail != "" {
+				wrapped = fmt.Errorf("%w (%s)", err, detail)
+			}
+			err = errors.Join(wrapped, ctxErr, closeErr)
 			released = startupReleased{}
 		}
 	}()
@@ -423,8 +480,18 @@ func (g *runtimeStartup) Close() error {
 	}
 	g.done = true
 	g.input.Close()
-	killErr := g.cmd.Process.Kill()
-	<-g.exited
+	var killErr error
+	timer := time.NewTimer(50 * time.Millisecond)
+	select {
+	case <-g.exited:
+		timer.Stop()
+	case <-timer.C:
+		killErr = g.cmd.Process.Kill()
+		if killErr == nil {
+			g.killed = true
+		}
+		<-g.exited
+	}
 	waitErr := g.waitErr
 	g.output.Close()
 	g.cancel()

@@ -2,11 +2,14 @@ package desktop
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
 	"respire-client2/internal/host"
+	"respire-client2/internal/i18n"
 )
 
 func TestPreferencesContractReflection(t *testing.T) {
@@ -114,5 +117,65 @@ func TestDecodeActionBodyStillRejectsUnknownAndTrailing(t *testing.T) {
 	}
 	if _, err := decodeActionBody([]byte(`{"theme":"dark"} {"theme":"light"}`)); err == nil {
 		t.Fatal("trailing JSON objects must stay rejected")
+	}
+}
+
+func TestOpenReleasesRouteAcceptsTarget(t *testing.T) {
+	d := &desktop{}
+	r := httptest.NewRequest("POST", "/api/open-releases", strings.NewReader(`{"target":"unknown"}`))
+	r.Header.Set("X-Respire-Client", "1")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	d.handler(http.NotFoundHandler()).ServeHTTP(w, r)
+
+	var response struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("invalid JSON response: %v (%s)", err, w.Body.String())
+	}
+	if response.OK || response.Error != i18n.Message6cb2dab1c83226a7 {
+		t.Fatalf("got ok=%v error=%q, want error=%q", response.OK, response.Error, i18n.Message6cb2dab1c83226a7)
+	}
+}
+
+func TestResolveReleaseOpenURL(t *testing.T) {
+	const monorepoReleases = "https://github.com/risense-ai/respire/releases"
+	pluginID := pluginSpecs[0].repo
+	cases := []struct {
+		name      string
+		clientVer string
+		target    string
+		wantURL   string
+		wantOK    bool
+	}{
+		{"client-no-ver", "", "client", monorepoReleases, true},
+		{"client-with-ver", "2.0.0", "client", monorepoReleases + "/tag/client2-v2.0.0", true},
+		{"client-mirror", "2.0.0", "client-mirror", "https://gh-proxy.com/" + monorepoReleases + "/tag/client2-v2.0.0", true},
+		{"cli", "2.0.0", "cli", monorepoReleases, true},
+		{"cli-mirror", "2.0.0", "cli-mirror", "https://gh-proxy.com/" + monorepoReleases, true},
+		{"unknown", "2.0.0", "unknown", "", false},
+		{"unknown-plugin", "2.0.0", "plugin-nonexistent", "", false},
+	}
+	if pluginID != "" {
+		cases = append(cases,
+			struct {
+				name, clientVer, target, wantURL string
+				wantOK                           bool
+			}{"plugin", "2.0.0", "plugin-" + pluginID, "https://github.com/risense-ai/" + pluginID, true},
+			struct {
+				name, clientVer, target, wantURL string
+				wantOK                           bool
+			}{"plugin-mirror", "2.0.0", "plugin-mirror-" + pluginID, "https://gh-proxy.com/https://github.com/risense-ai/" + pluginID, true},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := resolveReleaseOpenURL(tc.clientVer, tc.target)
+			if ok != tc.wantOK || got != tc.wantURL {
+				t.Fatalf("resolveReleaseOpenURL(%q, %q) = (%q, %v), want (%q, %v)", tc.clientVer, tc.target, got, ok, tc.wantURL, tc.wantOK)
+			}
+		})
 	}
 }
