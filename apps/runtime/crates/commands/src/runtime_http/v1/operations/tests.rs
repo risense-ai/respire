@@ -169,7 +169,8 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             }
             if test == session_import_tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
-                return session_import_tests::check(&app).await;
+                session_import_tests::check(&app).await?;
+                return session_import_tests::check_apply(&app).await;
             }
             if test == super::model_download::tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();

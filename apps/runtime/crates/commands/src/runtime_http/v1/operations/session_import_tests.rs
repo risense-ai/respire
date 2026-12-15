@@ -64,6 +64,10 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         assert!(entry["id"].is_string());
         assert!(entry["count"].is_u64());
     }
+    Ok(())
+}
+
+pub(super) async fn check_apply(app: &Router) -> Result<()> {
 
     assert_eq!(
         request(app, "POST", "/v1/sessions/import/apply", Some(TOKEN)).await?.status(),
