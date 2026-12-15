@@ -596,7 +596,7 @@ test("organize classify validates request filters and root resolution",()=>{
 });
 test("memory share preview and import enforce payload, parent, and conflict contracts", async ()=>{
   const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
-  const payload = JSON.stringify({v:1,kind:"subtree",root_title:"Shared Note",items:[{id:"s1",title:"Note One",content:"body"}]});
+  const payload = JSON.stringify({v:1,kind:"subtree",root_title:"Shared Note",items:[{id:"s1",kind:"context",title:"Note One",content:"body"}]});
   const bad = JSON.stringify({v:2,items:[]});
   assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:bad}),failure(400));
   const preview = f.request("POST","/v1/memories/share/preview",{payload,title:"Custom"}).data;
@@ -616,9 +616,11 @@ test("memory share preview and import enforce payload, parent, and conflict cont
     assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:badItemPayload}),failure(400));
     assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badItemPayload,force:true}),failure(400));
   }
-  const badKindPayload = JSON.stringify({v:1,kind:"subtree",items:[{id:"s1",content:"ok"},{id:"s2",content:"bad",kind:"invalid-kind"}]});
+  const badKindPayload = JSON.stringify({v:1,kind:"subtree",items:[{id:"s1",kind:"context",content:"ok"},{id:"s2",content:"bad",kind:"invalid-kind"}]});
   assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badKindPayload,force:true}),failure(400));
-  const badRootTitle = JSON.stringify({v:1,kind:"subtree",root_title:42,items:[{id:"s1",content:"ok"},{id:"s2",content:"ok2"}]});
+  const missingKindPayload = JSON.stringify({v:1,kind:"subtree",items:[{id:"s1",kind:"context",content:"ok"},{id:"s2",content:"bad"}]});
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:missingKindPayload,force:true}),failure(400));
+  const badRootTitle = JSON.stringify({v:1,kind:"subtree",root_title:42,items:[{id:"s1",kind:"context",content:"ok"},{id:"s2",kind:"context",content:"ok2"}]});
   assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:badRootTitle}),failure(400));
   assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badRootTitle,force:true}),failure(400));
   assert.equal(f.request("GET","/v1/memories").data.items.length,countBefore);
@@ -630,10 +632,10 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   const encoded = "1MEMSHARE1:" + gzipSync(Buffer.from(JSON.stringify({
     v: 1, kind: "subtree", root_title: "Tree",
     items: [
-      { id: "r1", title: "Root", content: "root body" },
-      { id: "c1", title: "Child", content: "child body", parent_id: "r1" },
-      { id: "s1", title: "Empty", content: "   " },
-      { id: "o1", title: "Orphan", content: "orphan body", parent_id: "s1" }
+      { id: "r1", kind: "context", title: "Root", content: "root body" },
+      { id: "c1", kind: "context", title: "Child", content: "child body", parent_id: "r1" },
+      { id: "s1", kind: "context", title: "Empty", content: "   " },
+      { id: "o1", kind: "context", title: "Orphan", content: "orphan body", parent_id: "s1" }
     ]
   }))).toString("base64");
   const wrapped = `-----BEGIN respire SHARE-----\n${encoded}\n-----END respire SHARE-----`;
@@ -658,14 +660,14 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   const reChild = afterReImport.find(m => m.parent_id === reRoot?.id && m.title === "Child");
   assert.ok(reRoot && reChild);
 
-  const literalPrefix = JSON.stringify({v:1,kind:"subtree",root_title:"Literal",items:[{id:"l1",title:"LiteralPrefix",content:"1MEMSHARE1: example"}]});
+  const literalPrefix = JSON.stringify({v:1,kind:"subtree",root_title:"Literal",items:[{id:"l1",kind:"context",title:"LiteralPrefix",content:"1MEMSHARE1: example"}]});
   assert.equal(f.request("POST","/v1/memories/share/preview",{payload:literalPrefix}).data.count,1);
   assert.equal(f.request("POST","/v1/memories/share/import",{payload:literalPrefix,force:true}).data.imported,1);
 
-  const embeddedEncoded = JSON.stringify({v:1,kind:"subtree",root_title:"Outer",items:[{id:"e1",title:"OuterItem",content:`Contains ${encoded}`}]});
+  const embeddedEncoded = JSON.stringify({v:1,kind:"subtree",root_title:"Outer",items:[{id:"e1",kind:"context",title:"OuterItem",content:`Contains ${encoded}`}]});
   assert.equal(f.request("POST","/v1/memories/share/import",{payload:embeddedEncoded,force:true}).data.imported,1);
 
-  const competingPrompt = `Earlier share: ${encoded}\n-----BEGIN respire SHARE-----\n1MEMSHARE1:${gzipSync(Buffer.from(JSON.stringify({v:1,kind:"subtree",root_title:"MarkedOnly",items:[{id:"m1",title:"MarkedOnlyItem",content:"marked body"}]}))).toString("base64")}\n-----END respire SHARE-----`;
+  const competingPrompt = `Earlier share: ${encoded}\n-----BEGIN respire SHARE-----\n1MEMSHARE1:${gzipSync(Buffer.from(JSON.stringify({v:1,kind:"subtree",root_title:"MarkedOnly",items:[{id:"m1",kind:"context",title:"MarkedOnlyItem",content:"marked body"}]}))).toString("base64")}\n-----END respire SHARE-----`;
   const competingRes = f.request("POST","/v1/memories/share/import",{payload:competingPrompt,force:true}).data;
   assert.equal(competingRes.root_title,"MarkedOnly"); assert.equal(competingRes.imported,1);
 });

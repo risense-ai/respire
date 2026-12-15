@@ -212,7 +212,7 @@ export function extendFixture(state) {
         for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
       }
       const chars = subtree.reduce((n, item) => n + [...item.content].length, 0);
-      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,parent_id:i.parent_id||"",title:i.title,content:i.content}))});
+      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,kind:i.kind||"context",parent_id:i.parent_id||"",title:i.title,content:i.content}))});
       const prompt = `Share ${root.title||root.id.slice(0,8)} (${subtree.length} items):\n${payload}`;
       return ok({root:root.title||root.id.slice(0,8),count:subtree.length,chars,prompt_chars:[...prompt].length,prompt,payload});
     }
@@ -605,7 +605,7 @@ export function extendFixture(state) {
       for (const it of active) {
         if (typeof it.id !== "string" || !it.id) problem(400,"invalid_request","Invalid share payload item id.");
         if (oldIndex.has(it.id)) problem(400,"invalid_request","Duplicate id in share payload.");
-        if (it.kind !== undefined && !validKinds.has(it.kind.trim().toLowerCase())) problem(400,"invalid_request","Unknown imported memory kind.");
+        if (!validKinds.has((it.kind ?? "").trim().toLowerCase())) problem(400,"invalid_request","Unknown imported memory kind.");
         if ((Array.isArray(it.see_also) && it.see_also.includes(it.id)) || it.supersedes === it.id || it.superseded_by === it.id || (it.supersedes && it.supersedes === it.superseded_by)) {
           problem(400,"invalid_request","Invalid share memory relation.");
         }
