@@ -550,3 +550,21 @@ test("session import preview and apply share cursor state and validate filters",
   const again = f.request("POST","/v1/sessions/import/apply",{}).data;
   assert.equal(again.imported,0); assert.equal(again.skipped_imported,1);
 });
+test("organize classify validates request filters and root resolution",()=>{
+  const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
+  assert.throws(()=>f.request("POST","/v1/organize/classify?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{limit:0}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{backend:"bad"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{auto:"yes"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{limit:null}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{root:null,auto:true}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{root:"missing-root"}),failure(404));
+  const sample = f.request("GET","/v1/memories?limit=1").data.items[0];
+  assert.throws(()=>f.request("POST","/v1/organize/classify",{root:sample.id.slice(0,4)}),failure(404));
+  const byHash = f.request("POST","/v1/organize/classify",{root:` #${sample.id.slice(0,8)} `,backend:"jev"}).data;
+  assert.equal(byHash.backend,"typesafe");
+  const byTitle = f.request("POST","/v1/organize/classify",{root:` ${sample.title} `}).data;
+  assert.equal(byTitle.mode,"standard");
+  const res = f.request("POST","/v1/organize/classify",{backend:"ds",auto:true}).data;
+  assert.equal(res.mode,"auto"); assert.equal(res.backend,"ds"); assert.equal(res.applied,0);
+});
