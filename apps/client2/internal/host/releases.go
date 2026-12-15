@@ -264,9 +264,17 @@ func (m *Manager) fetchJSON(ctx context.Context, url string, v any) error {
 // httpStatusError reports a non-200 response from a release source so
 // callers can react to specific codes (e.g. a stable channel whose
 // repository has no full release yet).
-type httpStatusError struct{ code int }
+type httpStatusError struct {
+	code        int
+	rateLimited bool
+}
 
-func (e *httpStatusError) Error() string { return fmt.Sprintf("release source HTTP %d", e.code) }
+func (e *httpStatusError) Error() string {
+	if e.code == http.StatusForbidden && e.rateLimited {
+		return "release source HTTP 403 (GitHub API rate limit exceeded)"
+	}
+	return fmt.Sprintf("release source HTTP %d", e.code)
+}
 
 // stableChannelMissing reports a stable-channel lookup that GitHub answered
 // with 404: /releases/latest returns that when the repository has no
