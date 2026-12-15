@@ -117,7 +117,7 @@ fn reserved_background_index_tracks_and_cancels_through_commit_final() -> anyhow
     assert!(job.start().map_err(|_| anyhow::anyhow!("start failed"))?);
     let task_id = job.id().map_err(|_| anyhow::anyhow!("id failed"))?;
     let operation = crate::model_progress::Operation::try_reserve_background_index(task_id.clone())?
-        .expect("background index slot should be available");
+        .ok_or_else(|| anyhow::anyhow!("background index slot should be available"))?;
     let worker_job = job.entry();
     let handle = std::thread::spawn(move || -> anyhow::Result<()> {
         let _op = operation;
@@ -141,7 +141,7 @@ fn reserved_background_index_tracks_and_cancels_through_commit_final() -> anyhow
         job.finish(Phase::Cancelled);
         Ok(())
     });
-    handle.join().expect("worker thread")?;
+    handle.join().map_err(|_| anyhow::anyhow!("worker thread panicked"))??;
     let snap = serde_json::to_value(worker_job.snapshot().map_err(|_| anyhow::anyhow!("snap"))?)?;
     assert_eq!(snap["state"], json!("cancelled"));
     assert!(snap.get("result").is_none());
@@ -168,7 +168,7 @@ fn busy_slot_returns_operation_in_progress_without_admitting() -> anyhow::Result
     let existing_uuid = uuid::Uuid::parse_str(&existing_id)?;
 
     let _held = crate::model_progress::Operation::try_reserve_background_index("op-held".into())?
-        .expect("slot should be free");
+        .ok_or_else(|| anyhow::anyhow!("slot should be free"))?;
     for _ in 0..130 {
         let admission = crate::runtime_http::v1::rest_dispatch::Admission::default();
         let mut store_prepared = false;
@@ -325,9 +325,10 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
 
             // Foreground preemption releases the progress slot while Rebuild A still holds
             // RebuildLease + device LibraryLock; concurrent rebuild must still return 409.
-            let _held_lease = RebuildLease::try_acquire().expect("rebuild lease should be free");
+            let _held_lease = RebuildLease::try_acquire()
+                .ok_or_else(|| anyhow::anyhow!("rebuild lease should be free"))?;
             let bg_slot = crate::model_progress::Operation::try_reserve_background_index("op-device-a".into())?
-                .expect("slot should be free");
+                .ok_or_else(|| anyhow::anyhow!("slot should be free"))?;
             drop(crate::model_progress::Operation::try_reserve_task("fg-switch".into())?);
             drop(bg_slot);
             let nested = vault.with_device_space_store(&target, || true, |_| {
@@ -357,7 +358,7 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
         })
     })
     .join()
-    .expect("worker thread")?;
+    .map_err(|_| anyhow::anyhow!("worker thread panicked"))??;
 
     let after_core_index = snapshot_dir(&root_core_index)?;
     assert_eq!(

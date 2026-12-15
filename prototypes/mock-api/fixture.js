@@ -178,9 +178,7 @@
         }
         if (op.kind === "index_rebuild") { Object.assign(op, {phase:"index",done:Math.floor((op.target.reembedded * op.progress_percent) / 100),total:op.target.reembedded}); }
         if (op.progress_percent === 100) {
-          delete op.phase;
-          delete op.done;
-          delete op.total;
+          delete op.phase; delete op.done; delete op.total;
           op.state = "completed";
           if (op.kind === "index_rebuild") { op.target.commit?.(); op.result = {reembedded:op.target.reembedded,dims:op.target.dims}; delete op.target; }
           if (op.kind === "backup_import" && !spaces.some(s => s.id === op.target.space)) {
