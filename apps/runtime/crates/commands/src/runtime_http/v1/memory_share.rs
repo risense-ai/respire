@@ -42,11 +42,21 @@ pub(super) fn routes(bound: SocketAddr) -> Router {
     .with_state(bound)
 }
 
+fn non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreviewImportRequest {
     payload: String,
+    #[serde(default, deserialize_with = "non_null")]
     title: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
     space_id: Option<String>,
 }
 
@@ -54,9 +64,13 @@ struct PreviewImportRequest {
 #[serde(deny_unknown_fields)]
 struct ImportRequest {
     payload: String,
+    #[serde(default, deserialize_with = "non_null")]
     parent: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
     title: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
     force: Option<bool>,
+    #[serde(default, deserialize_with = "non_null")]
     space_id: Option<String>,
 }
 
@@ -256,6 +270,9 @@ mod tests {
         assert!(require_json_media_type(&h).is_ok());
         assert_eq!(decode_share_payload("  ", None).unwrap_err().into_response().status(), StatusCode::BAD_REQUEST);
         assert_eq!(decode_share_payload("not-json", None).unwrap_err().into_response().status(), StatusCode::BAD_REQUEST);
+        assert!(serde_json::from_str::<super::PreviewImportRequest>(r#"{"payload":"x","title":null}"#).is_err());
+        assert!(serde_json::from_str::<super::ImportRequest>(r#"{"payload":"x","force":null}"#).is_err());
+        assert!(serde_json::from_str::<super::ImportRequest>(r#"{"payload":"x"}"#).is_ok());
     }
 
     #[test]

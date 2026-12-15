@@ -567,6 +567,12 @@ export function extendFixture(state) {
         } catch { problem(400,"invalid_request","Invalid share payload."); }
       }
       if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.items) || parsed.items.length === 0) problem(400,"invalid_request","Invalid share payload.");
+      for (const it of parsed.items) {
+        if (!it || typeof it !== "object" || Array.isArray(it)) problem(400,"invalid_request","Invalid share item.");
+        if (typeof it.id !== "string" || !it.id || typeof it.content !== "string") problem(400,"invalid_request","Invalid share item fields.");
+        if (it.title !== undefined && typeof it.title !== "string") problem(400,"invalid_request","Invalid share item title.");
+        if (it.kind !== undefined && typeof it.kind !== "string") problem(400,"invalid_request","Invalid share item kind.");
+      }
       const rootTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : String(parsed.root_title || "Imported");
       if (!isImport) {
         const chars = parsed.items.reduce((n, it) => n + [...String(it.content || "")].length, 0);
