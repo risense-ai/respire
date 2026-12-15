@@ -1,12 +1,15 @@
 // HTTP-only extensions share the file preview's actual in-memory fixture state.
+import { handleShareImportRoute } from "./fixture-share.mjs";
 export function extendFixture(state) {
   const {problem,integer,stamp,config,deleted,queries,queryDetails,reviews,receipts,ops,canAccessOperation} = state;
   let feedbackRevision = 0;
   const journalVersions = new Map();
   const purged = new Set();
   const resortResetBaseline = new Map();
+  const importedSessions = new Set();
+  const indexedRevisions = new Map();
   const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
-  return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,itemById,text,validateMemory,ok,record,create,update}) {
+  return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active,activeEngine,activeModel,startOperation,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const unitMin = (fallback) => {
       const raw = url.searchParams.get("min");
@@ -209,7 +212,7 @@ export function extendFixture(state) {
         for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
       }
       const chars = subtree.reduce((n, item) => n + [...item.content].length, 0);
-      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,title:i.title,content:i.content}))});
+      const payload = JSON.stringify({v:1,kind:"subtree",root_title:root.title||root.id.slice(0,8),items:subtree.map(i=>({id:i.id,kind:i.kind||"context",parent_id:i.parent_id||"",title:i.title,content:i.content}))});
       const prompt = `Share ${root.title||root.id.slice(0,8)} (${subtree.length} items):\n${payload}`;
       return ok({root:root.title||root.id.slice(0,8),count:subtree.length,chars,prompt_chars:[...prompt].length,prompt,payload});
     }
@@ -233,6 +236,51 @@ export function extendFixture(state) {
         warnings:["Local structural repair preview only; no semantic classification, model request or changes were applied"],
         applied:0,
         summary:{total:items.length,pool_total:items.length,trivial_skipped:0,proposed:0,dry_run:true}
+      });
+    }
+    if (key === "POST /v1/organize/classify") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      const allowed = ["limit","root","backend","all","causal","auto","space_id"];
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+        problem(400,"invalid_request","Invalid organize classify request.");
+      }
+      if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 100000)) {
+        problem(400,"invalid_parameter","Invalid limit.");
+      }
+      if (body.backend !== undefined && body.backend !== "ds" && body.backend !== "jev") {
+        problem(400,"invalid_parameter","Invalid backend.");
+      }
+      for (const k of ["root","space_id"]) {
+        if (body[k] !== undefined && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k}.`);
+      }
+      for (const k of ["all","causal","auto"]) {
+        if (body[k] !== undefined && typeof body[k] !== "boolean") problem(400,"invalid_parameter",`Invalid ${k}.`);
+      }
+      if (typeof body.root === "string" && body.root.trim()) {
+        const needle = body.root.trim().replace(/^#+/, "");
+        const exact = items.find(m => m.id === needle);
+        if (!exact) {
+          const byTitle = items.filter(m => m.title === needle);
+          if (byTitle.length !== 1) {
+            const p8 = Array.from(needle).slice(0, 8).join("");
+            const hits = items.filter(m => Array.from(m.id).slice(0, 8).join("") === p8);
+            if (!hits.length) problem(404,"memory_not_found","Root memory not found.");
+            if (hits.length > 1) problem(409,"ambiguous_prefix","Root prefix matches multiple memories.");
+          }
+        }
+      }
+      const mode = body.auto ? "auto" : body.causal ? "causal" : "standard";
+      const backend = body.backend === "ds" ? "ds" : "typesafe";
+      return ok({
+        mode,
+        applied: 0,
+        summary: {total: items.length, matched: 0, mismatch: 0, unrooted: 0, low_confidence: 0},
+        items: [],
+        ops: [],
+        warnings: [],
+        backend,
+        api_base: backend === "ds" ? "https://api.deepseek.com/v1" : "https://api.typesafe.ai/v1/systemone",
+        model: backend === "ds" ? "deepseek-flash" : "jev-latest"
       });
     }
     if (key === "GET /v1/capabilities") {
@@ -280,13 +328,68 @@ export function extendFixture(state) {
     if (key === "GET /v1/sessions/import/targets") {
       return ok({count:1,installed:1,targets:[{id:"codex",name:"Codex",installed:true,roots:["/mock/.codex/sessions"]}]});
     }
-    if (key === "GET /v1/sessions/import/preview") {
-      const id = url.searchParams.get("id");
-      integer(url.searchParams.get("limit") ?? 200,1,2000,"limit");
-      const cwd = url.searchParams.get("cwd"), model = url.searchParams.get("model");
-      const sessions = (!id || id === "codex") && !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
-      const by_platform = sessions.length ? [{id:"codex",count:1}] : [];
-      return ok({scanned:sessions.length,pending:sessions.length,skipped_imported:0,deferred_by_limit:0,by_platform,sessions});
+    if (key === "GET /v1/sessions/import/preview" || key === "POST /v1/sessions/import/apply") {
+      const isApply = key.endsWith("/apply");
+      const allowed = ["id","since","cwd","model","limit"];
+      if (isApply) {
+        if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+        if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+          problem(400,"invalid_request","Invalid session import request.");
+        }
+        for (const k of ["id","since","cwd","model"]) {
+          if (body[k] !== undefined && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k} filter.`);
+        }
+        if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
+          problem(400,"invalid_parameter","Invalid limit");
+        }
+      } else {
+        for (const k of new Set(url.searchParams.keys())) {
+          if (url.searchParams.getAll(k).length > 1) problem(400,"invalid_parameter","Duplicate query parameter.");
+        }
+        if ([...url.searchParams.keys()].some(k => k !== "scenario" && !allowed.includes(k))) {
+          problem(400,"invalid_parameter","Unexpected query parameter.");
+        }
+        integer(url.searchParams.get("limit") ?? 200, 1, 2000, "limit");
+      }
+      const id = isApply ? body.id : url.searchParams.get("id");
+      const since = isApply ? body.since : url.searchParams.get("since");
+      const cwd = isApply ? body.cwd : url.searchParams.get("cwd");
+      const model = isApply ? body.model : url.searchParams.get("model");
+      if (id !== undefined && id !== null && id !== "" && id !== "codex") problem(400,"invalid_parameter","Unknown session platform.");
+      let sinceMs = null;
+      if (since !== undefined && since !== null) {
+        const s = since.trim().toLowerCase();
+        if (!s) problem(400,"invalid_parameter","Invalid since filter.");
+        const now = new Date();
+        const todayMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        if (s === "today") sinceMs = todayMidnight;
+        else if (s === "yesterday") sinceMs = todayMidnight - 86400000;
+        else if (/^\d+d$/.test(s)) sinceMs = todayMidnight - Number(s.slice(0, -1)) * 86400000;
+        else if (/^\d{4}(?:-\d{1,2}(?:-\d{1,2})?)?$/.test(s)) {
+          const [y, m = 1, d = 1] = s.split("-").map(Number);
+          const dt = Date.UTC(y, m - 1, d);
+          const chk = new Date(dt);
+          if (chk.getUTCFullYear() !== y || chk.getUTCMonth() !== m - 1 || chk.getUTCDate() !== d) problem(400,"invalid_parameter","Invalid since filter.");
+          sinceMs = dt;
+        } else {
+          problem(400,"invalid_parameter","Invalid since filter.");
+        }
+      }
+      const sessionMs = Date.parse(stamp);
+      const matching = !cwd && !model && (sinceMs === null || sessionMs >= sinceMs)
+        ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
+      const pending = matching.filter(s => !importedSessions.has(`${space}:${s.id}`));
+      const skipped_imported = matching.length - pending.length;
+      if (!isApply) {
+        const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
+        return ok({scanned:matching.length,pending:pending.length,skipped_imported,deferred_by_limit:0,by_platform,sessions:pending});
+      }
+      for (const s of pending) {
+        importedSessions.add(`${space}:${s.id}`);
+        create({title:s.title,content:"Imported mock session",kind:"context",importance:"trivial"});
+      }
+      const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
+      return ok({imported:pending.length,scanned:matching.length,skipped_imported,deferred_by_limit:0,no_installed_stores:false,by_platform});
     }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");
@@ -403,6 +506,42 @@ export function extendFixture(state) {
       const grant = {id:"00000000-0000-4000-8000-" + String(100 + grants.length).padStart(12, "0"), label:body.label, root_id:root, created_at:stamp, revoked:false};
       grants.push(grant);
       return ok({grant, token:"synthetic-grant-token-" + grants.length}, 201);
+    }
+    if (key === "POST /v1/models/active/probe") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      if (Array.isArray(body) || Object.keys(body).some(k => k !== "text")) problem(400,"invalid_request","Invalid active model probe request.");
+      if ("text" in body && typeof body.text !== "string") problem(400,"invalid_request","Probe text must be a string.");
+      const eng = activeEngine?.() ?? "cpu";
+      const mod = activeModel?.();
+      return ok({selected:eng.toUpperCase(), backend:eng==="mlx"?"mlx":"onnx", fallbacks:[], fallbacks_scope:"engine_selection", cpu_node_fallback:eng==="cpu"?"not_applicable":"allowed", node_assignment:"not_measured", ready:true, dimensions:mod?.dimensions ?? 1024, elapsed_ms:4, cosine:1, reference:"CPU", model:mod?.id ?? active?.() ?? "m3"});
+    }
+    if (key === "POST /v1/index/rebuild") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      if (Array.isArray(body) || !body || typeof body !== "object" || Object.keys(body).length > 0) problem(400,"invalid_request","Invalid index rebuild request.");
+      if ([...ops.values()].some(o => (o.kind === "model_switch" || o.kind === "model_download" || o.kind === "index_rebuild") && o.state === "running" && canAccessOperation(o))) {
+        problem(409,"operation_in_progress","Another model operation is running.");
+      }
+      const mod = activeModel?.();
+      const scopeKey = `${space}:${mod?.id ?? "m3"}`;
+      let seen = indexedRevisions.get(scopeKey);
+      if (!seen) {
+        seen = new Map();
+        indexedRevisions.set(scopeKey, seen);
+      }
+      const sig = item => JSON.stringify([reviews.get(item.id)?.[0]?.record_revision ?? null, item]);
+      const reembedded = items.filter(item => seen.get(item.id) !== sig(item)).length;
+      const snapshot = items.map(item => [item.id, sig(item)]);
+      return ok(startOperation("index_rebuild",{
+        reembedded,
+        dims:mod?.dimensions ?? 768,
+        commit:() => {
+          seen.clear();
+          for (const [id, rev] of snapshot) seen.set(id, rev);
+        },
+      }),202);
+    }
+    if (key === "POST /v1/memories/share/preview" || key === "POST /v1/memories/share/import") {
+      return handleShareImportRoute({ key, body, items, ok, create, problem });
     }
   };
 }

@@ -98,6 +98,17 @@ pub fn read_share_file(path: &std::path::Path) -> Result<crate::share::SharePayl
 /// Return Core-proposed candidates and a suggested root when no candidate exists.
 ///
 /// Rule from "AI picks the attach point": without --parent, only emit the bill; the attach decision stays with the AI (model lives in main).
+#[derive(Debug)]
+pub struct ShareImportConflict(pub String);
+
+impl std::fmt::Display for ShareImportConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ShareImportConflict {}
+
 pub fn share_candidates_with(
     payload: &crate::share::SharePayload,
     embedder: &BgeEmbedder,
@@ -105,10 +116,19 @@ pub fn share_candidates_with(
     let keys = auth::load_local_session()
         .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
+    share_candidates_from_store(&store, &keys, payload, embedder.model_name())
+}
+
+pub fn share_candidates_from_store(
+    store: &LocalStore,
+    keys: &SessionKeys,
+    payload: &crate::share::SharePayload,
+    model: &str,
+) -> Result<serde_json::Value> {
     let all = store.all(false)?;
     let query = crate::share::mount_query(payload);
-    require_candidates_ready(&store, &all)?;
-    let report = candidate_report(&keys, embedder, &all, &query)?;
+    require_candidates_ready(store, &all)?;
+    let report = candidate_report_for_model(keys, model, &all, &query)?;
     let mut out: Vec<serde_json::Value> = Vec::new();
     for (bucket, verdict) in [
         (&report.merge, "same-topic/merge"),
@@ -154,6 +174,39 @@ pub fn import_share_payload(
     let keys = auth::load_local_session()
         .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
+    let report = import_share_payload_into_store(
+        &store,
+        &keys,
+        &current_user(),
+        payload,
+        attach_parent,
+        force,
+        embedder.model_name(),
+        Some(embedder),
+        || true,
+    )?;
+    // Auto-sync after write: same as App::auto_sync (existing env assembly entry)
+    if autosync_active() && remote_configured() {
+        if let Err(e) =
+            crate::sync::build_remote_from_env().and_then(|remote| sync_all(&keys, &store, &remote))
+        {
+            eprintln!("warning: auto-sync failed (saved locally; retry later): {e}");
+        }
+    }
+    Ok(report)
+}
+
+pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
+    store: &LocalStore,
+    keys: &SessionKeys,
+    owner: &str,
+    payload: &crate::share::SharePayload,
+    attach_parent: &str,
+    force: bool,
+    model: &str,
+    embedder: Option<&E>,
+    admit: impl FnOnce() -> bool,
+) -> Result<ImportReport> {
     // Resolve the attach point first (prefix ok); fail loudly, do not silently become a root
     let parent = if attach_parent.trim().is_empty() {
         String::new()
@@ -166,7 +219,7 @@ pub fn import_share_payload(
     // (e.g. hanging the shared subtree under a same-topic local entry as a supplement) — same as attach skipping store-judge.
     if !force && parent.is_empty() {
         let all = store.all(false)?;
-        require_candidates_ready(&store, &all)?;
+            require_candidates_ready(store, &all)?;
         let mut conflicts: Vec<serde_json::Value> = Vec::new();
         for it in &payload.items {
             let q = if it.content.trim().is_empty() {
@@ -177,7 +230,7 @@ pub fn import_share_payload(
             if q.trim().is_empty() {
                 continue;
             }
-            let report = candidate_report(&keys, embedder, &all, &q)?;
+            let report = candidate_report_for_model(keys, model, &all, &q)?;
             for s in &report.merge {
                 conflicts.push(serde_json::json!({
                     "incoming": it.title,
@@ -212,7 +265,7 @@ pub fn import_share_payload(
                 })
                 .collect();
             lines.sort();
-            anyhow::bail!(
+            return Err(ShareImportConflict(format!(
                 "import blocked: {} payload items match existing entries; writing them would create sibling duplicates.\n{}\n\
                  pick one explicitly:\n\
                  \x20 1) attach under the same-topic entry: share-import <file> --parent <short-id> --go\n\
@@ -221,27 +274,33 @@ pub fn import_share_payload(
                  \x20 3) confirm it is a new fact and should sit as a sibling: share-import <file> --go --force",
                 conflicts.len(),
                 lines.join("\n")
-            );
+            ))
+            .into());
         }
     }
-    let new_ids: Vec<String> = payload
+    let active_items: Vec<_> = payload
         .items
+        .iter()
+        .filter(|it| !it.content.trim().is_empty())
+        .cloned()
+        .collect();
+    let skipped = payload.items.len() - active_items.len();
+    let new_ids: Vec<String> = active_items
         .iter()
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect();
     let (parents, reattached, orphaned) =
-        crate::share::remap_parents(&payload.items, &new_ids, &parent)?;
-    let mut entries = Vec::with_capacity(payload.items.len());
-    let mut skipped = 0usize;
-    for (i, it) in payload.items.iter().enumerate() {
-        if it.content.trim().is_empty() {
-            skipped += 1;
-            continue;
-        }
+        crate::share::remap_parents(&active_items, &new_ids, &parent)?;
+    let mut entries = Vec::with_capacity(active_items.len());
+    for (i, it) in active_items.iter().enumerate() {
         it.metadata.validate()?;
         crate::memory::model::metadata::validate_extra_fields(&it.unknown_fields)?;
         let kind = it.kind.trim().to_lowercase();
-        let parsed_kind = Kind::try_from_str(&kind).ok_or_else(|| anyhow!("unsupported_metadata: unknown imported memory kind"))?;
+        let parsed_kind = Kind::try_from_str(&kind).ok_or_else(|| {
+            crate::share::InvalidSharePayload(format!(
+                "unsupported_metadata: unknown imported memory kind: {kind}"
+            ))
+        })?;
         let importance = match it.importance.trim() {
             "important" => "important",
             _ => "trivial",
@@ -268,7 +327,7 @@ pub fn import_share_payload(
             title: it.title.clone(),
             content: it.content.clone(),
             // Own as this machine's account: import becomes local memory (do not inherit the sharer's user, or server routing breaks)
-            user: current_user(),
+            user: owner.to_owned(),
             computer: String::new(),
             project: String::new(),
             device: device_tag(),
@@ -280,9 +339,10 @@ pub fn import_share_payload(
             importance: importance.to_owned(),
         });
     }
-    let relation_ids: HashMap<String,String> = payload.items.iter().zip(new_ids.iter())
-        .filter(|(item,_)| !item.content.trim().is_empty()).map(|(item,id)| (item.id.clone(),id.clone())).collect();
-    remap_relations(&mut entries,&relation_ids)?;
+    let relation_ids: HashMap<String,String> = active_items.iter().zip(new_ids.iter())
+        .map(|(item,id)| (item.id.clone(),id.clone())).collect();
+    remap_relations(&mut entries,&relation_ids)
+        .map_err(|err| crate::share::InvalidSharePayload(err.to_string()))?;
     let report = ImportReport {
         imported: entries.len(),
         skipped,
@@ -294,21 +354,23 @@ pub fn import_share_payload(
         return Ok(report);
     }
     for entry in &entries {
-        crate::metadata_gate::ensure_write(&store, entry)?;
-        crate::metadata_gate::ensure_sources(&keys, &store, entry)?;
+        crate::metadata_gate::ensure_write(store, entry)?;
+        crate::metadata_gate::ensure_sources(keys, store, entry)?;
     }
     let stored = entries
         .iter()
-        .map(|e| MemoryEngine::seal(&keys, embedder, e, &e.user))
+        .map(|e| match embedder {
+            Some(emb) => MemoryEngine::seal(keys, emb, e, &e.user),
+            None => MemoryEngine::seal_for_indexing(keys, e, &e.user),
+        })
         .collect::<Result<Vec<_>>>()?;
+    if !admit() {
+        anyhow::bail!("share import admission cancelled");
+    }
     store.import_batch(&stored)?;
-    // Auto-sync after write: same as App::auto_sync (existing env assembly entry)
-    if autosync_active() && remote_configured() {
-        if let Err(e) =
-            crate::sync::build_remote_from_env().and_then(|remote| sync_all(&keys, &store, &remote))
-        {
-            eprintln!("warning: auto-sync failed (saved locally; retry later): {e}");
-        }
+    if embedder.is_none() && !stored.is_empty() {
+        crate::service::notify_index();
+        crate::service::notify_autosync();
     }
     Ok(report)
 }

@@ -602,6 +602,60 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/models/active/probe:
+    post:
+      operationId: probeActiveModel
+      tags: [models]
+      summary: Probe the active serving embedding model
+      description: Run trial inference on the active serving model (including CPU-reference comparison when supported by the backend) and return timing and selection telemetry.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActiveModelProbeRequest"
+      responses:
+        "200":
+          description: Active model trial inference result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActiveModelProbeResponse"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/index/rebuild:
+    post:
+      operationId: rebuildIndex
+      tags: [models]
+      summary: Repair missing or outdated memory embeddings for the serving model
+      description: Repair missing or outdated memory embeddings for the active model generation and schedule diary deep repair for the serving library.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IndexRebuildRequest"
+      responses:
+        "202":
+          description: Index rebuild operation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationAccepted"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
+        "409":
+          description: Conflicting model or index operation in progress
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/models/probe:
     post:
       operationId: probeModel
@@ -1241,6 +1295,78 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/memories/share/preview:
+    post:
+      operationId: previewMemoryShareImport
+      tags: [memories]
+      summary: Preview candidate attach points for a shared memory subtree payload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareImportPreviewRequest"
+      responses:
+        "200":
+          description: Candidate attach points for the shared subtree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareImportPreviewResponse"
+        "400":
+          description: Invalid share payload or request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Target store embeddings are not ready for candidate scoring
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/memories/share/import:
+    post:
+      operationId: importMemoryShare
+      tags: [memories]
+      summary: Import a shared memory subtree payload into the store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareImportRequest"
+      responses:
+        "200":
+          description: Share subtree import summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareImportResponse"
+        "400":
+          description: Invalid share payload or request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Specified parent memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Same-topic import conflict or ambiguous parent prefix
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/sessions/import/preview:
     get:
       operationId: previewSessionImport
@@ -1311,6 +1437,51 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/sessions/import/apply:
+    post:
+      operationId: applySessionImport
+      tags: [sessions]
+      summary: Import pending local coding-agent sessions into memories
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionImportApplyRequest"
+      responses:
+        "200":
+          description: Session import result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionImportApplyResponse"
+        "400":
+          description: Invalid session import request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Workspace is read-only
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Session import outcome unknown or conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "415":
+          description: Content-Type must be application/json
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/organize/classify/plan:
     get:
       operationId: getOrganizeClassifyPlan
@@ -1331,6 +1502,63 @@ paths:
                 $ref: "#/components/schemas/OrganizeClassifyPlanResponse"
         "400":
           description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/organize/classify:
+    post:
+      operationId: applyOrganizeClassify
+      tags: [organize]
+      summary: Classify memories with configured model backend and optionally apply auto reparenting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizeClassifyRequest"
+      responses:
+        "200":
+          description: Classification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizeClassifyResponse"
+        "400":
+          description: Invalid classification request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Workspace is read-only
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Root memory not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Backend unconfigured, ambiguous root, library changed, or outcome unknown
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "413":
+          description: Request body exceeds limit
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "415":
+          description: Content-Type must be application/json
           content:
             application/problem+json:
               schema:
@@ -2902,6 +3130,47 @@ components:
         active:
           type: boolean
 
+    ActiveModelProbeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+
+    ActiveModelProbeResponse:
+      type: object
+      additionalProperties: false
+      required: [selected, ready, dimensions, elapsed_ms, model]
+      properties:
+        selected:
+          type: string
+        backend:
+          type: string
+        fallbacks:
+          type: array
+          items:
+            type: string
+        fallbacks_scope:
+          type: string
+        cpu_node_fallback:
+          type: string
+        node_assignment:
+          type: string
+        ready:
+          type: boolean
+        dimensions:
+          type: integer
+          minimum: 1
+        elapsed_ms:
+          type: integer
+          minimum: 0
+        cosine:
+          type: number
+        reference:
+          type: string
+        model:
+          type: string
+
     ModelProbeRequest:
       type: object
       required: [model_id]
@@ -3001,6 +3270,8 @@ components:
           minimum: 0
         message:
           type: string
+        result:
+          type: object
         error:
           oneOf:
             - $ref: "#/components/schemas/ProblemDetails"
@@ -4038,6 +4309,88 @@ components:
           type: "string"
         payload:
           type: "string"
+    ShareImportCandidate:
+      type: "object"
+      required: ["id", "short_id", "title", "score", "suggest"]
+      properties:
+        id:
+          type: "string"
+        short_id:
+          type: "string"
+        title:
+          type: "string"
+        score:
+          type: "number"
+        suggest:
+          type: "string"
+    ShareImportPreviewRequest:
+      type: "object"
+      required: ["payload"]
+      additionalProperties: false
+      properties:
+        payload:
+          type: "string"
+          minLength: 1
+        title:
+          type: "string"
+        space_id:
+          type: "string"
+    ShareImportPreviewResponse:
+      type: "object"
+      required: ["root_title", "count", "chars", "from", "candidates", "hint"]
+      properties:
+        root_title:
+          type: "string"
+        count:
+          type: "integer"
+          minimum: 0
+        chars:
+          type: "integer"
+          minimum: 0
+        from:
+          type: "string"
+        candidates:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ShareImportCandidate"
+        hint:
+          type: "string"
+    ShareImportRequest:
+      type: "object"
+      required: ["payload"]
+      additionalProperties: false
+      properties:
+        payload:
+          type: "string"
+          minLength: 1
+        parent:
+          type: "string"
+        title:
+          type: "string"
+        force:
+          type: "boolean"
+        space_id:
+          type: "string"
+    ShareImportResponse:
+      type: "object"
+      required: ["root_title", "imported", "skipped", "reattached", "orphaned", "parent"]
+      properties:
+        root_title:
+          type: "string"
+        imported:
+          type: "integer"
+          minimum: 0
+        skipped:
+          type: "integer"
+          minimum: 0
+        reattached:
+          type: "integer"
+          minimum: 0
+        orphaned:
+          type: "integer"
+          minimum: 0
+        parent:
+          type: "string"
     ClassifyPlanOp:
       type: "object"
       required: ["id", "parent"]
@@ -4085,6 +4438,58 @@ components:
           minimum: 0
         summary:
           $ref: "#/components/schemas/ClassifyPlanSummary"
+    OrganizeClassifyRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 100000
+        root:
+          type: "string"
+        backend:
+          type: "string"
+          enum: ["ds", "jev"]
+        all:
+          type: "boolean"
+        causal:
+          type: "boolean"
+        auto:
+          type: "boolean"
+        space_id:
+          type: "string"
+    OrganizeClassifyResponse:
+      type: "object"
+      required: ["mode", "applied", "summary", "items", "ops", "warnings"]
+      properties:
+        mode:
+          type: "string"
+        applied:
+          type: "integer"
+          minimum: 0
+        summary:
+          type: "object"
+        items:
+          type: "array"
+          items:
+            type: "object"
+        ops:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/ClassifyPlanOp"
+        warnings:
+          type: "array"
+          items:
+            type: "string"
+        backend:
+          type: "string"
+        api_base:
+          type: "string"
+        model:
+          type: "string"
+        report:
+          type: "object"
     SessionImportTarget:
       type: "object"
       required: ["id", "name", "installed", "roots"]
@@ -4146,6 +4551,44 @@ components:
           type: "array"
           items:
             type: "object"
+    SessionImportApplyRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        id:
+          type: "string"
+        since:
+          type: "string"
+        cwd:
+          type: "string"
+        model:
+          type: "string"
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 2000
+    SessionImportApplyResponse:
+      type: "object"
+      required: ["imported", "scanned", "skipped_imported", "deferred_by_limit", "no_installed_stores", "by_platform"]
+      properties:
+        imported:
+          type: "integer"
+          minimum: 0
+        scanned:
+          type: "integer"
+          minimum: 0
+        skipped_imported:
+          type: "integer"
+          minimum: 0
+        deferred_by_limit:
+          type: "integer"
+          minimum: 0
+        no_installed_stores:
+          type: "boolean"
+        by_platform:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/SessionImportPreviewPlatformCount"
     MemoryExportResponse:
       type: "object"
       required: ["exported", "items"]
@@ -4193,3 +4636,6 @@ components:
           type: "string"
         capabilities:
           type: "object"
+    IndexRebuildRequest:
+      type: "object"
+      additionalProperties: false

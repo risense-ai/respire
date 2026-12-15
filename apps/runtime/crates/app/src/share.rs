@@ -26,6 +26,16 @@ pub const SUGGESTED_FILE: &str = "respire-share.txt";
 pub const MARK_BEGIN: &str = "-----BEGIN respire SHARE-----";
 pub const MARK_END: &str = "-----END respire SHARE-----";
 
+/// Typed error for structurally invalid share payloads (duplicate IDs, missing IDs, parent cycles).
+#[derive(Debug)]
+pub struct InvalidSharePayload(pub String);
+impl std::fmt::Display for InvalidSharePayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for InvalidSharePayload {}
+
 /// One memory in the payload (plaintext form, no embedding/ciphertext/user).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareItem {
@@ -111,15 +121,21 @@ pub fn decode(text: &str) -> Result<SharePayload> {
     Err(last_err.unwrap_or_else(|| anyhow!("payload parse failed")))
 }
 
+const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+
 /// One base64 body → payload.
 fn decode_body(body: &str) -> Result<SharePayload> {
     let packed = base64::engine::general_purpose::STANDARD
         .decode(body.as_bytes())
         .map_err(|e| anyhow!("payload base64 decode failed: {e}"))?;
-    let mut gz = flate2::read::GzDecoder::new(packed.as_slice());
+    let gz = flate2::read::GzDecoder::new(packed.as_slice());
     let mut json = Vec::new();
-    gz.read_to_end(&mut json)
+    gz.take((MAX_DECOMPRESSED_BYTES + 1) as u64)
+        .read_to_end(&mut json)
         .map_err(|e| anyhow!("payload decompress failed (maybe truncated): {e}"))?;
+    if json.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(InvalidSharePayload("share payload exceeds decompressed size limit".into()).into());
+    }
     let payload: SharePayload =
         serde_json::from_slice(&json).map_err(|e| anyhow!("payload JSON parse failed: {e}"))?;
     if payload.v != 1 {
@@ -338,10 +354,10 @@ pub fn remap_parents(
     let mut old_index = std::collections::HashMap::new();
     for (i, it) in items.iter().enumerate() {
         if it.id.is_empty() {
-            return Err(anyhow!("payload item {} missing id", i + 1));
+            return Err(InvalidSharePayload(format!("payload item {} missing id", i + 1)).into());
         }
         if old_index.insert(it.id.as_str(), i).is_some() {
-            return Err(anyhow!("duplicate id in payload: {}", it.id));
+            return Err(InvalidSharePayload(format!("duplicate id in payload: {}", it.id)).into());
         }
     }
     // Parent-chain cycle check: iterate so a deep tree cannot overflow the stack
@@ -354,7 +370,7 @@ pub fn remap_parents(
                 break;
             }
             if !chain.insert(i) {
-                return Err(anyhow!("payload parent chain contains a cycle \u{2014} import refused"));
+                return Err(InvalidSharePayload("payload parent chain contains a cycle \u{2014} import refused".into()).into());
             }
             cursor = old_index.get(items[i].parent_id.as_str()).copied();
         }

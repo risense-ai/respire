@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,9 +16,10 @@ import (
 )
 
 type RuntimeHTTPError struct {
-	Status int
-	Code   string
-	Detail string
+	Status       int
+	Code         string
+	Detail       string
+	ValidProblem bool
 }
 
 func (e *RuntimeHTTPError) Error() string {
@@ -71,17 +73,36 @@ func sdkJSON(response *http.Response, err error) (json.RawMessage, error) {
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		var problem runtimesdk.ProblemDetails
-		if decodeErr := json.NewDecoder(response.Body).Decode(&problem); decodeErr != nil {
+		dec := json.NewDecoder(response.Body)
+		if decodeErr := dec.Decode(&problem); decodeErr != nil {
 			return nil, &RuntimeHTTPError{Status: response.StatusCode, Detail: decodeErr.Error()}
 		}
-		return nil, &RuntimeHTTPError{Status: response.StatusCode, Code: problem.Code, Detail: problem.Title + ": " + problem.Detail}
+		var trailing any
+		trailingEOF := errors.Is(dec.Decode(&trailing), io.EOF)
+		validProblem := trailingEOF &&
+			strings.TrimSpace(problem.Type) != "" &&
+			strings.TrimSpace(problem.Title) != "" &&
+			strings.TrimSpace(problem.Detail) != "" &&
+			strings.TrimSpace(problem.Code) != "" &&
+			problem.Status == response.StatusCode
+		return nil, &RuntimeHTTPError{
+			Status:       response.StatusCode,
+			Code:         problem.Code,
+			Detail:       problem.Title + ": " + problem.Detail,
+			ValidProblem: validProblem,
+		}
 	}
 	if response.StatusCode == http.StatusNoContent {
 		return json.RawMessage("{}"), nil
 	}
 	var raw json.RawMessage
-	if err := json.NewDecoder(response.Body).Decode(&raw); err != nil {
+	dec := json.NewDecoder(response.Body)
+	if err := dec.Decode(&raw); err != nil {
 		return nil, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after JSON response")
 	}
 	return raw, nil
 }

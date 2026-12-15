@@ -16,6 +16,8 @@ const cases = [
   ["GET /v1/models/catalog",200], ["GET /v1/models/active-assets",200],
   ["POST /v1/models/switch",202,{model_id:"m3"}], ["POST /v1/models/downloads",202,{model_id:"granite-97m-r2"}],
   ["POST /v1/models/probe",200,{model_id:"granite-311m-r2",variant:"quint8_avx2",engine:"cpu"}],
+  ["POST /v1/models/active/probe",200,{text:"benchmark 0"}],
+  ["POST /v1/index/rebuild",202],
   ["POST /v1/models/delete",200,{model_id:"bge-base-zh-v1.5",variant:"quantized"}],
   ["GET /v1/operations/{operationId}",200], ["DELETE /v1/operations/{operationId}",202],
   ["GET /v1/operations/{operationId}/events",200], ["GET /v1/spaces",200], ["POST /v1/spaces",201,{name:"New space"}],
@@ -48,10 +50,14 @@ const cases = [
   ["GET /v1/materials/book",200,undefined,"root=note-1"], ["GET /v1/materials/portrait",200],
   ["GET /v1/materials/tree",200,undefined,"root=note-1"],
   ["GET /v1/memories/share",200,undefined,"root=note-1"],
+  ["POST /v1/memories/share/preview",200,{payload:JSON.stringify({v:1,kind:"subtree",root_title:"Preview",items:[{id:"s1",title:"Preview",content:"hello"}]})}],
+  ["POST /v1/memories/share/import",200,{payload:JSON.stringify({v:1,kind:"subtree",root_title:"Import",items:[{id:"s1",title:"Import Unique",content:"hello",kind:"context"}]}),force:true}],
   ["GET /v1/memories/export",200],
   ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
   ["GET /v1/organize/classify/plan",200],
+  ["POST /v1/organize/classify",200,{}],
   ["GET /v1/sessions/import/preview",200], ["GET /v1/sessions/import/targets",200],
+  ["POST /v1/sessions/import/apply",200,{}],
   ["POST /v1/organize/resort/preview",200,{ops:[{id:"note-3",parent:"note-1"}]}],
   ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}]
 ];
@@ -82,9 +88,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 84 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,84);
-  assert.equal(cases.length,84);
+test("canonical parity is exactly 90 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,90);
+  assert.equal(cases.length,90);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));

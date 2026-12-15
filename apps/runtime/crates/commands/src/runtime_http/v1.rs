@@ -100,6 +100,7 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .merge(private_backup_route::routes(bound))
         .merge(model_actions::routes(bound))
         .merge(model_engine::routes(bound))
+        .merge(operations::index_rebuild::routes(bound))
         .merge(reads::routes(bound))
         .merge(diagnostics::routes(bound))
         .merge(materials::routes(bound))

@@ -111,10 +111,19 @@ pub fn candidate_report<E: crate::memory::search::Embedder>(
     all: &[crate::memory::model::StoredMemory],
     content: &str,
 ) -> Result<CandidateReport> {
+    candidate_report_for_model(keys, embedder.model_name(), all, content)
+}
+
+pub fn candidate_report_for_model(
+    keys: &crate::memory::SessionKeys,
+    model: &str,
+    all: &[crate::memory::model::StoredMemory],
+    content: &str,
+) -> Result<CandidateReport> {
     respire_core_sdk::execute(
         "candidate_report",
         serde_json::json!({
-            "model":embedder.model_name(), "snapshots":respire_crypto::engine::snapshots(keys, all)?, "content":content,
+            "model":model, "snapshots":respire_crypto::engine::snapshots(keys, all)?, "content":content,
         }),
     )
 }

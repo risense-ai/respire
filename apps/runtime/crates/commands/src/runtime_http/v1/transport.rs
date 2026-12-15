@@ -213,29 +213,40 @@ pub(super) async fn json<T: DeserializeOwned>(body: Body, limit: usize) -> V1Res
     json_optional(body, limit).await?.ok_or_else(invalid)
 }
 
+async fn read_body_bytes(incoming: Body, limit: usize) -> V1Result<body::Bytes> {
+    match tokio::time::timeout(
+        crate::network::IO_WAIT,
+        body::to_bytes(incoming, limit.min(super::super::MAX_BODY as usize)),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(Problem::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "request_body_limit",
+            "Request body exceeds route limit",
+        )),
+        Err(_) => Err(Problem::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_body_timeout",
+            "Request body incomplete",
+        )),
+    }
+}
+
+pub(super) async fn json_object<T: DeserializeOwned>(incoming: Body, limit: usize) -> V1Result<T> {
+    let bytes = read_body_bytes(incoming, limit).await?;
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| invalid())
+}
+
 pub(super) async fn json_optional<T: DeserializeOwned>(
     incoming: Body,
     limit: usize,
 ) -> V1Result<Option<T>> {
-    let bytes = match tokio::time::timeout(crate::network::IO_WAIT, body::to_bytes(incoming, limit.min(super::super::MAX_BODY as usize)))
-        .await
-    {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => {
-            return Err(Problem::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request_body_limit",
-                "Request body exceeds route limit",
-            ))
-        }
-        Err(_) => {
-            return Err(Problem::new(
-                StatusCode::REQUEST_TIMEOUT,
-                "request_body_timeout",
-                "Request body incomplete",
-            ))
-        }
-    };
+    let bytes = read_body_bytes(incoming, limit).await?;
     if bytes.is_empty() {
         return Ok(None);
     }

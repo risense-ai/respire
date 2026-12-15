@@ -167,6 +167,19 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 crate::rpc_serve::mark_http_fixture_ready();
                 return model_switch_tests::check_routes(&app).await;
             }
+            if test == session_import_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                session_import_tests::check(&app).await?;
+                return session_import_tests::check_apply(&app).await;
+            }
+            if test == organize_plan_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                return organize_plan_tests::check(&app).await;
+            }
+            if test == memory_share_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                return memory_share_tests::check_import(&app).await;
+            }
             if test == super::model_download::tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
                 return super::model_download::tests::check_worker(&app).await;
