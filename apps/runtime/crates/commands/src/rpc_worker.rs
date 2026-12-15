@@ -491,6 +491,8 @@ pub(crate) fn wire_generation() -> u64 {
     generation_on_wire(GENERATION.load(Ordering::Acquire))
 }
 
+pub(crate) fn global_generation() -> usize { GENERATION.load(Ordering::Acquire) }
+
 pub fn sync_generation() -> usize {
     SYNC_CONTEXT
         .with(|context| context.get().map(|v| v.0))

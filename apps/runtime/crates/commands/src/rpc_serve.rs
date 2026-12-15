@@ -261,6 +261,7 @@ static SYNC_KICK: Mutex<SyncSchedule> = Mutex::new(SyncSchedule {
     backoff: 0,
     blocked_generation: None,
     last_success: None,
+    last_success_generation: None,
 });
 struct SyncSchedule {
     due: Option<Instant>,
@@ -268,6 +269,7 @@ struct SyncSchedule {
     backoff: u32,
     blocked_generation: Option<usize>,
     last_success: Option<u64>,
+    last_success_generation: Option<usize>,
 }
 
 enum ManualSync {
@@ -284,15 +286,16 @@ impl ManualSync {
 }
 
 impl SyncSchedule {
-    fn record_success(&mut self, synchronized: bool) {
+    fn record_success(&mut self, generation: usize, current_generation: usize, synchronized: bool) {
+        if generation != current_generation {
+            return;
+        }
         self.backoff = 0;
         self.blocked_generation = None;
-        if synchronized {
-            self.last_success = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|value| value.as_secs());
-        }
+    if synchronized {
+        self.last_success = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|v| v.as_secs());
+        self.last_success_generation = Some(generation);
+    }
     }
 }
 static SYNC_CV: Condvar = Condvar::new();
@@ -535,7 +538,9 @@ pub fn enqueue_recall_stats_local(stats: RecallStats, generation: usize) {
 
 pub fn sync_scheduler_status() -> Value {
     let state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
-    let blocked = state.blocked_generation == Some(GENERATION.load(Ordering::Acquire));
+    let current_gen = GENERATION.load(Ordering::Acquire);
+    let blocked = state.blocked_generation == Some(current_gen);
+    let last_success = (state.last_success_generation == Some(current_gen)).then_some(state.last_success).flatten();
     let phase = if sync_running() {
         "running"
     } else if blocked {
@@ -548,16 +553,19 @@ pub fn sync_scheduler_status() -> Value {
         "idle"
     };
     json!({"state":phase, "next_run_ms":state.due.map(|due| due.saturating_duration_since(Instant::now()).as_millis() as u64),
-        "manual_waiters":state.manual.len(), "last_success_unix":state.last_success})
+        "manual_waiters":state.manual.len(), "last_success_unix":last_success})
 }
 
 pub fn context_changed() {
     if let Err(error) = respire_app::resident::clear() {
         eprintln!("resident catalog reset failed: {error:#}");
     }
+    crate::sync_flow::clear_sync_live();
     let mut state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
     state.blocked_generation = None;
     state.backoff = 0;
+    state.last_success = None;
+    state.last_success_generation = None;
     state.due = Some(Instant::now() + Duration::from_secs(3));
     drop(state);
     SYNC_CV.notify_one();

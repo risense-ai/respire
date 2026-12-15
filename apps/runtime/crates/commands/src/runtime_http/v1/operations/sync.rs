@@ -44,6 +44,7 @@ pub(super) async fn enqueue(
             job,
             remote,
             boundary,
+            generation: crate::rpc_worker::sync_generation(),
         })
         .map_err(|_| transport::unavailable())?;
         Ok(receipt)
@@ -65,6 +66,7 @@ pub(crate) struct PendingSync {
     job: Job,
     remote: RemoteTransport,
     boundary: i64,
+    pub(crate) generation: usize,
 }
 
 impl PendingSync {
@@ -79,7 +81,7 @@ impl PendingSync {
         let control = DispatchSync(&self.job);
         let result = sync::sync_with_access(&self.remote, &control, Some(self.boundary));
         let cancelled = result.as_ref().is_err_and(|error| error.is::<Cancelled>());
-        crate::sync_flow::record_sync_result((!cancelled).then_some(&result));
+        crate::sync_flow::record_sync_result(self.generation, (!cancelled).then_some(&result));
         match result {
             Ok(stats) => {
                 self.job.finish(Phase::Completed);

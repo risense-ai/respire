@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -160,5 +161,72 @@ func TestDownloadAllProbesRejectedNeverDownloads(t *testing.T) {
 	}
 	if nonRangeRequests.Load() != 0 {
 		t.Fatalf("expected 0 non-Range downloads when probe failed, got %d", nonRangeRequests.Load())
+	}
+}
+
+func TestAllMirrorsDownFallbackDrill(t *testing.T) {
+	payload, hexSum := makeSyntheticPayload(128 * 1024)
+	var originDown atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/m-502/"):
+			w.WriteHeader(http.StatusBadGateway)
+		case strings.HasPrefix(r.URL.Path, "/m-html/"):
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("<html>down</html>"))
+		case strings.HasPrefix(r.URL.Path, "/m-hang/"):
+			time.Sleep(400 * time.Millisecond)
+		case r.URL.Path == "/origin/respire.bin":
+			if originDown.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.Header.Get("Range") == "bytes=0-65535" {
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[:65536])
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	targetURL := srv.URL + "/origin/respire.bin"
+	mirrors := []Mirror{
+		{ID: "m-502", Prefix: srv.URL + "/m-502/"},
+		{ID: "m-html", Prefix: srv.URL + "/m-html/"},
+		{ID: "m-hang", Prefix: srv.URL + "/m-hang/"},
+	}
+	candidates := BuildCandidates(targetURL, mirrors, true)
+
+	dest := filepath.Join(t.TempDir(), "payload.part")
+	winner, err := DownloadVerified(context.Background(), srv.Client(), candidates, int64(len(payload)), hexSum, dest, DownloadOptions{
+		ProbeTimeout: 150 * time.Millisecond,
+		IdleTimeout:  500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected direct origin fallback when all mirrors down: %v", err)
+	}
+	if !winner.Origin || winner.ID != "origin" {
+		t.Fatalf("expected origin fallback winner, got %+v", winner)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("unexpected fallback payload: err=%v", err)
+	}
+
+	// Total outage (mirrors + origin down) must fail closed.
+	originDown.Store(true)
+	dest2 := filepath.Join(t.TempDir(), "outage.part")
+	if _, err := DownloadVerified(context.Background(), srv.Client(), candidates, int64(len(payload)), hexSum, dest2, DownloadOptions{
+		ProbeTimeout: 150 * time.Millisecond,
+		IdleTimeout:  500 * time.Millisecond,
+	}); err == nil || !strings.Contains(err.Error(), "no healthy download candidates") {
+		t.Fatalf("expected fail-closed on total outage, got: %v", err)
 	}
 }
