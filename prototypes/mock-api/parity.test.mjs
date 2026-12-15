@@ -17,6 +17,7 @@ const cases = [
   ["POST /v1/models/switch",202,{model_id:"m3"}], ["POST /v1/models/downloads",202,{model_id:"granite-97m-r2"}],
   ["POST /v1/models/probe",200,{model_id:"granite-311m-r2",variant:"quint8_avx2",engine:"cpu"}],
   ["POST /v1/models/active/probe",200,{text:"benchmark 0"}],
+  ["POST /v1/index/rebuild",202],
   ["POST /v1/models/delete",200,{model_id:"bge-base-zh-v1.5",variant:"quantized"}],
   ["GET /v1/operations/{operationId}",200], ["DELETE /v1/operations/{operationId}",202],
   ["GET /v1/operations/{operationId}/events",200], ["GET /v1/spaces",200], ["POST /v1/spaces",201,{name:"New space"}],
@@ -85,9 +86,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 87 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,87);
-  assert.equal(cases.length,87);
+test("canonical parity is exactly 88 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,88);
+  assert.equal(cases.length,88);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));

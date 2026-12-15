@@ -6,8 +6,9 @@ export function extendFixture(state) {
   const purged = new Set();
   const resortResetBaseline = new Map();
   const importedSessions = new Set();
+  const indexedRevisions = new Map();
   const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
-  return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active,activeEngine,activeModel,itemById,text,validateMemory,ok,record,create,update}) {
+  return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active,activeEngine,activeModel,startOperation,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
     const unitMin = (fallback) => {
       const raw = url.searchParams.get("min");
@@ -512,6 +513,31 @@ export function extendFixture(state) {
       const eng = activeEngine?.() ?? "cpu";
       const mod = activeModel?.();
       return ok({selected:eng.toUpperCase(), backend:eng==="mlx"?"mlx":"onnx", fallbacks:[], fallbacks_scope:"engine_selection", cpu_node_fallback:eng==="cpu"?"not_applicable":"allowed", node_assignment:"not_measured", ready:true, dimensions:mod?.dimensions ?? 1024, elapsed_ms:4, cosine:1, reference:"CPU", model:mod?.id ?? active?.() ?? "m3"});
+    }
+    if (key === "POST /v1/index/rebuild") {
+      if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
+      if (Array.isArray(body) || !body || typeof body !== "object" || Object.keys(body).length > 0) problem(400,"invalid_request","Invalid index rebuild request.");
+      if ([...ops.values()].some(o => (o.kind === "model_switch" || o.kind === "model_download" || o.kind === "index_rebuild") && o.state === "running" && canAccessOperation(o))) {
+        problem(409,"operation_in_progress","Another model operation is running.");
+      }
+      const mod = activeModel?.();
+      const scopeKey = `${space}:${mod?.id ?? "m3"}`;
+      let seen = indexedRevisions.get(scopeKey);
+      if (!seen) {
+        seen = new Map();
+        indexedRevisions.set(scopeKey, seen);
+      }
+      const sig = item => JSON.stringify([reviews.get(item.id)?.[0]?.record_revision ?? null, item]);
+      const reembedded = items.filter(item => seen.get(item.id) !== sig(item)).length;
+      const snapshot = items.map(item => [item.id, sig(item)]);
+      return ok(startOperation("index_rebuild",{
+        reembedded,
+        dims:mod?.dimensions ?? 768,
+        commit:() => {
+          seen.clear();
+          for (const [id, rev] of snapshot) seen.set(id, rev);
+        },
+      }),202);
     }
   };
 }

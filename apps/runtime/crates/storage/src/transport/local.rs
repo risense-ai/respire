@@ -200,6 +200,13 @@ impl LocalStore {
         Ok(Self { connection })
     }
 
+    pub fn database_path(&self) -> Option<std::path::PathBuf> {
+        self.connection
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
     /// Write (dirty semantics same as put, mark dirty=1).
     pub fn put_inner(&self, memory: &StoredMemory, dirty: bool) -> Result<bool> {
         self.put_inner_policy(memory, dirty, false)

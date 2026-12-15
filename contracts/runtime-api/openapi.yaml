@@ -626,6 +626,36 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/index/rebuild:
+    post:
+      operationId: rebuildIndex
+      tags: [models]
+      summary: Repair missing or outdated memory embeddings for the serving model
+      description: Repair missing or outdated memory embeddings for the active model generation and schedule diary deep repair for the serving library.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IndexRebuildRequest"
+      responses:
+        "202":
+          description: Index rebuild operation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationAccepted"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
+        "409":
+          description: Conflicting model or index operation in progress
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/models/probe:
     post:
       operationId: probeModel
@@ -3168,6 +3198,8 @@ components:
           minimum: 0
         message:
           type: string
+        result:
+          type: object
         error:
           oneOf:
             - $ref: "#/components/schemas/ProblemDetails"
@@ -4450,3 +4482,6 @@ components:
           type: "string"
         capabilities:
           type: "object"
+    IndexRebuildRequest:
+      type: "object"
+      additionalProperties: false
