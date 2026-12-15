@@ -528,13 +528,16 @@ test("HTTP byte export and restore change synthetic state after asynchronous com
 test("session import preview and apply share cursor state and validate filters",()=>{
   const f = globalThis.RespireFixture.create("rich-1k",{extend:extendFixture});
   assert.throws(()=>f.request("GET","/v1/sessions/import/preview?extra=1"),failure(400));
+  assert.throws(()=>f.request("GET","/v1/sessions/import/preview?since="),failure(400));
+  assert.throws(()=>f.request("GET","/v1/sessions/import/preview?id=codex&id=bad"),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{id:"unknown-platform"}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:""}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"not-a-date"}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{since:"2h"}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{limit:"1"}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply",{cwd:false}),failure(400));
   assert.throws(()=>f.request("POST","/v1/sessions/import/apply?extra=1",{}),failure(400));
-  assert.equal(f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01"}).data.imported,0);
+  assert.equal(f.request("POST","/v1/sessions/import/apply",{since:"2099-01-01",limit:null}).data.imported,0);
   assert.equal(f.request("GET","/v1/sessions/import/preview?since=yesterday").data.scanned,0);
   const before = f.request("GET","/v1/sessions/import/preview?since=2026-10-01").data;
   assert.equal(before.pending,1); assert.equal(before.skipped_imported,0);

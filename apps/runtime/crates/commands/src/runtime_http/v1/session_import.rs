@@ -164,11 +164,11 @@ async fn post_apply(
         return Err(invalid());
     }
     require_json_media_type(&parts.headers)?;
-    let raw_req: Value = transport::json(body, 64 * 1024).await?;
-    if !raw_req.is_object() {
+    let bytes = axum::body::to_bytes(body, 64 * 1024).await.map_err(|_| invalid())?;
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(invalid());
     }
-    let req: ApplyRequest = serde_json::from_value(raw_req).map_err(|_| invalid())?;
+    let req: ApplyRequest = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if let Some(limit) = req.limit {
         if !(1..=2000).contains(&limit) {
             return Err(invalid());

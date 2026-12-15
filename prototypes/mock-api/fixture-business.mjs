@@ -292,10 +292,13 @@ export function extendFixture(state) {
         for (const k of ["id","since","cwd","model"]) {
           if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k} filter.`);
         }
-        if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
+        if (body.limit !== undefined && body.limit !== null && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
           problem(400,"invalid_parameter","Invalid limit");
         }
       } else {
+        for (const k of new Set(url.searchParams.keys())) {
+          if (url.searchParams.getAll(k).length > 1) problem(400,"invalid_parameter","Duplicate query parameter.");
+        }
         if ([...url.searchParams.keys()].some(k => k !== "scenario" && !allowed.includes(k))) {
           problem(400,"invalid_parameter","Unexpected query parameter.");
         }
@@ -307,8 +310,9 @@ export function extendFixture(state) {
       const model = isApply ? body.model : url.searchParams.get("model");
       if (id !== undefined && id !== null && id !== "" && id !== "codex") problem(400,"invalid_parameter","Unknown session platform.");
       let sinceMs = null;
-      if (since !== undefined && since !== null && since !== "") {
+      if (since !== undefined && since !== null) {
         const s = since.trim().toLowerCase();
+        if (!s) problem(400,"invalid_parameter","Invalid since filter.");
         const now = new Date();
         const todayMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
         if (s === "today") sinceMs = todayMidnight;
