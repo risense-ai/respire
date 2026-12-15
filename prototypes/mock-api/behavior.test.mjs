@@ -610,6 +610,13 @@ test("memory share preview and import enforce payload, parent, and conflict cont
   assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:JSON.stringify({v:1,items:[]})}),failure(400));
   assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:JSON.stringify({v:1,items:[null]})}),failure(400));
   assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:JSON.stringify({v:1,items:[{id:"s1",kind:"context",content:42}]}),force:true}),failure(400));
+  const countBefore = f.request("GET","/v1/memories").data.items.length;
+  for (const badField of [{parent_id:42},{importance:42},{see_also:42}]) {
+    const badItemPayload = JSON.stringify({v:1,items:[{id:"s1",content:"ok"},{id:"s2",content:"bad",...badField}]});
+    assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:badItemPayload}),failure(400));
+    assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badItemPayload,force:true}),failure(400));
+  }
+  assert.equal(f.request("GET","/v1/memories").data.items.length,countBefore);
   const forced = f.request("POST","/v1/memories/share/import",{payload,force:true}).data;
   assert.equal(forced.imported,1);
   const attached = f.request("POST","/v1/memories/share/import",{payload,parent:"note-1"}).data;

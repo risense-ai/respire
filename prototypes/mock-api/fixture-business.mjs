@@ -570,8 +570,12 @@ export function extendFixture(state) {
       for (const it of parsed.items) {
         if (!it || typeof it !== "object" || Array.isArray(it)) problem(400,"invalid_request","Invalid share item.");
         if (typeof it.id !== "string" || !it.id || typeof it.content !== "string") problem(400,"invalid_request","Invalid share item fields.");
-        if (it.title !== undefined && typeof it.title !== "string") problem(400,"invalid_request","Invalid share item title.");
-        if (it.kind !== undefined && typeof it.kind !== "string") problem(400,"invalid_request","Invalid share item kind.");
+        for (const k of ["title","kind","parent_id","importance","created_at","updated_at","supersedes","superseded_by"]) {
+          if (it[k] !== undefined && typeof it[k] !== "string") problem(400,"invalid_request",`Invalid share item ${k}.`);
+        }
+        for (const k of ["tags","see_also"]) {
+          if (it[k] !== undefined && (!Array.isArray(it[k]) || it[k].some(v => typeof v !== "string"))) problem(400,"invalid_request",`Invalid share item ${k}.`);
+        }
       }
       const rootTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : String(parsed.root_title || "Imported");
       if (!isImport) {
