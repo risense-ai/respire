@@ -87,6 +87,9 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     );
     for (path, body) in [
         ("/v1/sessions/import/apply?extra=1", json!({})),
+        ("/v1/sessions/import/apply", json!([])),
+        ("/v1/sessions/import/apply", json!([null, null, null, null, null])),
+        ("/v1/sessions/import/apply", json!(["codex"])),
         ("/v1/sessions/import/apply", json!({"unknown": 1})),
         ("/v1/sessions/import/apply", json!({"limit": 0})),
         ("/v1/sessions/import/apply", json!({"id": "unknown-platform"})),

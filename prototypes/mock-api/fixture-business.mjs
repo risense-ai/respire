@@ -283,23 +283,50 @@ export function extendFixture(state) {
     }
     if (key === "GET /v1/sessions/import/preview" || key === "POST /v1/sessions/import/apply") {
       const isApply = key.endsWith("/apply");
+      const allowed = ["id","since","cwd","model","limit"];
       if (isApply) {
         if ([...url.searchParams.keys()].some(k => k !== "scenario")) problem(400,"invalid_request","Unexpected query parameter.");
-        const allowed = ["id","since","cwd","model","limit"];
         if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
           problem(400,"invalid_request","Invalid session import request.");
         }
+        for (const k of ["id","since","cwd","model"]) {
+          if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") problem(400,"invalid_parameter",`Invalid ${k} filter.`);
+        }
+        if (body.limit !== undefined && (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 2000)) {
+          problem(400,"invalid_parameter","Invalid limit");
+        }
+      } else {
+        if ([...url.searchParams.keys()].some(k => k !== "scenario" && !allowed.includes(k))) {
+          problem(400,"invalid_parameter","Unexpected query parameter.");
+        }
+        integer(url.searchParams.get("limit") ?? 200, 1, 2000, "limit");
       }
       const id = isApply ? body.id : url.searchParams.get("id");
       const since = isApply ? body.since : url.searchParams.get("since");
       const cwd = isApply ? body.cwd : url.searchParams.get("cwd");
       const model = isApply ? body.model : url.searchParams.get("model");
-      integer((isApply ? body.limit : url.searchParams.get("limit")) ?? 200, 1, 2000, "limit");
       if (id !== undefined && id !== null && id !== "" && id !== "codex") problem(400,"invalid_parameter","Unknown session platform.");
-      if (since !== undefined && since !== null && since !== "" && since !== "today" && !/^\d+[dh]$/.test(since) && !Number.isFinite(Date.parse(since))) {
-        problem(400,"invalid_parameter","Invalid since filter.");
+      let sinceMs = null;
+      if (since !== undefined && since !== null && since !== "") {
+        const s = since.trim().toLowerCase();
+        const now = new Date();
+        const todayMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        if (s === "today") sinceMs = todayMidnight;
+        else if (s === "yesterday") sinceMs = todayMidnight - 86400000;
+        else if (/^\d+d$/.test(s)) sinceMs = todayMidnight - Number(s.slice(0, -1)) * 86400000;
+        else if (/^\d{4}(?:-\d{1,2}(?:-\d{1,2})?)?$/.test(s)) {
+          const [y, m = 1, d = 1] = s.split("-").map(Number);
+          const dt = Date.UTC(y, m - 1, d);
+          const chk = new Date(dt);
+          if (chk.getUTCFullYear() !== y || chk.getUTCMonth() !== m - 1 || chk.getUTCDate() !== d) problem(400,"invalid_parameter","Invalid since filter.");
+          sinceMs = dt;
+        } else {
+          problem(400,"invalid_parameter","Invalid since filter.");
+        }
       }
-      const matching = !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
+      const sessionMs = Date.parse(stamp);
+      const matching = !cwd && !model && (sinceMs === null || sessionMs >= sinceMs)
+        ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
       const pending = matching.filter(s => !importedSessions.has(`${space}:${s.id}`));
       const skipped_imported = matching.length - pending.length;
       if (!isApply) {

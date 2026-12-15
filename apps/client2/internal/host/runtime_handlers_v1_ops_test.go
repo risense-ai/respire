@@ -1090,6 +1090,12 @@ func TestExecuteV1SessionImportApply(t *testing.T) {
 			case "incomplete_partial":
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"by_platform":[]}`))
+			case "incomplete_platform":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"imported":0,"scanned":1,"skipped_imported":0,"deferred_by_limit":0,"no_installed_stores":false,"by_platform":[{}]}`))
+			case "negative_count":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"imported":-1,"scanned":1,"skipped_imported":0,"deferred_by_limit":0,"no_installed_stores":false,"by_platform":[]}`))
 			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1107,7 +1113,7 @@ func TestExecuteV1SessionImportApply(t *testing.T) {
 		t.Fatalf("session_import_apply skip: handled=%v err=%v raw=%s", handled, err, rawSkip)
 	}
 	var unconfirmed *unconfirmedError
-	for _, mMode := range []string{"unknown", "truncated", "incomplete_empty", "incomplete_partial"} {
+	for _, mMode := range []string{"unknown", "truncated", "incomplete_empty", "incomplete_partial", "incomplete_platform", "negative_count"} {
 		mode.Store(mMode)
 		if _, handled, err := m.executeV1Operation(ctx, "session_import_apply", "op-"+mMode, nil); !handled || !errors.As(err, &unconfirmed) {
 			t.Fatalf("session_import_apply %s must return unconfirmedError: handled=%v err=%v", mMode, handled, err)

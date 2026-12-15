@@ -3,7 +3,7 @@ use super::{
     registration::{bind, RouteSpec, Verb},
     rest_dispatch::{self, Access},
     transport::{self, invalid},
-    writes::write_failure,
+    writes::{self, write_failure},
     Problem, V1Result,
 };
 use axum::{
@@ -164,7 +164,11 @@ async fn post_apply(
         return Err(invalid());
     }
     require_json_media_type(&parts.headers)?;
-    let req: ApplyRequest = transport::json(body, 64 * 1024).await?;
+    let raw_req: Value = transport::json(body, 64 * 1024).await?;
+    if !raw_req.is_object() {
+        return Err(invalid());
+    }
+    let req: ApplyRequest = serde_json::from_value(raw_req).map_err(|_| invalid())?;
     if let Some(limit) = req.limit {
         if !(1..=2000).contains(&limit) {
             return Err(invalid());
@@ -246,7 +250,7 @@ async fn post_apply(
                         Ok(())
                     },
                     || store.may_commit() && admitted.admit(),
-                    || {},
+                    writes::notify,
                 )?;
                 Ok(json!({
                     "imported": outcome.imported,

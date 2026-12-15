@@ -52,18 +52,30 @@ func (m *Manager) executeV1SessionImportApply(ctx context.Context, name, id stri
 	if err != nil {
 		return true, raw, classifyV1WriteError(id, err)
 	}
+	type platformEntry struct {
+		ID    *string `json:"id"`
+		Count *int    `json:"count"`
+	}
 	var resp struct {
-		Imported          *int              `json:"imported"`
-		Scanned           *int              `json:"scanned"`
-		SkippedImported   *int              `json:"skipped_imported"`
-		DeferredByLimit   *int              `json:"deferred_by_limit"`
-		NoInstalledStores *bool             `json:"no_installed_stores"`
-		ByPlatform        []json.RawMessage `json:"by_platform"`
+		Imported          *int            `json:"imported"`
+		Scanned           *int            `json:"scanned"`
+		SkippedImported   *int            `json:"skipped_imported"`
+		DeferredByLimit   *int            `json:"deferred_by_limit"`
+		NoInstalledStores *bool           `json:"no_installed_stores"`
+		ByPlatform        []platformEntry `json:"by_platform"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil ||
-		resp.Imported == nil || resp.Scanned == nil || resp.SkippedImported == nil ||
-		resp.DeferredByLimit == nil || resp.NoInstalledStores == nil || resp.ByPlatform == nil {
+		resp.Imported == nil || *resp.Imported < 0 ||
+		resp.Scanned == nil || *resp.Scanned < 0 ||
+		resp.SkippedImported == nil || *resp.SkippedImported < 0 ||
+		resp.DeferredByLimit == nil || *resp.DeferredByLimit < 0 ||
+		resp.NoInstalledStores == nil || resp.ByPlatform == nil {
 		return true, nil, &unconfirmedError{id, errors.New("Runtime session_import_apply response is incomplete")}
+	}
+	for _, entry := range resp.ByPlatform {
+		if entry.ID == nil || strings.TrimSpace(*entry.ID) == "" || entry.Count == nil || *entry.Count < 0 {
+			return true, nil, &unconfirmedError{id, errors.New("Runtime session_import_apply response is incomplete")}
+		}
 	}
 	status := "ok"
 	summary := map[string]any{
