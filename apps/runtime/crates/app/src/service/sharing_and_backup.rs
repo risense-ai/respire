@@ -296,7 +296,11 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
         it.metadata.validate()?;
         crate::memory::model::metadata::validate_extra_fields(&it.unknown_fields)?;
         let kind = it.kind.trim().to_lowercase();
-        let parsed_kind = Kind::try_from_str(&kind).ok_or_else(|| anyhow!("unsupported_metadata: unknown imported memory kind"))?;
+        let parsed_kind = Kind::try_from_str(&kind).ok_or_else(|| {
+            crate::share::InvalidSharePayload(format!(
+                "unsupported_metadata: unknown imported memory kind: {kind}"
+            ))
+        })?;
         let importance = match it.importance.trim() {
             "important" => "important",
             _ => "trivial",
@@ -363,6 +367,9 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
         anyhow::bail!("share import admission cancelled");
     }
     store.import_batch(&stored)?;
+    if embedder.is_none() && !stored.is_empty() {
+        crate::service::notify_index();
+    }
     Ok(report)
 }
 
