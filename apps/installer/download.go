@@ -26,6 +26,7 @@ const (
 type CandidateSource struct {
 	ID     string
 	URL    string
+	Prefix string
 	Origin bool
 }
 
@@ -54,7 +55,7 @@ func BuildCandidates(targetURL string, mirrors []Mirror, allowInsecureLocal bool
 			continue
 		}
 		seen[candidateURL] = struct{}{}
-		out = append(out, CandidateSource{ID: m.ID, URL: candidateURL})
+		out = append(out, CandidateSource{ID: m.ID, URL: candidateURL, Prefix: prefix})
 	}
 	if _, dup := seen[targetURL]; !dup {
 		out = append(out, CandidateSource{ID: "origin", URL: targetURL, Origin: true})
@@ -149,10 +150,10 @@ func ProbeCandidates(ctx context.Context, client *http.Client, candidates []Cand
 	return results
 }
 
-func DownloadVerified(ctx context.Context, client *http.Client, candidates []CandidateSource, expectedSize int64, expectedSHA256Hex, destPath string, opts DownloadOptions) error {
+func DownloadVerified(ctx context.Context, client *http.Client, candidates []CandidateSource, expectedSize int64, expectedSHA256Hex, destPath string, opts DownloadOptions) (CandidateSource, error) {
 	expectedDigest, err := hex.DecodeString(strings.TrimSpace(expectedSHA256Hex))
 	if err != nil || len(expectedDigest) != sha256.Size {
-		return errors.New("invalid expected sha256")
+		return CandidateSource{}, errors.New("invalid expected sha256")
 	}
 	if opts.IdleTimeout <= 0 {
 		opts.IdleTimeout = defaultIdleTimeout
@@ -160,7 +161,7 @@ func DownloadVerified(ctx context.Context, client *http.Client, candidates []Can
 
 	ranked := ProbeCandidates(ctx, client, candidates, expectedSize, opts.ProbeTimeout)
 	if len(ranked) == 0 {
-		return errors.New("no healthy download candidates")
+		return CandidateSource{}, errors.New("no healthy download candidates")
 	}
 	ordered := make([]CandidateSource, 0, len(ranked))
 	for _, r := range ranked {
@@ -170,7 +171,7 @@ func DownloadVerified(ctx context.Context, client *http.Client, candidates []Can
 	var errs []error
 	for _, src := range ordered {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return CandidateSource{}, ctx.Err()
 		}
 		err := downloadFromCandidate(ctx, client, src, expectedSize, destPath, opts.IdleTimeout, opts.Progress)
 		if err == nil {
@@ -179,12 +180,12 @@ func DownloadVerified(ctx context.Context, client *http.Client, candidates []Can
 				errs = append(errs, fmt.Errorf("%s: %w", src.ID, verr))
 				continue
 			}
-			return nil
+			return src, nil
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", src.ID, err))
 	}
 	_ = os.Remove(destPath)
-	return fmt.Errorf("all download candidates failed: %w", errors.Join(errs...))
+	return CandidateSource{}, fmt.Errorf("all download candidates failed: %w", errors.Join(errs...))
 }
 
 func downloadFromCandidate(ctx context.Context, client *http.Client, src CandidateSource, expectedSize int64, destPath string, idleTimeout time.Duration, progress func(int64, int64)) error {

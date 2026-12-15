@@ -96,12 +96,15 @@ func TestProbeAndDownloadFailoverAndResume(t *testing.T) {
 	}
 
 	dest := filepath.Join(t.TempDir(), "payload.part")
-	err := DownloadVerified(context.Background(), srv.Client(), candidates, int64(len(payload)), hexSum, dest, DownloadOptions{
+	winner, err := DownloadVerified(context.Background(), srv.Client(), candidates, int64(len(payload)), hexSum, dest, DownloadOptions{
 		ProbeTimeout: 500 * time.Millisecond,
 		IdleTimeout:  120 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("DownloadVerified failed: %v", err)
+	}
+	if winner.ID != "slow-healthy" {
+		t.Fatalf("expected winning candidate slow-healthy, got %q", winner.ID)
 	}
 	if resumeOffset.Load() != 80*1024 {
 		t.Fatalf("expected Range resume at %d bytes, got %d (targetURL=%s)", 80*1024, resumeOffset.Load(), targetURL)
@@ -124,7 +127,7 @@ func TestDownloadCorruptPayloadFailsClosed(t *testing.T) {
 	defer srv.Close()
 
 	dest := filepath.Join(t.TempDir(), "payload.part")
-	err := DownloadVerified(context.Background(), srv.Client(), []CandidateSource{
+	_, err := DownloadVerified(context.Background(), srv.Client(), []CandidateSource{
 		{ID: "origin", URL: srv.URL + "/payload.bin", Origin: true},
 	}, int64(len(payload)), wrongSum, dest, DownloadOptions{
 		ProbeTimeout: time.Second,
@@ -146,7 +149,7 @@ func TestDownloadAllProbesRejectedNeverDownloads(t *testing.T) {
 	defer srv.Close()
 
 	dest := filepath.Join(t.TempDir(), "payload.part")
-	err := DownloadVerified(context.Background(), srv.Client(), []CandidateSource{
+	_, err := DownloadVerified(context.Background(), srv.Client(), []CandidateSource{
 		{ID: "origin", URL: srv.URL + "/payload.bin", Origin: true},
 	}, 90*1024, strings.Repeat("a", 64), dest, DownloadOptions{
 		ProbeTimeout: time.Second,

@@ -119,6 +119,9 @@ func TestIsolatedProfileRealBinaryE2E(t *testing.T) {
 				Channel:       "stable",
 				Version:       currentVersion,
 				PublishedAt:   "2026-12-15T00:00:00Z",
+				Mirrors: []Mirror{
+					{ID: "fast", Prefix: srv.URL + "/fast/"},
+				},
 				Targets: map[string]Target{
 					osName + "-" + arch: {
 						URL:    srv.URL + "/payload",
@@ -128,7 +131,7 @@ func TestIsolatedProfileRealBinaryE2E(t *testing.T) {
 				},
 			}
 			_ = json.NewEncoder(w).Encode(m)
-		case "/payload":
+		case "/fast/" + srv.URL + "/payload":
 			if r.Header.Get("Range") == "bytes=0-65535" && len(currentPayload) >= 65536 {
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write(currentPayload[:65536])
@@ -136,6 +139,8 @@ func TestIsolatedProfileRealBinaryE2E(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(currentPayload)
+		case "/payload":
+			w.WriteHeader(http.StatusServiceUnavailable)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -149,6 +154,10 @@ func TestIsolatedProfileRealBinaryE2E(t *testing.T) {
 	}
 	sentinelFile := filepath.Join(rsrsDir, "keep.txt")
 	if err := os.WriteFile(sentinelFile, []byte("user-memory-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clientJSONPath := filepath.Join(rsrsDir, "client.json")
+	if err := os.WriteFile(clientJSONPath, []byte("{\"allow_lan\": true}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	installDir := filepath.Join(t.TempDir(), "install")
@@ -199,6 +208,14 @@ func TestIsolatedProfileRealBinaryE2E(t *testing.T) {
 	got1, err := os.ReadFile(installedBinary)
 	if err != nil || !strings.Contains(string(got1), "V1-PAYLOAD") {
 		t.Fatalf("expected V1-PAYLOAD at %s, err=%v", installedBinary, err)
+	}
+	var clientDoc map[string]any
+	if rawClient, cerr := os.ReadFile(clientJSONPath); cerr != nil {
+		t.Fatalf("expected client.json present: %v", cerr)
+	} else if uerr := json.Unmarshal(rawClient, &clientDoc); uerr != nil {
+		t.Fatalf("invalid client.json: %v", uerr)
+	} else if clientDoc["allow_lan"] != true || clientDoc["github_mirror"] != srv.URL+"/fast/" {
+		t.Fatalf("unexpected client.json contents: %+v", clientDoc)
 	}
 
 	// 2. Upgrade to v2
