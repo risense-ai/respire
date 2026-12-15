@@ -19,8 +19,8 @@ between components.
   fixture, compiled-service, browser, and native acceptance.
 
 The migration baselines are
-`git show origin/main:openspec/specs/runtime-api/spec.md` and
-`git show origin/main:openspec/specs/prototypes-and-e2e/spec.md`.
+`git show 4848d1b:openspec/specs/runtime-api/spec.md` and
+`git show 4848d1b:openspec/specs/prototypes-and-e2e/spec.md`.
 Product requirements live in the owning subsystem pages. Code-level checks include
 [route parity](../../apps/runtime/scripts/test-v1-route-parity.mjs),
 [Client2 guards](../../apps/client2/guards_test.go),

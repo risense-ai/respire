@@ -17,8 +17,8 @@ its APIs; they do not acquire database authority by choosing a transport.
   own bind validation, credential verification, rotation, and revocation.
 
 The migration baseline is available with
-`git show origin/main:openspec/specs/runtime-api/spec.md` and
-`git show origin/main:openspec/specs/architecture-guardrails/spec.md`.
+`git show 4848d1b:openspec/specs/runtime-api/spec.md` and
+`git show 4848d1b:openspec/specs/architecture-guardrails/spec.md`.
 Those commands inspect historical input; the live contract and source links above
 are the files to maintain.
 

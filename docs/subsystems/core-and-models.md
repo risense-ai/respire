@@ -19,8 +19,8 @@ selection. A candidate model must not displace a working model before readiness.
   own candidate isolation and scheduling.
 
 The migration baselines are
-`git show origin/main:openspec/specs/model-lifecycle/spec.md` and
-`git show origin/main:openspec/specs/architecture-guardrails/spec.md`.
+`git show 4848d1b:openspec/specs/model-lifecycle/spec.md` and
+`git show 4848d1b:openspec/specs/architecture-guardrails/spec.md`.
 See [Core ABI and SDK boundaries](contracts-and-sdks.md) for caller ownership.
 
 ## Runtime paths
