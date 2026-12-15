@@ -11,9 +11,12 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use crate::memory::model::{MemoryEntry, StoredMemory};
+use crate::memory::search::Embedder;
 use crate::memory::MemoryEngine;
 use crate::service::App;
+use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
+use crate::SessionKeys;
 
 /// Entries written per committed chunk, so a long import yields the SQLite write
 /// lock periodically instead of holding it for the whole batch.
@@ -64,22 +67,35 @@ where
     })
 }
 
-fn import_entries_with_app<F, G, H>(
-    app: &App,
+/// Store-scoped session import supporting optional deferred-index sealing (`embedder: None`)
+/// and a pre-write admission check.
+pub fn import_entries_into_store<F, G, A, H, E>(
+    store: &LocalStore,
+    keys: &SessionKeys,
+    embedder: Option<&E>,
     entries: &mut [MemoryEntry],
     parent_spec: &str,
     mut progress: F,
     mut on_commit: G,
-    auto_sync: H,
+    admit: A,
+    on_any_commit: H,
 ) -> Result<ImportOutcome>
 where
     F: FnMut(usize, usize),
     G: FnMut(usize, &[bool]) -> Result<()>,
+    A: FnOnce() -> bool,
     H: FnOnce(),
+    E: Embedder,
 {
+    if entries.is_empty() {
+        return Ok(ImportOutcome {
+            imported: 0,
+            completed: Vec::new(),
+        });
+    }
     let spec = parent_spec.trim();
     if !spec.is_empty() {
-        let all = app.store.all(false)?;
+        let all = store.all(false)?;
         let parent = crate::service::resolve_prefix(&all, spec)?;
         for entry in entries.iter_mut() {
             if entry.parent_id.is_empty() {
@@ -89,8 +105,7 @@ where
     }
     // Phase 1: seal every entry with no database write, so the slow embedding does
     // not hold the SQLite write lock.
-    let existing: HashMap<String, StoredMemory> = app
-        .store
+    let existing: HashMap<String, StoredMemory> = store
         .all(true)?
         .into_iter()
         .map(|memory| (memory.id.clone(), memory))
@@ -111,9 +126,15 @@ where
             }
             entry.title = previous.local_title.clone();
         }
-        let stored = MemoryEngine::seal(&app.keys, &app.embedder, entry, &entry.user)?;
+        let stored = match embedder {
+            Some(e) => MemoryEngine::seal(keys, e, entry, &entry.user)?,
+            None => MemoryEngine::seal_for_indexing(keys, entry, &entry.user)?,
+        };
         sealed.push(Some(stored));
         progress(index + 1, total);
+    }
+    if !admit() {
+        anyhow::bail!("request cancelled");
     }
     // Phase 2: write in committed chunks, so the write lock is held only briefly
     // per chunk and other writers can interleave between chunks.
@@ -123,11 +144,11 @@ where
         let mut start = 0usize;
         while start < total {
             let end = (start + IMPORT_CHUNK).min(total);
-            let flags = app.store.write_transaction(|| {
+            let flags = store.write_transaction(|| {
                 let mut flags = vec![false; end - start];
                 for (offset, plan) in sealed[start..end].iter().enumerate() {
                     if let Some(stored) = plan {
-                        flags[offset] = app.store.put_session_import(stored)?;
+                        flags[offset] = store.put_session_import(stored)?;
                     }
                 }
                 Ok(flags)
@@ -150,9 +171,35 @@ where
     // A later transaction or cursor error must not suppress notifications for
     // earlier commits. Preserve the original Result after this single cleanup.
     if committed {
-        auto_sync();
+        on_any_commit();
     }
     result
+}
+
+fn import_entries_with_app<F, G, H>(
+    app: &App,
+    entries: &mut [MemoryEntry],
+    parent_spec: &str,
+    progress: F,
+    on_commit: G,
+    auto_sync: H,
+) -> Result<ImportOutcome>
+where
+    F: FnMut(usize, usize),
+    G: FnMut(usize, &[bool]) -> Result<()>,
+    H: FnOnce(),
+{
+    import_entries_into_store(
+        &app.store,
+        &app.keys,
+        Some(&app.embedder),
+        entries,
+        parent_spec,
+        progress,
+        on_commit,
+        || true,
+        auto_sync,
+    )
 }
 
 #[cfg(test)]

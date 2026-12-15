@@ -53,6 +53,7 @@ const cases = [
   ["GET /v1/organize/duplicates",200], ["GET /v1/organize/tree-cure",200],
   ["GET /v1/organize/classify/plan",200],
   ["GET /v1/sessions/import/preview",200], ["GET /v1/sessions/import/targets",200],
+  ["POST /v1/sessions/import/apply",200,{}],
   ["POST /v1/organize/resort/preview",200,{ops:[{id:"note-3",parent:"note-1"}]}],
   ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}]
 ];

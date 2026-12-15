@@ -5,6 +5,7 @@ export function extendFixture(state) {
   const journalVersions = new Map();
   const purged = new Set();
   const resortResetBaseline = new Map();
+  const importedSessions = new Set();
   const engineState = { engine: "cpu", model: "quantized", revSeq: 1, revision: "1".padStart(64, "0") };
   return function route({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active,activeEngine,activeModel,itemById,text,validateMemory,ok,record,create,update}) {
     const number = (name,fallback,min,max) => integer(url.searchParams.get(name) ?? fallback,min,max,name);
@@ -287,6 +288,21 @@ export function extendFixture(state) {
       const sessions = (!id || id === "codex") && !cwd && !model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
       const by_platform = sessions.length ? [{id:"codex",count:1}] : [];
       return ok({scanned:sessions.length,pending:sessions.length,skipped_imported:0,deferred_by_limit:0,by_platform,sessions});
+    }
+    if (key === "POST /v1/sessions/import/apply") {
+      const allowed = ["id","since","cwd","model","limit"];
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) {
+        problem(400,"invalid_request","Invalid session import request.");
+      }
+      if (body.limit !== undefined) integer(body.limit, 1, 2000, "limit");
+      const matching = (!body.id || body.id === "codex") && !body.cwd && !body.model ? [{id:"codex-1",platform:"codex",title:"Mock Codex session"}] : [];
+      const pending = matching.filter(s => !importedSessions.has(`${space}:${s.id}`));
+      for (const s of pending) {
+        importedSessions.add(`${space}:${s.id}`);
+        create({title:s.title,content:"Imported mock session",kind:"context",importance:"trivial"});
+      }
+      const by_platform = pending.length ? [{id:"codex",count:pending.length}] : [];
+      return ok({imported:pending.length,scanned:matching.length,skipped_imported:matching.length-pending.length,deferred_by_limit:0,no_installed_stores:false,by_platform});
     }
     if (key === "GET /v1/reviews/due") {
       const at = url.searchParams.get("at") ?? stamp, project = url.searchParams.get("project");

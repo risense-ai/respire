@@ -1,6 +1,15 @@
-use super::{json_response, request, TOKEN};
+use super::{json_response, request, send, TOKEN};
 use anyhow::{Context, Result};
 use axum::{http::StatusCode, Router};
+use serde_json::json;
+
+pub(super) const TEST: &str =
+    "runtime_http::v1::operations::tests::session_import_tests::session_import_on_production_router";
+
+#[test]
+fn session_import_on_production_router() -> Result<()> {
+    crate::runtime_http::v1::operations::tests::production_router_fixture(TEST)
+}
 
 pub(super) async fn check(app: &Router) -> Result<()> {
     assert_eq!(
@@ -55,5 +64,42 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         assert!(entry["id"].is_string());
         assert!(entry["count"].is_u64());
     }
+
+    assert_eq!(
+        request(app, "POST", "/v1/sessions/import/apply", Some(TOKEN)).await?.status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    for (path, body) in [
+        ("/v1/sessions/import/apply?extra=1", json!({})),
+        ("/v1/sessions/import/apply", json!({"unknown": 1})),
+        ("/v1/sessions/import/apply", json!({"limit": 0})),
+        ("/v1/sessions/import/apply", json!({"id": "unknown-platform"})),
+    ] {
+        assert_eq!(
+            send(app, "POST", path, Some(TOKEN), Some(body)).await?.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let applied = json_response(
+        send(
+            app,
+            "POST",
+            "/v1/sessions/import/apply",
+            Some(TOKEN),
+            Some(json!({"id": "aider", "since": "today", "cwd": "__respire_test_no_such_dir__", "limit": 1})),
+        )
+        .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(applied["imported"].is_u64());
+    assert!(applied["scanned"].is_u64());
+    assert!(applied["no_installed_stores"].is_boolean());
+    assert!(applied["by_platform"].is_array());
+
+    respire_app::service::set_workspace_mode("readonly")?;
+    let ro = send(app, "POST", "/v1/sessions/import/apply", Some(TOKEN), Some(json!({}))).await?;
+    respire_app::service::set_workspace_mode("normal")?;
+    assert_eq!(ro.status(), StatusCode::FORBIDDEN);
     Ok(())
 }

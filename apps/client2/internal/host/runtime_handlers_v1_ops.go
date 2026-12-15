@@ -18,7 +18,8 @@ func classifyV1WriteError(id string, err error) error {
 	var rejected *RuntimeHTTPError
 	uncertain := !errors.As(err, &rejected)
 	if rejected != nil {
-		uncertain = strings.HasSuffix(rejected.Code, "_outcome_unknown")
+		uncertain = strings.HasSuffix(rejected.Code, "_outcome_unknown") ||
+			(rejected.Code == "" && (rejected.Status == 409 || rejected.Status >= 500))
 	}
 	if uncertain {
 		return &unconfirmedError{id, err}
@@ -72,6 +73,9 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		capability = "models.v1.engine"
 	case "model_engine_set":
 		capability = "models.v1.engine"
+		isWrite = true
+	case "session_import_apply":
+		capability = "sessions.v1.import_apply"
 		isWrite = true
 	case "session_import_preview":
 		capability = "sessions.v1.import_preview"
@@ -206,6 +210,33 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			params.Model = &v
 		}
 		raw, err = sdkJSON(client.PreviewSessionImport(ctx, params, m.authorizeRuntime))
+	case "session_import_apply":
+		var in struct {
+			ID    string `json:"id"`
+			Since string `json:"since"`
+			Cwd   string `json:"cwd"`
+			Model string `json:"model"`
+			Limit *int   `json:"limit"`
+		}
+		if len(input) > 0 {
+			if err = json.Unmarshal(input, &in); err != nil {
+				return true, nil, err
+			}
+		}
+		body := runtimesdk.ApplySessionImportJSONRequestBody{Limit: in.Limit}
+		if v := strings.TrimSpace(in.ID); v != "" {
+			body.Id = &v
+		}
+		if v := strings.TrimSpace(in.Since); v != "" {
+			body.Since = &v
+		}
+		if v := strings.TrimSpace(in.Cwd); v != "" {
+			body.Cwd = &v
+		}
+		if v := strings.TrimSpace(in.Model); v != "" {
+			body.Model = &v
+		}
+		raw, err = sdkJSON(client.ApplySessionImport(ctx, body, m.authorizeRuntime))
 	case "session_import_targets":
 		raw, err = sdkJSON(client.ListSessionImportTargets(ctx, m.authorizeRuntime))
 	case "organize_counter":
@@ -572,6 +603,44 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 			"dry_run": true, "scanned": body.Scanned, "pending": body.Pending,
 			"skipped_imported": body.SkippedImported, "deferred_by_limit": body.DeferredByLimit, "by_platform": body.ByPlatform,
 		}, map[string]any{"sessions": body.Sessions})
+		return true, envelope, envErr
+	case "session_import_apply":
+		var body struct {
+			Imported          int               `json:"imported"`
+			Scanned           int               `json:"scanned"`
+			SkippedImported   int               `json:"skipped_imported"`
+			DeferredByLimit   int               `json:"deferred_by_limit"`
+			NoInstalledStores bool              `json:"no_installed_stores"`
+			ByPlatform        []json.RawMessage `json:"by_platform"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.ByPlatform == nil {
+			return true, nil, errors.New("Runtime session_import_apply response is incomplete")
+		}
+		status := "ok"
+		summary := map[string]any{
+			"imported":          body.Imported,
+			"scanned":           body.Scanned,
+			"deferred_by_limit": body.DeferredByLimit,
+			"by_platform":       body.ByPlatform,
+		}
+		if body.NoInstalledStores {
+			status = "skip"
+			summary = map[string]any{"reason": "no installed session stores detected"}
+		} else if body.Imported == 0 {
+			status = "skip"
+			summary = map[string]any{
+				"imported":          0,
+				"scanned":           body.Scanned,
+				"skipped_imported":  body.SkippedImported,
+				"deferred_by_limit": body.DeferredByLimit,
+			}
+		}
+		envelope, envErr := json.Marshal(map[string]any{
+			"command": "extract",
+			"status":  status,
+			"summary": summary,
+			"details": map[string]any{},
+		})
 		return true, envelope, envErr
 	case "session_import_targets":
 		var body struct {
