@@ -101,7 +101,7 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 	})
 	defer closeFn()
 
-	raw, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-1", json.RawMessage(`{"backend":"ds","limit":10}`))
+	raw, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-1", json.RawMessage(`{"backend":"ds","limit":10,"space_id":"space-2"}`))
 	if !handled || err != nil || !strings.Contains(string(raw), `"status":"ok"`) {
 		t.Fatalf("organize_classify ok: handled=%v err=%v raw=%s", handled, err, raw)
 	}

@@ -34,6 +34,7 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 		All     *bool  `json:"all"`
 		Causal  *bool  `json:"causal"`
 		Auto    *bool  `json:"auto"`
+		SpaceID string `json:"space_id"`
 	}
 	if len(input) > 0 {
 		dec := json.NewDecoder(strings.NewReader(string(input)))
@@ -62,6 +63,9 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 	if v := strings.TrimSpace(in.Backend); v != "" {
 		b := runtimesdk.OrganizeClassifyRequestBackend(v)
 		body.Backend = &b
+	}
+	if v := strings.TrimSpace(in.SpaceID); v != "" {
+		body.SpaceId = &v
 	}
 	raw, err := sdkJSON(client.ApplyOrganizeClassify(ctx, body, m.authorizeRuntime))
 	if err != nil {

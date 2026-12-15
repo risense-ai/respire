@@ -252,7 +252,7 @@ async fn post_classify(
     let actions_to_apply = result.actions.clone();
     let mut warnings = result.warnings;
     let mut applied = 0usize;
-    if auto {
+    if auto && !actions_to_apply.is_empty() {
         if (!all && actions_to_apply.len() > limit)
             || scope_ids.as_ref().is_some_and(|allowed| {
                 actions_to_apply.iter().any(|action| {
