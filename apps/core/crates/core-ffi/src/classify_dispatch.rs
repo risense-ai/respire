@@ -311,13 +311,17 @@ fn causal_pass(
     transport: &mut dyn crate::Transport,
     provider: &Provider,
     rows: &[(String, String, String, bool)],
+    selected_ids: &HashSet<&str>,
     options: &Options,
     usage: &mut Usage,
 ) -> Result<(Vec<(String, String)>, Vec<String>, usize)> {
     let by_id: HashMap<_, _> = rows.iter().map(|r| (r.0.as_str(), r)).collect();
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     for row in rows {
-        if !row.1.is_empty() && by_id.contains_key(row.1.as_str()) {
+        if selected_ids.contains(row.0.as_str())
+            && !row.1.is_empty()
+            && by_id.contains_key(row.1.as_str())
+        {
             children.entry(&row.1).or_default().push(&row.0);
         }
     }
@@ -458,6 +462,7 @@ pub fn dispatch(value: Value, transport: &mut dyn crate::Transport) -> Result<Va
         "standard" => category(transport, provider, &list, &roots, options, &mut usage, &mut warnings)?,
         "tree" => tree(transport, provider, &list, &rows, &roots, options, &mut usage)?,
         "causal" | "auto" => {
+            let selected_ids: HashSet<&str> = list.iter().map(|s| s.id.as_str()).collect();
             let original: HashMap<_, _> = rows.iter().map(|r| (r.0.clone(), r.1.clone())).collect();
             let mut previous = None;
             for _ in 0..if options.mode == "auto" {
@@ -465,7 +470,8 @@ pub fn dispatch(value: Value, transport: &mut dyn crate::Transport) -> Result<Va
             } else {
                 1
             } {
-                let (ops, issues, segments) = causal_pass(transport, provider, &rows, options, &mut usage)?;
+                let (ops, issues, segments) =
+                    causal_pass(transport, provider, &rows, &selected_ids, options, &mut usage)?;
                 warnings.extend(issues);
                 if segments == 0 || ops.is_empty() {
                     break;
@@ -485,7 +491,7 @@ pub fn dispatch(value: Value, transport: &mut dyn crate::Transport) -> Result<Va
             }
             operations = rows
                 .iter()
-                .filter(|r| original.get(&r.0) != Some(&r.1))
+                .filter(|r| selected_ids.contains(r.0.as_str()) && original.get(&r.0) != Some(&r.1))
                 .map(|r| (r.0.clone(), r.1.clone()))
                 .collect();
             let depth = |id: &str| {
@@ -516,4 +522,70 @@ pub fn dispatch(value: Value, transport: &mut dyn crate::Transport) -> Result<Va
     Ok(
         json!({"report":report,"actions":actions,"warnings":warnings,"summary":{"total":list.len(),"pool_total":pool_total,"trivial_skipped":trivial,"truncated":list.len()<pool_total,"tokens":usage.value(),"proposed":actions.len(),"dry_run":false},"items":items}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MockTransport {
+        calls: AtomicUsize,
+    }
+
+    impl crate::Transport for MockTransport {
+        fn request(&mut self, _value: &Value) -> Result<Value> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Ok(json!({
+                    "choices": [{"message": {"content": "{\"ops\":[{\"id\":\"a1a1a1a1\",\"parent\":\"a3a3a3a3\"}]}"}}]
+                }))
+            } else {
+                Ok(json!({
+                    "choices": [{"message": {"content": "{\"ops\":[]}"}}]
+                }))
+            }
+        }
+    }
+
+    fn snap(id: &str, parent: &str, title: &str) -> Value {
+        json!({"id": id, "parent_id": parent, "title": title, "kind": "note", "tags": "", "content_head": format!("content {title}"), "importance": "important", "updated_at": "2026-01-01T00:00:00Z", "deleted": false})
+    }
+
+    #[test]
+    fn causal_and_auto_respect_root_and_limit_scope() {
+        let snapshots = vec![
+            snap("rootAAAA1111", "", "Root A"),
+            snap("a1a1a1a10000", "rootAAAA1111", "A1"),
+            snap("a2a2a2a20000", "rootAAAA1111", "A2"),
+            snap("a3a3a3a30000", "rootAAAA1111", "A3"),
+            snap("rootBBBB2222", "", "Root B"),
+            snap("b1b1b1b10000", "rootBBBB2222", "B1"),
+            snap("b2b2b2b20000", "rootBBBB2222", "B2"),
+            snap("b3b3b3b30000", "rootBBBB2222", "B3"),
+        ];
+        for mode in ["causal", "auto"] {
+            let mut transport = MockTransport { calls: AtomicUsize::new(0) };
+            let out = dispatch(
+                json!({
+                    "snapshots": snapshots,
+                    "backend": {"name": "ds", "model": "deepseek-chat"},
+                    "options": {
+                        "mode": mode, "limit": 2, "all": false, "root": "rootAAAA1111",
+                        "max_chars": 600, "min_confidence": 0.5, "dry_run": false,
+                        "samples": 5, "batch": 12, "tree_depth": 2,
+                        "min_kids": 2, "segments": 0, "rounds": 2
+                    }
+                }),
+                &mut transport,
+            )
+            .expect("classification succeeds");
+            let actions = out["actions"].as_array().expect("actions array");
+            assert!(
+                actions.iter().all(|a| a["id"].as_str().is_some_and(|id| id.starts_with("a"))),
+                "mode {mode} leaked outside root A: {actions:?}"
+            );
+            assert!(actions.len() <= 2, "mode {mode} exceeded limit: {actions:?}");
+        }
+    }
 }

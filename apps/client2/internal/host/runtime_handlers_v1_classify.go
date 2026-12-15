@@ -14,7 +14,7 @@ import (
 func classifyAutoWriteError(id string, err error) error {
 	var rejected *RuntimeHTTPError
 	if !errors.As(err, &rejected) || rejected == nil ||
-		strings.TrimSpace(rejected.Code) == "" ||
+		!rejected.ValidProblem ||
 		strings.HasSuffix(rejected.Code, "_outcome_unknown") ||
 		rejected.Status == http.StatusBadGateway ||
 		rejected.Status == http.StatusGatewayTimeout {
@@ -94,7 +94,8 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 		resp.Applied == nil || *resp.Applied < 0 ||
 		(isAuto && *resp.Applied != len(resp.Ops)) ||
 		json.Unmarshal(resp.Summary, &summaryObj) != nil || summaryObj == nil ||
-		resp.Items == nil || resp.Ops == nil || resp.Warnings == nil {
+		resp.Items == nil || resp.Ops == nil || resp.Warnings == nil ||
+		!validClassifyOps(resp.Ops) {
 		incErr := errors.New("Runtime organize_classify response is incomplete")
 		if isAuto {
 			return true, nil, &unconfirmedError{id, incErr}
@@ -150,4 +151,24 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 	}
 	out, err := json.Marshal(envelope)
 	return true, out, err
+}
+
+func validClassifyOps(ops []json.RawMessage) bool {
+	seen := make(map[string]struct{}, len(ops))
+	for _, rawOp := range ops {
+		var op struct {
+			ID     *string `json:"id"`
+			Parent *string `json:"parent"`
+		}
+		if err := json.Unmarshal(rawOp, &op); err != nil ||
+			op.ID == nil || strings.TrimSpace(*op.ID) == "" ||
+			op.Parent == nil {
+			return false
+		}
+		if _, dup := seen[*op.ID]; dup {
+			return false
+		}
+		seen[*op.ID] = struct{}{}
+	}
+	return true
 }

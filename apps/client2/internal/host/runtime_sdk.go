@@ -15,9 +15,10 @@ import (
 )
 
 type RuntimeHTTPError struct {
-	Status int
-	Code   string
-	Detail string
+	Status       int
+	Code         string
+	Detail       string
+	ValidProblem bool
 }
 
 func (e *RuntimeHTTPError) Error() string {
@@ -74,7 +75,17 @@ func sdkJSON(response *http.Response, err error) (json.RawMessage, error) {
 		if decodeErr := json.NewDecoder(response.Body).Decode(&problem); decodeErr != nil {
 			return nil, &RuntimeHTTPError{Status: response.StatusCode, Detail: decodeErr.Error()}
 		}
-		return nil, &RuntimeHTTPError{Status: response.StatusCode, Code: problem.Code, Detail: problem.Title + ": " + problem.Detail}
+		validProblem := strings.TrimSpace(problem.Type) != "" &&
+			strings.TrimSpace(problem.Title) != "" &&
+			strings.TrimSpace(problem.Detail) != "" &&
+			strings.TrimSpace(problem.Code) != "" &&
+			problem.Status == response.StatusCode
+		return nil, &RuntimeHTTPError{
+			Status:       response.StatusCode,
+			Code:         problem.Code,
+			Detail:       problem.Title + ": " + problem.Detail,
+			ValidProblem: validProblem,
+		}
 	}
 	if response.StatusCode == http.StatusNoContent {
 		return json.RawMessage("{}"), nil

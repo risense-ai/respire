@@ -146,7 +146,7 @@ async fn post_classify(
     let causal = req.causal.unwrap_or(false);
     let auto = req.auto.unwrap_or(false);
     let space = req.space_id.filter(|s| !s.trim().is_empty());
-    let root_arg = req.root.filter(|s| !s.trim().is_empty());
+    let root_arg = req.root.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let backend_arg = req.backend;
 
     if auto && respire_app::service::workspace_mode() == "readonly" {
@@ -212,6 +212,22 @@ async fn post_classify(
     let backend_name = backend.name;
     let backend_base = backend.base_shown.clone();
     let backend_model = backend.model.clone();
+    let scope_ids: Option<HashSet<String>> = selected_root.as_deref().map(|root_id| {
+        let snapshots = respire_app::core_sdk::metadata_snapshots(&memories);
+        let mut allowed = HashSet::from([root_id.to_owned()]);
+        loop {
+            let prev = allowed.len();
+            for row in &snapshots {
+                if allowed.contains(&row.parent_id) {
+                    allowed.insert(row.id.clone());
+                }
+            }
+            if allowed.len() == prev {
+                break;
+            }
+        }
+        allowed
+    });
     let result = tokio::task::spawn_blocking(move || {
         crate::classify::execute(
             &memories,
@@ -237,6 +253,17 @@ async fn post_classify(
     let mut warnings = result.warnings;
     let mut applied = 0usize;
     if auto {
+        if actions_to_apply.len() > limit
+            || scope_ids.as_ref().is_some_and(|allowed| {
+                actions_to_apply.iter().any(|action| !allowed.contains(&action.id))
+            })
+        {
+            return Err(Problem::new(
+                StatusCode::CONFLICT,
+                "invalid_classify_actions",
+                "Classification returned actions outside the requested scope",
+            ));
+        }
         let keys = transport::session_keys(scope.clone()).await?;
         let (committed, reset_warning) = rest_dispatch::submit_publication(
             scope,

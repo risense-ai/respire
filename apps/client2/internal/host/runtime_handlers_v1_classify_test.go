@@ -30,7 +30,7 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 				_, _ = w.Write([]byte(`{"mode":"standard","applied":0,"summary":{"total":1},"items":[],"ops":[],"warnings":[]}`))
 			case "warn":
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[{"id":"a","parent":"b"}],"warnings":["low confidence"]}`))
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[{"id":"a","parent":""}],"warnings":["low confidence"]}`))
 			case "incomplete":
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{}`))
@@ -46,6 +46,30 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 			case "applied-mismatch":
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[],"warnings":[]}`))
+			case "op-null":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[null],"warnings":[]}`))
+			case "op-empty":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[{}],"warnings":[]}`))
+			case "op-number":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":1,"summary":{"total":1},"items":[],"ops":[42],"warnings":[]}`))
+			case "op-dup":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"mode":"auto","applied":2,"summary":{"total":2},"items":[],"ops":[{"id":"a","parent":"b"},{"id":"a","parent":"c"}],"warnings":[]}`))
+			case "code-only-problem":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"code":"internal_error"}`))
+			case "mismatched-status-problem":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Conflict","status":500,"detail":"Mismatch","code":"library_changed"}`))
+			case "valid-rejected":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Conflict","status":409,"detail":"Changed","code":"library_changed"}`))
 			case "unknown":
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusConflict)
@@ -81,11 +105,15 @@ func TestExecuteV1OrganizeClassify(t *testing.T) {
 		t.Fatalf("organize_classify fail report must preserve status/errors/report: handled=%v err=%v raw=%s", handled, err, rawFail)
 	}
 	var unconfirmed *unconfirmedError
-	for _, mMode := range []string{"incomplete", "bad-summary", "wrong-mode", "applied-mismatch", "unknown", "truncated-problem", "bad-gateway", "truncated"} {
+	for _, mMode := range []string{"incomplete", "bad-summary", "wrong-mode", "applied-mismatch", "op-null", "op-empty", "op-number", "op-dup", "unknown", "truncated-problem", "code-only-problem", "mismatched-status-problem", "bad-gateway", "truncated"} {
 		mode.Store(mMode)
 		if _, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-"+mMode, json.RawMessage(`{"auto":true}`)); !handled || !errors.As(err, &unconfirmed) {
 			t.Fatalf("organize_classify auto %s must return unconfirmedError: handled=%v err=%v", mMode, handled, err)
 		}
+	}
+	mode.Store("valid-rejected")
+	if _, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-valid-rej", json.RawMessage(`{"auto":true}`)); !handled || err == nil || errors.As(err, &unconfirmed) {
+		t.Fatalf("organize_classify auto valid-rejected must return ordinary error, got handled=%v err=%v", handled, err)
 	}
 	caps.Store(`["openapi.v1"]`)
 	if _, handled, err := m.executeV1Operation(ctx, "organize_classify", "op-fb", nil); handled || err != nil {
