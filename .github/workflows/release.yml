@@ -784,10 +784,53 @@ jobs:
           flags=()
           if [[ "$RELEASE_CHANNEL" == dev ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" --repo risense-ai/respire --verify-tag --title "$RELEASE_TAG" --latest="$latest_flag" --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" ./*
+  bootstrap-installer:
+    needs: [tag-plan]
+    if: ${{ !cancelled() && needs.tag-plan.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: apps/installer/go.mod
+          cache-dependency-path: apps/installer/go.sum
+      - name: Build cross-platform bootstrap installers
+        working-directory: apps/installer
+        env:
+          CGO_ENABLED: "0"
+          RELEASE_VERSION: ${{ needs.tag-plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bootstrap-assets"
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          mkdir -p "$out" "$dmg_stage"
+          ldflags="-s -w -X main.installerVersion=$RELEASE_VERSION"
+          GOOS=windows GOARCH=amd64 go build -ldflags="$ldflags" -o "$out/Respire-Setup.exe" .
+          GOOS=linux GOARCH=amd64 go build -ldflags="$ldflags" -o "$out/respire-installer-linux-amd64" .
+          GOOS=linux GOARCH=arm64 go build -ldflags="$ldflags" -o "$out/respire-installer-linux-arm64" .
+          GOOS=darwin GOARCH=amd64 go build -ldflags="$ldflags" -o "$RUNNER_TEMP/respire-installer-darwin-amd64" .
+          GOOS=darwin GOARCH=arm64 go build -ldflags="$ldflags" -o "$RUNNER_TEMP/respire-installer-darwin-arm64" .
+          lipo -create -output "$dmg_stage/Respire-Installer" \
+            "$RUNNER_TEMP/respire-installer-darwin-amd64" \
+            "$RUNNER_TEMP/respire-installer-darwin-arm64"
+          chmod +x "$dmg_stage/Respire-Installer"
+          hdiutil create -volname "Respire Installer" -srcfolder "$dmg_stage" -ov -format UDZO "$out/Respire-Installer.dmg"
+          (cd "$out" && shasum -a 256 Respire-Setup.exe Respire-Installer.dmg respire-installer-linux-amd64 respire-installer-linux-arm64 > installer-SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bootstrap-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bootstrap-assets/
+          if-no-files-found: error
+          retention-days: 2
+
   publish-client2:
     concurrency: { group: "release-publish-${{ github.repository }}-client2", cancel-in-progress: false }
-    needs: [tag-plan, desktop-assembly]
-    if: ${{ !cancelled() && needs.tag-plan.result == 'success' && needs.desktop-assembly.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
+    needs: [tag-plan, desktop-assembly, bootstrap-installer]
+    if: ${{ !cancelled() && needs.tag-plan.result == 'success' && needs.desktop-assembly.result == 'success' && needs.bootstrap-installer.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
     permissions: {contents: write}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -803,6 +846,10 @@ jobs:
         with:
           name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bootstrap-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bootstrap-assets
       - name: Publish the verified component assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -811,6 +858,19 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/component-release-plan.mjs verify-publication "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
+          (
+            cd "$RUNNER_TEMP/bootstrap-assets"
+            expected=$'Respire-Installer.dmg\nRespire-Setup.exe\nrespire-installer-linux-amd64\nrespire-installer-linux-arm64'
+            test "$(wc -l < installer-SHA256SUMS)" -eq 4
+            actual=$(sed -E 's/^[0-9a-f]{64}  //' installer-SHA256SUMS | LC_ALL=C sort)
+            diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
+            sha256sum --strict --check installer-SHA256SUMS
+            for f in $expected installer-SHA256SUMS; do
+              test -s "$f"
+              test ! -e "$RUNNER_TEMP/release-assets/$f"
+              cp "$f" "$RUNNER_TEMP/release-assets/$f"
+            done
+          )
           node scripts/release-notes.mjs notes "$RELEASE_TAG" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
           published_tags=$(gh api --paginate --slurp "repos/risense-ai/respire/releases" | jq -c '[.[][] | select(.draft == false) | .tag_name]')
           latest_flag=$(node scripts/release-notes.mjs is-latest "$RELEASE_TAG" "$published_tags")
