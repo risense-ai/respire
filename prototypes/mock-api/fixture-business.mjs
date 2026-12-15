@@ -566,7 +566,10 @@ export function extendFixture(state) {
           parsed = JSON.parse(gunzipSync(Buffer.from(shareMatch[1].replace(/\s+/g, ""), "base64")).toString("utf8"));
         } catch { problem(400,"invalid_request","Invalid share payload."); }
       }
-      if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.items) || parsed.items.length === 0) problem(400,"invalid_request","Invalid share payload.");
+      if (!parsed || parsed.v !== 1 || typeof parsed.kind !== "string" || !Array.isArray(parsed.items) || parsed.items.length === 0) problem(400,"invalid_request","Invalid share payload.");
+      for (const k of ["root_title","created_at","device","source_user"]) {
+        if (parsed[k] !== undefined && typeof parsed[k] !== "string") problem(400,"invalid_request",`Invalid share payload ${k}.`);
+      }
       for (const it of parsed.items) {
         if (!it || typeof it !== "object" || Array.isArray(it)) problem(400,"invalid_request","Invalid share item.");
         if (typeof it.id !== "string" || !it.id || typeof it.content !== "string") problem(400,"invalid_request","Invalid share item fields.");
@@ -598,9 +601,11 @@ export function extendFixture(state) {
       }
       const active = parsed.items.filter(it => String(it.content || "").trim());
       const oldIndex = new Map();
+      const validKinds = new Set(["context","decision","preference","task","emotion","time","skill","knowledge","hypothesis","reflection","self"]);
       for (const it of active) {
         if (typeof it.id !== "string" || !it.id) problem(400,"invalid_request","Invalid share payload item id.");
         if (oldIndex.has(it.id)) problem(400,"invalid_request","Duplicate id in share payload.");
+        if (it.kind !== undefined && !validKinds.has(it.kind.trim().toLowerCase())) problem(400,"invalid_request","Unknown imported memory kind.");
         if ((Array.isArray(it.see_also) && it.see_also.includes(it.id)) || it.supersedes === it.id || it.superseded_by === it.id || (it.supersedes && it.supersedes === it.superseded_by)) {
           problem(400,"invalid_request","Invalid share memory relation.");
         }

@@ -616,6 +616,11 @@ test("memory share preview and import enforce payload, parent, and conflict cont
     assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:badItemPayload}),failure(400));
     assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badItemPayload,force:true}),failure(400));
   }
+  const badKindPayload = JSON.stringify({v:1,kind:"subtree",items:[{id:"s1",content:"ok"},{id:"s2",content:"bad",kind:"invalid-kind"}]});
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badKindPayload,force:true}),failure(400));
+  const badRootTitle = JSON.stringify({v:1,kind:"subtree",root_title:42,items:[{id:"s1",content:"ok"},{id:"s2",content:"ok2"}]});
+  assert.throws(()=>f.request("POST","/v1/memories/share/preview",{payload:badRootTitle}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/memories/share/import",{payload:badRootTitle,force:true}),failure(400));
   assert.equal(f.request("GET","/v1/memories").data.items.length,countBefore);
   const forced = f.request("POST","/v1/memories/share/import",{payload,force:true}).data;
   assert.equal(forced.imported,1);
