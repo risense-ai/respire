@@ -787,7 +787,7 @@ jobs:
   bootstrap-installer:
     needs: [tag-plan]
     if: ${{ !cancelled() && needs.tag-plan.result == 'success' && github.repository == 'risense-ai/respire' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.tag-plan.outputs.component == 'client2' && needs.tag-plan.outputs.tag == github.ref_name }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
