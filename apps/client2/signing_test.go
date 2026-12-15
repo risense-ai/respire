@@ -61,11 +61,11 @@ func TestReleaseWorkflowImportsMacOSSigningCredentials(t *testing.T) {
 	workflow := string(body)
 	prepare := regexp.MustCompile(`(?m)^\s*run: bash apps/client2/scripts/macos-signing\.sh prepare$`)
 	cleanup := regexp.MustCompile(`(?m)^\s*run: bash apps/client2/scripts/macos-signing\.sh cleanup$`)
-	if matches := prepare.FindAllString(workflow, -1); len(matches) != 1 {
-		t.Errorf("release.yml must prepare macOS signing credentials exactly once, found %d", len(matches))
+	if matches := prepare.FindAllString(workflow, -1); len(matches) != 2 {
+		t.Errorf("release.yml must prepare macOS signing credentials twice (Client2 + bootstrap installer), found %d", len(matches))
 	}
-	if matches := cleanup.FindAllString(workflow, -1); len(matches) != 1 {
-		t.Errorf("release.yml must remove macOS signing credentials exactly once, found %d", len(matches))
+	if matches := cleanup.FindAllString(workflow, -1); len(matches) != 2 {
+		t.Errorf("release.yml must remove macOS signing credentials twice (Client2 + bootstrap installer), found %d", len(matches))
 	}
 	if !strings.Contains(workflow, "if: matrix.platform == 'darwin' && github.event_name != 'pull_request'") {
 		t.Error("pull-request dry runs must not import Apple Developer credentials")
