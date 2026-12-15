@@ -842,9 +842,9 @@ jobs:
         run: |
           set -euo pipefail
           tag=$(gh api --paginate --slurp "repos/risense-ai/respire/releases?per_page=30" |
-            jq -r '[.[][] | select(.draft == false and (.tag_name | startswith("client2-v")))] | .[0].tag_name // empty')
+            jq -r '[.[][] | select(.draft == false and (.tag_name | startswith("client2-v")))] | .[0] | select(any(.assets[]?; .name == "installer-manifest.json")) | .tag_name // empty')
           if [[ -z "$tag" ]]; then
-            echo "No published client2-v* release found; skipping."
+            echo "No published client2-v* release with installer-manifest.json found; skipping."
             exit 0
           fi
           work="$RUNNER_TEMP/mirror-check"

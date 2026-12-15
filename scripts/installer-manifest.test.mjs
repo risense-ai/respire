@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { buildInstallerManifest, checkMirrors, probeOriginRange, refreshManifestMirrors } from "./installer-manifest.mjs";
+import { buildInstallerManifest, checkMirrors, probeOriginRange, refreshManifestMirrors, runCli } from "./installer-manifest.mjs";
 
 const samplePayload = Buffer.concat([Buffer.from("MZ-respire-synthetic-binary-"), Buffer.alloc(70000, 0x41)]);
 const sampleHex = createHash("sha256").update(samplePayload).digest("hex");
@@ -144,4 +147,32 @@ test("probeOriginRange fails closed on truncated origin and checkMirrors enforce
   assert.equal(excluded.find(e => e.id === "bad-status")?.reason, "http_502");
   assert.equal(excluded.find(e => e.id === "hang")?.reason, "timeout");
   assert.ok(seenRanges.length >= 9 && seenRanges.every(r => r === "bytes=0-65535"));
+
+  const dir = await mkdtemp(join(tmpdir(), "installer-manifest-cli-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const manifestPath = join(dir, "installer-manifest.json");
+  const mirrorsPath = join(dir, "mirrors.json");
+  const initialManifest = {
+    schemaVersion: 1,
+    channel: "stable",
+    version: "2.0.0",
+    publishedAt: "2026-12-15T00:00:00Z",
+    mirrors: [{ id: "existing", prefix: "https://existing.example.com/" }],
+    targets: {
+      "windows-amd64": {
+        url: `${base}/origin-ok`,
+        sha256: sampleHex,
+        size: samplePayload.length,
+        kind: "setup",
+      },
+    },
+  };
+  const initialJson = JSON.stringify(initialManifest, null, 2) + "\n";
+  await writeFile(manifestPath, initialJson, "utf8");
+  await writeFile(mirrorsPath, JSON.stringify({ mirrors: [{ id: "bad", prefix: `${base}/bad-status` }] }), "utf8");
+  await assert.rejects(
+    () => runCli(["refresh-mirrors", "--manifest", manifestPath, "--mirrors", mirrorsPath, "--output", manifestPath], { fetchImpl: localFetch }),
+    /No healthy mirrors/,
+  );
+  assert.equal(await readFile(manifestPath, "utf8"), initialJson);
 });

@@ -312,7 +312,7 @@ function parseFlags(argv) {
   return flags;
 }
 
-async function runCli(argv) {
+export async function runCli(argv, { fetchImpl = fetch } = {}) {
   const [subcommand, ...rest] = argv;
   const flags = parseFlags(rest);
   if (subcommand === "generate") {
@@ -354,13 +354,18 @@ async function runCli(argv) {
     const { expectedBytes, expectedSha256 } = await probeOriginRange({
       targetUrl: firstTarget.url,
       totalSize: firstTarget.size,
+      fetchImpl,
     });
     const { healthy } = await checkMirrors({
       mirrors: mirrorsDoc.mirrors ?? [],
       targetUrl: firstTarget.url,
       expectedSha256,
       expectedBytes,
+      fetchImpl,
     });
+    if (!healthy.length) {
+      throw new Error("No healthy mirrors; refusing to overwrite installer-manifest.json");
+    }
     const refreshed = refreshManifestMirrors(
       manifest,
       healthy.map(({ id, prefix }) => ({ id, prefix })),
