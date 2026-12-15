@@ -96,7 +96,7 @@ func run(args []string) error {
 	candidates := BuildCandidates(target.URL, manifest.Mirrors, allowInsecureLocal)
 
 	ui.SetStatus(fmt.Sprintf("Downloading Respire %s (%s)...", manifest.Version, targetKey))
-	err = DownloadVerified(ctx, client, candidates, target.Size, target.SHA256, payloadPath, DownloadOptions{
+	winner, err := DownloadVerified(ctx, client, candidates, target.Size, target.SHA256, payloadPath, DownloadOptions{
 		Progress: func(downloaded, total int64) {
 			if total > 0 {
 				ui.SetProgress(int((downloaded * 100) / total))
@@ -112,6 +112,13 @@ func run(args []string) error {
 	res, err := InstallPayload(payloadPath, opts)
 	if err != nil {
 		return err
+	}
+	if !winner.Origin && winner.Prefix != "" {
+		if dataDir, derr := DefaultDataDir(); derr == nil {
+			if perr := PersistMirrorPreference(dataDir, winner.Prefix, allowInsecureLocal); perr != nil {
+				fmt.Fprintf(os.Stderr, "respire-installer: warning: unable to save mirror preference: %v\n", perr)
+			}
+		}
 	}
 
 	if !*noLaunch && !*silent {

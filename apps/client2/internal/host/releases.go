@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -248,17 +249,27 @@ func ReleaseAssetURL(r ReleaseInfo, repo, name string) (string, error) {
 }
 
 func (m *Manager) fetchJSON(ctx context.Context, url string, v any) error {
-	err := m.fetchJSONOnce(ctx, url, v)
-	if err == nil {
-		return nil
-	}
-	// Blocked or flaky GitHub: retry once through the gh-proxy mirror.
-	if mirrored := mirrorURL(url); mirrored != url {
-		if retryErr := m.fetchJSONOnce(ctx, mirrored, v); retryErr == nil {
+	rv := reflect.ValueOf(v)
+	var firstErr error
+	for _, candidate := range m.githubDownloadCandidates(url) {
+		target := v
+		var fresh reflect.Value
+		if rv.Kind() == reflect.Ptr && !rv.IsNil() {
+			fresh = reflect.New(rv.Elem().Type())
+			target = fresh.Interface()
+		}
+		err := m.fetchJSONOnce(ctx, candidate, target)
+		if err == nil {
+			if fresh.IsValid() {
+				rv.Elem().Set(fresh.Elem())
+			}
 			return nil
 		}
+		if firstErr == nil {
+			firstErr = err
+		}
 	}
-	return err
+	return firstErr
 }
 
 // httpStatusError reports a non-200 response from a release source so
@@ -308,14 +319,6 @@ func (m *Manager) fetchJSONOnce(ctx context.Context, url string, v any) error {
 		return errors.New("release metadata too large")
 	}
 	return json.Unmarshal(b, v)
-}
-
-// mirrorURL routes a github.com URL through the gh-proxy download mirror.
-func mirrorURL(url string) string {
-	if strings.HasPrefix(url, "https://github.com/") || strings.HasPrefix(url, "https://api.github.com/") {
-		return "https://gh-proxy.com/" + url
-	}
-	return url
 }
 
 // fetchReleaseList downloads the release listing a channel resolves against.
@@ -500,18 +503,20 @@ func fileHash(path string) (string, error) {
 }
 
 func (m *Manager) download(ctx context.Context, url, dest, hash string, max int64, reportProgress bool) error {
-	err := m.downloadOnce(ctx, m.HTTPClient, url, dest, hash, max, reportProgress)
-	if err == nil {
-		return nil
-	}
-	// Blocked or flaky GitHub: retry once through the gh-proxy mirror.
-	if mirrored := mirrorURL(url); mirrored != url {
-		_ = os.Remove(dest)
-		if retryErr := m.downloadOnce(ctx, m.HTTPClient, mirrored, dest, hash, max, reportProgress); retryErr == nil {
+	var firstErr error
+	for i, candidate := range m.githubDownloadCandidates(url) {
+		if i > 0 {
+			_ = os.Remove(dest)
+		}
+		err := m.downloadOnce(ctx, m.HTTPClient, candidate, dest, hash, max, reportProgress)
+		if err == nil {
 			return nil
 		}
+		if firstErr == nil {
+			firstErr = err
+		}
 	}
-	return err
+	return firstErr
 }
 
 func (m *Manager) downloadOnce(ctx context.Context, client *http.Client, url, dest, hash string, max int64, reportProgress bool) error {
