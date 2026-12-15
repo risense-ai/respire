@@ -100,6 +100,16 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             .body(axum::body::Body::from(dup_body))?;
         assert_eq!(app.clone().oneshot(dup_req).await?.status(), StatusCode::BAD_REQUEST);
     }
+    let huge_body = format!(r#"{{"id":"{}"}}"#, "a".repeat(65 * 1024));
+    let huge_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/sessions/import/apply")
+        .header(axum::http::header::HOST, BOUND.to_string())
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(crate::network::Peer(BOUND)))
+        .body(axum::body::Body::from(huge_body))?;
+    assert_eq!(app.clone().oneshot(huge_req).await?.status(), StatusCode::PAYLOAD_TOO_LARGE);
     for (path, body) in [
         ("/v1/sessions/import/apply?extra=1", json!({})),
         ("/v1/sessions/import/apply", json!([])),
