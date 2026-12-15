@@ -462,6 +462,22 @@ test("grant revocation retains metadata and conflicts retain exact decimal revis
   assert.equal(f.request("DELETE","/v1/memories/00000000-0000-4000-8000-000000000002").status,204);
   assert.throws(()=>f.request("POST","/v1/grants",{root_id:"00000000-0000-4000-8000-000000000002",label:"Deleted"},challenge(f)),failure(404));
 });
+test("active model probe advertises capability and rejects invalid requests",()=>{
+  const f = globalThis.RespireFixture.create("multi-account",{extend:extendFixture});
+  const catalog = f.request("GET","/v1/models/catalog").data;
+  const activeEntry = catalog.models.find(m=>m.id === catalog.active_model_id);
+  const probe = f.request("POST","/v1/models/active/probe",{text:"bench"});
+  assert.equal(probe.status,200);
+  assert.equal(probe.data.ready,true);
+  assert.equal(probe.data.model,activeEntry.id);
+  assert.equal(probe.data.dimensions,activeEntry.dimensions);
+  assert.equal(probe.data.cpu_node_fallback,"not_applicable");
+  assert.ok(f.request("GET","/v1/health").data.capabilities.includes("models.v1.active_probe"));
+  assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("models.v1.active_probe"));
+  assert.throws(()=>f.request("POST","/v1/models/active/probe?extra=1",{}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/models/active/probe",{unknown:true}),failure(400));
+  assert.throws(()=>f.request("POST","/v1/models/active/probe",{text:null}),failure(400));
+});
 test("cancelled operations retain data and stale organize targets fail explicitly",()=>{
   const f = globalThis.RespireFixture.create("rich-1k");
   const call = (method,path,body)=>f.request(method,path,body).data;
@@ -500,5 +516,11 @@ test("HTTP byte export and restore change synthetic state after asynchronous com
     assert.equal((await h.call("POST","/v1/host/transactions/login?scenario=empty",{mode:"offline_keygen"})).status,200);
     const foreign = await h.call("POST","/v1/backups/import?scenario=empty",archive.bytes,{...local,"content-type":"application/octet-stream"});
     assert.equal(foreign.status,400);
+    const noCt = await h.call("POST","/v1/models/active/probe",undefined,{authorization:local.authorization});
+    assert.equal(noCt.status,200);
+    assert.equal(noCt.json().ready,true);
+    const emptyJson = await h.call("POST","/v1/models/active/probe",undefined,local);
+    assert.equal(emptyJson.status,200);
+    assert.equal(emptyJson.json().ready,true);
   } finally { h.close(); }
 });

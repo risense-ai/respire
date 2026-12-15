@@ -297,12 +297,12 @@
         if (value.parent_id != null) itemById(value.parent_id);
       };
       const limit = () => integer(url.searchParams.get("limit") ?? 50,1,200,"limit");
-      const extended = extension?.({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,itemById,text,validateMemory,ok,record,
+      const extended = extension?.({key,method,path,url,headers,body,space,items,allItems,diary,grants,challenges,account,currentTime,active:()=>active,activeEngine:()=>activeEngine,activeModel:()=>models.find(m=>m.id===active),itemById,text,validateMemory,ok,record,
         create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;
       if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
-        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.plan","organize.v1.resort","sessions.v1.import_preview","sessions.v1.import_targets"]});
+        capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.plan","organize.v1.resort","sessions.v1.import_preview","sessions.v1.import_targets"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
         return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
