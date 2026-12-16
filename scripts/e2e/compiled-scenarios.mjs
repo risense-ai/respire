@@ -4,11 +4,12 @@ import {loadScenarios, runScenario} from '../../test-cases/runner.mjs';
 import {withRuntime} from '../../test-cases/targets.mjs';
 import {mcpRoundTrip} from '../../test-cases/plugin-rpc/mcp.mjs';
 import {cliTarget} from '../../test-cases/cli-e2e/command.mjs';
-import {prepareRecall, prepareSwitch, settledSwitchTarget} from './switch-fixture.mjs';
+import {prepareProbeAndDelete, prepareRecall, prepareSwitch, settledSwitchTarget} from './switch-fixture.mjs';
 import {runDownload} from './download-fixture.mjs';
 import {verifyPluginTransport} from './plugin-transport.mjs';
 import {verifyHeadlessCredentials} from './headless-credentials.mjs';
 import {verifyCliFreePlugins} from './cli-free-plugins.mjs';
+import {verifyCliCoreWorkflow} from './cli-core-workflow.mjs';
 
 // The scenario runner reports "HTTP status mismatch" without the received status.
 channel('undici:request:headers').subscribe(({request, response}) => {
@@ -18,7 +19,7 @@ channel('undici:request:headers').subscribe(({request, response}) => {
 });
 
 const [binary, cli, downloadBinary] = process.argv.slice(2);
-const compiledIds = ['E2E-001', 'E2E-002', 'E2E-003', 'E2E-004', 'E2E-005', 'E2E-006', 'E2E-007'];
+const compiledIds = ['E2E-001', 'E2E-002', 'E2E-003', 'E2E-004', 'E2E-005', 'E2E-006', 'E2E-007', 'E2E-008'];
 const scenarios = (await loadScenarios()).filter(scenario => compiledIds.includes(scenario.id));
 assert.deepEqual(scenarios.map(scenario => scenario.id), compiledIds);
 let passed = 0;
@@ -33,7 +34,8 @@ for (const scenario of scenarios) {
       passed++;
       continue;
     }
-    const models = ['E2E-003','E2E-004'].includes(scenario.id);
+    const models = ['E2E-003', 'E2E-004'].includes(scenario.id);
+    const probeDelete = scenario.id === 'E2E-008';
     // Only advertise inputs with an actual offline staging implementation.
     const provided = models ? [scenario.id === 'E2E-004' ? 'rollbackModel' : 'switchModel'] : [];
     const missing = (scenario.inputs ?? []).filter(key => !provided.includes(key));
@@ -43,12 +45,13 @@ for (const scenario of scenarios) {
       continue;
     }
     await withRuntime(binary,{syntheticReady:true},async runtime => {
-      const inputs = models ? await prepareSwitch(runtime,scenario.id === 'E2E-004') : {};
-      const target = models ? settledSwitchTarget(runtime) :
+      const inputs = models ? await prepareSwitch(runtime,scenario.id === 'E2E-004') :
+        probeDelete ? await prepareProbeAndDelete(runtime) : {};
+      const target = (models || probeDelete) ? settledSwitchTarget(runtime) :
         scenario.target === 'cli' ? cliTarget(cli,runtime) : runtime.target;
       await runScenario(scenario,target,inputs);
       if (scenario.id === 'E2E-007') await verifyPluginTransport(runtime);
-    },{deviceLocal:models || scenario.id === 'E2E-005'});
+    },{deviceLocal:models || probeDelete || scenario.id === 'E2E-005'});
     if (process.platform === 'win32' && scenario.id === 'E2E-007') {
       for (const locale of ['en', 'zh']) {
         const bytes = await withRuntime(binary, {syntheticReady:true}, async runtime => {
@@ -84,6 +87,13 @@ try {
 } catch (error) {
   failures++;
   console.error('FAIL COMPILED CLI-FREE PLUGINS — '+error.message);
+}
+try {
+  await withRuntime(binary, {syntheticReady:true}, runtime => verifyCliCoreWorkflow(cli, runtime), {deviceLocal:true});
+  console.log('PASS COMPILED CLI CORE WORKFLOW');
+} catch (error) {
+  failures++;
+  console.error('FAIL COMPILED CLI CORE WORKFLOW — '+error.message);
 }
 console.log(`SUMMARY passed=${passed} skipped=${skipped} failures=${failures} preflight=false`);
 process.exitCode=failures ? 1 : 0;

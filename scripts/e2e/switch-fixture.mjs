@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdir, readFile, realpath, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {probeReadiness} from '../../test-cases/targets.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 
@@ -25,6 +25,65 @@ export function prepareSwitch(runtime, rollback) {
 
 export function prepareRecall(runtime) {
   return prepareModel(runtime, false, false);
+}
+
+export async function prepareProbeAndDelete(runtime) {
+  const root = await realpath(runtime.env.RSRS_DATA_DIR);
+  async function stageManaged(modelId, variantFile) {
+    const dir = join(root, 'models', modelId);
+    const weightsPath = join(dir, 'onnx', variantFile);
+    const tokenizerPath = join(dir, 'tokenizer.json');
+    await mkdir(dirname(weightsPath), {recursive: true, mode: 0o700});
+    await writeFile(weightsPath, graph, {flag: 'wx', mode: 0o600});
+    await writeFile(tokenizerPath, vocabulary, {flag: 'wx', mode: 0o600});
+    return {
+      id: modelId,
+      tokenizer: {path: tokenizerPath, size: vocabulary.length, sha256: createHash('sha256').update(vocabulary).digest('hex')},
+      weights: {path: weightsPath, size: graph.length, sha256: createHash('sha256').update(graph).digest('hex')},
+      embedding: {
+        model_id: modelId, revision: 'fixture-r1', dimensions: 4, max_tokens: 32,
+        pooling: 'sentence_embedding', normalize: true, query_prefix: '', document_prefix: '',
+        pad_token_id: 0, pad_to_max_tokens: false,
+      },
+      onnx: {input_ids: 'input_ids', output: 'embedding'},
+    };
+  }
+  const activeId = 'granite-311m-r2';
+  const candidateId = 'bge-base-zh-v1.5';
+  const activeProfile = await stageManaged(activeId, 'model_quint8_avx2.onnx');
+  const candidateProfile = await stageManaged(candidateId, 'model_quantized.onnx');
+  await writeFile(join(root, 'embedding-profiles-v1.json'), JSON.stringify({
+    models: {[activeId]: activeProfile, [candidateId]: candidateProfile},
+    backends: {},
+    configured_variants: {
+      [activeId]: {quint8_avx2: activeProfile},
+      [candidateId]: {quantized: candidateProfile},
+    },
+  }), {flag: 'wx', mode: 0o600});
+
+  const request = spec => runtime.target.request(spec);
+  for (let n = 0; n < 128; n++) {
+    const stored = await request({method: 'POST', path: '/v1/memories', body: {content: 'Synthetic background record ' + n}});
+    assert.equal(stored.status, 201, 'probe-delete seed ' + (n + 1) + '/128 failed: ' + stored.status);
+  }
+  const probed = await request({method: 'POST', path: '/v1/models/probe', body: {model_id: activeId, variant: 'quint8_avx2', engine: 'cpu'}});
+  assert.equal(probed.status, 200, 'active model probe admission');
+  assert.equal(probed.data?.ok, true, 'active model probe ok');
+  const started = await settledSwitchTarget(runtime).request({
+    method: 'POST', path: '/v1/models/switch', body: {model_id: activeId, variant: 'quint8_avx2', engine: 'cpu'},
+  });
+  assert.equal(started.status, 202, 'active model switch admission');
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const op = await request({method: 'GET', path: '/v1/operations/' + encodeURIComponent(started.data.operation_id)});
+    assert.equal(op.status, 200);
+    if (op.data.state === 'completed') break;
+    assert(['pending', 'running'].includes(op.data.state) && Date.now() < deadline, 'active model switch did not complete');
+    await delay(50);
+  }
+  const active = await request({method: 'GET', path: '/v1/models/active-assets'});
+  assert.equal(active.data?.active_model_id, activeId);
+  return {};
 }
 
 async function prepareModel(runtime, rollback, seed) {

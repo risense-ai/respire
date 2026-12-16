@@ -45,9 +45,18 @@
       "expect": {"status": 409, "equal": {"code": "operation_in_progress"}}
     },
     {
+      "name": "Subscribe to switch cancellation",
+      "subscribe": {"stream": "switchEvents", "path": "/v1/operations/${switch}/events"}
+    },
+    {
       "name": "Cancel the switch",
       "request": {"method": "DELETE", "path": "/v1/operations/${switch}"},
-      "expect": {"status": 202, "equal": {"state": "cancelled"}}
+      "expect": {"status": 202, "equal": {"operation_id": "${switch}"}}
+    },
+    {
+      "name": "Wait for switch cancellation to settle",
+      "event": {"stream": "switchEvents", "name": "cancelled"},
+      "expect": {"equal": {"operation_id": "${switch}", "state": "cancelled"}}
     },
     {
       "name": "Delete installed non-active weights",
