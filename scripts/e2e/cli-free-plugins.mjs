@@ -200,6 +200,14 @@ export async function verifyCliFreePlugins({root, env: runtimeEnv}) {
   assert.ok(Array.isArray(frag?.items) && frag.items.length >= 1);
   assert.ok(frag.items.some(item => typeof item.text === 'string' && item.text.includes('Magpie')));
 
+  // Verify DELETE /v1/memories/{id} succeeds without injecting a request body.
+  const deleted = await client.request('DELETE', `/v1/memories/${encodeURIComponent(memMerged.id)}`);
+  assert.equal(deleted, null);
+  await assert.rejects(
+    () => client.request('GET', `/v1/memories/${encodeURIComponent(memMerged.id)}`),
+    err => err instanceof RuntimeError && err.status === 404,
+  );
+
   // Verify Python respire_runtime.py client works with empty PATH and no rsrs binary.
   await verifyPythonClient(dataDir);
 
@@ -278,6 +286,7 @@ async function verifyPythonClient(dataDir) {
     'assert rec.get("operation_id") == "cli-free-py-op" and rec.get("memory_id") == mem["id"]',
     'res = client.resolve(mem["id"][:8])',
     'assert res.get("id") == mem["id"]',
+    'assert client.request("DELETE", f"/v1/memories/{mem[\'id\']}") is None',
   ].join('\n');
   await execFileAsync(pythonExe, ['-c', pyScript], {
     env: pyEnv,
