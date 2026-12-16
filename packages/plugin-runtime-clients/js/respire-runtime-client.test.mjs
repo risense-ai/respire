@@ -390,3 +390,22 @@ test('redirects never forward credentials; invalid JSON, paths, targets, and HTT
   assert.throws(() => f.client({ url: f.url, port: f.port }), errorCode('invalid_target'));
   assert.throws(() => f.client({ url: 'https://user:synthetic@example.invalid' }), errorCode('invalid_url'));
 });
+
+test('DELETE without body verifies scope without injecting an HTTP body', async t => {
+  const f = await fixture(t, (call, reply) => {
+    if (call.method === 'DELETE') {
+      assert.equal(call.body, null);
+      assert.equal(call.headers['content-type'], undefined);
+      reply(undefined, 204);
+      return true;
+    }
+  });
+  await f.endpoint();
+  const client = f.client();
+  await client.request('DELETE', '/v1/memories/mem-1');
+  assert.deepEqual(f.calls.map(c => `${c.method} ${c.path}`), [
+    'GET /v1/health',
+    'GET /v1/health',
+    'DELETE /v1/memories/mem-1',
+  ]);
+});

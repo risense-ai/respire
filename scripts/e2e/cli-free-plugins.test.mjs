@@ -126,6 +126,10 @@ test('verifyCliFreePlugins exercises RuntimeClient and HTTP /mcp without any rsr
         }
         return send(200, {hits: [], related: [], request_id: 'req-recall-miss'});
       }
+      if (req.method === 'DELETE' && url.pathname.startsWith('/v1/memories/')) {
+        assert.equal(raw, '');
+        return send(204);
+      }
       if (req.method === 'POST' && url.pathname === '/v1/memories/merge') {
         mergeCalls++;
         assert.equal(body.project, 'cli-free-e2e');

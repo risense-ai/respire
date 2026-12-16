@@ -221,7 +221,7 @@ export class RuntimeClient {
       const expected = scopeOf({ ...pinned, ...submitted });
       sameScope(pinned, expected);
       sameScope(expected, scopeOf(await this.health()));
-      body = { ...body, expected_scope: expected };
+      if (method !== 'DELETE' || body !== undefined) body = { ...body, expected_scope: expected };
     }
     const timeout = this.timeouts[route === '/v1/health' ? 'health' : unscopedTier ?? (write ? 'write' : 'recall')];
     return this._send(this.url, path, method, body, timeout);

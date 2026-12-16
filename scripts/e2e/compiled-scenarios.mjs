@@ -10,6 +10,8 @@ import {verifyPluginTransport} from './plugin-transport.mjs';
 import {verifyHeadlessCredentials} from './headless-credentials.mjs';
 import {verifyCliFreePlugins} from './cli-free-plugins.mjs';
 import {verifyCliCoreWorkflow} from './cli-core-workflow.mjs';
+import {verifyCliInject} from './cli-inject-e2e.mjs';
+import {verifyGoldenDbUpgrade} from './golden-db-upgrade.mjs';
 
 // The scenario runner reports "HTTP status mismatch" without the received status.
 channel('undici:request:headers').subscribe(({request, response}) => {
@@ -94,6 +96,20 @@ try {
 } catch (error) {
   failures++;
   console.error('FAIL COMPILED CLI CORE WORKFLOW — '+error.message);
+}
+try {
+  await verifyCliInject(cli);
+  console.log('PASS COMPILED CLI INJECT');
+} catch (error) {
+  failures++;
+  console.error('FAIL COMPILED CLI INJECT — '+error.message);
+}
+try {
+  await verifyGoldenDbUpgrade(binary);
+  console.log('PASS COMPILED GOLDEN DB UPGRADE');
+} catch (error) {
+  failures++;
+  console.error('FAIL COMPILED GOLDEN DB UPGRADE — '+error.message);
 }
 console.log(`SUMMARY passed=${passed} skipped=${skipped} failures=${failures} preflight=false`);
 process.exitCode=failures ? 1 : 0;

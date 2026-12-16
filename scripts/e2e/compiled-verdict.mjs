@@ -21,6 +21,8 @@ for (const gate of [
   'PASS COMPILED HEADLESS CREDENTIALS',
   'PASS COMPILED CLI-FREE PLUGINS',
   'PASS COMPILED CLI CORE WORKFLOW',
+  'PASS COMPILED CLI INJECT',
+  'PASS COMPILED GOLDEN DB UPGRADE',
 ]) {
   assert.equal(output.filter(line => line === gate).length, 1, `Missing compiled E2E gate: ${gate}`);
 }
