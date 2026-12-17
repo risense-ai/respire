@@ -148,7 +148,7 @@ func (m *Manager) executeV1MemoryOperation(ctx context.Context, name, id string,
 			OperationId:    &id,
 			IdempotencyKey: &id,
 		}
-		raw, err = sdkJSON(client.UpdateMemory(ctx, memID, body, m.authorizeRuntime))
+		raw, err = sdkJSON(client.UpdateMemory(ctx, memID, nil, body, m.authorizeRuntime))
 	case "memory_update":
 		var in struct {
 			ID         string `json:"id"`
@@ -188,7 +188,7 @@ func (m *Manager) executeV1MemoryOperation(ctx context.Context, name, id string,
 			v := runtimesdk.UpdateMemoryRequestImportance(imp)
 			body.Importance = &v
 		}
-		raw, err = sdkJSON(client.UpdateMemory(ctx, memID, body, m.authorizeRuntime))
+		raw, err = sdkJSON(client.UpdateMemory(ctx, memID, nil, body, m.authorizeRuntime))
 	case "memory_candidates":
 		var in struct {
 			Content string `json:"content"`
@@ -381,5 +381,5 @@ func (m *Manager) mergeV1Memories(ctx context.Context, client *runtimesdk.Client
 		v := runtimesdk.MergeMemoriesRequestImportance(imp)
 		body.Importance = &v
 	}
-	return sdkJSON(client.MergeMemories(ctx, body, m.authorizeRuntime))
+	return sdkJSON(client.MergeMemories(ctx, nil, body, m.authorizeRuntime))
 }

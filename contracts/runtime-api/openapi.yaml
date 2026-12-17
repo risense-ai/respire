@@ -186,6 +186,11 @@ paths:
           required: false
           schema:
             type: string
+        - name: X-Respire-Review-Session
+          in: header
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Memory detail
@@ -206,6 +211,14 @@ paths:
       operationId: updateMemory
       tags: [memories]
       summary: Update a memory entry
+      parameters:
+        - name: X-Respire-Dedup-Gate
+          in: header
+          required: false
+          description: Set to "1" to require expected_revision on PATCH.
+          schema:
+            type: string
+            enum: ["1"]
       requestBody:
         required: true
         content:
@@ -2109,6 +2122,14 @@ paths:
       operationId: "mergeMemories"
       tags: ["memories"]
       summary: "merge Memories"
+      parameters:
+        - name: X-Respire-Dedup-Gate
+          in: header
+          required: false
+          description: Set to "1" to require source_revisions for all merge sources.
+          schema:
+            type: string
+            enum: ["1"]
       security:
         - localBearer: []
       responses:

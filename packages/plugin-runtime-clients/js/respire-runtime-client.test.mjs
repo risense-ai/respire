@@ -409,3 +409,103 @@ test('DELETE without body verifies scope without injecting an HTTP body', async 
     'DELETE /v1/memories/mem-1',
   ]);
 });
+
+
+test('decodes application/problem+json 422 candidate_review_required into structured RuntimeError', async t => {
+  const server = createServer((req, res) => {
+    if (req.url === '/v1/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ...health(), capabilities: ['openapi.v1', 'memories.create_dedup_gate.v1'] }));
+      return;
+    }
+    if (req.url === '/v1/memories' && req.method === 'POST') {
+      res.writeHead(422, { 'Content-Type': 'application/problem+json' });
+      res.end(JSON.stringify({
+        type: 'https://respire.dev/problems/candidate-review-required',
+        title: 'Candidate review required',
+        status: 422,
+        code: 'candidate_review_required',
+        detail: 'Qualifying merge or parent candidates must be read first.',
+        review_token: 'tok-abc',
+        review_session: 'sess-123',
+        candidates: { merge: [{ id: 'm1' }], parent: [] },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const client = new RuntimeClient({ url: `http://127.0.0.1:${port}`, token: localToken });
+  await assert.rejects(
+    () => client.write({ content: 'hello world', importance: 'important' }),
+    err => {
+      assert.ok(err instanceof RuntimeError);
+      assert.equal(err.status, 422);
+      assert.equal(err.code, 'candidate_review_required');
+      assert.equal(err.message, 'Qualifying merge or parent candidates must be read first.');
+      assert.equal(err.problem.review_token, 'tok-abc');
+      assert.equal(err.problem.review_session, 'sess-123');
+      assert.deepEqual(err.problem.candidates, { merge: [{ id: 'm1' }], parent: [] });
+      return true;
+    },
+  );
+});
+
+test('falls back to http_error when non-2xx response is not JSON', async t => {
+  const server = createServer((req, res) => {
+    if (req.url === '/v1/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(health()));
+      return;
+    }
+    res.writeHead(502, { 'Content-Type': 'text/plain' });
+    res.end('Bad Gateway');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const client = new RuntimeClient({ url: `http://127.0.0.1:${port}`, token: localToken });
+  await assert.rejects(
+    () => client.resolve('abc123'),
+    err => {
+      assert.ok(err instanceof RuntimeError);
+      assert.equal(err.status, 502);
+      assert.equal(err.code, 'http_error');
+      assert.equal(err.problem, null);
+      return true;
+    },
+  );
+});
+
+test('containsSecret allows review_token protocol key while rejecting credential keys/values', () => {
+  assert.equal(containsSecret({ content: 'safe', review_token: 'hmac.payload' }), false);
+  assert.equal(containsSecret({ content: 'safe', review_token: 'sk-1234567890abcdef' }), true);
+  assert.equal(containsSecret({ content: 'safe', access_token: 'secret-val' }), true);
+});
+
+test('discovery does not fall back on HTTP ProblemDetails colliding with transport_error or timeout codes', async t => {
+  for (const collidingCode of ['timeout', 'transport_error']) {
+    const f = await fixture(t, (call, reply) => {
+      if (call.path === '/v1/health') {
+        reply({
+          type: 'https://respire.dev/problems/service-unavailable',
+          title: 'Service unavailable',
+          status: 503,
+          code: collidingCode,
+          detail: `Simulated ${collidingCode} HTTP problem`,
+        }, 503);
+        return true;
+      }
+    });
+    await f.endpoint();
+    const env = { RSRS_RPC_PORT: String(f.port), RSRS_RPC_TOKEN: localToken };
+    await assert.rejects(
+      () => f.client({ env }).connect(),
+      err => err instanceof RuntimeError && err.status === 503 && err.code === collidingCode,
+    );
+    assert.deepEqual(f.calls.map(c => `${c.method} ${c.path}`), ['GET /v1/health']);
+  }
+});

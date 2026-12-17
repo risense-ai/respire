@@ -26,11 +26,12 @@ export function containsSecret(value) {
 }
 
 export class RuntimeError extends Error {
-  constructor(code, message, status = null) {
+  constructor(code, message, status = null, problem = null) {
     super(message);
     this.name = 'RuntimeError';
     this.code = code;
     this.status = status;
+    this.problem = problem;
   }
 }
 
@@ -144,8 +145,8 @@ export class RuntimeClient {
           this._connected(candidate, health);
           return this;
         } catch (error) {
-          // Only an unreachable endpoint advances the documented discovery chain.
-          if (!(error instanceof RuntimeError) || !['transport_error', 'timeout'].includes(error.code)) throw error;
+          // Only an unreachable endpoint (no HTTP status) advances the documented discovery chain.
+          if (!(error instanceof RuntimeError) || error.status !== null || !['transport_error', 'timeout'].includes(error.code)) throw error;
         }
       }
     }
@@ -174,9 +175,30 @@ export class RuntimeClient {
       response = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'manual', signal });
       if (!response.ok) {
-        const error = new RuntimeError('http_error', `Runtime returned HTTP ${response.status}`, response.status);
-        try { await response.body?.cancel(); }
-        catch (cause) { error.cause = cause; }
+        let problem = null;
+        let cancelCause;
+        const contentType = response.headers?.get('content-type') || '';
+        if (contentType.includes('json')) {
+          try { problem = await response.json(); }
+          catch (err) {
+            if (!(err instanceof SyntaxError)) throw err;
+            problem = null;
+          }
+        } else {
+          try { await response.body?.cancel(); }
+          catch (cause) { cancelCause = cause; }
+        }
+        const code = (problem && typeof problem.code === 'string' && problem.code) || 'http_error';
+        const detail = problem && (typeof problem.detail === 'string' && problem.detail
+          ? problem.detail
+          : (typeof problem.title === 'string' && problem.title ? problem.title : null));
+        const error = new RuntimeError(
+          code,
+          detail || `Runtime returned HTTP ${response.status}`,
+          response.status,
+          problem,
+        );
+        if (cancelCause !== undefined) error.cause = cancelCause;
         throw error;
       }
       if (response.status === 204) return null;
