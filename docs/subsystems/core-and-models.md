@@ -38,17 +38,34 @@ open SQLite, access keyrings, or perform production filesystem/network I/O.
 Inference errors preserve their cause across the ABI rather than becoming empty
 successful results (`inference_error_keeps_the_underlying_cause_in_the_abi_response`).
 
-Retrieval scoring in `rerank.rs` is model-agnostic: `resolve_cos_gate` applies an
-adaptive median-floored cosine gate (`max(0.40, median)` when `pool >= 4` and no
-explicit `cos_min` override is set) rather than dimension-hardcoded thresholds,
-semantic normalization uses pool-relative min-max stretch over admitted
-candidates (`(cosine - min) / (max - min)` when `max - min > 1e-6`, falling back
-to `(cosine - 0.20) / 0.80` when all admitted cosines are equal), default hybrid fusion uses
-`lexical_weight = 0.50` with `semantic_power = 1.0`, and auxiliary priors
-(`recency`, `hot`, `tree_axis`) are bounded tie-breakers (`aux_cap_ratio = 0.25`,
-`w_sem = 0.80`), MMR deduplication uses pool-centered cosine (`centered_cosine`)
-to prevent high-baseline anisotropy false-kills, and queries without embeddings
-degrade cleanly to BM25 lexical admission.
+Retrieval scoring in `rerank.rs` is model-agnostic: `resolve_cos_gate` applies no
+absolute or median cosine gate on the default path (an explicit `cos_min`,
+`cos_margin`, or `cos_relative_ratio` keeps its documented rejection semantics
+and runs only the absolute/ratio/margin primitives — no median adaptation).
+Semantic and lexical channels are min-max normalized over the whole authorized
+candidate pool (`(value - min) / (max - min)` when `max - min >= 1e-12`, with a
+constant semantic channel mapping to all zeros as in respire 3.0 `semantic.go
+minMax` while a constant lexical channel keeps its absolute calibrated value),
+default hybrid fusion uses `lexical_weight = 0.50` with `semantic_power = 1.0`,
+and auxiliary priors (`recency`, `hot`, `tree_axis`) are bounded tie-breakers
+(`aux_cap_ratio = 0.25`, `w_sem = 0.80`), MMR deduplication uses pool-centered
+cosine (`centered_cosine`) to prevent high-baseline anisotropy false-kills, and
+queries without embeddings degrade cleanly to BM25 lexical admission.
+
+Two respire 3.0 retrieval behaviors are NOT implemented here (differences from
+3.0, stated explicitly rather than claimed as alignment):
+
+- **No model-specific min-cos floor.** respire 3.0 `runtime/server/semantic.go
+  applySemanticMinCos` zeroes the semantic channel for every doc whose raw
+  cosine falls below a per-model floor (`RESPIRE3_SEMANTIC_MIN_COS`, default
+  0.84 for `granite-311m-r2`, 0/off for unknown models) while keeping the entry
+  reachable via its BM25 half. 2.0 has no such floor: admission relies on
+  `sim_min` / `recall_min_score` and the lexical channel instead.
+- **No abstain gate.** respire 3.0 `applyAbstainGate` (default on,
+  `RESPIRE3_ABSTAIN_GATE=0/off` disables) empties the result set with an
+  `abstained` + `abstain_reason` when a question's content lies wholly outside
+  the corpus vocabulary. 2.0 has no abstain gate: an out-of-vocabulary query
+  may return low-score noise, bounded by `sim_min` / `recall_min_score`.
 
 ## Failure/compatibility rules
 
