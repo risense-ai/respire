@@ -305,13 +305,14 @@ async fn create(
                 crate::hooks::HookEvent::PostRemember,
                 crate::hooks::remember_done_payload(&entry.id, &entry.title, &entry.importance),
             );
-            crate::hooks::publish_http_events(hook_events.finish());
+            let recorded_events = hook_events.finish();
             if !device_local {
                 crate::rpc_worker::kick_index_after_create();
                 service::notify_autosync();
             }
             let mut item = item;
             item["operation_id"] = serde_json::json!(intent.id);
+            item["host_plugin_events"] = serde_json::json!(recorded_events);
             Ok(item)
         })
     })

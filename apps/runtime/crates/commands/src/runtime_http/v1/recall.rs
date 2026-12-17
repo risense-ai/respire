@@ -88,7 +88,7 @@ async fn handle(
                     &hook_hits,
                 ),
             );
-            crate::hooks::publish_http_events(hook_events.finish());
+            let recorded_events = hook_events.finish();
             let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
             let request_id = if respire_app::service::workspace_mode() == "normal" {
                 let request_id = uuid::Uuid::new_v4().to_string();
@@ -97,7 +97,7 @@ async fn handle(
                     .map_err(super::writes::write_failure)?;
                 Some(request_id)
             } else { None };
-            Ok(json!({"hits":items,"related":related,"request_id":request_id}))
+            Ok(json!({"hits":items,"related":related,"request_id":request_id,"host_plugin_events":recorded_events}))
         })
     })
     .await?;

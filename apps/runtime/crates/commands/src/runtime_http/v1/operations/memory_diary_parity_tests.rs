@@ -15,7 +15,6 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, _urk: [u8;
 }
 
 pub(super) async fn check(app: &Router) -> Result<()> {
-    let _ = crate::hooks::take_http_events();
     // 1. Two untitled trivial writes aggregate into one daily track.
     let first = json_response(
         send(
@@ -97,6 +96,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     )
     .await?;
     assert_ne!(explicit["id"].as_str(), Some(track_id.as_str()));
+    assert_eq!(explicit["content"].as_str(), Some("explicit title stays separate"));
 
     let with_summary = json_response(
         send(
@@ -162,8 +162,10 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     }
     assert_ne!(verbose["id"].as_str(), Some(track_id.as_str()));
 
-    // 4. Verify real PostRemember HTTP hook event was recorded by POST /v1/memories.
-    let remember_events = crate::hooks::take_http_events();
+    // 4. Verify real PostRemember HTTP hook event was returned on POST /v1/memories response.
+    let remember_events = first["host_plugin_events"]
+        .as_array()
+        .context("first host_plugin_events")?;
     assert!(
         remember_events.iter().any(|ev| {
             ev["event"] == "post-remember" && ev["data"]["id"] == track_id.as_str()
@@ -246,7 +248,9 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         hits.iter().take(3).any(|h| h["memory"]["id"] == skill_id),
         "expected howto routing to promote skill {skill_id} into top 3, got {hits:?}"
     );
-    let recall_events = crate::hooks::take_http_events();
+    let recall_events = recalled["host_plugin_events"]
+        .as_array()
+        .context("recalled host_plugin_events")?;
     assert!(
         recall_events.iter().any(|ev| {
             ev["event"] == "post-recall" && ev["data"]["query"] == "how to deploy respire service"

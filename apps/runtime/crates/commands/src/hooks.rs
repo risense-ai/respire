@@ -2,27 +2,6 @@
 //! or starts plugin processes; hosts own hook configuration and execution.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
-
-static HTTP_EVENTS: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
-const MAX_HTTP_EVENTS: usize = 64;
-
-pub(crate) fn publish_http_events(events: Vec<serde_json::Value>) {
-    if events.is_empty() {
-        return;
-    }
-    let mut guard = HTTP_EVENTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.extend(events);
-    if guard.len() > MAX_HTTP_EVENTS {
-        let excess = guard.len() - MAX_HTTP_EVENTS;
-        guard.drain(..excess);
-    }
-}
-
-pub(crate) fn take_http_events() -> Vec<serde_json::Value> {
-    let mut guard = HTTP_EVENTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    std::mem::take(&mut *guard)
-}
 
 #[derive(Debug, Clone, Copy)]
 pub enum HookEvent {

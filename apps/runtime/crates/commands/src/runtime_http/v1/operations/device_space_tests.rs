@@ -13,6 +13,7 @@ pub(in super::super) fn persisted_record(created: &Value) -> Result<Value> {
     assert!(created["operation_id"].is_string());
     let mut record = created.as_object().context("created memory object")?.clone();
     record.remove("operation_id");
+    record.remove("host_plugin_events");
     Ok(Value::Object(record))
 }
 

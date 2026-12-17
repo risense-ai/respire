@@ -47,7 +47,7 @@ pub(super) fn prepare_create_diary(
         })?;
         if !tracks.is_empty() {
             let main = tracks[0];
-            let mut merged = String::new();
+            let mut merged = format!("{marker}\n");
             for t in &tracks {
                 let full = MemoryEngine::open(keys, t)?;
                 for row in full.content.lines() {
@@ -73,8 +73,6 @@ pub(super) fn prepare_create_diary(
         entry.id = track_id;
         entry.title = track_title;
         entry.content = format!("{marker}\n{line}");
-    } else {
-        entry.content = respire_app::taxonomy::diary_content(&entry.content);
     }
     Ok(DiaryPlan {
         previous: None,
@@ -128,6 +126,9 @@ mod tests {
         assert_eq!(append_entry.id, track_id);
         assert_eq!(append_entry.title, "Custom Retitled Track");
         assert_eq!(plan.duplicates.len(), 1);
+        assert!(append_entry
+            .content
+            .starts_with(&crate::engine::diary_track_marker("2026-12-17")));
         assert!(append_entry.content.contains("first note"));
         assert!(append_entry.content.contains("legacy note"));
         assert!(append_entry.content.contains("midnight wrap"));
