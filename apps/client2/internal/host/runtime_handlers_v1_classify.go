@@ -67,6 +67,11 @@ func (m *Manager) executeV1OrganizeClassify(ctx context.Context, name, id string
 	if v := strings.TrimSpace(in.SpaceID); v != "" {
 		body.SpaceId = &v
 	}
+	if isAuto {
+		if err := m.markV1Operation(id, ""); err != nil {
+			return true, nil, err
+		}
+	}
 	raw, err := sdkJSON(client.ApplyOrganizeClassify(ctx, body, m.authorizeRuntime))
 	if err != nil {
 		if isAuto {

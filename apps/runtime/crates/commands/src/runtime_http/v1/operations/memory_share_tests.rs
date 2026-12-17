@@ -99,6 +99,11 @@ pub(super) async fn check_import(app: &Router) -> Result<()> {
     assert_eq!(skipped_res["orphaned"], 1);
 
     assert_eq!(
+        send(app, "POST", "/v1/memories/share/import", None, Some(json!({"payload": payload_str}))).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let rev_before = json_response(request(app, "GET", "/v1/memory-revision", Some(TOKEN)).await?, StatusCode::OK).await?;
+    assert_eq!(
         send(app, "POST", "/v1/memories/share/import", Some(TOKEN), Some(json!({"payload": payload_str, "parent": "nonexistent-parent"}))).await?.status(),
         StatusCode::NOT_FOUND
     );
@@ -109,6 +114,15 @@ pub(super) async fn check_import(app: &Router) -> Result<()> {
     let imported: serde_json::Value = serde_json::from_slice(&import_bytes)?;
     assert_eq!(imported["root_title"], "Custom Imported Root");
     assert_eq!(imported["imported"], 2);
+    let rev_after = json_response(request(app, "GET", "/v1/memory-revision", Some(TOKEN)).await?, StatusCode::OK).await?;
+    assert_ne!(rev_before["revision"], rev_after["revision"], "primary-space share import must advance memory revision");
+    let conflict_resp = send(app, "POST", "/v1/memories/share/import", Some(TOKEN), Some(json!({"payload": payload_str}))).await?;
+    let conflict_body = json_response(conflict_resp, StatusCode::CONFLICT).await?;
+    assert!(
+        matches!(conflict_body["code"].as_str(), Some("share_import_conflict" | "index_pending")),
+        "unexpected 409 code on duplicate share import: {}",
+        conflict_body["code"]
+    );
 
     respire_app::service::set_workspace_mode("readonly")?;
     let ro = send(app, "POST", "/v1/memories/share/import", Some(TOKEN), Some(json!({"payload": payload_str, "force": true}))).await?;

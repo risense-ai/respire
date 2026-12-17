@@ -80,6 +80,9 @@ func (m *Manager) executeV1ShareOperation(ctx context.Context, name, id string, 
 		f := true
 		forcePtr = &f
 	}
+	if err := m.markV1Operation(id, ""); err != nil {
+		return true, nil, err
+	}
 	raw, err := sdkJSON(client.ImportMemoryShare(ctx, runtimesdk.ImportMemoryShareJSONRequestBody{
 		Payload: payload,
 		Parent:  parentPtr,

@@ -86,6 +86,14 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     let unconf = send(app, "POST", "/v1/organize/classify", Some(TOKEN), Some(json!({}))).await?;
     assert_eq!(unconf.status(), StatusCode::CONFLICT);
 
+    assert_eq!(
+        send(app, "POST", "/v1/organize/classify", None, Some(json!({}))).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(app, "POST", "/v1/organize/classify", Some(TOKEN), Some(json!({"space_id": "nonexistent-space"}))).await?.status(),
+        StatusCode::NOT_FOUND
+    );
     respire_app::service::set_workspace_mode("readonly")?;
     let ro = send(app, "POST", "/v1/organize/classify", Some(TOKEN), Some(json!({"auto": true}))).await?;
     respire_app::service::set_workspace_mode("normal")?;
