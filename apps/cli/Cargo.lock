@@ -1519,7 +1519,6 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tokio",
- "unicode-width",
  "ureq",
  "url",
  "uuid",

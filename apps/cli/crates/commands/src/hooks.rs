@@ -433,44 +433,5 @@ pub const EVENT_NAMES: &[&str] = &[
     "post-sync",
 ];
 
-// -- Event payload builders (summary-level: the smallest surface a hook needs) --
-
-pub fn remember_payload(
-    title: &str,
-    importance: &str,
-    kind: &str,
-    project: &str,
-    content: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "title": title,
-        "importance": importance,
-        "kind": kind,
-        "project": project,
-        "content_head": content.chars().take(200).collect::<String>(),
-        "content_chars": content.chars().count(),
-    })
-}
-
-pub fn remember_done_payload(id: &str, title: &str, importance: &str) -> serde_json::Value {
-    serde_json::json!({ "id": id, "title": title, "importance": importance })
-}
-
-pub fn recall_payload(query: &str, project: &str, hits: &[(String, f32)]) -> serde_json::Value {
-    serde_json::json!({
-        "query": query,
-        "project": project,
-        "hits": hits.iter().map(|(id, s)| serde_json::json!({"id": id, "score": s})).collect::<Vec<_>>(),
-    })
-}
-
-pub fn forget_payload(id: &str) -> serde_json::Value {
-    serde_json::json!({ "id": id })
-}
-
-pub fn sync_payload(pulled: usize, pushed: usize) -> serde_json::Value {
-    serde_json::json!({ "pulled": pulled, "pushed": pushed })
-}
-
 #[cfg(test)]
 mod tests;

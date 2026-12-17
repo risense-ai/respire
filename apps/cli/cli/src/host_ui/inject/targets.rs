@@ -1,3 +1,31 @@
+fn detected_target_rel(h: &std::path::Path, primary: &str, alt: &str, file: &str) -> String {
+    if !h.join(primary).is_dir() && h.join(alt).is_dir() {
+        format!("~/{alt}/{file}")
+    } else {
+        format!("~/{primary}/{file}")
+    }
+}
+
+fn target_display_path(h: &std::path::Path, id: &str) -> Option<String> {
+    Some(match id {
+        "dsh" => "~/.dsh/AGENTS.md".to_owned(),
+        "opencode" => entity_display(),
+        "codex" => "~/.codex/AGENTS.md".to_owned(),
+        "claude" => "~/.claude/CLAUDE.md".to_owned(),
+        "codebuddy" => "~/.codebuddy/AGENTS.md".to_owned(),
+        "workbuddy" => "~/.workbuddy/MEMORY.md".to_owned(),
+        "pi" => "~/.pi/AGENTS.md".to_owned(),
+        "zigcode" => detected_target_rel(h, ".zcode", ".zigcode", "AGENTS.md"),
+        "deepseek" => "~/.deepseek/AGENTS.md".to_owned(),
+        "qwen" => detected_target_rel(h, ".qwen", ".config/qwen", "AGENTS.md"),
+        "doubao" => detected_target_rel(h, ".doubao", ".config/doubao", "AGENTS.md"),
+        "grok" => "~/.grok/AGENTS.md".to_owned(),
+        "kylinbot" => "~/.kylinbot/workspace/AGENTS.md".to_owned(),
+        "generic" => "~/AGENTS.md".to_owned(),
+        _ => return None,
+    })
+}
+
 /// Probe all targets (shown in the UI before inject).
 pub fn targets() -> Result<Vec<Target>> {
     let h = home()?;
@@ -69,7 +97,7 @@ pub fn targets() -> Result<Vec<Target>> {
             }
             "zigcode" => {
                 name = "zig code";
-                path = "~/.zcode/AGENTS.md".to_owned();
+                path = target_display_path(&h, id).unwrap_or_default();
                 mode = "block";
             }
             "deepseek" => {
@@ -79,12 +107,12 @@ pub fn targets() -> Result<Vec<Target>> {
             }
             "qwen" => {
                 name = "Qwen assistant";
-                path = "~/.qwen/AGENTS.md".to_owned();
+                path = target_display_path(&h, id).unwrap_or_default();
                 mode = "block";
             }
             "doubao" => {
                 name = "Doubao office";
-                path = "~/.doubao/AGENTS.md".to_owned();
+                path = target_display_path(&h, id).unwrap_or_default();
                 mode = "block";
             }
             "grok" => {
@@ -136,7 +164,9 @@ fn check_state(path: std::path::PathBuf, mode: &str) -> Result<&'static str> {
         Ok(text) => match mode {
             // Cover/reference: the target file IS the inject source; compare the whole text
             "inject" | "reference" => {
-                if text.trim_end() == instructions.trim_end() {
+                if text.replace("\r\n", "\n").trim_end()
+                    == instructions.replace("\r\n", "\n").trim_end()
+                {
                     "fresh"
                 } else {
                     "stale"
@@ -150,10 +180,9 @@ fn check_state(path: std::path::PathBuf, mode: &str) -> Result<&'static str> {
                 if text.contains(LEGACY_BLOCK_BEGIN) || text.contains(LEGACY_BLOCK_END) {
                     return Ok("stale");
                 }
-                let ref_md = wb_ref_md(&entity_abs().unwrap_or_default())?;
                 let expected = match mode {
-                    "ref-block" => ref_md.trim_end(),
-                    _ => instructions.trim_end(),
+                    "ref-block" => wb_ref_md(&entity_abs()?)?.trim_end().to_owned(),
+                    _ => instructions.trim_end().to_owned(),
                 };
                 match extract_block(&text) {
                     None => "none",
@@ -181,43 +210,30 @@ fn extract_block(text: &str) -> Option<String> {
 
 /// Inject one target. Returns whether a write actually happened.
 pub fn inject_one(id: &str) -> Result<bool> {
+    let h = home()?;
     match id {
         "dsh" => write_cover(expand("~/.dsh/AGENTS.md")),
         "opencode" => inject_opencode(),
-        "codex" => write_block(expand("~/.codex/AGENTS.md")),
-        "claude" => write_block(expand("~/.claude/CLAUDE.md")),
-        "codebuddy" => write_block(expand("~/.codebuddy/AGENTS.md")),
         "workbuddy" => inject_workbuddy(),
-        "pi" => write_block(expand("~/.pi/AGENTS.md")),
-        "zigcode" => write_block(expand("~/.zcode/AGENTS.md")),
-        "deepseek" => write_block(expand("~/.deepseek/AGENTS.md")),
-        "qwen" => write_block(expand("~/.qwen/AGENTS.md")),
-        "doubao" => write_block(expand("~/.doubao/AGENTS.md")),
-        "grok" => write_block(expand("~/.grok/AGENTS.md")),
-        "kylinbot" => write_block(expand("~/.kylinbot/workspace/AGENTS.md")),
-        "generic" => write_block(expand("~/AGENTS.md")),
-        other => anyhow::bail!("unknown inject target: {other}"),
+        _ => {
+            let rel = target_display_path(&h, id)
+                .ok_or_else(|| anyhow::anyhow!("unknown inject target: {id}"))?;
+            write_block(expand(&rel))
+        }
     }
 }
 
 /// Uninstall one target. Returns whether a write actually happened.
 pub fn remove_one(id: &str) -> Result<bool> {
+    let h = home()?;
     match id {
         "dsh" => remove_cover(expand("~/.dsh/AGENTS.md")),
         "opencode" => remove_opencode(),
-        "codex" => remove_block(expand("~/.codex/AGENTS.md")),
-        "claude" => remove_block(expand("~/.claude/CLAUDE.md")),
-        "codebuddy" => remove_block(expand("~/.codebuddy/AGENTS.md")),
-        "workbuddy" => remove_block(expand("~/.workbuddy/MEMORY.md")),
-        "pi" => remove_block(expand("~/.pi/AGENTS.md")),
-        "zigcode" => remove_block(expand("~/.zcode/AGENTS.md")),
-        "deepseek" => remove_block(expand("~/.deepseek/AGENTS.md")),
-        "qwen" => remove_block(expand("~/.qwen/AGENTS.md")),
-        "doubao" => remove_block(expand("~/.doubao/AGENTS.md")),
-        "grok" => remove_block(expand("~/.grok/AGENTS.md")),
-        "kylinbot" => remove_block(expand("~/.kylinbot/workspace/AGENTS.md")),
-        "generic" => remove_block(expand("~/AGENTS.md")),
-        other => anyhow::bail!("unknown inject target: {other}"),
+        _ => {
+            let rel = target_display_path(&h, id)
+                .ok_or_else(|| anyhow::anyhow!("unknown inject target: {id}"))?;
+            remove_block(expand(&rel))
+        }
     }
 }
 
@@ -235,7 +251,12 @@ fn write_cover(path: std::path::PathBuf) -> Result<bool> {
         }
     }
     let changed = match std::fs::read_to_string(&path) {
-        Ok(old) if old == instructions => false,
+        Ok(old)
+            if old.replace("\r\n", "\n").trim_end()
+                == instructions.replace("\r\n", "\n").trim_end() =>
+        {
+            false
+        }
         _ => {
             std::fs::write(&path, instructions)?;
             true
@@ -248,7 +269,14 @@ fn remove_cover(path: std::path::PathBuf) -> Result<bool> {
     let instructions = instructions_md()?;
     match std::fs::read_to_string(&path) {
         // Identical to the inject source → treat as a pure inject file and delete it
-        Ok(text) if text == instructions || text == INSTRUCTIONS_MD => {
+        Ok(text)
+            if {
+                let norm = text.replace("\r\n", "\n");
+                let norm_trimmed = norm.trim_end();
+                norm_trimmed == instructions.replace("\r\n", "\n").trim_end()
+                    || norm_trimmed == INSTRUCTIONS_MD.replace("\r\n", "\n").trim_end()
+            } =>
+        {
             std::fs::remove_file(&path)?;
             Ok(true)
         }

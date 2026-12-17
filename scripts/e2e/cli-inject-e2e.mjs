@@ -90,6 +90,38 @@ export async function verifyCliInject(cliBinary) {
     assert.equal(readFileSync(projectControl, 'utf8'), 'synthetic project remains untouched\n');
     assert.equal(existsSync(join(data, 'runtime', 'endpoint.json')), false);
     assert.deepEqual(files(), before);
+
+    // Verify --targets, dsh (cover), workbuddy (ref-block), --all --id conflict, and malformed markers.
+    const targetsRes = await target.cli({args: ['--json', 'inject', '--targets'], format: 'json'});
+    assert.equal(targetsRes.exit, 0);
+    assert.equal(targetsRes.data?.status, 'ok');
+    assert.ok(Array.isArray(targetsRes.data?.details));
+
+    const conflictRes = await target.cli({args: ['--json', 'inject', '--all', '--id', 'codex'], format: 'json'});
+    assert.notEqual(conflictRes.exit, 0);
+
+    mkdirSync(join(home, '.dsh'), {recursive: true});
+    const dshRes = await target.cli({args: ['--json', 'inject', '--id', 'dsh'], format: 'json'});
+    assert.equal(dshRes.exit, 0);
+    assert.equal(dshRes.data?.summary?.changed, true);
+    assert.ok(existsSync(join(home, '.dsh', 'AGENTS.md')));
+
+    // On Windows dirs::data_local_dir() uses Known Folders and ignores LOCALAPPDATA overrides.
+    if (process.platform !== 'win32') {
+      mkdirSync(join(home, '.workbuddy'), {recursive: true});
+      const wbRes = await target.cli({args: ['--json', 'inject', '--id', 'workbuddy'], format: 'json'});
+      assert.equal(wbRes.exit, 0);
+      assert.equal(wbRes.data?.summary?.changed, true);
+      assert.ok(existsSync(join(home, '.workbuddy', 'MEMORY.md')));
+    }
+
+    const removeAllRes = await target.cli({args: ['--json', 'inject', '--remove'], format: 'json'});
+    assert.equal(removeAllRes.exit, 0);
+    assert.equal(existsSync(join(home, '.dsh', 'AGENTS.md')), false);
+
+    writeFileSync(config, '<!-- respire:begin -->\nunclosed marker\n');
+    const malformedRes = await target.cli({args: ['--json', 'inject', '--id', 'codex'], format: 'json'});
+    assert.notEqual(malformedRes.exit, 0);
   }, async () => {
     rmSync(root, {recursive: true, force: true});
   });

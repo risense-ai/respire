@@ -5,8 +5,7 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
     // Only local host writes need this offline check before they change files.
     let host_snapshot_write = match args.command.as_ref() {
         Some(
-            Command::AgentConfig { set: Some(_) }
-            | Command::ClassifyConfig { set: true, .. }
+            Command::ClassifyConfig { set: true, .. }
             | Command::Inject {
                 targets: false,
                 preview: false,
@@ -29,8 +28,6 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
                 || cure_auto.is_some()
                 || rpc_parallelism.is_some()
         }
-        Some(Command::Account { action, .. }) => action == "remove",
-        Some(Command::Space { action, .. }) => matches!(action.as_str(), "create" | "remove"),
         _ => false,
     };
     if host_snapshot_write && !runtime_policy::client_only() {
@@ -176,57 +173,31 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
         display,
         matches!(args.command, Some(Command::Sync | Command::Doctor { .. })),
     );
-    if let Some(Command::Space {
-        action, code, name, ..
-    }) = args.command.as_ref()
-    {
-        if action == "join" {
-            let code = code.as_deref().or(name.as_deref()).ok_or_else(|| {
-                respire_client_host::input_error::InputError("join needs an invite code".into())
-            })?;
-            let invite = respire::space::parse_invite(code)?;
-            respire::space::validate_space_name(
-                invite["space"].as_str().context("invite space missing")?,
-            )?;
-        }
-    }
     if let Some(Command::Migrate {
-        source,
-        account,
-        vault,
+        vault: true,
         addr,
         user,
         pass,
         super_pass,
         secret_key,
         new_super,
+        ..
     }) = args.command.as_ref()
     {
-        if *vault || source.is_some() {
-            respire_client_host::settings::ensure_writable()?;
-        }
+        respire_client_host::settings::ensure_writable()?;
         runtime_policy::require_host("explicit legacy migration")?;
-        if *vault {
-            return login::migrate_vault(
-                addr.as_deref(),
-                user.as_deref(),
-                pass.as_deref(),
-                super_pass.as_deref(),
-                secret_key.as_deref(),
-                new_super.as_deref(),
-            );
-        }
-        let value = match (source.as_deref(), account.as_deref()) {
-            (Some(source), Some(account)) => {
-                return emit_result(autostart::control_migrate_profile(source, account)?);
-            }
-            (None, None) => profile_discovery::list_legacy_profiles()?,
-            _ => anyhow::bail!("migration requires both --source and --account"),
-        };
-        let mut envelope =
-            ResultEnvelope::new("migrate", OutputStatus::Ok, value.clone(), Vec::new());
-        envelope.details = value;
-        return emit_result(envelope);
+        return login::migrate_vault(
+            addr.as_deref(),
+            user.as_deref(),
+            pass.as_deref(),
+            super_pass.as_deref(),
+            secret_key.as_deref(),
+            new_super.as_deref(),
+        );
+    }
+    if let Some(Command::Migrate { .. }) = args.command.as_ref() {
+        runtime_policy::require_host("explicit legacy migration")?;
+        anyhow::bail!("migration requires both --source and --account");
     }
     if matches!(args.command, Some(Command::V)) {
         return crate::app_version::emit(json_mode());
@@ -317,7 +288,19 @@ pub(super) fn run_routed(args: Cli) -> Result<()> {
         return rpc::call_from_argv();
     }
     if args.command.is_none() {
-        eprintln!("{}", i18n::text("need_command"));
+        let msg = i18n::text("need_command");
+        if json_mode() {
+            let mut envelope = ResultEnvelope::new(
+                "rsrs",
+                OutputStatus::Fail,
+                serde_json::json!({ "reason": "need_command" }),
+                Vec::new(),
+            );
+            envelope.errors = vec![msg.to_owned()];
+            emit_result(envelope)?;
+        } else {
+            eprintln!("{msg}");
+        }
         set_exit_code(2);
         return Ok(());
     }

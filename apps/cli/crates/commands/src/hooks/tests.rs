@@ -28,14 +28,6 @@ fn test_config_missing_is_empty() -> anyhow::Result<()> {
 }
 
 #[test]
-fn test_payload_summary_only() {
-    let p = remember_payload("t", "normal", "context", "proj", "a very long body");
-    assert_eq!(p["title"], "t");
-    assert!(p["content_head"].is_string());
-    assert!(p.get("id").is_none());
-}
-
-#[test]
 fn fire_runs_shell_hook() -> anyhow::Result<()> {
     let _g = crate::TEST_ENV_LOCK
         .lock()
@@ -64,12 +56,6 @@ fn fire_runs_shell_hook() -> anyhow::Result<()> {
 #[test]
 fn payload_builders_and_event_names() -> anyhow::Result<()> {
     assert_eq!(EVENT_NAMES.len(), 5);
-    let done = remember_done_payload("id", "t", "important");
-    assert_eq!(done["id"], "id");
-    let rec = recall_payload("q", "p", &[("a".into(), 0.9)]);
-    assert_eq!(rec["query"], "q");
-    assert_eq!(forget_payload("x")["id"], "x");
-    assert_eq!(sync_payload(1, 2)["pulled"], 1);
     let dir = tempfile::tempdir()?;
     let v = fire_at(&dir.path().join("plugins.json"), HookEvent::PostSync, serde_json::json!({}))?;
     assert!(!v.blocked);

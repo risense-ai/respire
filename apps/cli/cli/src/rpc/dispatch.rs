@@ -105,7 +105,7 @@ pub fn runtime_brief() -> Option<(u32, String, String)> {
 }
 
 mod profile;
-pub use profile::{change_profile, recover_interrupted_login, recover_legacy_login_before_account_control, stop_if_running};
+pub use profile::{recover_interrupted_login, recover_legacy_login_before_account_control, stop_if_running};
 pub(crate) use profile::{restart_runtime, restart_runtime_locked};
 #[cfg(test)]
 use profile::{change_host_assets, needs_legacy_login_recovery, LoginRecoveryCaller};
@@ -259,20 +259,6 @@ pub(crate) fn call_method(
         bail!("local runtime protocol/version mismatch");
     }
     Ok(response)
-}
-
-pub(crate) fn call_method_outcome(
-    method: &str,
-    args: Vec<String>,
-    auto_start: bool,
-) -> Result<respire_commands::host_hooks::MethodOutcome> {
-    call_method(method, args, auto_start).map(|response| {
-        respire_commands::host_hooks::MethodOutcome {
-            ok: response.ok,
-            error: response.error,
-            envelope: response.envelope,
-        }
-    })
 }
 
 pub(crate) fn profile_request(method: &str, args: Vec<String>) -> Result<Value> {
