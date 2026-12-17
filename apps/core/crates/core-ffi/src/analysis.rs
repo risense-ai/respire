@@ -365,6 +365,54 @@ pub(crate) fn partition_candidates(
 }
 
 #[cfg(test)]
+mod candidate_boundary_tests {
+    use super::*;
+
+    fn dummy_entry(id: &str) -> MemoryEntry {
+        MemoryEntry {
+            metadata: Default::default(),
+            unknown_fields: Default::default(),
+            supersedes: String::new(),
+            superseded_by: String::new(),
+            see_also: Vec::new(),
+            id: id.into(),
+            kind: respire_protocol::Kind::Context,
+            tags: Vec::new(),
+            title: id.into(),
+            content: id.into(),
+            user: String::new(),
+            computer: String::new(),
+            project: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            emotion: -1.0,
+            parent_id: String::new(),
+            importance: "important".into(),
+            device: String::new(),
+            modified_by: String::new(),
+        }
+    }
+
+    #[test]
+    fn partition_candidates_enforces_exact_030_035_045_050_boundaries() {
+        let ranked = vec![
+            (0.50, dummy_entry("m-050")),
+            (0.45, dummy_entry("m-045")),
+            (0.449, dummy_entry("p-0449")),
+            (0.35, dummy_entry("p-035")),
+            (0.30, dummy_entry("p-030")),
+            (0.299, dummy_entry("x-0299")),
+        ];
+        let report = partition_candidates(ranked, 20, 0);
+        let merge_ids: Vec<&str> = report.merge.iter().map(|s| s.entry.id.as_str()).collect();
+        let parent_ids: Vec<&str> = report.parent.iter().map(|s| s.entry.id.as_str()).collect();
+        assert_eq!(merge_ids, vec!["m-050", "m-045"]);
+        assert_eq!(parent_ids, vec!["p-0449", "p-035", "p-030"]);
+        assert_eq!(report.total_candidates, 5);
+    }
+}
+
+#[cfg(test)]
 pub fn candidate_report<E: respire_core::search::EmbeddingSource, T: std::borrow::Borrow<MemoryEntry>, M: std::borrow::Borrow<StoredMemory>>(
     keys: &HashMap<String, T>,
     embedder: &E,

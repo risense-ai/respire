@@ -509,3 +509,51 @@ test('discovery does not fall back on HTTP ProblemDetails colliding with transpo
     assert.deepEqual(f.calls.map(c => `${c.method} ${c.path}`), ['GET /v1/health']);
   }
 });
+
+test('2x2 capability negotiation distinguishes old Runtime (no create_dedup_gate) from new Runtime', async t => {
+  for (const hasGate of [false, true]) {
+    const f = await fixture(t, (call, reply) => {
+      if (call.path === '/v1/health') {
+        reply({
+          ...health(),
+          capabilities: hasGate
+            ? ['auth.handshake.v1', 'memories.create_dedup_gate.v1']
+            : ['auth.handshake.v1'],
+        });
+        return true;
+      }
+      if (call.path === '/v1/memories' && call.method === 'POST') {
+        if (!hasGate) {
+          reply({ id: 'mem-old-1', content: call.body.content }, 201);
+        } else {
+          reply({
+            type: 'https://respire.dev/problems/candidate-review-required',
+            title: 'Candidate review required',
+            status: 422,
+            code: 'candidate_review_required',
+            detail: 'Review candidates before create.',
+            review_token: 'tok-new',
+            review_session: 'sess-new',
+            candidates: { merge: [{ id: 'm1' }], parent: [] },
+          }, 422);
+        }
+        return true;
+      }
+    });
+    await f.endpoint();
+    const client = f.client();
+    const info = await client.health();
+    const supportsGate = info.capabilities.includes('memories.create_dedup_gate.v1');
+    assert.equal(supportsGate, hasGate);
+    if (!supportsGate) {
+      const created = await client.write({ content: 'old runtime write', importance: 'important' });
+      assert.equal(created.id, 'mem-old-1');
+    } else {
+      await assert.rejects(
+        () => client.write({ content: 'new runtime write', importance: 'important' }),
+        err => err instanceof RuntimeError && err.status === 422 && err.code === 'candidate_review_required'
+          && err.problem?.review_token === 'tok-new' && err.problem?.review_session === 'sess-new',
+      );
+    }
+  }
+});

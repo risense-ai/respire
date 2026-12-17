@@ -339,6 +339,15 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     )
     .await?;
     assert_eq!(stale_patch.status(), StatusCode::CONFLICT);
+    let stale_patch_err: Value =
+        serde_json::from_slice(&to_bytes(stale_patch.into_body(), usize::MAX).await?)?;
+    assert_eq!(stale_patch_err["code"], "memory_changed");
+    let unchanged_a = json_response(
+        request(app, "GET", "/v1/memories/rev-cand-a", Some(TOKEN)).await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(unchanged_a["content"], "exact-revision review needle candidate A");
     json_response(
         send(
             app,
