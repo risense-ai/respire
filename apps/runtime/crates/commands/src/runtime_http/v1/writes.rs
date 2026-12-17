@@ -494,6 +494,13 @@ pub(super) fn write_failure(error: anyhow::Error) -> Problem {
             "Memory changed during update",
         );
     }
+    if error.downcast_ref::<service::IndexPending>().is_some() {
+        return Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "index_pending",
+            "Index is still building for candidate scoring; retry shortly.",
+        );
+    }
     transport::unavailable()
 }
 
