@@ -252,6 +252,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       case "/api/inject-targets": return reply(scenario.agents ?? []);
       case "/api/plugins": return reply([]);
       case "/api/stats": return reply(envelope());
+      case "/api/file-dialog": return reply(scenario.fileDialog ? scenario.fileDialog(body) : "");
       default: throw new Error(`Unexpected route ${request.method} ${path}`);
     }
   }

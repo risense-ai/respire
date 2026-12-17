@@ -636,3 +636,92 @@ func TestOperationHTTPClientClearsTimeoutWithoutMutatingLocalClient(t *testing.T
 		t.Fatalf("operationHTTPClient().CheckRedirect = %v (called=%v), want ErrUseLastResponse", err, calledRedirect)
 	}
 }
+
+func TestV1WriteHandlersMarkV1Operation(t *testing.T) {
+	caps := []string{"openapi.v1", "sessions.v1.import_apply", "organize.v1.classify", "memories.v1.share.import"}
+	shareFile := filepath.Join(t.TempDir(), "share.json")
+	if err := os.WriteFile(shareFile, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sharePayload, _ := json.Marshal(map[string]string{"path": shareFile})
+	cases := []struct {
+		name      string
+		opName    string
+		payload   string
+		wantV1    bool
+	}{
+		{
+			name:    "session_import_apply",
+			opName:  "session_import_apply",
+			payload: `{}`,
+			wantV1:  true,
+		},
+		{
+			name:    "organize_classify_auto",
+			opName:  "organize_classify",
+			payload: `{"auto":true}`,
+			wantV1:  true,
+		},
+		{
+			name:    "organize_classify_preview",
+			opName:  "organize_classify",
+			payload: `{"auto":false}`,
+			wantV1:  false,
+		},
+		{
+			name:    "memory_share_import_apply",
+			opName:  "memory_share_import",
+			payload: string(sharePayload),
+			wantV1:  true,
+		},
+		{
+			name:    "memory_share_import_preview",
+			opName:  "memory_share_preview",
+			payload: string(sharePayload),
+			wantV1:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := v1TestManager(t, caps, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/sessions/import/apply":
+					io.WriteString(w, `{"imported":0,"scanned":0,"skipped_imported":0,"deferred_by_limit":0,"no_installed_stores":true,"by_platform":[]}`)
+				case "/v1/organize/classify":
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					mode := "standard"
+					if auto, _ := body["auto"].(bool); auto {
+						mode = "auto"
+					}
+					io.WriteString(w, `{"mode":"`+mode+`","applied":0,"summary":{},"items":[],"ops":[],"warnings":[]}`)
+				case "/v1/memories/share/preview":
+					io.WriteString(w, `{"root_title":"Root","count":1,"chars":10,"candidates":[]}`)
+				case "/v1/memories/share/import":
+					io.WriteString(w, `{"imported":1,"skipped":0,"orphaned":0}`)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			opID := "op-" + tc.name
+			manager.mu.Lock()
+			if manager.jobs == nil {
+				manager.jobs = map[string]*Operation{}
+			}
+			manager.jobs[opID] = &Operation{ID: opID, Name: tc.opName, State: "running", write: true}
+			manager.mu.Unlock()
+
+			_, handled, err := manager.executeV1Operation(context.Background(), tc.opName, opID, json.RawMessage(tc.payload))
+			if !handled || err != nil {
+				t.Fatalf("executeV1Operation(%s) handled=%v err=%v", tc.opName, handled, err)
+			}
+			manager.mu.Lock()
+			gotV1 := manager.jobs[opID].RuntimeV1
+			manager.mu.Unlock()
+			if gotV1 != tc.wantV1 {
+				t.Fatalf("RuntimeV1 = %v, want %v", gotV1, tc.wantV1)
+			}
+		})
+	}
+}

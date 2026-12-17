@@ -48,6 +48,9 @@ func (m *Manager) executeV1SessionImportApply(ctx context.Context, name, id stri
 	if v := strings.TrimSpace(in.Model); v != "" {
 		body.Model = &v
 	}
+	if err := m.markV1Operation(id, ""); err != nil {
+		return true, nil, err
+	}
 	raw, err := sdkJSON(client.ApplySessionImport(ctx, body, m.authorizeRuntime))
 	if err != nil {
 		return true, raw, classifyV1WriteError(id, err)
