@@ -46,10 +46,24 @@ pub struct TreeNode {
     pub children: Vec<TreeNode>,
 }
 
+pub const DEFAULT_CANDIDATE_LIMIT: usize = 20;
+
+fn default_candidate_limit() -> usize {
+    DEFAULT_CANDIDATE_LIMIT
+}
+
 #[derive(Debug, Serialize, serde::Deserialize)]
 pub struct CandidateReport {
     pub merge: Vec<ScoredEntry>,
     pub parent: Vec<ScoredEntry>,
+    #[serde(default = "default_candidate_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub total_candidates: usize,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
 }
 
 /// Outer None preserves a field; Some(None) explicitly clears it.
@@ -104,26 +118,57 @@ pub struct SyncOutcome {
     pub converged: bool,
 }
 
+/// Filter out deleted and trivial entries before candidate readiness or scoring.
+pub fn eligible_dedup_candidates(
+    all: &[crate::memory::model::StoredMemory],
+) -> Vec<crate::memory::model::StoredMemory> {
+    all.iter()
+        .filter(|m| !m.deleted && m.local_importance != "trivial")
+        .cloned()
+        .collect()
+}
+
 /// Store-candidate report shared by App and CLI, produced by the private Core.
 pub fn candidate_report<E: crate::memory::search::Embedder>(
     keys: &crate::memory::SessionKeys,
+    store: &LocalStore,
     embedder: &E,
     all: &[crate::memory::model::StoredMemory],
     content: &str,
 ) -> Result<CandidateReport> {
-    candidate_report_for_model(keys, embedder.model_name(), all, content)
+    candidate_report_for_model(keys, store, embedder.model_name(), all, content)
 }
 
 pub fn candidate_report_for_model(
     keys: &crate::memory::SessionKeys,
+    store: &LocalStore,
     model: &str,
     all: &[crate::memory::model::StoredMemory],
     content: &str,
 ) -> Result<CandidateReport> {
+    candidate_report_page_for_model(keys, store, model, all, content, DEFAULT_CANDIDATE_LIMIT, 0)
+}
+
+pub fn candidate_report_page_for_model(
+    keys: &crate::memory::SessionKeys,
+    store: &LocalStore,
+    model: &str,
+    all: &[crate::memory::model::StoredMemory],
+    content: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<CandidateReport> {
+    let query = MemoryQuery::new(content).limit(limit);
+    let query_settings = crate::feedback::query_settings(store, &query, all)?;
     respire_core_sdk::execute(
         "candidate_report",
         serde_json::json!({
-            "model":model, "snapshots":respire_crypto::engine::snapshots(keys, all)?, "content":content,
+            "model": model,
+            "snapshots": respire_crypto::engine::snapshots(keys, all)?,
+            "content": content,
+            "query_settings": query_settings,
+            "limit": limit,
+            "offset": offset,
         }),
     )
 }
@@ -277,6 +322,38 @@ pub fn resort_from_store(
         counter,
         items,
     })
+}
+
+pub fn should_check_dedup_candidates(
+    force: bool,
+    has_merge_ids: bool,
+    has_supersedes: bool,
+    has_see_also: bool,
+    importance: &str,
+) -> bool {
+    !force && !has_merge_ids && !has_supersedes && !has_see_also && importance != "trivial"
+}
+
+pub fn should_intercept_parent_candidates(parent: &str, has_parent_candidates: bool) -> bool {
+    parent.trim().is_empty() && has_parent_candidates
+}
+
+#[cfg(test)]
+mod dedup_gate_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_parent_does_not_skip_candidate_check() {
+        assert!(should_check_dedup_candidates(false, false, false, false, "important"));
+        assert!(!should_check_dedup_candidates(true, false, false, false, "important"));
+        assert!(!should_check_dedup_candidates(false, true, false, false, "important"));
+        assert!(!should_check_dedup_candidates(false, false, true, false, "important"));
+        assert!(!should_check_dedup_candidates(false, false, false, true, "important"));
+        assert!(!should_check_dedup_candidates(false, false, false, false, "trivial"));
+        assert!(should_intercept_parent_candidates("", true));
+        assert!(!should_intercept_parent_candidates("parent-123", true));
+        assert!(!should_intercept_parent_candidates("", false));
+    }
 }
 
 // ── accounts (no App state; session-level) ──

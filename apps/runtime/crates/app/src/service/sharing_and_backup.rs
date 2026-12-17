@@ -126,22 +126,25 @@ pub fn share_candidates_from_store(
     model: &str,
 ) -> Result<serde_json::Value> {
     let all = store.all(false)?;
+    let eligible = eligible_dedup_candidates(&all);
     let query = crate::share::mount_query(payload);
-    require_candidates_ready(store, &all)?;
-    let report = candidate_report_for_model(keys, model, &all, &query)?;
     let mut out: Vec<serde_json::Value> = Vec::new();
-    for (bucket, verdict) in [
-        (&report.merge, "same-topic/merge"),
-        (&report.parent, "attach-under"),
-    ] {
-        for s in bucket {
-            out.push(serde_json::json!({
-                "id": s.entry.id,
-                "short_id": short_id(&s.entry.id),
-                "title": s.entry.title,
-                "score": (s.score * 100.0).round() / 100.0,
-                "suggest": verdict,
-            }));
+    if !eligible.is_empty() {
+        require_candidates_ready(store, &eligible)?;
+        let report = candidate_report_for_model(keys, store, model, &eligible, &query)?;
+        for (bucket, verdict) in [
+            (&report.merge, "same-topic/merge"),
+            (&report.parent, "attach-under"),
+        ] {
+            for s in bucket {
+                out.push(serde_json::json!({
+                    "id": s.entry.id,
+                    "short_id": short_id(&s.entry.id),
+                    "title": s.entry.title,
+                    "score": (s.score * 100.0).round() / 100.0,
+                    "suggest": verdict,
+                }));
+            }
         }
     }
     out.sort_by(|a, b| {
@@ -219,26 +222,29 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
     // (e.g. hanging the shared subtree under a same-topic local entry as a supplement) — same as attach skipping store-judge.
     if !force && parent.is_empty() {
         let all = store.all(false)?;
-            require_candidates_ready(store, &all)?;
+        let eligible = eligible_dedup_candidates(&all);
         let mut conflicts: Vec<serde_json::Value> = Vec::new();
-        for it in &payload.items {
-            let q = if it.content.trim().is_empty() {
-                it.title.clone()
-            } else {
-                format!("{}\n{}", it.title, it.content)
-            };
-            if q.trim().is_empty() {
-                continue;
-            }
-            let report = candidate_report_for_model(keys, model, &all, &q)?;
-            for s in &report.merge {
-                conflicts.push(serde_json::json!({
-                    "incoming": it.title,
-                    "existing_id": s.entry.id,
-                    "existing_short": short_id(&s.entry.id),
-                    "existing_title": s.entry.title,
-                    "score": (s.score * 100.0).round() / 100.0,
-                }));
+        if !eligible.is_empty() {
+            require_candidates_ready(store, &eligible)?;
+            for it in &payload.items {
+                let q = if it.content.trim().is_empty() {
+                    it.title.clone()
+                } else {
+                    format!("{}\n{}", it.title, it.content)
+                };
+                if q.trim().is_empty() {
+                    continue;
+                }
+                let report = candidate_report_for_model(keys, store, model, &eligible, &q)?;
+                for s in &report.merge {
+                    conflicts.push(serde_json::json!({
+                        "incoming": it.title,
+                        "existing_id": s.entry.id,
+                        "existing_short": short_id(&s.entry.id),
+                        "existing_title": s.entry.title,
+                        "score": (s.score * 100.0).round() / 100.0,
+                    }));
+                }
             }
         }
         if !conflicts.is_empty() {

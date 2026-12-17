@@ -283,6 +283,88 @@ pub fn deepen_plan(
     ))
 }
 
+pub const CANDIDATE_MERGE_THRESHOLD: f32 = 0.45;
+pub const CANDIDATE_PARENT_THRESHOLD: f32 = 0.30;
+
+pub fn classify_candidates<E: respire_core::search::EmbeddingSource, T: std::borrow::Borrow<MemoryEntry>, M: std::borrow::Borrow<StoredMemory>>(
+    keys: &HashMap<String, T>,
+    embedder: &E,
+    all: &[M],
+    query: &MemoryQuery,
+    settings: &respire_core::query::QuerySettings,
+    limit: usize,
+    offset: usize,
+) -> Result<CandidateReport> {
+    let limit = if limit == 0 {
+        crate::reports::DEFAULT_CANDIDATE_LIMIT
+    } else {
+        limit.min(crate::reports::MAX_CANDIDATE_LIMIT)
+    };
+    let eligible: Vec<&StoredMemory> = all
+        .iter()
+        .map(std::borrow::Borrow::borrow)
+        .filter(|m| !m.deleted && m.local_importance != "trivial")
+        .collect();
+    if query.text.trim().is_empty() || eligible.is_empty() {
+        return Ok(CandidateReport {
+            merge: Vec::new(),
+            parent: Vec::new(),
+            limit,
+            truncated: false,
+            total_candidates: 0,
+            next_offset: None,
+        });
+    }
+    let mut full_query = query.clone();
+    full_query.limit = eligible.len().saturating_mul(2).max(2);
+    let mut candidate_settings = settings.clone();
+    candidate_settings.recall_min_score =
+        candidate_settings.recall_min_score.min(CANDIDATE_PARENT_THRESHOLD);
+    let ranked = MemoryEngine::recall_local_scored(
+        keys,
+        embedder,
+        &eligible,
+        &full_query,
+        &candidate_settings,
+    )?;
+    Ok(partition_candidates(ranked, limit, offset))
+}
+
+pub(crate) fn partition_candidates(
+    ranked: Vec<(f32, MemoryEntry)>,
+    limit: usize,
+    offset: usize,
+) -> CandidateReport {
+    let mut qualifying: Vec<(f32, MemoryEntry)> = ranked
+        .into_iter()
+        .filter(|(score, _)| score.is_finite() && *score >= CANDIDATE_PARENT_THRESHOLD)
+        .collect();
+    qualifying.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    let total_candidates = qualifying.len();
+    let start = offset.min(total_candidates);
+    let end = start.saturating_add(limit).min(total_candidates);
+    let truncated = end < total_candidates;
+    let next_offset = truncated.then_some(end);
+    let mut merge = Vec::new();
+    let mut parent = Vec::new();
+    for (score, entry) in qualifying.into_iter().skip(start).take(end.saturating_sub(start)) {
+        if score >= CANDIDATE_MERGE_THRESHOLD {
+            merge.push(ScoredEntry { score, entry });
+        } else {
+            parent.push(ScoredEntry { score, entry });
+        }
+    }
+    CandidateReport {
+        merge,
+        parent,
+        limit,
+        truncated,
+        total_candidates,
+        next_offset,
+    }
+}
+
+#[cfg(test)]
 pub fn candidate_report<E: respire_core::search::EmbeddingSource, T: std::borrow::Borrow<MemoryEntry>, M: std::borrow::Borrow<StoredMemory>>(
     keys: &HashMap<String, T>,
     embedder: &E,
@@ -290,18 +372,15 @@ pub fn candidate_report<E: respire_core::search::EmbeddingSource, T: std::borrow
     content: &str,
     settings: &respire_core::query::QuerySettings,
 ) -> Result<CandidateReport> {
-    let q = MemoryQuery::new(content).limit(5);
-    let ranked = MemoryEngine::recall_local_scored(keys, embedder, all, &q, settings)?;
-    let mut merge = Vec::new();
-    let mut parent = Vec::new();
-    for (score, entry) in ranked {
-        if score >= 0.50 { merge.push(ScoredEntry { score, entry }); }
-        else if score >= 0.35 && score < 0.50 { parent.push(ScoredEntry { score, entry }); }
-    }
-    Ok(CandidateReport {
-        merge,
-        parent,
-    })
+    classify_candidates(
+        keys,
+        embedder,
+        all,
+        &MemoryQuery::new(content),
+        settings,
+        crate::reports::DEFAULT_CANDIDATE_LIMIT,
+        0,
+    )
 }
 
 pub fn float_up_candidates(
@@ -462,3 +541,5 @@ Output only those four sections. **If a section has no action, write "none"** - 
 mod heat_tests;
 #[cfg(test)]
 mod deepen_tests;
+#[cfg(test)]
+mod candidate_tests;

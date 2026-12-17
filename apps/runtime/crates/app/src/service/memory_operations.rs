@@ -210,8 +210,19 @@ impl App {
     /// Ask the private Core for candidate actions; persistence stays in the application.
     pub fn candidates(&self, content: &str) -> Result<CandidateReport> {
         let all = self.store.all(false)?;
-        require_candidates_ready(&self.store, &all)?;
-        candidate_report(&self.keys, &self.embedder, &all, content)
+        let eligible = eligible_dedup_candidates(&all);
+        if eligible.is_empty() {
+            return Ok(CandidateReport {
+                merge: Vec::new(),
+                parent: Vec::new(),
+                limit: DEFAULT_CANDIDATE_LIMIT,
+                truncated: false,
+                total_candidates: 0,
+                next_offset: None,
+            });
+        }
+        require_candidates_ready(&self.store, &eligible)?;
+        candidate_report(&self.keys, &self.store, &self.embedder, &eligible, content)
     }
 
     /// Store a memory (after picking one of three): force write / parent as cause / merge_ids merge (delete old, store new, rehang children, inherit first item's parent).

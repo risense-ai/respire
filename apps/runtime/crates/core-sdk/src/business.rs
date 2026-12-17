@@ -281,11 +281,7 @@ pub fn query<E: search::Embedder, T: DeserializeOwned>(provider: &E, snapshots: 
     execute("query", json!({"model":provider.model_name(), "snapshots":snapshots, "query":query, "mode":mode}))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RememberCandidates {
-    pub merge: Vec<(f32, MemoryEntry)>,
-    pub parent: Vec<(f32, MemoryEntry)>,
-}
+pub type RememberCandidates = crate::business::reports::CandidateReport;
 
 pub fn remember_candidates<E: search::Embedder>(provider: &E, snapshots: &[Snapshot], query: &MemoryQuery) -> Result<RememberCandidates> {
     execute("remember_candidates", json!({"model":provider.model_name(), "snapshots":snapshots, "query":query}))

@@ -280,7 +280,13 @@ impl<'ast> Visit<'ast> for Scanner {
 
 fn inspect(source: &str) -> syn::Result<Vec<Site>> {
     let mut scanner = Scanner::default();
-    scanner.visit_file(&syn::parse_file(source)?);
+    match syn::parse_file(source) {
+        Ok(file) => scanner.visit_file(&file),
+        Err(file_err) => match syn::parse_str::<syn::Block>(source) {
+            Ok(block) => scanner.visit_block(&block),
+            Err(_) => return Err(file_err),
+        },
+    }
     scanner.0.sort();
     scanner.0.dedup();
     Ok(scanner.0)
@@ -348,5 +354,15 @@ mod tests {
             ["unwrap", "expect"]
         );
         assert!(names("#[cfg(test)] fn f(){ make!(x.unwrap()); }").is_empty());
+    }
+
+    #[test]
+    fn inspects_included_block_fragments_and_rejects_invalid_syntax() {
+        let found = inspect("{\n  let _ = value.unwrap();\n  let _ = other.expect(\"x\");\n}")
+            .unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].0, found[0].2.as_str()), (2, "unwrap"));
+        assert_eq!((found[1].0, found[1].2.as_str()), (3, "expect"));
+        assert!(inspect("not valid rust {{{{").is_err());
     }
 }

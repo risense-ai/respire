@@ -39,3 +39,30 @@ func TestGoldenRoundTrips(t *testing.T) {
 	t.Run("memory", func(t *testing.T) { golden(t, "memory-item.json", &MemoryItem{}) })
 	t.Run("catalog", func(t *testing.T) { golden(t, "model-catalog-response.json", &ModelCatalogResponse{}) })
 }
+
+func TestMemoryCandidatesPaginationRoundTrip(t *testing.T) {
+	reqJSON := []byte(`{"content":"draft","cursor":"cur-1","limit":20,"space_id":"main"}`)
+	var req MemoryCandidatesRequest
+	if err := json.Unmarshal(reqJSON, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Limit == nil || *req.Limit != 20 || !req.Cursor.IsSpecified() || req.Cursor.MustGet() != "cur-1" {
+		t.Fatalf("unexpected candidates request: %+v", req)
+	}
+	respJSON := []byte(`{"limit":20,"merge":[{"entry":{"id":"m-1"},"score":0.82}],"next_cursor":"cur-2","parent":[],"retrieval_revision":42,"total_candidates":25,"truncated":true}`)
+	var resp MemoryCandidatesResponse
+	if err := json.Unmarshal(respJSON, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Limit == nil || *resp.Limit != 20 || resp.Truncated == nil || !*resp.Truncated || resp.TotalCandidates == nil || *resp.TotalCandidates != 25 || resp.RetrievalRevision == nil || *resp.RetrievalRevision != 42 || !resp.NextCursor.IsSpecified() || resp.NextCursor.MustGet() != "cur-2" {
+		t.Fatalf("unexpected candidates response: %+v", resp)
+	}
+	problemJSON := []byte(`{"candidates":{"merge":[{"entry":{"id":"m-1"},"score":0.82}],"parent":[]},"code":"candidate_review_required","detail":"Qualifying merge or parent candidates must be read before creating a new important memory.","limit":20,"next_cursor":"cur-2","retrieval_revision":42,"retryable":false,"status":422,"title":"Candidate review required","total_candidates":25,"truncated":true,"type":"https://respire.dev/problems/candidate-review-required"}`)
+	var problem CandidateReviewProblem
+	if err := json.Unmarshal(problemJSON, &problem); err != nil {
+		t.Fatal(err)
+	}
+	if problem.Code != "candidate_review_required" || problem.Status != 422 || problem.Limit != 20 || !problem.Truncated || problem.TotalCandidates != 25 || problem.RetrievalRevision != 42 || !problem.NextCursor.IsSpecified() || problem.NextCursor.MustGet() != "cur-2" {
+		t.Fatalf("unexpected candidate review problem: %+v", problem)
+	}
+}

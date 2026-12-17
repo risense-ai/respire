@@ -133,6 +133,14 @@ paths:
       operationId: createMemory
       tags: [memories]
       summary: Store a memory entry via JSON body (zero CLI length limits)
+      parameters:
+        - name: X-Respire-Dedup-Gate
+          in: header
+          required: false
+          description: Set to "1" to enforce server-side candidate classification interception on create.
+          schema:
+            type: string
+            enum: ["1"]
       requestBody:
         required: true
         content:
@@ -152,6 +160,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ProblemDetails"
+        "422":
+          description: Candidate review required before creating a new important memory
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/CandidateReviewProblem"
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
@@ -2648,6 +2662,41 @@ components:
         retryable:
           type: boolean
           default: false
+    CandidateReviewProblem:
+      description: RFC 9457 problem returned when governed memory creation intercepts qualifying candidates.
+      type: object
+      required: [type, title, status, detail, code, candidates, retrieval_revision, limit, truncated, total_candidates]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+        instance:
+          type: string
+        retryable:
+          type: boolean
+          default: false
+        candidates:
+          $ref: "#/components/schemas/MemoryCandidatesResponse"
+        retrieval_revision:
+          type: integer
+        limit:
+          type: integer
+          minimum: 1
+        truncated:
+          type: boolean
+        total_candidates:
+          type: integer
+          minimum: 0
+        next_cursor:
+          type: ["string", "null"]
 
     HealthResponse:
       type: object
@@ -3767,6 +3816,12 @@ components:
           type: "string"
         space_id:
           type: "string"
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+        cursor:
+          type: ["string", "null"]
     ScoredMemory:
       type: "object"
       required: ["score", "entry"]
@@ -3788,6 +3843,18 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/ScoredMemory"
+        retrieval_revision:
+          type: "integer"
+        limit:
+          type: "integer"
+          minimum: 1
+        truncated:
+          type: "boolean"
+        total_candidates:
+          type: "integer"
+          minimum: 0
+        next_cursor:
+          type: ["string", "null"]
     MergeMemoriesRequest:
       type: "object"
       required: ["content", "ids"]

@@ -157,6 +157,12 @@ async fn create(
     if parts.uri.query().is_some() {
         return Err(transport::invalid());
     }
+    let dedup_gate = parts
+        .headers
+        .get("x-respire-dedup-gate")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        == Some("1");
     let input = transport::json::<Create>(body, super::super::MAX_BODY as usize).await?;
     validate_fields(Some(&input.content), &input.tags)?;
     let kind = match input.category.as_deref() {
@@ -187,7 +193,61 @@ async fn create(
             entry.parent_id = input.parent_id.unwrap_or_default();
             entry.kind = kind;
             entry.tags = input.tags;
+            let has_metadata_patch = input.fields.metadata_patch()?.is_some();
             input.fields.apply(&mut entry)?;
+            if dedup_gate {
+                let extended_kind = matches!(
+                    entry.kind,
+                    Kind::Hypothesis | Kind::Reflection | Kind::SelfNote
+                );
+                let ordinary_trivial =
+                    entry.importance == "trivial" && !has_metadata_patch && !extended_kind;
+                let exempt = ordinary_trivial
+                    || !entry.supersedes.is_empty()
+                    || !entry.see_also.is_empty();
+                if !exempt {
+                    let page = memory_business::classify_candidates_snapshot(
+                        store,
+                        &keys,
+                        &ctx.scope.account,
+                        &entry.content,
+                        service::DEFAULT_CANDIDATE_LIMIT,
+                        None,
+                    )?;
+                    if !page.merge.is_empty()
+                        || (entry.parent_id.trim().is_empty() && !page.parent.is_empty())
+                    {
+                        let mut extensions = serde_json::Map::new();
+                        extensions.insert(
+                            "candidates".to_owned(),
+                            serde_json::json!({ "merge": page.merge, "parent": page.parent }),
+                        );
+                        extensions.insert(
+                            "retrieval_revision".to_owned(),
+                            serde_json::json!(page.retrieval_revision),
+                        );
+                        extensions.insert("limit".to_owned(), serde_json::json!(page.limit));
+                        extensions
+                            .insert("truncated".to_owned(), serde_json::json!(page.truncated));
+                        extensions.insert(
+                            "total_candidates".to_owned(),
+                            serde_json::json!(page.total_candidates),
+                        );
+                        extensions.insert(
+                            "next_cursor".to_owned(),
+                            serde_json::json!(page.next_cursor),
+                        );
+                        return Err(Problem::with_extensions(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "https://respire.dev/problems/candidate-review-required",
+                            "candidate_review_required",
+                            "Candidate review required",
+                            "Qualifying merge or parent candidates must be read before creating a new important memory.",
+                            extensions,
+                        ));
+                    }
+                }
+            }
             memory_fields::validate_links(ctx, store, &entry)?;
             let item = memory_fields::item(&entry)?;
             store

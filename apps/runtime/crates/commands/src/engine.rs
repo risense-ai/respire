@@ -167,6 +167,14 @@ pub fn scoped_candidates(store: &LocalStore) -> Result<Vec<respire_app::StoredMe
     Ok(candidates)
 }
 
+pub fn dedup_candidates_ready(store: &LocalStore) -> Result<Vec<respire_app::StoredMemory>> {
+    let eligible = respire_app::service::eligible_dedup_candidates(&store.all(false)?);
+    if !eligible.is_empty() {
+        respire_app::service::require_candidates_ready(store, &eligible)?;
+    }
+    Ok(eligible)
+}
+
 pub fn candidates_preview(store: &LocalStore) -> Result<Vec<respire_app::StoredMemory>> {
     scoped_candidates(store)
 }
@@ -455,3 +463,62 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/run_share_import
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_light.rs"));
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/run_local_inner.rs"));
+
+#[cfg(test)]
+mod dedup_candidates_ready_tests {
+    use super::*;
+    use respire_app::{
+        memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys, StoredMemory,
+    };
+
+    #[test]
+    fn dedup_candidates_ready_ignores_unindexed_trivial_and_fails_closed_for_important() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = LocalStore::open(&dir.path().join("test.db"))?;
+        let keys = SessionKeys::from_urk([7u8; 32])?;
+        let embedder = HashingEmbedder::default();
+
+        let mut trivial = StoredMemory::new_pending("triv-1".into(), "tester".into());
+        trivial.local_importance = "trivial".into();
+        trivial.local_title = "trivial".into();
+        trivial.local_content_head = "trivial".into();
+        store.put(&trivial)?;
+        assert!(dedup_candidates_ready(&store)?.is_empty());
+
+        let imp_entry = respire_app::MemoryEntry {
+            id: "imp-1".into(),
+            kind: respire_app::memory::Kind::Context,
+            tags: Vec::new(),
+            title: "Important".into(),
+            content: "Important indexed body".into(),
+            user: "tester".into(),
+            computer: "host".into(),
+            device: "dev".into(),
+            modified_by: "dev".into(),
+            project: String::new(),
+            created_at: "2026-12-01T00:00:00.000Z".into(),
+            updated_at: "2026-12-01T00:00:00.000Z".into(),
+            emotion: 0.0,
+            parent_id: String::new(),
+            importance: "important".into(),
+            supersedes: String::new(),
+            superseded_by: String::new(),
+            see_also: Vec::new(),
+            metadata: Default::default(),
+            unknown_fields: Default::default(),
+        };
+        let sealed = MemoryEngine::seal(&keys, &embedder, &imp_entry, "tester")?;
+        store.put(&sealed)?;
+        let mixed = dedup_candidates_ready(&store)?;
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].id, "imp-1");
+
+        let mut pending_imp = StoredMemory::new_pending("imp-pending".into(), "tester".into());
+        pending_imp.local_importance = "important".into();
+        pending_imp.local_title = "pending".into();
+        pending_imp.local_content_head = "pending".into();
+        store.put(&pending_imp)?;
+        assert!(dedup_candidates_ready(&store).is_err());
+        Ok(())
+    }
+}

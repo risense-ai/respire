@@ -101,14 +101,18 @@ pub(crate) fn dispatch_with_transport(state: &mut State, operation: &str, mut in
             let (provider, _model_use) = retrieval_provider(state, &input, &request_memories, transport.clone())?;
             let (memories, entries) = (request_memories.as_ref(), &view.entries);
             let query = MemoryQuery::deserialize(&input["query"])?;
-            let ranked = respire_core::query::MemoryEngine::recall_local_scored(&entries, &provider, &memories, &query, &query_settings)?;
-            let mut merge = Vec::new();
-            let mut parent = Vec::new();
-            for candidate in ranked {
-                if candidate.0 >= 0.45 { merge.push(candidate); }
-                else if candidate.0 >= 0.30 && candidate.0 < 0.45 { parent.push(candidate); }
-            }
-            Ok(json!({"merge": merge, "parent": parent}))
+            let limit = optional_candidate_limit(&input)?.unwrap_or(crate::reports::DEFAULT_CANDIDATE_LIMIT);
+            let offset = optional_candidate_offset(&input)?;
+            let report = crate::analysis::classify_candidates(
+                entries,
+                &provider,
+                memories,
+                &query,
+                &query_settings,
+                limit,
+                offset,
+            )?;
+            Ok(serde_json::to_value(report)?)
         }
         "query" => query_with_transport(state, &mut input, &query_settings, transport),
         "candidate_report" => {
@@ -117,7 +121,19 @@ pub(crate) fn dispatch_with_transport(state: &mut State, operation: &str, mut in
             let request_memories = crate::resident::retrieval_memories(&view, input["lexical_only"].as_bool() == Some(true));
             let (provider, _model_use) = retrieval_provider(state, &input, &request_memories, transport.clone())?;
             let (memories, entries) = (request_memories.as_ref(), &view.entries);
-            Ok(serde_json::to_value(crate::analysis::candidate_report(&entries, &provider, &memories, text(&input, "content")?, &query_settings)?)?)
+            let limit = optional_candidate_limit(&input)?.unwrap_or(crate::reports::DEFAULT_CANDIDATE_LIMIT);
+            let offset = optional_candidate_offset(&input)?;
+            let query = MemoryQuery::new(text(&input, "content")?);
+            let report = crate::analysis::classify_candidates(
+                entries,
+                &provider,
+                memories,
+                &query,
+                &query_settings,
+                limit,
+                offset,
+            )?;
+            Ok(serde_json::to_value(report)?)
         }
         "analyze_duplicates" => {
             let (memories, _) = snapshots(take(&mut input, "snapshots"), None)?;
@@ -196,4 +212,32 @@ pub(crate) fn dispatch_with_transport(state: &mut State, operation: &str, mut in
         }
         _ => bail!("unknown business operation"),
     }
+}
+
+fn optional_candidate_limit(input: &Value) -> Result<Option<usize>> {
+    let Some(raw) = input.get("limit") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let value = raw.as_u64().context("limit must be a positive integer")?;
+    let parsed = usize::try_from(value).context("limit exceeds platform range")?;
+    ensure!(
+        (1..=crate::reports::MAX_CANDIDATE_LIMIT).contains(&parsed),
+        "limit must be between 1 and {}",
+        crate::reports::MAX_CANDIDATE_LIMIT
+    );
+    Ok(Some(parsed))
+}
+
+fn optional_candidate_offset(input: &Value) -> Result<usize> {
+    let Some(raw) = input.get("offset") else {
+        return Ok(0);
+    };
+    if raw.is_null() {
+        return Ok(0);
+    }
+    let value = raw.as_u64().context("offset must be a non-negative integer")?;
+    usize::try_from(value).context("offset exceeds platform range")
 }

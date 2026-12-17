@@ -425,7 +425,9 @@
         "resident_key": {"type": "string", "minLength": 1, "maxLength": 128},
         "lexical_only": {"type": "boolean", "default": false},
         "query": {"$ref": "#/$defs/memoryQuery"},
-        "query_settings": {"$ref": "#/$defs/querySettings"}
+        "query_settings": {"$ref": "#/$defs/querySettings"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+        "offset": {"type": "integer", "minimum": 0}
       }
     },
     "relatedPayload": {

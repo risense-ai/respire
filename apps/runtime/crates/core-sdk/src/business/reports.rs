@@ -12,10 +12,24 @@ pub struct NodeRef {
     pub title: String,
 }
 
+pub const DEFAULT_CANDIDATE_LIMIT: usize = 20;
+
+fn default_candidate_limit() -> usize {
+    DEFAULT_CANDIDATE_LIMIT
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateReport {
     pub merge: Vec<ScoredEntry>,
     pub parent: Vec<ScoredEntry>,
+    #[serde(default = "default_candidate_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub total_candidates: usize,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

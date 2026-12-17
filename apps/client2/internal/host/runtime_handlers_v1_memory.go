@@ -351,7 +351,7 @@ func (m *Manager) createV1Memory(ctx context.Context, client *runtimesdk.Client,
 	if sa := splitCSV(in.SeeAlso); len(sa) > 0 {
 		body.SeeAlso = &sa
 	}
-	return sdkJSON(client.CreateMemory(ctx, body, m.authorizeRuntime))
+	return sdkJSON(client.CreateMemory(ctx, nil, body, m.authorizeRuntime))
 }
 
 func (m *Manager) mergeV1Memories(ctx context.Context, client *runtimesdk.Client, id string, ids []string, in memoryCreateInput) (json.RawMessage, error) {
