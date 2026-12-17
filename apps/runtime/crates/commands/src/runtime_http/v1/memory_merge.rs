@@ -13,6 +13,7 @@ pub(super) fn commit(
     store: &LocalStore,
     entry: &mut MemoryEntry,
     ids: &[String],
+    source_revisions: Option<&HashMap<String, String>>,
     explicit_parent: &str,
     inherit_importance: bool,
     metadata: Option<&respire_app::service::MetadataPatch>,
@@ -30,6 +31,18 @@ pub(super) fn commit(
         for id in ids {
             let source = by_id.get(id.as_str()).copied().filter(|row| !row.deleted)
                 .ok_or_else(|| anyhow!("missing merge source: {id}"))?;
+            if let Some(revs) = source_revisions {
+                let expected_rev = revs
+                    .get(&source.id)
+                    .or_else(|| revs.get(id))
+                    .ok_or(respire_app::transport::local::MemorySourceChanged)?;
+                let opened = MemoryEngine::open(keys, source)?;
+                anyhow::ensure!(
+                    super::super::memory_review_gate::entry_record_revision(&opened, source)
+                        == *expected_rev,
+                    respire_app::transport::local::MemorySourceChanged
+                );
+            }
             if selected.insert(source.id.clone()) {
                 resolved.push(source);
             }

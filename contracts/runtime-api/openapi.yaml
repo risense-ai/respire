@@ -180,6 +180,12 @@ paths:
       operationId: getMemory
       tags: [memories]
       summary: Get a memory by ID
+      parameters:
+        - name: review_session
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Memory detail
@@ -2805,9 +2811,15 @@ components:
           type: "string"
         expected_scope:
           $ref: "#/components/schemas/ExpectedMemoryScope"
+        review_token:
+          type: "string"
+        allow_root:
+          type: "boolean"
     UpdateMemoryRequest:
       type: object
       properties:
+        expected_revision:
+          type: string
         title:
           type: string
         content:
@@ -3872,10 +3884,18 @@ components:
           minimum: 0
         next_cursor:
           type: ["string", "null"]
+        review_token:
+          type: ["string", "null"]
+        review_session:
+          type: ["string", "null"]
     MergeMemoriesRequest:
       type: "object"
       required: ["content", "ids"]
       properties:
+        source_revisions:
+          type: "object"
+          additionalProperties:
+            type: "string"
         space_id:
           type: "string"
         title:

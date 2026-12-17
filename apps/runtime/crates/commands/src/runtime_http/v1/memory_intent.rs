@@ -79,7 +79,7 @@ impl WriteIntent {
             return Err(transport::invalid());
         }
         let object = input.as_object_mut().ok_or_else(transport::invalid)?;
-        for key in ["operation_id", "idempotency_key", "expected_scope"] {
+        for key in ["operation_id", "idempotency_key", "expected_scope", "review_token"] {
             object.remove(key);
         }
         Ok(Self {

@@ -343,16 +343,11 @@
             // Unresolvable -> warn and actually clear (own cause), so we never warn "stored independently" then print "attached".
             let mut issues: Vec<String> = Vec::new();
             let parent_id = if !parent.is_empty() {
-                let all = store.all(true)?;
-                match respire_app::service::resolve_prefix(&all, &parent) {
-                    Ok(full) => Some(full),
-                    Err(e) => {
-                        issues.push(format!(
-                            "parent (cause) cannot be resolved ({e}); stored independently"
-                        ));
-                        None
-                    }
-                }
+                let all = store.all(false)?;
+                Some(
+                    respire_app::service::resolve_prefix(&all, &parent)
+                        .map_err(|e| anyhow!("parent (cause) cannot be resolved: {e}"))?,
+                )
             } else {
                 None
             };

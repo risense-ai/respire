@@ -11,6 +11,7 @@ const UNSCOPED_POSTS = new Map([
   ['/v1/query-log/mark', 'write'],
 ]);
 const SECRET_KEY = /^(?:[\w-]*(?:pass(?:word|wd)|pwd|api[_ -]?key|access[_ -]?key|token|authorization|secret|private[_ -]?key)|\u5bc6\u7801|\u53e3\u4ee4|\u79c1\u94a5)$/i;
+const ALLOWED_PROTOCOL_KEYS = new Set(['review_token']);
 const SECRET_TEXT = /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}|\b(?:sk|rk)_live_[A-Za-z0-9]{8,}|\bAIza[0-9A-Za-z_-]{35}\b|\bAKIA[0-9A-Z]{16}\b|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}|:\/\/[^\s/:?#@]+:[^\s/?#@]+@|(?:pass(?:word|wd)|pwd|api[_ -]?key|access[_ -]?key|token|authorization|secret|private[_ -]?key|\u5bc6\u7801|\u53e3\u4ee4|\u79c1\u94a5)["']?\s*[:=\uFF1A]\s*\S+/i;
 
 /** Conservative pre-flight blocking; callers must remove credentials before retrying. */
@@ -19,7 +20,7 @@ export function containsSecret(value) {
   if (Array.isArray(value)) return value.some(containsSecret);
   if (value && typeof value === 'object') {
     return Object.entries(value).some(([key, item]) =>
-      (SECRET_KEY.test(key) && item !== null && item !== '') || containsSecret(item));
+      (!ALLOWED_PROTOCOL_KEYS.has(key) && SECRET_KEY.test(key) && item !== null && item !== '') || containsSecret(item));
   }
   return false;
 }
