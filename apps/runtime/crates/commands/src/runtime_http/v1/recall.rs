@@ -60,9 +60,11 @@ async fn handle(
             Some(respire_app::memory::Kind::try_from_str(&kind).ok_or_else(transport::invalid)?);
     }
     query.project = input.project;
+    let include_related = input.related.unwrap_or(true);
     let hits = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
         reads::with_memory_store(ctx, input.space_id, |store, device_local| {
-            let hits = rank(ctx, store, &query, device_local).map_err(super::writes::write_failure)?;
+            let (hits, related) = rank(ctx, store, &query, device_local, include_related)
+                .map_err(super::writes::write_failure)?;
             let items = hits.iter().map(|(score, entry)| {
                 let memory = super::writes::memory_fields::item(entry)?;
                 let mut hit = json!({"score":score});
@@ -73,14 +75,6 @@ async fn handle(
                 Ok(hit)
             }).collect::<V1Result<Vec<_>>>()?;
             let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
-            let related = if input.related.unwrap_or(true) {
-                ctx.library.with_recall_review(store, &ctx.scope.account, |_, source| {
-                    respire_app::core_sdk::execute::<Value>("related_business", json!({
-                        "model":store.retrieval_model()?,"snapshots":source.snapshots(),"query":query,
-                        "ids":ids,"pairs":store.recall_pairs(&ids)?,
-                    }))
-                }).map_err(super::writes::write_failure)?
-            } else { json!({"related":[]}) };
             let request_id = if respire_app::service::workspace_mode() == "normal" {
                 let request_id = uuid::Uuid::new_v4().to_string();
                 let scores: Vec<_> = hits.iter().map(|(score, _)| *score).collect();
@@ -88,7 +82,7 @@ async fn handle(
                     .map_err(super::writes::write_failure)?;
                 Some(request_id)
             } else { None };
-            Ok(json!({"hits":items,"related":related["related"],"request_id":request_id}))
+            Ok(json!({"hits":items,"related":related,"request_id":request_id}))
         })
     })
     .await?;
@@ -102,7 +96,8 @@ fn rank(
     store: &respire_app::transport::local::LocalStore,
     query: &MemoryQuery,
     device_local: bool,
-) -> anyhow::Result<Vec<(f32, MemoryEntry)>> {
+    include_related: bool,
+) -> anyhow::Result<(Vec<(f32, MemoryEntry)>, Value)> {
     let selection = store.active_selection()?;
     let run = || {
         anyhow::ensure!(
@@ -114,7 +109,7 @@ fn rank(
         ctx.library
             .with_recall_review(store, &ctx.scope.account, |review, source| {
                 if source.entries().next().is_none() {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), json!([])));
                 }
                 // The ordinary worker owns only the serving profile. Never
                 // send it work from a separately locked device-local space.
@@ -127,7 +122,7 @@ fn rank(
                     crate::rpc_worker::kick_index();
                 }
                 let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
-                if source.has_metadata() {
+                let hits: Vec<(f32, MemoryEntry)> = if source.has_metadata() {
                     crate::recall_select::require_metadata(false, None)?;
                     let (items, ..) = crate::recall_select::recall_metadata(
                         review,
@@ -140,13 +135,30 @@ fn rank(
                         "auto",
                         Some("fast"),
                     )?;
-                    Ok(items
+                    items
                         .into_iter()
                         .map(|item| (item.score, item.entry))
-                        .collect())
+                        .collect()
                 } else {
-                    core_sdk::query(&embedder, &[], query, "scored")
-                }
+                    core_sdk::query(&embedder, &[], query, "scored")?
+                };
+                let related = if include_related && !hits.is_empty() {
+                    let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
+                    let payload = respire_app::core_sdk::execute::<Value>(
+                        "related_business",
+                        json!({
+                            "model": store.retrieval_model()?,
+                            "snapshots": source.snapshots(),
+                            "query": query,
+                            "ids": ids,
+                            "pairs": store.recall_pairs(&ids)?,
+                        }),
+                    )?;
+                    payload["related"].clone()
+                } else {
+                    json!([])
+                };
+                Ok((hits, related))
             })
     };
     profiles::scoped(selection, run)

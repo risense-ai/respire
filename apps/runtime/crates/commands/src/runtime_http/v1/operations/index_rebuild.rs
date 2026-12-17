@@ -11,7 +11,7 @@ use super::{
     state::{self, Phase},
 };
 use axum::{
-    body::{self, Body},
+    body::Body,
     extract::{ConnectInfo, Request, State},
     http::{header::CONTENT_TYPE, HeaderMap, StatusCode},
     response::Response,
@@ -54,9 +54,7 @@ pub(in crate::runtime_http::v1) fn routes(bound: SocketAddr) -> Router {
 }
 
 async fn parse_rebuild_body(headers: &HeaderMap, body: Body) -> V1Result<()> {
-    let bytes = body::to_bytes(body, 32 * 1024)
-        .await
-        .map_err(|_| invalid())?;
+    let bytes = transport::read_body_bytes(body, 32 * 1024).await?;
     if bytes.is_empty() {
         return Ok(());
     }

@@ -89,21 +89,19 @@ async fn delete(
                     "Memory service disabled",
                 ));
             }
-            if device_local {
-                if store
-                    .active_memory_exact(&id)
-                    .map_err(|_| transport::unavailable())?
-                    .is_none()
-                {
-                    return Err(missing_memory());
-                }
-                if !admit_device_write(ctx, admission) {
-                    return Err(if ctx.scope.bearer_is_current() {
-                        transport::unavailable()
-                    } else {
-                        transport::unauthorized()
-                    });
-                }
+            if store
+                .active_memory_exact(&id)
+                .map_err(|_| transport::unavailable())?
+                .is_none()
+            {
+                return Err(missing_memory());
+            }
+            if !admit_device_write(ctx, admission) {
+                return Err(if ctx.scope.bearer_is_current() {
+                    transport::unavailable()
+                } else {
+                    transport::unauthorized()
+                });
             }
             if !store
                 .forget_memory_exact(&id)
