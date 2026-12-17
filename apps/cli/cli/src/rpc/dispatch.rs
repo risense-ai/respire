@@ -31,10 +31,14 @@ pub fn call_existing_from_argv() -> Result<()> {
 }
 
 fn call_from_argv_with_start(auto_start: bool) -> Result<()> {
-    let mut args: Vec<String> = std::env::args()
+    let mut args: Vec<String> = std::env::args_os()
         .skip(1)
-        .filter(|arg| arg != "--direct" && arg != "--client-only")
-        .collect();
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| anyhow::anyhow!("command arguments must be valid UTF-8"))
+        })
+        .collect::<Result<Vec<String>>>()?;
+    args.retain(|arg| arg != "--direct" && arg != "--client-only");
     let json = args.iter().any(|arg| arg == "--json")
         || respire::env::var("RSRS_JSON").is_ok_and(|v| v == "1" || v == "true");
     crate::set_json_mode(json);

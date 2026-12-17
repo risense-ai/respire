@@ -53,9 +53,13 @@ fn endpoint(path: &Path) -> anyhow::Result<Option<Endpoint>> {
 
 fn serving_endpoint(verified: &mut Option<Endpoint>) -> anyhow::Result<Endpoint> {
     let path = rpc::endpoint_path();
-    if let Some(current) = endpoint(&path)? {
-        return Ok(current);
-    } else if net_rpc::no_autostart() {
+    match endpoint(&path) {
+        Ok(Some(current)) => return Ok(current),
+        Ok(None) => {}
+        Err(err) if net_rpc::no_autostart() => return Err(err),
+        Err(_) => {}
+    }
+    if net_rpc::no_autostart() {
         if let Some(current) = verified.clone() {
             return Ok(current);
         }
@@ -124,7 +128,18 @@ pub fn serve() -> anyhow::Result<()> {
     bridge(std::io::stdin().lock(), std::io::stdout().lock())
 }
 
-fn bridge(input: impl BufRead, mut out: impl Write) -> anyhow::Result<()> {
+fn emit_parse_error(out: &mut impl Write, detail: &str) -> anyhow::Result<()> {
+    let frame = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": { "code": -32700, "message": detail }
+    });
+    writeln!(out, "{frame}")?;
+    out.flush()?;
+    Ok(())
+}
+
+fn bridge(mut input: impl BufRead, mut out: impl Write) -> anyhow::Result<()> {
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .redirects(0)
@@ -136,15 +151,29 @@ fn bridge(input: impl BufRead, mut out: impl Write) -> anyhow::Result<()> {
     ];
     crate::mark_emitted();
     let mut verified = None;
-    for line in input.lines() {
-        let line = line?;
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if input.read_until(b'\n', &mut raw)? == 0 {
+            break;
+        }
+        let line = match String::from_utf8(raw.clone()) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("Invalid UTF-8 MCP input: {error}");
+                emit_parse_error(&mut out, "Invalid UTF-8 in MCP input")?;
+                continue;
+            }
+        };
+        let line = line.trim_end_matches(&['\r', '\n'][..]);
         if line.trim().is_empty() {
             continue;
         }
-        let request: Value = match serde_json::from_str(&line) {
+        let request: Value = match serde_json::from_str(line) {
             Ok(request) => request,
             Err(error) => {
                 eprintln!("Invalid MCP input: {error}");
+                emit_parse_error(&mut out, &format!("Invalid JSON in MCP input: {error}"))?;
                 continue;
             }
         };
@@ -248,9 +277,18 @@ fn forward(
         }
         result => result?,
     };
-    *verified = Some(current);
     let status = response.status();
-    ensure!((200..300).contains(&status), "Runtime /mcp HTTP {status}");
+    if !(200..300).contains(&status) {
+        *verified = None;
+        let mut buf = Vec::new();
+        let _ = std::io::Read::take(response.into_reader(), 4096).read_to_end(&mut buf);
+        let detail = String::from_utf8_lossy(&buf).trim().to_owned();
+        if detail.is_empty() {
+            anyhow::bail!("Runtime /mcp HTTP {status}");
+        }
+        anyhow::bail!("Runtime /mcp HTTP {status}: {detail}");
+    }
+    *verified = Some(current);
     if matches!(status, 202 | 204) {
         ensure!(
             pending.is_empty(),
@@ -277,21 +315,12 @@ fn forward(
             if !line.is_empty() || data.is_empty() {
                 continue;
             }
-            let frame: Value = serde_json::from_str(&data)?;
-            data.clear();
-            if frame_has_error(&frame) {
-                *verified = None;
-            }
-            writeln!(out, "{frame}")?;
-            out.flush()?;
-            for message in messages(&frame) {
-                if message.get("result").is_some() || message.get("error").is_some() {
-                    pending.retain(|id| Some(*id) != message.get("id"));
-                }
-            }
-            if pending.is_empty() {
+            if flush_sse_frame(&mut data, verified, pending, out)? {
                 return Ok(());
             }
+        }
+        if !data.is_empty() && flush_sse_frame(&mut data, verified, pending, out)? {
+            return Ok(());
         }
         ensure!(
             pending.is_empty(),
@@ -301,6 +330,27 @@ fn forward(
         anyhow::bail!("Unexpected Runtime /mcp Content-Type: {content_type}");
     }
     Ok(())
+}
+
+fn flush_sse_frame(
+    data: &mut String,
+    verified: &mut Option<Endpoint>,
+    pending: &mut Vec<&Value>,
+    out: &mut impl Write,
+) -> anyhow::Result<bool> {
+    let frame: Value = serde_json::from_str(data)?;
+    data.clear();
+    if frame_has_error(&frame) {
+        *verified = None;
+    }
+    writeln!(out, "{frame}")?;
+    out.flush()?;
+    for message in messages(&frame) {
+        if message.get("result").is_some() || message.get("error").is_some() {
+            pending.retain(|id| Some(*id) != message.get("id"));
+        }
+    }
+    Ok(pending.is_empty())
 }
 
 #[cfg(test)]
