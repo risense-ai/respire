@@ -4,39 +4,9 @@ use super::*;
 /// shared code calls them through `respire_commands::host_hooks`. Installation
 /// is idempotent (first wiring wins).
 pub(super) fn install_cli_host_hooks() -> bool {
-    let installed =
-        respire_commands::host_hooks::install(respire_commands::host_hooks::HostHooks {
-            background_paused: Some(|| autostart::background_paused()),
-            check_direct_access: Some(|| autostart::check_direct_access()),
-            note_credential_access: Some(|available| autostart::note_credential_access(available)),
-            context_changed: None,
-            call_runtime_method: Some(rpc::call_method_outcome),
-            update_hint: Some(respire::update_check::hint),
-            update_enabled: Some(respire::update_check::enabled),
-            update_check_run: Some(|force| {
-                respire::update_check::check(force).map(|status| {
-                    respire_commands::host_hooks::UpdateStatus {
-                        current: status.current,
-                        latest: status.latest,
-                        outdated: status.outdated,
-                        cached: status.cached,
-                    }
-                })
-            }),
-            materialize_bin: Some(mcp::materialize_bin),
-            foreground_progress: Some(rpc::foreground_progress),
-            runtime_brief: Some(rpc::runtime_brief),
-            host_command: Some(host_command),
-            runtime_is_up: Some(rpc::runtime_is_up),
-            change_profile: Some(|change| rpc::change_profile(|| change())),
-            managed_id: Some(|| autostart::managed_id()),
-            verify_managed_boot: Some(|| autostart::verify_managed_boot()),
-            record_exit: Some(|success| autostart::record_exit(success)),
-            credential_state: Some(|| autostart::credential_state()),
-            capture_run: Some(capture_run),
-            mcp_http_response: None,
-        });
-    installed
+    respire_commands::host_hooks::install(respire_commands::host_hooks::HostHooks {
+        foreground_progress: Some(rpc::foreground_progress),
+    })
 }
 
 pub(super) fn command_failure(error: &anyhow::Error) -> (ResultEnvelope, i32) {

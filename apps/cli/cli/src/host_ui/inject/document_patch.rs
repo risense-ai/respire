@@ -196,10 +196,13 @@ fn block_preview_with(path: &std::path::Path, remove: bool, content: &str) -> Re
     } else {
         "\n"
     };
-    let block = format!(
-        "{BLOCK_BEGIN}{newline}{}{newline}{BLOCK_END}",
-        content.trim_end()
-    );
+    let normalized = content.trim_end().replace("\r\n", "\n");
+    let body = if newline == "\r\n" {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    };
+    let block = format!("{BLOCK_BEGIN}{newline}{body}{newline}{BLOCK_END}");
     let after = if bounds.is_empty() {
         if remove {
             before.clone()

@@ -76,7 +76,7 @@ fn entity_display() -> String {
     let abs = entity_path()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    match dirs::home_dir().and_then(|h| {
+    match home().ok().and_then(|h| {
         abs.strip_prefix(&h.to_string_lossy().into_owned())
             .map(|r| r.to_owned())
     }) {

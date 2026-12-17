@@ -601,3 +601,42 @@ fn workbuddy_ref_block_roundtrip() -> Result<()> {
     assert!(!after.contains(BLOCK_BEGIN) && after.contains("\u{81ea}\u{6709}\u{5185}\u{5bb9}"));
     Ok(())
 }
+
+#[test]
+fn crlf_block_and_cover_remain_idempotent_and_detected_alt_dirs_align() -> Result<()> {
+    let _iso = crate::host_ui::test_lock::Isolate::new()?;
+    let dir = tempfile::tempdir()?;
+
+    // 1. CRLF block write preserves CRLF line endings inside the injected block and stays idempotent.
+    let block_file = dir.path().join("AGENTS.md");
+    std::fs::write(&block_file, "# User\r\nKeep me.\r\n")?;
+    assert!(write_block_with(&block_file, "line1\nline2\n")?);
+    let written = std::fs::read_to_string(&block_file)?;
+    assert!(written.contains("<!-- respire:begin -->\r\nline1\r\nline2\r\n<!-- respire:end -->"));
+    assert!(!write_block_with(&block_file, "line1\nline2\n")?);
+
+    // 2. Cover/reference check_state, write_cover, and remove_cover handle CRLF copies idempotently.
+    let cover_file = dir.path().join("cover.md");
+    let crlf_instructions = instructions_md()?.replace('\n', "\r\n");
+    std::fs::write(&cover_file, crlf_instructions)?;
+    assert_eq!(check_state(cover_file.clone(), "inject")?, "fresh");
+    assert!(!write_cover(cover_file.clone())?);
+    assert!(remove_cover(cover_file.clone())?);
+    assert!(!cover_file.exists());
+
+    // 3. entity_display uses isolated home() when HOME/USERPROFILE is overridden.
+    #[cfg(not(windows))]
+    {
+        assert!(entity_display().starts_with("~/"));
+    }
+
+    // 4. Detected alternate target dirs (.zigcode, .config/qwen, .config/doubao) align with probe.
+    let fake_home = dir.path().join("fake-home");
+    std::fs::create_dir_all(fake_home.join(".zigcode"))?;
+    std::fs::create_dir_all(fake_home.join(".config/qwen"))?;
+    std::fs::create_dir_all(fake_home.join(".config/doubao"))?;
+    assert_eq!(target_display_path(&fake_home, "zigcode").as_deref(), Some("~/.zigcode/AGENTS.md"));
+    assert_eq!(target_display_path(&fake_home, "qwen").as_deref(), Some("~/.config/qwen/AGENTS.md"));
+    assert_eq!(target_display_path(&fake_home, "doubao").as_deref(), Some("~/.config/doubao/AGENTS.md"));
+    Ok(())
+}

@@ -57,6 +57,28 @@ export async function verifyCliCoreWorkflow(cliBinary, runtime) {
   const rows = Array.isArray(listed.data?.details) ? listed.data.details : [];
   assert(rows.some(item => item?.id === id || item?.entry?.id === id), 'CLI list did not include stored ID');
 
+  const updated = await cli({
+    args: ['--json', 'update', id, '--content', `${content} Updated.`],
+    format: 'json',
+  });
+  assert.equal(updated.exit, 0, 'CLI update failed');
+  assert.equal(updated.data?.status, 'ok');
+
+  const diary = await cli({
+    args: ['--json', 'diary', '--limit', '10'],
+    format: 'json',
+  });
+  assert.equal(diary.exit, 0, 'CLI diary failed');
+  assert.equal(diary.data?.status, 'ok');
+
+  const doctor = await cli({
+    args: ['--json', 'doctor'],
+    format: 'json',
+  });
+  assert(doctor.exit === 0 || doctor.exit === 1, `CLI doctor unexpected exit ${doctor.exit}`);
+  assert.equal(doctor.data?.command, 'doctor');
+  assert(['ok', 'warn', 'fail'].includes(doctor.data?.status), 'CLI doctor missing valid envelope status');
+
   const forgotten = await cli({
     args: ['--json', 'forget', id],
     format: 'json',
@@ -72,6 +94,20 @@ export async function verifyCliCoreWorkflow(cliBinary, runtime) {
     afterForget.exit !== 0 || afterForget.data?.status !== 'ok',
     'CLI show should fail after forget',
   );
+
+  const restored = await cli({
+    args: ['--json', 'restore', id],
+    format: 'json',
+  });
+  assert.equal(restored.exit, 0, 'CLI restore failed');
+  assert.equal(restored.data?.status, 'ok');
+
+  const bareJson = await cli({
+    args: ['--json'],
+    format: 'json',
+  });
+  assert.equal(bareJson.exit, 2, 'Bare rsrs --json must exit with code 2');
+  assert.equal(bareJson.data?.status, 'fail', 'Bare rsrs --json must emit JSON fail envelope');
 
   // Windows already verifies Junction MCP stdio for en/zh in compiled-scenarios.mjs.
   if (process.platform !== 'win32') {
