@@ -25,7 +25,7 @@ use route_fixture_helpers::check_light_status_and_legacy_aliases;
 #[path = "host_config_tests.rs"] mod host_config_tests;
 #[path = "space_members_tests.rs"] mod space_members_tests;
 #[path = "memory_lifecycle_tests.rs"] mod memory_lifecycle_tests;
-#[path = "memory_candidates_tests.rs"] mod memory_candidates_tests; #[path = "memory_diary_parity_tests.rs"] mod memory_diary_parity_tests;
+#[path = "memory_candidates_tests.rs"] mod memory_candidates_tests; #[path = "memory_diary_parity_tests.rs"] mod memory_diary_parity_tests; #[path = "memory_review_gate_tests.rs"] mod memory_review_gate_tests;
 #[path = "diagnostics_tests.rs"] mod diagnostics_tests; #[path = "materials_tests.rs"] mod materials_tests; #[path = "memory_export_tests.rs"] mod memory_export_tests; #[path = "memory_share_tests.rs"] mod memory_share_tests; #[path = "model_engine_tests.rs"] mod model_engine_tests; #[path = "organize_analysis_tests.rs"] mod organize_analysis_tests; #[path = "organize_plan_tests.rs"] mod organize_plan_tests; #[path = "organize_resort_tests.rs"] mod organize_resort_tests; #[path = "session_import_tests.rs"] mod session_import_tests;
 const TEST: &str = "runtime_http::v1::operations::tests::scoped_sync_sse_on_production_router";
 const DEEPEN_TEST: &str = "runtime_http::v1::operations::tests::scoped_deepen_on_production_router";
@@ -126,6 +126,9 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         if test == memory_diary_parity_tests::TEST {
             memory_diary_parity_tests::seed(&store, urk)?;
         }
+        if test == memory_review_gate_tests::TEST {
+            memory_review_gate_tests::seed(&store, urk)?;
+        }
         let mut dispatch =
             crate::runtime_http::start_owner_dispatch().context("fixture dispatcher")?;
         ready.send(())?;
@@ -164,8 +167,11 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 crate::rpc_serve::mark_http_fixture_ready();
                 return super::organize_split::tests::check(&app, &token).await;
             }
-            if test == DEEPEN_TEST || test == host_config_tests::TEST || test == memory_candidates_tests::TEST || test == memory_diary_parity_tests::TEST {
+            if test == DEEPEN_TEST || test == host_config_tests::TEST || test == memory_candidates_tests::TEST || test == memory_diary_parity_tests::TEST || test == memory_review_gate_tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
+                if test == memory_review_gate_tests::TEST {
+                    return memory_review_gate_tests::check(&app).await;
+                }
                 if test == memory_diary_parity_tests::TEST {
                     return memory_diary_parity_tests::check(&app).await;
                 }

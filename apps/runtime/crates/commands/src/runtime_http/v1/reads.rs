@@ -135,7 +135,18 @@ async fn handle(
                 .path()
                 .strip_prefix("/v1/memories/")
                 .ok_or_else(invalid)?;
-            Call::Memory(transport::decode(raw, false)?)
+            let review_session = query
+                .remove("review_session")
+                .or_else(|| {
+                    parts
+                        .headers
+                        .get("x-respire-review-session")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned)
+                })
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            Call::Memory(transport::decode(raw, false)?, review_session)
         }
         Read::Page => {
             let limit = parse_limit(query.remove("limit"))?;
@@ -190,7 +201,7 @@ fn parse_limit(raw: Option<String>) -> V1Result<usize> {
 }
 
 enum Call {
-    Memory(String),
+    Memory(String, Option<String>),
     Page(usize, Option<(String, i64)>, Filter),
     Light,
     Sync,
@@ -392,12 +403,29 @@ impl Call {
             Self::Page(limit, after, filter) => with_memory_store(ctx, requested, |store, _| {
                 memory_page(ctx, store, limit, after, filter)
             }),
-            Self::Memory(id) => with_memory_store(ctx, None, |store, _| {
-                let entry = ctx
-                    .library
-                    .memory_exact(store, &id)
+            Self::Memory(id, review_session) => with_memory_store(ctx, None, |store, _| {
+                let row = store
+                    .active_memory_exact(&id)
                     .map_err(|_| unavailable())?
                     .ok_or_else(super::writes::missing_memory)?;
+                let entry = ctx
+                    .library
+                    .open_memory(&row)
+                    .map_err(super::writes::write_failure)?;
+                if let Some(session) = review_session.as_deref() {
+                    let revision = super::writes::memory_review_gate::memory_revision_token(&row);
+                    let lib_key = super::writes::memory_review_gate::library_key(
+                        store,
+                        &ctx.scope.account,
+                    )
+                    .map_err(super::writes::write_failure)?;
+                    super::writes::memory_review_gate::record_read_evidence(
+                        session,
+                        &lib_key,
+                        &entry.id,
+                        &revision,
+                    );
+                }
                 super::writes::memory_fields::item(&entry)
             }),
             Self::Light => {

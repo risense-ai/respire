@@ -1,5 +1,5 @@
 {
-            let session = build_session()?;
+            let (session, profile_owner) = build_session_with_owner()?;
             let store = build_local()?;
             // Full id or first-8 prefix match
             let candidates = store.all(false)?;
@@ -17,6 +17,8 @@
             match hit {
                 Some(s) => {
                     let e = MemoryEngine::open(&session, s)?;
+                    let account = profile_owner.as_deref().unwrap_or(&s.user);
+                    crate::runtime_http::record_show_read_evidence(&store, account, s, None);
                     let all_t = store.all(true).unwrap_or_default();
                     let title_of = |pid: &str| -> String {
                         all_t

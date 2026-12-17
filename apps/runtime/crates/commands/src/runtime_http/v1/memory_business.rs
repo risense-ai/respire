@@ -6,6 +6,10 @@ use super::super::{
     transport, Problem, V1Result,
 };
 use super::{memory_fields, memory_intent::WriteIntent, Create};
+use super::memory_review_gate::{
+    ct_eq, encode_review_token, hmac_sha256, library_key, memory_revision_token, sha256_hex,
+    signing_hmac_key, ReviewToken,
+};
 use axum::{
     extract::{ConnectInfo, Request, State},
     http::StatusCode,
@@ -16,9 +20,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use respire_app::{memory::Kind, service, MemoryQuery};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::OnceLock;
 
 #[path = "memory_lifecycle.rs"]
 mod memory_lifecycle;
@@ -94,60 +97,10 @@ fn canonical_query_settings_for_hash(value: &Value) -> Value {
     normalized
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
-fn cursor_hmac_key() -> &'static [u8; 32] {
-    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
-    KEY.get_or_init(|| {
-        let mut key = [0u8; 32];
-        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        key
-    })
-}
-
-fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut ipad = [0x36u8; BLOCK];
-    let mut opad = [0x5cu8; BLOCK];
-    for i in 0..key.len() {
-        ipad[i] ^= key[i];
-        opad[i] ^= key[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(message);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    outer.finalize().into()
-}
-
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 fn encode_candidates_cursor(cursor: &CandidatesCursor) -> V1Result<String> {
     let raw = serde_json::to_vec(cursor).map_err(|_| transport::unavailable())?;
     let payload = URL_SAFE_NO_PAD.encode(raw);
-    let mac = hmac_sha256(cursor_hmac_key(), payload.as_bytes());
+    let mac = hmac_sha256(signing_hmac_key(), payload.as_bytes());
     Ok(format!("{payload}.{}", URL_SAFE_NO_PAD.encode(mac)))
 }
 
@@ -157,7 +110,7 @@ fn decode_candidates_cursor(raw: &str) -> V1Result<CandidatesCursor> {
         return Err(transport::invalid());
     }
     let provided_mac = URL_SAFE_NO_PAD.decode(sig_b64).map_err(|_| transport::invalid())?;
-    let expected_mac = hmac_sha256(cursor_hmac_key(), payload.as_bytes());
+    let expected_mac = hmac_sha256(signing_hmac_key(), payload.as_bytes());
     if !ct_eq(&provided_mac, &expected_mac) {
         return Err(transport::invalid());
     }
@@ -173,14 +126,31 @@ fn decode_candidates_cursor(raw: &str) -> V1Result<CandidatesCursor> {
     Ok(cursor)
 }
 
+pub(super) fn current_query_settings_hash(
+    store: &respire_app::transport::local::LocalStore,
+    content: &str,
+) -> anyhow::Result<String> {
+    use respire_app::transport::MemoryTransport;
+    let all = store.all(false)?;
+    let eligible = service::eligible_dedup_candidates(&all);
+    let query = MemoryQuery::new(content).limit(service::DEFAULT_CANDIDATE_LIMIT);
+    let query_settings = respire_app::feedback::query_settings(store, &query, &eligible)?;
+    let settings_bytes = serde_json::to_vec(&canonical_query_settings_for_hash(&query_settings))?;
+    Ok(sha256_hex(&settings_bytes))
+}
+
 pub(super) struct CandidatePage {
     pub merge: Vec<service::ScoredEntry>,
     pub parent: Vec<service::ScoredEntry>,
     pub retrieval_revision: i64,
+    pub query_settings_hash: String,
+    pub model: String,
     pub limit: usize,
     pub truncated: bool,
     pub total_candidates: usize,
     pub next_cursor: Option<String>,
+    pub review_token: Option<String>,
+    pub review_session: Option<String>,
 }
 
 pub(super) fn classify_candidates_snapshot(
@@ -192,8 +162,7 @@ pub(super) fn classify_candidates_snapshot(
     cursor: Option<&str>,
 ) -> V1Result<CandidatePage> {
     let decoded_cursor = cursor.map(decode_candidates_cursor).transpose()?;
-    let library_identity = store.library_identity().map_err(super::write_failure)?;
-    let library_key = sha256_hex(format!("{account}:{library_identity}").as_bytes());
+    let library_key = library_key(store, account).map_err(super::write_failure)?;
     let (retrieval_revision, all, _) = store.retrieval_delta(None).map_err(super::write_failure)?;
     let eligible = service::eligible_dedup_candidates(&all);
     let model = store.retrieval_model().map_err(super::write_failure)?;
@@ -243,10 +212,14 @@ pub(super) fn classify_candidates_snapshot(
             merge: Vec::new(),
             parent: Vec::new(),
             retrieval_revision,
+            query_settings_hash,
+            model,
             limit,
             truncated: false,
             total_candidates: 0,
             next_cursor: None,
+            review_token: None,
+            review_session: None,
         });
     }
     service::require_candidates_ready(store, &eligible).map_err(super::write_failure)?;
@@ -265,6 +238,62 @@ pub(super) fn classify_candidates_snapshot(
     if offset > 0 && offset >= report.total_candidates {
         return Err(transport::invalid());
     }
+    let (review_token, review_session) = if !report.truncated {
+        let rev_by_id: HashMap<&str, String> = eligible
+            .iter()
+            .map(|row| (row.id.as_str(), memory_revision_token(row)))
+            .collect();
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        if offset == 0 || report.total_candidates == 0 {
+            for scored in report.merge.iter().chain(report.parent.iter()) {
+                if let Some(rev) = rev_by_id.get(scored.entry.id.as_str()) {
+                    candidates.push((scored.entry.id.clone(), rev.clone()));
+                }
+            }
+        } else {
+            let snapshots = respire_app::memory::engine::snapshots(keys, &eligible)
+                .map_err(super::write_failure)?;
+            let mut page_offset = 0usize;
+            while page_offset < report.total_candidates {
+                let chunk = respire_app::core_sdk::execute::<service::CandidateReport>(
+                    "candidate_report",
+                    json!({
+                        "model": model,
+                        "snapshots": snapshots,
+                        "content": content,
+                        "query_settings": query_settings,
+                        "limit": MAX_CANDIDATES_LIMIT,
+                        "offset": page_offset,
+                    }),
+                )
+                .map_err(super::write_failure)?;
+                for scored in chunk.merge.iter().chain(chunk.parent.iter()) {
+                    if let Some(rev) = rev_by_id.get(scored.entry.id.as_str()) {
+                        candidates.push((scored.entry.id.clone(), rev.clone()));
+                    }
+                }
+                match chunk.next_offset {
+                    Some(next) if next > page_offset => page_offset = next,
+                    _ => break,
+                }
+            }
+        }
+        let session = uuid::Uuid::new_v4().to_string();
+        let token = encode_review_token(&ReviewToken {
+            v: 1,
+            nonce: session.clone(),
+            library_key: library_key.clone(),
+            snapshot_generation: retrieval_revision,
+            query_settings_hash: query_settings_hash.clone(),
+            model: model.clone(),
+            content_hash: content_hash.clone(),
+            candidates,
+            complete: true,
+        })?;
+        (Some(token), Some(session))
+    } else {
+        (None, None)
+    };
     let next_cursor = report
         .next_offset
         .map(|next| {
@@ -274,8 +303,8 @@ pub(super) fn classify_candidates_snapshot(
                 retrieval_revision,
                 offset: next,
                 content_hash,
-                query_settings_hash,
-                model,
+                query_settings_hash: query_settings_hash.clone(),
+                model: model.clone(),
                 scoring_now,
             })
         })
@@ -284,10 +313,14 @@ pub(super) fn classify_candidates_snapshot(
         merge: report.merge,
         parent: report.parent,
         retrieval_revision,
+        query_settings_hash,
+        model,
         limit: report.limit,
         truncated: report.truncated,
         total_candidates: report.total_candidates,
         next_cursor,
+        review_token,
+        review_session,
     })
 }
 
@@ -330,6 +363,8 @@ async fn candidates(
                 "truncated": page.truncated,
                 "total_candidates": page.total_candidates,
                 "next_cursor": page.next_cursor,
+                "review_token": page.review_token,
+                "review_session": page.review_session,
             }))
         })
     })
@@ -340,6 +375,8 @@ async fn candidates(
 #[derive(Deserialize, Serialize)]
 struct Merge {
     ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revisions: Option<HashMap<String, String>>,
     #[serde(flatten)]
     create: Create,
 }
@@ -354,9 +391,30 @@ async fn merge(
     if parts.uri.query().is_some() {
         return Err(transport::invalid());
     }
+    let dedup_gate = parts
+        .headers
+        .get("x-respire-dedup-gate")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        == Some("1");
     let input: Merge = transport::json(body, super::super::super::MAX_BODY as usize).await?;
     if input.ids.is_empty() {
         return Err(transport::invalid());
+    }
+    if dedup_gate {
+        let complete = input.source_revisions.as_ref().is_some_and(|revs| {
+            input
+                .ids
+                .iter()
+                .all(|id| revs.get(id).is_some_and(|rev| !rev.trim().is_empty()))
+        });
+        if !complete {
+            return Err(Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "revision_required",
+                "Merge with X-Respire-Dedup-Gate: 1 requires source_revisions for every source ID.",
+            ));
+        }
     }
     super::validate_fields(Some(&input.create.content), &input.create.tags)?;
     let intent = WriteIntent::new(
@@ -367,6 +425,7 @@ async fn merge(
     let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_memory_create(scope, move |ctx, admission| {
         let ids = input.ids;
+        let source_revisions = input.source_revisions;
         let input = input.create;
         memory_fields::check_scope(
             ctx,
@@ -416,6 +475,7 @@ async fn merge(
                 store,
                 &mut entry,
                 &ids,
+                source_revisions.as_ref(),
                 input.parent_id.as_deref().unwrap_or_default(),
                 false,
                 patch.as_ref(),

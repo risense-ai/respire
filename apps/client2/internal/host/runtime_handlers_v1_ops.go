@@ -234,7 +234,7 @@ func (m *Manager) executeV1Part4aOperation(ctx context.Context, name, id string,
 		}
 		switch name {
 		case "memory_show":
-			raw, err = sdkJSON(client.GetMemory(ctx, memID, m.authorizeRuntime))
+			raw, err = sdkJSON(client.GetMemory(ctx, memID, nil, m.authorizeRuntime))
 		case "memory_delete":
 			raw, err = sdkJSON(client.DeleteMemory(ctx, memID, m.authorizeRuntime))
 		case "memory_restore":

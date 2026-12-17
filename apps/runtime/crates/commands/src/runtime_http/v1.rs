@@ -14,6 +14,14 @@ mod compatibility;
 mod health;
 #[path = "v1/diagnostics.rs"]
 mod diagnostics;
+pub(crate) fn record_show_read_evidence(
+    store: &respire_app::transport::local::LocalStore,
+    account: &str,
+    row: &respire_app::StoredMemory,
+    review_session: Option<&str>,
+) {
+    writes::memory_review_gate::record_show_read_evidence(store, account, row, review_session);
+}
 #[path = "v1/materials.rs"]
 mod materials;
 #[path = "v1/memory_export.rs"]

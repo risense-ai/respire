@@ -23,6 +23,8 @@ mod memory_diary;
 pub(super) mod memory_fields;
 #[path = "memory_intent.rs"]
 pub(super) mod memory_intent;
+#[path = "memory_review_gate.rs"]
+pub(super) mod memory_review_gate;
 
 #[cfg(test)]
 #[path = "writes/create_test_admission.rs"]
@@ -128,6 +130,10 @@ pub(super) struct Create {
     pub content: String,
     pub parent_id: Option<String>,
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_root: Option<bool>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(flatten)]
@@ -143,6 +149,8 @@ struct Update {
     tags: Option<Vec<String>>,
     parent_id: Option<String>,
     category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_revision: Option<String>,
     #[serde(flatten)]
     fields: memory_fields::Fields,
     #[serde(flatten)]
@@ -201,59 +209,20 @@ async fn create(
             entry.tags = input.tags;
             let has_metadata_patch = input.fields.metadata_patch()?.is_some();
             input.fields.apply(&mut entry)?;
-            if dedup_gate {
-                let extended_kind = matches!(
-                    entry.kind,
-                    Kind::Hypothesis | Kind::Reflection | Kind::SelfNote
-                );
-                let ordinary_trivial =
-                    entry.importance == "trivial" && !has_metadata_patch && !extended_kind;
-                let exempt = ordinary_trivial
-                    || !entry.supersedes.is_empty()
-                    || !entry.see_also.is_empty();
-                if !exempt {
-                    let page = memory_business::classify_candidates_snapshot(
-                        store,
-                        &keys,
-                        &ctx.scope.account,
-                        &entry.content,
-                        service::DEFAULT_CANDIDATE_LIMIT,
-                        None,
-                    )?;
-                    if !page.merge.is_empty()
-                        || (entry.parent_id.trim().is_empty() && !page.parent.is_empty())
-                    {
-                        let mut extensions = serde_json::Map::new();
-                        extensions.insert(
-                            "candidates".to_owned(),
-                            serde_json::json!({ "merge": page.merge, "parent": page.parent }),
-                        );
-                        extensions.insert(
-                            "retrieval_revision".to_owned(),
-                            serde_json::json!(page.retrieval_revision),
-                        );
-                        extensions.insert("limit".to_owned(), serde_json::json!(page.limit));
-                        extensions
-                            .insert("truncated".to_owned(), serde_json::json!(page.truncated));
-                        extensions.insert(
-                            "total_candidates".to_owned(),
-                            serde_json::json!(page.total_candidates),
-                        );
-                        extensions.insert(
-                            "next_cursor".to_owned(),
-                            serde_json::json!(page.next_cursor),
-                        );
-                        return Err(Problem::with_extensions(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "https://respire.dev/problems/candidate-review-required",
-                            "candidate_review_required",
-                            "Candidate review required",
-                            "Qualifying merge or parent candidates must be read before creating a new important memory.",
-                            extensions,
-                        ));
-                    }
-                }
-            }
+            let expected_snapshot = if dedup_gate {
+                Some(memory_review_gate::enforce_create_dedup_gate(
+                    store,
+                    &keys,
+                    &ctx.scope.account,
+                    &entry,
+                    has_metadata_patch,
+                    input.review_token.as_deref(),
+                    input.allow_root,
+                )?)
+            } else {
+                None
+            };
+            let expected_snapshot = expected_snapshot.flatten();
             if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = crate::skill::missing_sections(&entry.content);
                 if !missing.is_empty() {
@@ -279,6 +248,28 @@ async fn create(
             let hook_events = crate::hooks::EventScope::begin();
             store
                 .write_transaction(|| {
+                    if let Some(expected) = expected_snapshot.as_ref() {
+                        let current_rev = store.retrieval_revision()?;
+                        let current_model = store.retrieval_model()?;
+                        let current_settings_hash =
+                            memory_business::current_query_settings_hash(store, &entry.content)?;
+                        if current_rev != expected.retrieval_revision
+                            || current_model != expected.model
+                            || current_settings_hash != expected.query_settings_hash
+                        {
+                            return Err(Problem::new(
+                                StatusCode::CONFLICT,
+                                "candidate_set_stale",
+                                "Candidate snapshot changed before commit; restart candidate lookup.",
+                            )
+                            .into());
+                        }
+                    }
+                    if !entry.parent_id.trim().is_empty()
+                        && store.active_memory_exact(&entry.parent_id)?.is_none()
+                    {
+                        return Err(missing_memory().into());
+                    }
                     memory_fields::commit_diary(
                         &keys,
                         store,
@@ -331,6 +322,12 @@ async fn update(
     if parts.uri.query().is_some() {
         return Err(transport::invalid());
     }
+    let dedup_gate = parts
+        .headers
+        .get("x-respire-dedup-gate")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        == Some("1");
     let id = memory_id(parts.uri.path())?;
     let input = transport::json::<Update>(body, super::super::MAX_BODY as usize).await?;
     if parts.uri.path().ends_with("/retitle") && (input.title.as_ref().is_none_or(|title| title.trim().is_empty())
@@ -354,6 +351,18 @@ async fn update(
             }
             let previous = store.active_memory_exact(&id).map_err(write_failure)?.ok_or_else(missing_memory)?;
             let mut current = ctx.library.open_memory(&previous).map_err(write_failure)?;
+            if dedup_gate
+                && input
+                    .expected_revision
+                    .as_deref()
+                    .is_none_or(|rev| rev.trim().is_empty())
+            {
+                return Err(Problem::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "revision_required",
+                    "PATCH with X-Respire-Dedup-Gate: 1 requires expected_revision.",
+                ));
+            }
             if input.title.is_none()
                 && input.content.is_none()
                 && input.tags.is_none()
@@ -382,6 +391,17 @@ async fn update(
             memory_fields::validate_links(ctx, store, &current)?;
             let item = store
                 .write_transaction(|| {
+                    if let Some(expected_rev) = input.expected_revision.as_deref() {
+                        let current_row = store
+                            .active_memory_exact(&id)?
+                            .ok_or_else(missing_memory)?;
+                        let current_opened = ctx.library.open_memory(&current_row)?;
+                        anyhow::ensure!(
+                            memory_review_gate::entry_record_revision(&current_opened, &current_row)
+                                == expected_rev,
+                            respire_app::transport::local::MemorySourceChanged
+                        );
+                    }
                     let mut entry = current;
                     entry.updated_at = store.edit_stamp(&id)?;
                     entry.modified_by = service::device_tag();
