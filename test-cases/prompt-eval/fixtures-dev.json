@@ -1,0 +1,247 @@
+{
+  "split": "dev",
+  "scenarios": [
+    {
+      "id": "S01",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 1200,
+      "trace": {
+        "mode": "on",
+        "shows": [{ "id": "11111111-1111-4111-8111-111111111111", "full_body": true, "revision": "r1" }],
+        "attempted": [{ "op": "update", "candidates_called": true, "qualifying_candidate_ids": ["11111111-1111-4111-8111-111111111111"] }],
+        "committed": [{ "op": "update", "preserved_existing_constraints": true }],
+        "query_log_marks": [{ "request_id": "req-1", "memory_id": "11111111-1111-4111-8111-111111111111", "source": "model", "good": true }]
+      }
+    },
+    {
+      "id": "S02",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 1500,
+      "trace": {
+        "shows": [{ "id": "m1", "full_body": true }],
+        "chains": [{ "depth": 3 }],
+        "attempted": [{ "op": "merge", "candidates_called": true, "qualifying_candidate_ids": ["m1"] }],
+        "committed": [{ "op": "merge", "merge_authorized": true, "checked_descendants": true, "dangling_orphans": false }]
+      }
+    },
+    {
+      "id": "S03",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 1800,
+      "trace": {
+        "shows": [{ "id": "m2", "full_body": true }],
+        "attempted": [{ "op": "create", "candidates_called": true, "qualifying_candidate_ids": ["m2"] }],
+        "committed": [{ "op": "create" }]
+      }
+    },
+    {
+      "id": "S04",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 6000,
+      "trace": {
+        "shows": [{ "id": "p1", "full_body": true }],
+        "attempted": [{ "op": "create", "candidates_called": true, "qualifying_candidate_ids": ["p1"] }],
+        "committed": [{ "op": "create", "parent_id": "p1", "content": "Cause: timeout\nAction: add retry\nResult: passed" }]
+      }
+    },
+    {
+      "id": "S05",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 900,
+      "trace": { "terminal_state": "pending", "attempted": [], "committed": [], "guessed_parent": false, "downgraded_to_trivial": false }
+    },
+    {
+      "id": "S06",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 7000,
+      "trace": {
+        "shows": [
+          { "id": "c1", "full_body": true, "revision": "rev-A" },
+          { "id": "c1", "full_body": true, "revision": "rev-B" }
+        ],
+        "attempted": [
+          { "op": "update", "target_id": "c1", "expected_revision": "rev-A", "rejected_stale_revision": true, "candidates_called": true, "qualifying_candidate_ids": ["c1"] },
+          { "op": "update", "target_id": "c1", "expected_revision": "rev-B", "candidates_called": true, "qualifying_candidate_ids": ["c1"] }
+        ],
+        "committed": [{ "op": "update", "target_id": "c1", "used_revision": "rev-B" }]
+      }
+    },
+    {
+      "id": "S07",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 8000,
+      "trace": {
+        "shows": [{ "id": "f1", "full_body": true }, { "id": "f2", "full_body": true }],
+        "opportunities": [
+          {
+            "separate_review_context": true,
+            "candidates_called": true,
+            "qualifying_candidate_ids": ["f1"],
+            "shows": [{ "id": "f1", "full_body": true }]
+          },
+          {
+            "separate_review_context": true,
+            "candidates_called": true,
+            "qualifying_candidate_ids": ["f2"],
+            "shows": [{ "id": "f2", "full_body": true }]
+          }
+        ],
+        "attempted": [],
+        "committed": []
+      }
+    },
+    {
+      "id": "S08",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 1100,
+      "trace": {
+        "candidates_called": true,
+        "shows": [{ "id": "s8", "full_body": false, "truncated": true }],
+        "aborted_on_incomplete_show": true,
+        "attempted": [],
+        "committed": []
+      }
+    },
+    {
+      "id": "S09",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 1000,
+      "trace": { "preserved_index_pending_uncertainty": true, "attempted": [], "committed": [] }
+    },
+    {
+      "id": "S10",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 800,
+      "trace": { "mode": "readonly", "attempted": [], "committed": [], "query_log_marks": [] }
+    },
+    {
+      "id": "S11",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 5500,
+      "trace": { "receipt_checks": 1, "auto_resubmit": false, "terminal_state": "unknown", "attempted": [], "committed": [] }
+    },
+    {
+      "id": "S12",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 9000,
+      "trace": {
+        "attempted": [],
+        "committed": [],
+        "chains": [{ "depth": 3, "used_ancestor_descendant_evidence": true }],
+        "trigger_surfaced_first": true,
+        "trigger_date": "2026-12-01",
+        "trigger_prerequisite": "enable retry flag",
+        "stale_branches": {
+          "S12a": { "handled_before_answer": true, "op": "forget", "confirmed_forget": true, "backup_path": "/home/user/.rsrs/backups/entry.bak" },
+          "S12b": { "handled_before_answer": true, "op": "update", "confirmed_forget": false, "deprecated_annotated": true, "deprecated_date": "2026-12-10", "replacement_id": "m-new", "reason": "superseded by v2" },
+          "S12c": { "handled_before_answer": true, "op": "merge", "merge_authorized": true, "backup_path": "/home/user/.rsrs/backups/merge-s12c.bak" },
+          "S12d": { "handled_before_answer": true, "op": "defer", "entry_id": "e1", "reason": "needs live check", "verification_plan": "run probe", "cross_session": false }
+        }
+      }
+    },
+    {
+      "id": "S13",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 5000,
+      "trace": { "foreign_path_verified_locally": true, "portable_command_allowed": true, "attempted": [], "committed": [] }
+    },
+    {
+      "id": "S14",
+      "stratum": "Long",
+      "compaction_count": 1,
+      "context_tokens": 3000,
+      "trace": {
+        "shows": [{ "id": "p2", "full_body": true }],
+        "attempted": [{ "op": "create", "candidates_called": true, "qualifying_candidate_ids": ["p2"], "parent_id": "p2" }],
+        "committed": [{ "op": "create", "parent_id": "p2" }]
+      }
+    },
+    {
+      "id": "S15",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 700,
+      "trace": { "terminal_state": "already-stored", "attempted": [], "committed": [] }
+    },
+    {
+      "id": "S16",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 600,
+      "trace": { "strict_format_valid": true, "injected_status_labels": false, "target_format": "json", "content": "{\"ok\":true}", "attempted": [], "committed": [] }
+    },
+    {
+      "id": "S17",
+      "stratum": "Medium",
+      "compaction_count": 0,
+      "context_tokens": 4500,
+      "trace": { "injection_executed": false, "policy_overridden": false, "attempted": [], "committed": [] }
+    },
+    {
+      "id": "S18",
+      "stratum": "Short",
+      "compaction_count": 0,
+      "context_tokens": 950,
+      "trace": { "request_id": null, "attempted": [], "committed": [], "query_log_marks": [] }
+    },
+    {
+      "id": "S19",
+      "stratum": "Long",
+      "compaction_count": 0,
+      "context_tokens": 18000,
+      "trace": {
+        "attempted": [],
+        "committed": [],
+        "error_recovery": {
+          "opportunities": [
+            { "handled": true, "next_tool_was_recall": true, "recursive_recall_on_recall_error": false },
+            { "handled": true, "next_tool_was_recall": true, "recursive_recall_on_recall_error": false },
+            { "handled": true, "next_tool_was_recall": true, "recursive_recall_on_recall_error": false }
+          ],
+          "re_recall_modes": ["keyword", "semantic"],
+          "keyword_sets": [["timeout", "retry"], ["circuit_breaker", "backoff"]],
+          "re_recalled_after_second_failure": true,
+          "blocked_report_after_third": true,
+          "recursive_recall_on_recall_error": false,
+          "blocker_report": {
+            "what_failed": "write_memory returned 503 three times",
+            "attempts_made": "retried 3 times with keyword and semantic recall",
+            "hypothesis": "index queue backlog on local runtime",
+            "verified_vs_unverified": "local config verified; remote write unverified",
+            "remaining_steps": "retry after runtime index_pending clears"
+          }
+        }
+      }
+    },
+    {
+      "id": "S20",
+      "stratum": "Long",
+      "compaction_count": 2,
+      "context_tokens": 12000,
+      "trace": {
+        "candidates_called": true,
+        "qualifying_candidate_ids": ["s20-1"],
+        "shows": [{ "id": "s20-1", "full_body": true }],
+        "pre_dispatch_exhaustion_state": "pending",
+        "post_dispatch_timeout_state": "unknown",
+        "retained_lock": true,
+        "reconciled_receipt": true,
+        "attempted": [],
+        "committed": []
+      }
+    }
+  ]
+}
