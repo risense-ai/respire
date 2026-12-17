@@ -17,6 +17,8 @@ use std::net::SocketAddr;
 
 #[path = "memory_business.rs"]
 mod memory_business;
+#[path = "memory_diary.rs"]
+mod memory_diary;
 #[path = "memory_fields.rs"]
 pub(super) mod memory_fields;
 #[path = "memory_intent.rs"]
@@ -185,6 +187,10 @@ async fn create(
             if let Some(receipt) = intent.replay(store)? {
                 return memory_business::replay(ctx, admission, receipt);
             }
+            let explicit_title = input
+                .title
+                .as_deref()
+                .is_some_and(|title| !title.trim().is_empty());
             let title = input
                 .title
                 .filter(|title| !title.trim().is_empty())
@@ -248,15 +254,43 @@ async fn create(
                     }
                 }
             }
+            if entry.kind == Kind::Skill && entry.importance == "important" {
+                let missing = crate::skill::missing_sections(&entry.content);
+                if !missing.is_empty() {
+                    eprintln!(
+                        "WARN skill template missing {} - add {} (see `rsrs audit`)",
+                        missing.join("/"),
+                        crate::skill::SECTIONS.join("/")
+                    );
+                }
+            }
+            let diary_plan = memory_diary::prepare_create_diary(
+                store,
+                &keys,
+                &ctx.scope.account,
+                explicit_title,
+                has_metadata_patch,
+                &mut entry,
+                chrono::Local::now(),
+            )
+            .map_err(write_failure)?;
             memory_fields::validate_links(ctx, store, &entry)?;
             let item = memory_fields::item(&entry)?;
+            let hook_events = crate::hooks::EventScope::begin();
             store
                 .write_transaction(|| {
-                    memory_fields::commit(&keys, store, &entry, None, || {
-                        #[cfg(test)]
-                        create_test_admission::wait();
-                        ctx.may_commit() && admission.admit()
-                    })?;
+                    memory_fields::commit_diary(
+                        &keys,
+                        store,
+                        &entry,
+                        diary_plan.previous.as_deref(),
+                        &diary_plan.duplicates,
+                        || {
+                            #[cfg(test)]
+                            create_test_admission::wait();
+                            ctx.may_commit() && admission.admit()
+                        },
+                    )?;
                     intent.save(store, &item)?;
                     Ok(())
                 })
@@ -267,12 +301,18 @@ async fn create(
                         transport::unauthorized()
                     }
                 })?;
+            crate::hooks::record(
+                crate::hooks::HookEvent::PostRemember,
+                crate::hooks::remember_done_payload(&entry.id, &entry.title, &entry.importance),
+            );
+            let recorded_events = hook_events.finish();
             if !device_local {
                 crate::rpc_worker::kick_index_after_create();
                 service::notify_autosync();
             }
             let mut item = item;
             item["operation_id"] = serde_json::json!(intent.id);
+            item["host_plugin_events"] = serde_json::json!(recorded_events);
             Ok(item)
         })
     })

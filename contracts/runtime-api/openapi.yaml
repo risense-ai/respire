@@ -2906,6 +2906,19 @@ components:
           $ref: "#/components/schemas/MemoryEvidence"
         operation_id:
           type: "string"
+        host_plugin_events:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostPluginEvent"
+    HostPluginEvent:
+      type: object
+      required: [event, data]
+      properties:
+        event:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
     MemoryListResponse:
       type: object
       required: [items]
@@ -2964,6 +2977,10 @@ components:
           items:
             type: "object"
             additionalProperties: true
+        host_plugin_events:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostPluginEvent"
     DiaryEntry:
       type: object
       required: [id, date, content, updated_at]

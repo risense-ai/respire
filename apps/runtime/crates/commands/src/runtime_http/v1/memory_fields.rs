@@ -5,8 +5,8 @@ use super::{
 };
 use respire_app::{
     memory::{model::SourceRef, Kind},
-    transport::local::LocalStore,
-    MemoryEntry,
+    transport::{local::LocalStore, MemoryTransport},
+    MemoryEntry, StoredMemory,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -251,11 +251,38 @@ pub(in crate::runtime_http::v1) fn commit(
         .map(|row| respire_app::MemoryEngine::open(keys, row))
         .transpose()?;
     relations::update(keys, store, entry, old.as_ref())?;
-    let sealed = respire_app::MemoryEngine::seal_for_indexing(keys, entry, &entry.user)?;
+    let owner = current
+        .as_ref()
+        .map(|row| row.user.as_str())
+        .unwrap_or(&entry.user);
+    let sealed = respire_app::MemoryEngine::seal_for_indexing(keys, entry, owner)?;
     anyhow::ensure!(admit(), "memory commit was not admitted");
     anyhow::ensure!(
         store.put_inner(&sealed, true)?,
         "memory write was not committed"
     );
+    Ok(())
+}
+
+/// Single-transaction diary commit; validates every merged duplicate inside the caller's transaction.
+pub(in crate::runtime_http::v1) fn commit_diary(
+    keys: &respire_app::SessionKeys,
+    store: &LocalStore,
+    entry: &MemoryEntry,
+    previous: Option<&str>,
+    duplicates: &[StoredMemory],
+    admit: impl FnOnce() -> bool,
+) -> anyhow::Result<()> {
+    for duplicate in duplicates {
+        let current = store.active_memory_exact(&duplicate.id)?;
+        let matches = current
+            .as_ref()
+            .is_some_and(|row| row.ciphertext == duplicate.ciphertext);
+        anyhow::ensure!(matches, respire_app::transport::local::MemorySourceChanged);
+    }
+    commit(keys, store, entry, previous, admit)?;
+    for duplicate in duplicates {
+        store.forget(&duplicate.id)?;
+    }
     Ok(())
 }
