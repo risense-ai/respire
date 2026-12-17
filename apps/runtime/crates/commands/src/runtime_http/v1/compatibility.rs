@@ -4,7 +4,9 @@
 //! supply rows already bound to a verified owner, active library and action.
 //! Never serialize a storage row, which can include private material.
 
-use respire_app::transport::local::{AccessGrant, QueryLogRow, QueryLogStats, ReviewHistoryRow};
+use respire_app::transport::local::AccessGrant;
+#[cfg(test)]
+use respire_app::transport::local::{QueryLogRow, QueryLogStats, ReviewHistoryRow};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -111,6 +113,7 @@ pub(super) fn project_stats(
     Ok(Value::Object(stats))
 }
 
+#[cfg(test)]
 pub(super) fn project_query_log(
     rows: &[QueryLogRow],
     totals: &QueryLogStats,
@@ -146,6 +149,7 @@ pub(super) fn project_query_log(
     }))
 }
 
+#[cfg(test)]
 pub(super) fn project_reviews(
     rows: &[ReviewHistoryRow],
     limit: PageLimit,

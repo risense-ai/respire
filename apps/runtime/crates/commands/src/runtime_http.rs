@@ -19,7 +19,7 @@ mod tests;
 use crate::network::{ConnectionPeer, LocalAddr, Peer};
 use axum::{
     extract::{ConnectInfo, Request, State},
-    http::{header, request::Parts, HeaderMap, HeaderValue},
+    http::{header, request::Parts, HeaderMap, HeaderValue, Method},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -42,7 +42,7 @@ fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a st
 }
 
 struct HttpRequest {
-    method: tiny_http::Method,
+    method: Method,
     headers: HeaderMap,
     body: std::io::Cursor<Vec<u8>>,
     local: SocketAddr,
@@ -51,7 +51,7 @@ struct HttpRequest {
 impl HttpRequest {
     fn from_parts(parts: &Parts, local: SocketAddr) -> Option<Self> {
         Some(Self {
-            method: parts.method.as_str().parse().ok()?,
+            method: parts.method.clone(),
             headers: parts.headers.clone(),
             body: std::io::Cursor::default(),
             local,
@@ -75,12 +75,12 @@ fn header_value(req: &HttpRequest, name: &str) -> String {
 
 fn mcp_http(req: &mut HttpRequest, path: &str, origin: String, lan_fp: Option<[u8; 32]>) -> (u16, &'static str, Vec<u8>) {
     let method_name = match req.method {
-        tiny_http::Method::Get => "GET",
-        tiny_http::Method::Post => "POST",
+        Method::GET => "GET",
+        Method::POST => "POST",
         _ => "OTHER",
     };
     let mut body = String::new();
-    let admission = if req.method == tiny_http::Method::Post && matches!(path, "/mcp" | "/sse") {
+    let admission = if req.method == Method::POST && matches!(path, "/mcp" | "/sse") {
         match crate::rpc_serve::begin_admission(uuid::Uuid::new_v4().to_string(), "mcp_call") {
             Some(admission) => Some(admission),
             None => return (
@@ -94,7 +94,7 @@ fn mcp_http(req: &mut HttpRequest, path: &str, origin: String, lan_fp: Option<[u
         None
     };
     let _admission = admission;
-    if req.method == tiny_http::Method::Post {
+    if req.method == Method::POST {
         if req
             .as_reader()
             .take(MAX_BODY + 1)
@@ -153,7 +153,7 @@ fn mcp_http(req: &mut HttpRequest, path: &str, origin: String, lan_fp: Option<[u
 }
 
 fn handle_request(req: &mut HttpRequest, path: &str, lan_fp: Option<[u8; 32]>) -> Response {
-    if path == "/api/runtime/unlock" && req.method == tiny_http::Method::Post {
+    if path == "/api/runtime/unlock" && req.method == Method::POST {
         let reply = |status, bytes| response(status, "application/json", bytes);
         let file_token = crate::net_rpc::read_local_token_file().ok().flatten();
         let env_token = crate::net_rpc::read_env_token();
@@ -188,14 +188,14 @@ fn handle_request(req: &mut HttpRequest, path: &str, lan_fp: Option<[u8; 32]>) -
             ),
         };
     }
-    if path == "/api/health" && req.method == tiny_http::Method::Get {
+    if path == "/api/health" && req.method == Method::GET {
         return response(
             200,
             "application/json; charset=utf-8",
             serde_json::to_vec(&crate::rpc_serve::health_body()).unwrap_or_default(),
         );
     }
-    if path == "/api/runtime/stop" && req.method == tiny_http::Method::Post {
+    if path == "/api/runtime/stop" && req.method == Method::POST {
         // Coordination-version handshake, not an authorization credential. Old
         // hosts must not detach/replace a manager-supervised process.
         if crate::host_hooks::managed_id().is_some()

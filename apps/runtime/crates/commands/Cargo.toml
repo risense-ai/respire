@@ -33,8 +33,6 @@ ureq = { version = "2.12", features = ["json", "socks-proxy"] }
 uuid = { version = "1.0", features = ["v4", "v5"] }
 url = "2.5"
 tempfile = "3.15"
-# Runtime server transport: authenticated loopback HTTP RPC/MCP
-tiny_http = "0.12"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
 futures-util = { version = "=0.3.34", default-features = false }
 tokio = { version = "=1.52.3", features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }

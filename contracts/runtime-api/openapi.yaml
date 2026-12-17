@@ -608,6 +608,8 @@ paths:
       tags: [models]
       summary: Probe the active serving embedding model
       description: Run trial inference on the active serving model (including CPU-reference comparison when supported by the backend) and return timing and selection telemetry.
+      security:
+        - localBearer: []
       requestBody:
         required: false
         content:
@@ -632,6 +634,8 @@ paths:
       tags: [models]
       summary: Repair missing or outdated memory embeddings for the serving model
       description: Repair missing or outdated memory embeddings for the active model generation and schedule diary deep repair for the serving library.
+      security:
+        - localBearer: []
       requestBody:
         required: false
         content:
@@ -1055,6 +1059,8 @@ paths:
       operationId: getCapabilities
       tags: [host]
       summary: Read local runtime feature and contract capabilities
+      security:
+        - localBearer: []
       responses:
         "200":
           description: Local runtime feature and contract capabilities
@@ -1068,6 +1074,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ProblemDetails"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
@@ -1649,6 +1657,8 @@ paths:
       operationId: getHostConfig
       tags: [host]
       summary: Get Runtime-authoritative host/agent/model-mirror configuration
+      security:
+        - localBearer: []
       responses:
         "200":
           description: Current configuration
@@ -1656,6 +1666,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HostConfig"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
@@ -1663,6 +1675,8 @@ paths:
       operationId: patchHostConfig
       tags: [host]
       summary: Atomically update configuration without stopping Runtime
+      security:
+        - localBearer: []
       requestBody:
         required: true
         content:
@@ -1676,6 +1690,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HostConfig"
+        "401":
+          $ref: "#/components/responses/LocalBearerUnauthorized"
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
