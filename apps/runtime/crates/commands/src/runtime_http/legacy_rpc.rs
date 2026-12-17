@@ -1,7 +1,7 @@
 //! Frozen legacy HTTP transport for the existing command dispatcher.
 use super::response;
 use anyhow::Context;
-use axum::{body::Bytes, response::Response};
+use axum::{body::Bytes, http::Method, response::Response};
 use serde_json::json;
 use std::net::SocketAddr;
 
@@ -23,8 +23,8 @@ fn is_loopback_only_method(method: &str) -> bool {
     )
 }
 
-pub(super) fn matches(method: &tiny_http::Method, path: &str) -> bool {
-    method == &tiny_http::Method::Post && matches!(path, "/rpc" | "/api/rpc")
+pub(super) fn matches(method: &Method, path: &str) -> bool {
+    method == Method::POST && matches!(path, "/rpc" | "/api/rpc")
 }
 
 pub(super) async fn deferred_for_peer(
