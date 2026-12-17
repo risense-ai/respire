@@ -45,10 +45,24 @@ type updateManifest struct {
 type releaseProvider struct {
 	client      *http.Client
 	preferences func() host.Preferences
+	candidates  func(string) []string
 }
 
-func newReleaseProvider(client *http.Client, preferences func() host.Preferences) releaseProvider {
-	return releaseProvider{client: client, preferences: preferences}
+func newReleaseProvider(client *http.Client, preferences func() host.Preferences, candidates ...func(string) []string) releaseProvider {
+	var fn func(string) []string
+	if len(candidates) > 0 {
+		fn = candidates[0]
+	}
+	return releaseProvider{client: client, preferences: preferences, candidates: fn}
+}
+
+func (p releaseProvider) downloadCandidates(source string) []string {
+	if p.candidates != nil {
+		if list := p.candidates(source); len(list) > 0 {
+			return list
+		}
+	}
+	return []string{source, "https://gh-proxy.com/" + source}
 }
 
 func (p releaseProvider) Name() string { return "respire" }
@@ -71,8 +85,19 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 		return nil, err
 	}
 	var document updateManifest
-	if err := p.fetchJSON(ctx, manifestSource, &document); err != nil {
-		return nil, err
+	var fetchErrors []error
+	for _, candidate := range p.downloadCandidates(manifestSource) {
+		var candidateDoc updateManifest
+		err := p.fetchJSON(ctx, candidate, &candidateDoc)
+		if err == nil {
+			document = candidateDoc
+			fetchErrors = nil
+			break
+		}
+		fetchErrors = append(fetchErrors, fmt.Errorf("%s: %w", sourceLabel(candidate), err))
+	}
+	if len(fetchErrors) > 0 {
+		return nil, errors.Join(fetchErrors...)
 	}
 	picked := document.Stable
 	if selected.Prerelease {
@@ -127,7 +152,7 @@ func (p releaseProvider) Download(ctx context.Context, r *updater.Release, dst i
 		source != "https://github.com/risense-ai/respire/releases/download/client2-v"+r.Version+"/"+r.Artifact.Filename {
 		return errors.New("Invalid bound Client2 component download")
 	}
-	sources := []string{source, "https://gh-proxy.com/" + source}
+	sources := p.downloadCandidates(source)
 	var failures []error
 	for _, candidate := range sources {
 		counter := &componentDownloadWriter{remaining: r.Artifact.Size}

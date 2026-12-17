@@ -16,7 +16,7 @@ import (
 func (d *desktop) initUpdater() error {
 	return d.app.Updater.Init(updater.Config{
 		CurrentVersion: version,
-		Providers:      []updater.Provider{newReleaseProvider(d.m.HTTPClient, d.m.Preferences)},
+		Providers:      []updater.Provider{newReleaseProvider(d.m.HTTPClient, d.m.Preferences, d.m.GitHubDownloadCandidates)},
 		Window:         updater.WindowNone,
 	})
 }
@@ -42,7 +42,7 @@ func (d *desktop) checkClient(download bool) error {
 	r, err := d.app.Updater.Check(ctx)
 	if err == nil && r == nil {
 		d.mu.Lock()
-		d.clientVersion = ""
+		d.clientVersion, d.clientNotes, d.clientSource = "", "", d.m.Preferences().ClientChannel
 		d.mu.Unlock()
 	}
 	if err == nil && r != nil {
@@ -63,8 +63,6 @@ func (d *desktop) checkClient(download bool) error {
 	}
 	if err != nil {
 		d.clientError = err.Error()
-	} else {
-		d.clientNotes, d.clientSource = "", d.m.Preferences().ClientChannel
 	}
 	d.mu.Unlock()
 	return err

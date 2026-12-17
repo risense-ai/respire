@@ -28,6 +28,9 @@ test("Client2 core flows: overview, memory create/search/delete, spaces, and dia
   ]);
   let seq = 1;
   const searchQueries = [];
+  const diaryMonths = [];
+  const now = new Date();
+  const todayMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
   const scenario = {
     state: {},
@@ -81,12 +84,16 @@ test("Client2 core flows: overview, memory create/search/delete, spaces, and dia
         );
         return ok(hits.map((item, i) => ({ ...item, score: 0.95 - i * 0.05 })));
       },
-      diary_list: () => ok([{
-        id: "diary-1",
-        title: "Fixture Diary Entry",
-        content: "Daily log entry body",
-        created_at: new Date().toISOString(),
-      }]),
+      diary_list: ({ from }) => {
+        const m = String(from || "").slice(0, 7);
+        diaryMonths.push(m);
+        return ok(m === todayMonth ? [{
+          id: "diary-1",
+          title: "Fixture Diary Entry",
+          content: "Daily log entry body",
+          created_at: now.toISOString(),
+        }] : []);
+      },
       grant_list: () => ok([{
         id: "grant-1",
         root_id: "seed-1",
@@ -154,10 +161,32 @@ test("Client2 core flows: overview, memory create/search/delete, spaces, and dia
   await page.waitForFunction(() => !document.body.textContent.includes("E2E Created Memory"));
   assert.equal(store.has("created-2"), false);
 
-  // Verify diary view renders loaded diary entry, and accounts/spaces view renders space list.
+  // Verify diary view renders loaded diary entry, month navigation, and Today button recovery.
   await page.goto(`${fixture.url}#diary`);
   await page.locator("[data-calendar]").waitFor();
   await page.waitForFunction(() => document.querySelector("[data-entries]")?.textContent.includes("Fixture Diary Entry"));
+  const initialMonth = await page.locator("[name=month]").inputValue();
+  await page.locator("[data-prev]").click();
+  await page.waitForFunction(
+    (prev) =>
+      document.querySelector("[name=month]")?.value !== prev &&
+      !document.querySelector("[data-entries]")?.textContent.includes("Fixture Diary Entry"),
+    initialMonth,
+  );
+  await page.locator("[data-today]").click();
+  await page.waitForFunction(
+    (want) =>
+      document.querySelector("[name=month]")?.value === want &&
+      document.querySelector("[data-entries]")?.textContent.includes("Fixture Diary Entry"),
+    initialMonth,
+  );
+  assert.ok(
+    diaryMonths.length >= 3 &&
+      diaryMonths[0] === initialMonth &&
+      diaryMonths.some((m) => m !== initialMonth) &&
+      diaryMonths.at(-1) === initialMonth,
+    `expected diary_list calls across prev -> today, got ${JSON.stringify(diaryMonths)}`,
+  );
 
   await page.goto(`${fixture.url}#accounts`);
   await page.waitForFunction(() =>
