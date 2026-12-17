@@ -42,6 +42,9 @@ pub(super) fn prepare_create_diary(
         let marker = crate::engine::diary_track_marker(&day);
         let all = store.all(false)?;
         let tracks = crate::engine::select_diary_tracks(&all, &track_id, &track_title, |memory| {
+            if memory.id != track_id && memory.local_importance != "trivial" {
+                return Ok(false);
+            }
             let author = MemoryEngine::open(keys, memory)?.user;
             Ok(author == user || author == account)
         })?;
@@ -120,6 +123,10 @@ mod tests {
         let legacy_stored = MemoryEngine::seal(&keys, &embedder, &legacy_dup, &user)?;
         assert!(store.put(&legacy_stored)?);
 
+        let mut important_same_title = test_entry(&user, &legacy_title, "important decision", "important");
+        important_same_title.id = "important-same-title".to_owned();
+        assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &important_same_title, &user)?)?);
+
         // Append at 23:55 on day1 with a different account merges both into main_entry, preserving retitled title, and tombstones legacy_dup.
         let mut append_entry = test_entry("different-account", "", "midnight wrap", "trivial");
         let plan = prepare_create_diary(&store, &keys, "different-account", false, false, &mut append_entry, day1)?;
@@ -144,6 +151,7 @@ mod tests {
             )
         })?;
         assert!(store.active_memory_exact("legacy-dup-1")?.is_none());
+        assert!(store.active_memory_exact("important-same-title")?.is_some());
         let saved = MemoryEngine::open(&keys, &store.active_memory_exact(&track_id)?.expect("track"))?;
         assert_eq!(saved.title, "Custom Retitled Track");
 
