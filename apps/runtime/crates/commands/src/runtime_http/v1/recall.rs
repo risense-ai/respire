@@ -11,9 +11,9 @@ use axum::{
     Router,
 };
 use respire_app::{
-    core_sdk::{self, profiles},
+    core_sdk::profiles,
     memory::bge::BgeEmbedder,
-    MemoryEntry, MemoryQuery,
+    MemoryEntry, MemoryQuery, SessionKeys,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -61,9 +61,10 @@ async fn handle(
     }
     query.project = input.project;
     let include_related = input.related.unwrap_or(true);
+    let keys = transport::session_keys(scope.clone()).await?;
     let hits = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
         reads::with_memory_store(ctx, input.space_id, |store, device_local| {
-            let (hits, related) = rank(ctx, store, &query, device_local, include_related)
+            let (hits, related) = rank(ctx, &keys, store, &query, device_local, include_related)
                 .map_err(super::writes::write_failure)?;
             let items = hits.iter().map(|(score, entry)| {
                 let memory = super::writes::memory_fields::item(entry)?;
@@ -74,6 +75,20 @@ async fn handle(
                 hit["memory"] = memory;
                 Ok(hit)
             }).collect::<V1Result<Vec<_>>>()?;
+            let hook_events = crate::hooks::EventScope::begin();
+            let hook_hits: Vec<(String, f32)> = hits
+                .iter()
+                .map(|(score, entry)| (entry.id.clone(), *score))
+                .collect();
+            crate::hooks::record(
+                crate::hooks::HookEvent::PostRecall,
+                crate::hooks::recall_payload(
+                    &query.text,
+                    query.project.as_deref().unwrap_or(""),
+                    &hook_hits,
+                ),
+            );
+            crate::hooks::publish_http_events(hook_events.finish());
             let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
             let request_id = if respire_app::service::workspace_mode() == "normal" {
                 let request_id = uuid::Uuid::new_v4().to_string();
@@ -93,6 +108,7 @@ async fn handle(
 
 fn rank(
     ctx: &LibraryContext<'_>,
+    keys: &SessionKeys,
     store: &respire_app::transport::local::LocalStore,
     query: &MemoryQuery,
     device_local: bool,
@@ -140,7 +156,27 @@ fn rank(
                         .map(|item| (item.score, item.entry))
                         .collect()
                 } else {
-                    core_sdk::query(&embedder, &[], query, "scored")?
+                    let active_rows: Vec<_> = source
+                        .memories()
+                        .iter()
+                        .filter(|row| !row.deleted)
+                        .cloned()
+                        .collect();
+                    let (items, ..) = crate::recall_select::recall_with_mode(
+                        keys,
+                        &embedder,
+                        &active_rows,
+                        query,
+                        store,
+                        None,
+                        None,
+                        Some("auto"),
+                        "fast",
+                    )?;
+                    items
+                        .into_iter()
+                        .map(|item| (item.score, item.entry))
+                        .collect()
                 };
                 let related = if include_related && !hits.is_empty() {
                     let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
