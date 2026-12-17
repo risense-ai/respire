@@ -1,0 +1,56 @@
+{
+  "schema_version": 2,
+  "issue": "risense-ai/respire#303",
+  "tracking": "risense-ai/respire#302",
+  "milestone": "M14",
+  "source_repository": "https://github.com/risense-ai/respire-cli",
+  "tag": "v1.0.12",
+  "annotated_tag_sha": "d7e15953cd695ccb0b02196e94e2020aff2c0d5a",
+  "commit_sha": "b5480641503d1febde2c3bf9511216ad5d675158",
+  "tagger_date_utc": "2026-10-09T09:18:16Z",
+  "line_ending_normalization": "LF",
+  "baselines": {
+    "full": {
+      "path": "docs/respire.md",
+      "blob_sha": "ee892c0f25d7d079ff30a6853a61bef26225509e",
+      "bytes_lf": 40150,
+      "utf16_units": 20439,
+      "unicode_scalars": 20432,
+      "sha256_lf": "07f0eff4ac7fdd64746fe27d279ad2c4d8ff205339140e06988b732cff64864b",
+      "effective_wrapped": {
+        "cover": {
+          "bytes_lf": 40150,
+          "sha256_lf": "07f0eff4ac7fdd64746fe27d279ad2c4d8ff205339140e06988b732cff64864b"
+        },
+        "block": {
+          "template": "<!-- respire:begin -->\\n<trimmed_lf_content>\\n<!-- respire:end -->\\n",
+          "bytes_lf": 40194,
+          "sha256_lf": "6753735d41c65e31c50cd4e18e30f50feb3331e95c314b4ff58c822c1a88904e"
+        }
+      }
+    },
+    "lite": {
+      "path": "docs/respire-lite.md",
+      "blob_sha": "5fdc3ef548503b0e16c4db833345d75e1f01ab56",
+      "bytes_lf": 13319,
+      "utf16_units": 6983,
+      "unicode_scalars": 6982,
+      "sha256_lf": "e26fee7e18dd88e2e4bcc6a58972bb69e383551e14425d2a08e03e75006993a7",
+      "effective_wrapped": {
+        "cover": {
+          "bytes_lf": 13319,
+          "sha256_lf": "e26fee7e18dd88e2e4bcc6a58972bb69e383551e14425d2a08e03e75006993a7"
+        },
+        "block": {
+          "template": "<!-- respire:begin -->\\n<trimmed_lf_content>\\n<!-- respire:end -->\\n",
+          "bytes_lf": 13363,
+          "sha256_lf": "dd7e0f1468b3035513e9b7dac60ed838cd06d30f4818c48c5289db1f572f2308"
+        }
+      }
+    }
+  },
+  "verification": {
+    "fetch_command": "gh api repos/risense-ai/respire-cli/contents/<path>?ref=b5480641503d1febde2c3bf9511216ad5d675158 --jq .content",
+    "hash_rule": "Base64-decode to UTF-8, normalize CRLF to LF, trim trailing newlines before wrapping for block mode, and verify SHA-256 matches cover or block effective_wrapped.sha256_lf."
+  }
+}
