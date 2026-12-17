@@ -39,6 +39,15 @@ async fn rebuild_body_enforces_empty_or_json_empty_object_and_media_type() {
             StatusCode::BAD_REQUEST
         );
     }
+    let oversized = vec![b' '; 33 * 1024];
+    assert_eq!(
+        parse_rebuild_body(&json_headers(), Body::from(oversized))
+            .await
+            .unwrap_err()
+            .into_response()
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
 }
 
 #[test]

@@ -213,7 +213,7 @@ pub(super) async fn json<T: DeserializeOwned>(body: Body, limit: usize) -> V1Res
     json_optional(body, limit).await?.ok_or_else(invalid)
 }
 
-async fn read_body_bytes(incoming: Body, limit: usize) -> V1Result<body::Bytes> {
+pub(in crate::runtime_http::v1) async fn read_body_bytes(incoming: Body, limit: usize) -> V1Result<body::Bytes> {
     match tokio::time::timeout(
         crate::network::IO_WAIT,
         body::to_bytes(incoming, limit.min(super::super::MAX_BODY as usize)),

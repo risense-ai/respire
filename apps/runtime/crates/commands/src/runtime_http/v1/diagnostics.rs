@@ -92,12 +92,19 @@ async fn doctor(
     if !query.is_empty() {
         return Err(invalid());
     }
+    let selection = rest_dispatch::submit(scope.clone(), Access::Read, |ctx| {
+        ctx.store.active_selection().map_err(write_failure)
+    })
+    .await?;
     let permit = DOCTOR_BUDGET.try_acquire().map_err(|_| transport::unavailable())?;
     let value = tokio::time::timeout(
         Duration::from_secs(180),
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let envelope = crate::engine::runtime_doctor_envelope(remote).map_err(write_failure)?;
+            let envelope = respire_app::core_sdk::profiles::scoped(selection, || {
+                crate::engine::runtime_doctor_envelope(remote)
+            })
+            .map_err(write_failure)?;
             serde_json::to_value(envelope).map_err(|err| write_failure(err.into()))
         }),
     )

@@ -132,7 +132,7 @@ async fn purge(
             if store.memory_exact(&id).map_err(write_failure)?.is_none() {
                 return Err(missing_memory());
             }
-            if device_local && !admit_device_write(ctx, admission) {
+            if !admit_device_write(ctx, admission) {
                 return Err(if ctx.scope.bearer_is_current() {
                     transport::unavailable()
                 } else {
@@ -180,7 +180,7 @@ async fn promote(
                 .map_err(write_failure)?
                 .map(|p| p.local_parent_id)
                 .unwrap_or_default();
-            if device_local && !admit_device_write(ctx, admission) {
+            if !admit_device_write(ctx, admission) {
                 return Err(if ctx.scope.bearer_is_current() {
                     transport::unavailable()
                 } else {

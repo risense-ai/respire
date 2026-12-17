@@ -209,7 +209,7 @@ async fn apply_import(
     let value = rest_dispatch::submit_publication(
         scope,
         move |ctx, admission| {
-            reads::with_memory_store(ctx, space, |store, _| {
+            reads::with_memory_store(ctx, space, |store, device_local| {
                 let selection = store.active_selection().map_err(|_| transport::unavailable())?;
                 respire_app::core_sdk::profiles::scoped(selection, || {
                     let model = store.retrieval_model()?;
@@ -224,6 +224,9 @@ async fn apply_import(
                         None,
                         || ctx.may_commit() && admission.admit(),
                     )?;
+                    if !device_local && report.imported > 0 {
+                        writes::notify();
+                    }
                     Ok(json!({
                         "root_title": payload.root_title,
                         "imported": report.imported,

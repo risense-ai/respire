@@ -16,6 +16,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 
+static SESSION_IMPORT_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -180,64 +182,111 @@ async fn post_apply(
     }
     let limit = req.limit.unwrap_or(200);
     let keys = transport::session_keys(scope.clone()).await?;
+    let _import_guard = SESSION_IMPORT_GATE.lock().await;
+    let selection = rest_dispatch::submit(scope.clone(), Access::Write, |ctx| {
+        ctx.store.active_selection().map_err(write_failure)
+    })
+    .await?;
+    let scan_selection = selection.clone();
+    let scan_scope = scope.clone();
+    let (summary, mut entries) = tokio::task::spawn_blocking(move || -> V1Result<_> {
+        respire_app::core_sdk::profiles::scoped(scan_selection, move || {
+            let summary = respire_app::session_import::scan_sessions(
+                req.id.as_deref(),
+                req.since.as_deref(),
+                req.cwd.as_deref(),
+                req.model.as_deref(),
+                limit,
+                None,
+                false,
+                false,
+                |_| {},
+            )
+            .map_err(|e| respire_app::input_error::InputError(e.to_string()))?;
+            let convert_options = respire_app::session_import::ConvertOptions {
+                kind: respire_app::Kind::Context,
+                importance: "trivial".to_owned(),
+                parent: String::new(),
+                user: respire_app::service::current_user(),
+                device: respire_app::service::device_tag(),
+                project: String::new(),
+            };
+            let entries: Vec<respire_app::MemoryEntry> = summary
+                .pending
+                .iter()
+                .map(|session| respire_app::session_import::session_entry(session, &convert_options))
+                .collect();
+            Ok((summary, entries))
+        })
+        .map_err(|err| {
+            if !scan_scope.bearer_is_current() {
+                transport::unauthorized()
+            } else if err.is::<respire_app::input_error::InputError>() {
+                invalid()
+            } else {
+                write_failure(err)
+            }
+        })
+    })
+    .await
+    .map_err(|_| transport::unavailable())??;
+    if summary.no_installed_stores {
+        let recheck_scope = scope.clone();
+        super::owner_control::bounded_blocking(move || {
+            transport::with_scope(&recheck_scope, || Ok(()))
+        })
+        .await?;
+        return transport::json_response(
+            StatusCode::OK,
+            json!({
+                "imported": 0,
+                "scanned": 0,
+                "skipped_imported": 0,
+                "deferred_by_limit": 0,
+                "no_installed_stores": true,
+                "by_platform": [],
+            }),
+        );
+    }
+    let by_platform: Vec<Value> = summary
+        .by_platform
+        .iter()
+        .map(|(pid, count)| json!({"id": pid, "count": count}))
+        .collect();
+    let mut cursor = summary.cursor;
+    let pending = summary.pending;
+    let not_imported = pending.len() + summary.deferred_by_limit;
+    if entries.is_empty() {
+        let recheck_scope = scope.clone();
+        super::owner_control::bounded_blocking(move || {
+            transport::with_scope(&recheck_scope, || Ok(()))
+        })
+        .await?;
+        return transport::json_response(
+            StatusCode::OK,
+            json!({
+                "imported": 0,
+                "scanned": summary.scanned,
+                "skipped_imported": summary.skipped_imported,
+                "deferred_by_limit": not_imported,
+                "no_installed_stores": false,
+                "by_platform": by_platform,
+            }),
+        );
+    }
+    let scanned = summary.scanned;
+    let skipped_imported = summary.skipped_imported;
     let auth_scope = scope.clone();
     let value = rest_dispatch::submit_publication(
         scope,
         move |store, admitted| {
-            let selection = store.store.active_selection().map_err(write_failure)?;
-            respire_app::core_sdk::profiles::scoped(selection, move || -> anyhow::Result<Value> {
-                let summary = respire_app::session_import::scan_sessions(
-                    req.id.as_deref(),
-                    req.since.as_deref(),
-                    req.cwd.as_deref(),
-                    req.model.as_deref(),
-                    limit,
-                    None,
-                    false,
-                    false,
-                    |_| {},
-                )
-                .map_err(|e| respire_app::input_error::InputError(e.to_string()))?;
-                if summary.no_installed_stores {
-                    return Ok(json!({
-                        "imported": 0,
-                        "scanned": 0,
-                        "skipped_imported": 0,
-                        "deferred_by_limit": 0,
-                        "no_installed_stores": true,
-                        "by_platform": [],
-                    }));
-                }
-                let by_platform: Vec<Value> = summary
-                    .by_platform
-                    .iter()
-                    .map(|(pid, count)| json!({"id": pid, "count": count}))
-                    .collect();
-                let mut cursor = summary.cursor;
-                let pending = summary.pending;
-                let not_imported = pending.len() + summary.deferred_by_limit;
-                let convert_options = respire_app::session_import::ConvertOptions {
-                    kind: respire_app::Kind::Context,
-                    importance: "trivial".to_owned(),
-                    parent: String::new(),
-                    user: respire_app::service::current_user(),
-                    device: respire_app::service::device_tag(),
-                    project: String::new(),
-                };
-                let mut entries: Vec<respire_app::MemoryEntry> = pending
-                    .iter()
-                    .map(|session| respire_app::session_import::session_entry(session, &convert_options))
-                    .collect();
-                if entries.is_empty() {
-                    return Ok(json!({
-                        "imported": 0,
-                        "scanned": summary.scanned,
-                        "skipped_imported": summary.skipped_imported,
-                        "deferred_by_limit": not_imported,
-                        "no_installed_stores": false,
-                        "by_platform": by_platform,
-                    }));
-                }
+            let current_selection = store.store.active_selection().map_err(write_failure)?;
+            if serde_json::to_value(&current_selection).ok()
+                != serde_json::to_value(&selection).ok()
+            {
+                return Err(transport::unavailable());
+            }
+            respire_app::core_sdk::profiles::scoped(current_selection, move || -> anyhow::Result<Value> {
                 let outcome = respire_app::session_import::import_entries_into_store(
                     store.store,
                     &keys,
@@ -260,8 +309,8 @@ async fn post_apply(
                 let store_skipped = pending.len().saturating_sub(outcome.imported);
                 Ok(json!({
                     "imported": outcome.imported,
-                    "scanned": summary.scanned,
-                    "skipped_imported": summary.skipped_imported + store_skipped,
+                    "scanned": scanned,
+                    "skipped_imported": skipped_imported + store_skipped,
                     "deferred_by_limit": not_imported - pending.len(),
                     "no_installed_stores": false,
                     "by_platform": by_platform,
