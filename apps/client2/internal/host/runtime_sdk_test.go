@@ -645,10 +645,10 @@ func TestV1WriteHandlersMarkV1Operation(t *testing.T) {
 	}
 	sharePayload, _ := json.Marshal(map[string]string{"path": shareFile})
 	cases := []struct {
-		name      string
-		opName    string
-		payload   string
-		wantV1    bool
+		name    string
+		opName  string
+		payload string
+		wantV1  bool
 	}{
 		{
 			name:    "session_import_apply",
