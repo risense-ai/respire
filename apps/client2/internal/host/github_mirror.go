@@ -57,6 +57,11 @@ func (m *Manager) preferredGitHubMirror() string {
 	return normalized
 }
 
+// GitHubDownloadCandidates returns ordered download URLs honoring any configured mirror.
+func (m *Manager) GitHubDownloadCandidates(rawURL string) []string {
+	return m.githubDownloadCandidates(rawURL)
+}
+
 func (m *Manager) githubDownloadCandidates(rawURL string) []string {
 	if !strings.HasPrefix(rawURL, "https://github.com/") && !strings.HasPrefix(rawURL, "https://api.github.com/") {
 		return []string{rawURL}

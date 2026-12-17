@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuntimeSDKCapabilityNegotiation(t *testing.T) {
@@ -606,5 +607,32 @@ func TestRuntimeSDKBackupReadFailureDoesNotReplaceExistingFile(t *testing.T) {
 	files, err := os.ReadDir(filepath.Dir(path))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("temporary archive was not cleaned: %v %v", files, err)
+	}
+}
+
+func TestOperationHTTPClientClearsTimeoutWithoutMutatingLocalClient(t *testing.T) {
+	transport := &http.Transport{Proxy: nil}
+	calledRedirect := false
+	local := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			calledRedirect = true
+			return http.ErrUseLastResponse
+		},
+	}
+	m := &Manager{localClient: local}
+	opClient := m.operationHTTPClient()
+	if opClient.Timeout != 0 {
+		t.Fatalf("operationHTTPClient().Timeout = %v, want 0", opClient.Timeout)
+	}
+	if local.Timeout != 30*time.Second {
+		t.Fatalf("localClient.Timeout mutated to %v, want 30s", local.Timeout)
+	}
+	if opClient.Transport != transport {
+		t.Fatalf("operationHTTPClient().Transport did not preserve localClient.Transport")
+	}
+	if err := opClient.CheckRedirect(&http.Request{}, nil); err != http.ErrUseLastResponse || !calledRedirect {
+		t.Fatalf("operationHTTPClient().CheckRedirect = %v (called=%v), want ErrUseLastResponse", err, calledRedirect)
 	}
 }

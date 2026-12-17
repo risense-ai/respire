@@ -15,6 +15,7 @@ import {
   number,
 } from "../ui/core.js";
 import { heading } from "../pages/overview.js";
+import { activeModelScope } from "../pages/model-kit.js";
 import { entry, list } from "./model.js";
 
 const pad = (value) => String(value).padStart(2, "0");
@@ -49,8 +50,7 @@ function entryTime(item) {
 export function diary(root, ctx) {
   const now = new Date();
   let month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`,
-    items = [],
-    loading = false;
+    items = [];
   root.innerHTML =
     heading(i18nMessages.mbea4df8bd3d493f7, i18nMessages.mdc3ad8c792737ec8) +
     `${i18nMessages.m7db7bbf75e1f986c}${month}${i18nMessages.mf4d6d28744006586}`;
@@ -95,11 +95,20 @@ export function diary(root, ctx) {
       const button = event.target.closest("[data-day]");
       if (button) select(button.dataset.day);
     };
-    if (month === localCalendarDay(now).slice(0, 7)) select(localCalendarDay(now));
+    select(
+      month === localCalendarDay(now).slice(0, 7)
+        ? localCalendarDay(now)
+        : (groups.keys().next().value || `${month}-01`),
+    );
   }
+  const UNLOADED = Symbol("unloaded");
+  let loadSeq = 0,
+    lastScope = UNLOADED;
   async function load() {
-    if (loading) return;
-    loading = true;
+    if (!ctx.desktop?.connected) return;
+    const seq = ++loadSeq,
+      scope = activeModelScope(ctx.desktop?.health);
+    lastScope = scope;
     try {
       const [year, m] = month.split("-").map(Number),
         last = new Date(year, m, 0).getDate();
@@ -107,15 +116,22 @@ export function diary(root, ctx) {
         from: month + "-01",
         to: `${month}-${pad(last)}`,
       });
-      if (!root.isConnected) return;
+      if (
+        !root.isConnected ||
+        seq !== loadSeq ||
+        activeModelScope(ctx.desktop?.health) !== scope
+      )
+        return;
       items = list(result);
       render();
     } catch (error) {
-      if (root.isConnected)
+      if (
+        root.isConnected &&
+        seq === loadSeq &&
+        activeModelScope(ctx.desktop?.health) === scope
+      )
         $("[data-entries]", root).innerHTML =
           `<div class="empty danger-text">${h(error.message)}</div>`;
-    } finally {
-      loading = false;
     }
   }
   root.addEventListener("click", (event) => {
@@ -126,7 +142,7 @@ export function diary(root, ctx) {
       button.hasAttribute("data-next") ||
       button.hasAttribute("data-today")
     ) {
-      if (button.hasAttribute("data-today")) month = dayOf(now).slice(0, 7);
+      if (button.hasAttribute("data-today")) month = localCalendarDay(now).slice(0, 7);
       else {
         const [year, m] = month.split("-").map(Number);
         const next = new Date(
@@ -200,15 +216,12 @@ export function diary(root, ctx) {
     }
   });
   render();
-  if (ctx.desktop?.connected) load();
-  let attempted = Boolean(ctx.desktop?.connected);
+  load();
   return {
     refresh: load,
     update() {
-      if (!attempted && ctx.desktop?.connected) {
-        attempted = true;
+      if (ctx.desktop?.connected && activeModelScope(ctx.desktop?.health) !== lastScope)
         load();
-      }
     },
   };
 }

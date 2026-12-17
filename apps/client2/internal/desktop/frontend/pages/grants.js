@@ -14,6 +14,7 @@ import {
   rows,
 } from "../ui/core.js";
 import { heading } from "./overview.js";
+import { activeModelScope } from "./model-kit.js";
 import { t } from "../ui/i18n.js";
 import { entry } from "../memory/model.js";
 
@@ -38,8 +39,9 @@ export async function inspectGrants(memory) {
 }
 
 export function grants(root, ctx) {
-  let loading = false,
-    attempted = false;
+  const UNLOADED = Symbol("unloaded");
+  let loadSeq = 0,
+    lastScope = UNLOADED;
   root.innerHTML =
     heading(
       i18nMessages.m9a3851e9d2cb4763,
@@ -47,12 +49,18 @@ export function grants(root, ctx) {
       i18nMessages.m1c6327bbfae91bc3,
     ) + "<div data-grants></div>";
   async function load() {
-    if (loading || !ctx.desktop?.connected) return;
-    loading = true;
-    attempted = true;
+    if (!ctx.desktop?.connected) return;
+    const seq = ++loadSeq,
+      scope = activeModelScope(ctx.desktop?.health);
+    lastScope = scope;
     try {
       const result = await execute("grant_list");
-      if (!root.isConnected) return;
+      if (
+        !root.isConnected ||
+        seq !== loadSeq ||
+        activeModelScope(ctx.desktop?.health) !== scope
+      )
+        return;
       const records = rows(result, "grants");
       $("[data-grants]", root).innerHTML = panel(
         i18nMessages.m5060cae0de5fb260,
@@ -61,9 +69,12 @@ export function grants(root, ctx) {
           : i18nMessages.m686cf93ed312b399,
       );
     } catch (e) {
-      if (root.isConnected) $("[data-grants]", root).textContent = e.message;
-    } finally {
-      loading = false;
+      if (
+        root.isConnected &&
+        seq === loadSeq &&
+        activeModelScope(ctx.desktop?.health) === scope
+      )
+        $("[data-grants]", root).textContent = e.message;
     }
   }
   $("[data-create]", root).onclick = () =>
@@ -100,7 +111,8 @@ export function grants(root, ctx) {
   return {
     refresh: load,
     update() {
-      if (!attempted) load();
+      if (ctx.desktop?.connected && activeModelScope(ctx.desktop?.health) !== lastScope)
+        load();
     },
   };
 }

@@ -31,8 +31,20 @@ func (m *Manager) RuntimeSupports(ctx context.Context, capability string) (bool,
 	return supported, err
 }
 
+func (m *Manager) operationHTTPClient() *http.Client {
+	if m.localClient == nil {
+		return &http.Client{
+			Transport:     &http.Transport{Proxy: nil},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	clone := *m.localClient
+	clone.Timeout = 0
+	return &clone
+}
+
 func (m *Manager) runtimeSDK(ctx context.Context, capability string) (*runtimesdk.Client, bool, error) {
-	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(m.localClient))
+	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(m.operationHTTPClient()))
 	if err != nil {
 		return nil, false, err
 	}
@@ -41,7 +53,7 @@ func (m *Manager) runtimeSDK(ctx context.Context, capability string) (*runtimesd
 }
 
 func (m *Manager) runtimeDiscoveryAuth(ctx context.Context) (*runtimesdk.Client, *runtimesdk.HealthResponse, error) {
-	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(m.localClient))
+	client, err := runtimesdk.NewClient(m.Endpoint, runtimesdk.WithHTTPClient(m.operationHTTPClient()))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -316,4 +318,39 @@ func TestComponentDesktopRejectsPartialDownload(t *testing.T) {
 		t.Fatalf("Download() wrote %d bytes, error = %v, want a rejected partial download", out.Len(), downloadErr)
 	}
 	s.assertRequests(t, updateCatalogURL, f.assetURL(updateManifestAsset), assetURL)
+}
+
+func TestManifestCheckAndDownloadHonorMirrorCandidates(t *testing.T) {
+	mono := updateFixture{"2.0.0", monorepoAssets + "2.0.0/" + updateFilename}
+	manifestURL, assetURL := mono.assetURL(updateManifestAsset), mono.assetURL(updateFilename)
+	s := newFakeUpdateServer(t, mono)
+	customMirror := "https://mirror.example.com/"
+	s.responses[customMirror+manifestURL] = updateResponse{http.StatusBadGateway, nil}
+	s.responses["https://gh-proxy.com/"+manifestURL] = s.responses[manifestURL]
+	s.responses[manifestURL] = updateResponse{http.StatusBadGateway, nil}
+	s.responses[customMirror+assetURL] = s.responses[assetURL]
+	s.responses[assetURL] = updateResponse{http.StatusBadGateway, nil}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "client.json"), []byte(`{"github_mirror":"https://mirror.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := &host.Manager{DataRoot: root}
+	p := newReleaseProvider(
+		&http.Client{Transport: s},
+		func() host.Preferences { return host.Preferences{ClientChannel: "stable"} },
+		manager.GitHubDownloadCandidates,
+	)
+	release, err := p.Check(t.Context(), windowsUpdateRequest("1.0.0"))
+	if err != nil || release == nil || release.Version != mono.version {
+		t.Fatalf("Check() = %+v, %v, want %s", release, err, mono.version)
+	}
+	assertIntactDownload(t, p, release, mono.payload())
+	s.assertRequests(
+		t,
+		updateCatalogURL,
+		customMirror+manifestURL,
+		manifestURL,
+		"https://gh-proxy.com/"+manifestURL,
+		customMirror+assetURL,
+	)
 }

@@ -25,7 +25,8 @@ export function organize(root, ctx) {
   let plan = null,
     planRevision = "",
     suggestions = [],
-    backend = "ds";
+    backend = "ds",
+    lastScope = activeModelScope(ctx.desktop?.health);
   root.innerHTML =
     heading(
       i18nMessages.m13279f26b37b9f22,
@@ -111,10 +112,12 @@ export function organize(root, ctx) {
   async function preview() {
     const parsed = JSON.parse(specField.value);
     if (!Array.isArray(parsed.ops)) throw new Error(i18nMessages.med352f1779fa3c88);
+    const scope = activeModelScope(ctx.desktop?.health);
     const stamp = await revision();
     const result = await execute("organize_resort_preview", {
       spec: raw(parsed),
     });
+    if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
     plan = parsed;
     planRevision = stamp;
     area.innerHTML = resultView(i18nMessages.ma6dacc87d2ae1a12, result);
@@ -130,6 +133,7 @@ export function organize(root, ctx) {
     };
     if (value.root.trim()) args.root = value.root.trim();
     if (value.all) args.all = true;
+    const scope = activeModelScope(ctx.desktop?.health);
     if (apply) {
       if (
         !(await confirm(
@@ -139,19 +143,21 @@ export function organize(root, ctx) {
         ))
       )
         return;
+      if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
       args.auto = true;
     }
     const stamp = await revision();
+    if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
     const result = await execute("organize_classify", args, {
       onProgress: (job) => {
-        if (root.isConnected)
+        if (root.isConnected && activeModelScope(ctx.desktop?.health) === scope)
           $("[data-ai-result]", root).innerHTML = panel(
             i18nMessages.m7c37a843de2c7186,
             `${i18nMessages.mbc9865b6430bdc74}${h(job.id)}</small></div>`,
           );
       },
     });
-    if (!root.isConnected) return;
+    if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
     $("[data-ai-result]", root).innerHTML = resultView(
       apply ? i18nMessages.m5283c9082c03c269 : i18nMessages.m2fa75549aafb98cb,
       result,
@@ -169,18 +175,24 @@ export function organize(root, ctx) {
       action(button, () => inspect(button.dataset.analyze));
     if (button.dataset.suggestion !== undefined)
       action(button, async () => {
+        const scope = activeModelScope(ctx.desktop?.health);
         const item = suggestions[Number(button.dataset.suggestion)];
+        const stamp = await revision();
+        if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
         setPlan(
           { ops: [{ id: item.orphan.id, parent: item.target.id }] },
-          await revision(),
+          stamp,
         );
         await preview();
       });
     if (button.hasAttribute("data-suggestions-all"))
       action(button, async () => {
+        const scope = activeModelScope(ctx.desktop?.health);
+        const stamp = await revision();
+        if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
         setPlan({ ops: suggestions.map((item) => ({
           id: item.orphan.id, parent: item.target.id,
-        })) }, await revision());
+        })) }, stamp);
         await preview();
       });
     if (button.hasAttribute("data-plan-preview")) action(button, preview);
@@ -191,10 +203,12 @@ export function organize(root, ctx) {
       });
     if (button.hasAttribute("data-plan-apply"))
       action(button, async () => {
+        const scope = activeModelScope(ctx.desktop?.health);
         if (!plan || raw(JSON.parse(specField.value)) !== raw(plan))
           throw new Error(i18nMessages.m03c5d4565d86fb6c);
         if ((await revision()) !== planRevision)
           throw new Error(i18nMessages.meba8b3ca98eac75d);
+        if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
         if (
           !(await confirm(
             i18nMessages.m2d3fac1cb61acbe3,
@@ -203,9 +217,11 @@ export function organize(root, ctx) {
           ))
         )
           return;
+        if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
         const result = await execute("organize_resort_apply", {
           spec: raw(plan),
         });
+        if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
         area.innerHTML = resultView(i18nMessages.m7ace24d13fae7bc3, result);
         $("[data-plan-apply]", root).disabled = true;
         notify(i18nMessages.m83419a84e7e85857);
@@ -252,19 +268,36 @@ export function organize(root, ctx) {
     action($("[type=submit]", event.target), () => ai(false));
   });
   async function loadProvider() {
+    const scope = activeModelScope(ctx.desktop?.health);
     try {
       const value = summary(await execute("classification_config"));
-      if (!root.isConnected) return;
+      if (!root.isConnected || activeModelScope(ctx.desktop?.health) !== scope) return;
       backend = value.backend || "ds";
       $("[name=backend]", root).value = backend;
       $("[data-provider-state]", root).textContent = value.has_key
         ? i18nMessages.m8f1fb304f0852ada
         : i18nMessages.m1382b2e978a8fc30;
     } catch (error) {
-      if (root.isConnected)
+      if (root.isConnected && activeModelScope(ctx.desktop?.health) === scope)
         $("[data-provider-state]", root).textContent = error.message;
     }
   }
   if (ctx.desktop?.connected) loadProvider();
-  return { refresh: () => inspect("suggestions") };
+  return {
+    refresh: () => inspect("suggestions"),
+    update() {
+      const scope = activeModelScope(ctx.desktop?.health);
+      if (ctx.desktop?.connected && scope !== lastScope) {
+        lastScope = scope;
+        plan = null;
+        planRevision = "";
+        suggestions = [];
+        specField.value = "";
+        $("[data-plan-apply]", root).disabled = true;
+        area.innerHTML = "";
+        $("[data-ai-result]", root).innerHTML = "";
+        loadProvider();
+      }
+    },
+  };
 }
