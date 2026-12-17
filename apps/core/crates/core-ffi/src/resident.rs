@@ -213,7 +213,7 @@ mod tests {
             assert!(query
                 .as_array().is_some_and(|items| items.iter().any(|item| item["id"] == id)));
             assert!(candidates["merge"]
-                .as_array().is_some_and(|items| items.iter().any(|item| item[1]["id"] == id)));
+                .as_array().is_some_and(|items| items.iter().any(|item| item["entry"]["id"] == id)));
             assert!(report["merge"]
                 .as_array().is_some_and(|items| items.iter().any(|item| item["entry"]["id"] == id)));
         }

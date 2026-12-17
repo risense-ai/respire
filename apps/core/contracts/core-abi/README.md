@@ -359,10 +359,11 @@ Do not cache artifacts independently of their source ciphertext, selected model
 and index generation. Updates/deletions invalidate derived rows; a model or format
 change requires rebuilding. Compatibility input is for existing records.
 
-`remember_candidates` requires `model`, `snapshots` and `query`. Its result is an
-object with `merge` and `parent` arrays, each containing `[final_score, MemoryEntry]`
-pairs. SDK callers display these final proposals and authorize writes; they do
-not reproduce Core grouping rules.
+`remember_candidates` requires `model`, `snapshots` (or `resident_key`) and `query`, and accepts
+optional `query_settings`, `limit` (default 20, max 100), and `offset`. Its result matches
+`candidate_report`: an object with `merge` and `parent` arrays of `ScoredEntry` (`score`, `entry`)
+plus `limit`, `truncated`, `total_candidates`, and `next_offset`. SDK callers display these final
+proposals and authorize writes; they do not reproduce Core grouping rules.
 
 Final scores are user-facing results. Intermediate vectors, request plans and
 execution traces are not returned by these operations.

@@ -123,13 +123,19 @@
                 title = respire_app::service::derive_title(&content);
             }
 
-            // -- Judge-then-store (dedup first, then choose): unless --force/--merge-ids/--parent (explicit attach is intent)
-            //    run an internal recall of similar candidates; diary trivia skips dedup (daily log is not a duplicate event; it goes on the time chain) --
-            if !force && merge_ids.is_none() && supersedes.is_none() && see_also.is_empty() && parent.is_empty() && importance != "trivial" {
+            // -- Judge-then-store (dedup first, then choose): unless --force/--merge-ids/--supersedes/--see-also
+            //    or trivial diary, run an internal recall of similar candidates; passing --parent still checks high-similarity merge candidates --
+            if respire_app::service::should_check_dedup_candidates(
+                force,
+                merge_ids.is_some(),
+                supersedes.is_some(),
+                !see_also.is_empty(),
+                &importance,
+            ) {
                 let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&session, &store)?;
                 let _resident = lease.enter();
                 if pending > 0 { rpc::kick_index(); }
-                let q = MemoryQuery::new(&content).limit(5);
+                let q = MemoryQuery::new(&content).limit(respire_app::service::DEFAULT_CANDIDATE_LIMIT);
                 let candidates:respire_app::core_sdk::RememberCandidates=respire_app::core_sdk::execute("remember_candidates",serde_json::json!({
                     "model":embedder!().model_name(),"snapshots":respire_app::memory::engine::snapshots(&session,&candidates_all)?,
                     "query":q,"query_settings":respire_app::feedback::query_settings(&store,&q,&candidates_all)?
@@ -145,19 +151,22 @@
                             "state": "candidates",
                             "merge_count": merge_cand.len(),
                             "parent_count": parent_cand.len(),
+                            "limit": candidates.limit,
+                            "truncated": candidates.truncated,
+                            "total_candidates": candidates.total_candidates,
                             "written": false,
                         }),
                         merge_cand
                             .iter()
                             .take(3)
-                            .map(|(score, entry)| {
+                            .map(|item| {
                                 OutputItem::new(
-                                    respire_app::service::short_id(&entry.id),
+                                    respire_app::service::short_id(&item.entry.id),
                                     OutputStatus::Pending,
                                     format!(
                                         "similarity={:.0}% title={}",
-                                        score * 100.0,
-                                        entry.title
+                                        item.score * 100.0,
+                                        item.entry.title
                                     ),
                                 )
                                 .action("merge or attach")
@@ -167,7 +176,7 @@
                     let ids = merge_cand
                         .iter()
                         .take(3)
-                        .map(|(_, e)| e.id.clone())
+                        .map(|item| item.entry.id.clone())
                         .collect::<Vec<_>>()
                         .join(",");
                     result.actions.push(format!(
@@ -182,10 +191,17 @@
                         .actions
                         .push("Read candidate bodies; choose update, merge or a real --parent, or explicitly defer. Do not bypass candidate review with bare --force.".into());
                     result.actions.extend(respire_app::service::write_decision_actions().iter().map(|action| (*action).to_owned()));
+                    result.details = serde_json::json!({
+                        "merge": merge_cand,
+                        "parent": parent_cand,
+                        "limit": candidates.limit,
+                        "truncated": candidates.truncated,
+                        "total_candidates": candidates.total_candidates,
+                    });
                     emit_result(result)?;
                     return Ok(());
                 }
-                if !parent_cand.is_empty() {
+                if respire_app::service::should_intercept_parent_candidates(&parent, !parent_cand.is_empty()) {
                     let mut result = ResultEnvelope::new(
                         "remember",
                         OutputStatus::Pending,
@@ -193,18 +209,21 @@
                             "state": "parent_candidates",
                             "written": false,
                             "count": parent_cand.len(),
+                            "limit": candidates.limit,
+                            "truncated": candidates.truncated,
+                            "total_candidates": candidates.total_candidates,
                         }),
                         parent_cand
                             .iter()
                             .take(3)
-                            .map(|(score, entry)| {
+                            .map(|item| {
                                 OutputItem::new(
-                                    respire_app::service::short_id(&entry.id),
+                                    respire_app::service::short_id(&item.entry.id),
                                     OutputStatus::Pending,
                                     format!(
                                         "similarity={:.0}% title={}",
-                                        score * 100.0,
-                                        entry.title
+                                        item.score * 100.0,
+                                        item.entry.title
                                     ),
                                 )
                                 .action("attach with --parent")
@@ -218,6 +237,13 @@
                         .actions
                         .push("Read candidate bodies; choose update, merge or a real --parent, or explicitly defer. Do not bypass candidate review with bare --force.".into());
                     result.actions.extend(respire_app::service::write_decision_actions().iter().map(|action| (*action).to_owned()));
+                    result.details = serde_json::json!({
+                        "merge": merge_cand,
+                        "parent": parent_cand,
+                        "limit": candidates.limit,
+                        "truncated": candidates.truncated,
+                        "total_candidates": candidates.total_candidates,
+                    });
                     emit_result(result)?;
                     return Ok(());
                 }
