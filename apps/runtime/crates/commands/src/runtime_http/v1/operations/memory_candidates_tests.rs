@@ -188,28 +188,50 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         StatusCode::BAD_REQUEST
     );
 
-    // Verify cursor carries library_key and valid RFC3339 scoring_now, and rejects tampered scoring_now.
+    // Verify cursor carries library_key and valid RFC3339 scoring_now, and rejects unsigned/tampered cursors.
     {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        let raw_bytes = URL_SAFE_NO_PAD.decode(&cursor1)?;
+        let (payload_b64, sig_b64) = cursor1.split_once('.').context("signed cursor")?;
+        let raw_bytes = URL_SAFE_NO_PAD.decode(payload_b64)?;
         let mut cursor_json: Value = serde_json::from_slice(&raw_bytes)?;
         assert!(cursor_json["library_key"].as_str().is_some_and(|v| !v.is_empty()));
         let scoring_now = cursor_json["scoring_now"].as_str().context("scoring_now")?;
         chrono::DateTime::parse_from_rfc3339(scoring_now)?;
+
+        // Valid RFC3339 scoring_now tampering with original signature must return 400.
+        cursor_json["scoring_now"] = json!("2020-01-01T00:00:00Z");
+        let tampered_rfc3339_payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor_json)?);
+        let tampered_rfc3339 = format!("{tampered_rfc3339_payload}.{sig_b64}");
+
+        // Invalid timestamp tampering with original signature must return 400.
         cursor_json["scoring_now"] = json!("not-a-timestamp");
-        let tampered = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor_json)?);
-        assert_eq!(
-            send(
-                app,
-                "POST",
-                "/v1/memories/candidates",
-                Some(TOKEN),
-                Some(json!({"content": query_content, "space_id": "outline-fixture", "cursor": tampered})),
-            )
-            .await?
-            .status(),
-            StatusCode::BAD_REQUEST
-        );
+        let tampered_bad_ts_payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor_json)?);
+        let tampered_bad_ts = format!("{tampered_bad_ts_payload}.{sig_b64}");
+
+        // Corrupted signature on valid payload must return 400.
+        let mut bad_sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64)?;
+        bad_sig_bytes[0] ^= 0xff;
+        let bad_sig_cursor = format!("{payload_b64}.{}", URL_SAFE_NO_PAD.encode(bad_sig_bytes));
+
+        for bad_cursor in [
+            tampered_rfc3339,
+            tampered_bad_ts,
+            payload_b64.to_owned(),
+            bad_sig_cursor,
+        ] {
+            assert_eq!(
+                send(
+                    app,
+                    "POST",
+                    "/v1/memories/candidates",
+                    Some(TOKEN),
+                    Some(json!({"content": query_content, "space_id": "outline-fixture", "cursor": bad_cursor})),
+                )
+                .await?
+                .status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
     }
 
     // Cross-library reuse of cursor1 (even in another local space in the same profile) returns 400.

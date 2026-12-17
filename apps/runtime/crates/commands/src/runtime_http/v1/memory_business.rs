@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 
 #[path = "memory_lifecycle.rs"]
 mod memory_lifecycle;
@@ -103,13 +104,64 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn cursor_hmac_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut key = [0u8; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key
+    })
+}
+
+fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..key.len() {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    outer.finalize().into()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn encode_candidates_cursor(cursor: &CandidatesCursor) -> V1Result<String> {
     let raw = serde_json::to_vec(cursor).map_err(|_| transport::unavailable())?;
-    Ok(URL_SAFE_NO_PAD.encode(raw))
+    let payload = URL_SAFE_NO_PAD.encode(raw);
+    let mac = hmac_sha256(cursor_hmac_key(), payload.as_bytes());
+    Ok(format!("{payload}.{}", URL_SAFE_NO_PAD.encode(mac)))
 }
 
 fn decode_candidates_cursor(raw: &str) -> V1Result<CandidatesCursor> {
-    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| transport::invalid())?;
+    let (payload, sig_b64) = raw.split_once('.').ok_or_else(transport::invalid)?;
+    if payload.is_empty() || sig_b64.is_empty() || sig_b64.contains('.') {
+        return Err(transport::invalid());
+    }
+    let provided_mac = URL_SAFE_NO_PAD.decode(sig_b64).map_err(|_| transport::invalid())?;
+    let expected_mac = hmac_sha256(cursor_hmac_key(), payload.as_bytes());
+    if !ct_eq(&provided_mac, &expected_mac) {
+        return Err(transport::invalid());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(payload).map_err(|_| transport::invalid())?;
     let cursor: CandidatesCursor = serde_json::from_slice(&bytes).map_err(|_| transport::invalid())?;
     if cursor.v != 1
         || cursor.offset == 0
