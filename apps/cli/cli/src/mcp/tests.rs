@@ -275,4 +275,83 @@ fn bridge_clears_cached_scope_after_http_200_error_frame() -> anyhow::Result<()>
     Ok(())
 }
 
+#[test]
+fn bridge_emits_parse_error_for_invalid_json_and_non_utf8() -> anyhow::Result<()> {
+    let _env = crate::runtime_fetch::runtime_fetch_tests::env_scope(&[
+        "RSRS_MCP_ALLOW", "RSRS_MCP_ALLOW_TOOLS", "ONEMEMORY_MCP_ALLOW", "ONEMEMORY_MCP_ALLOW_TOOLS",
+        "RESPIRE_MCP_ALLOW", "RESPIRE_MCP_ALLOW_TOOLS", "RSRS_MCP_DENY", "RSRS_MCP_DENY_TOOLS",
+        "ONEMEMORY_MCP_DENY", "ONEMEMORY_MCP_DENY_TOOLS", "RESPIRE_MCP_DENY", "RESPIRE_MCP_DENY_TOOLS",
+    ])?;
+    for key in [
+        "RSRS_MCP_ALLOW", "RSRS_MCP_ALLOW_TOOLS", "ONEMEMORY_MCP_ALLOW", "ONEMEMORY_MCP_ALLOW_TOOLS",
+        "RESPIRE_MCP_ALLOW", "RESPIRE_MCP_ALLOW_TOOLS", "RSRS_MCP_DENY", "RSRS_MCP_DENY_TOOLS",
+        "ONEMEMORY_MCP_DENY", "ONEMEMORY_MCP_DENY_TOOLS", "RESPIRE_MCP_DENY", "RESPIRE_MCP_DENY_TOOLS",
+    ] {
+        std::env::remove_var(key);
+    }
+    let mut input = Vec::new();
+    input.extend_from_slice(b"not-json\n");
+    input.extend_from_slice(b"\xff\xfe\n");
+    let mut output = Vec::new();
+    bridge(std::io::Cursor::new(input), &mut output)?;
+    let frames: Vec<Value> = String::from_utf8(output)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<_>>()?;
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["error"]["code"], -32700);
+    assert_eq!(frames[1]["error"]["code"], -32700);
+    Ok(())
+}
+
+#[test]
+fn forward_includes_http_error_body_and_flushes_sse_at_eof() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let server = crate::loopback_http::Server::bind()?;
+    let _env = crate::runtime_fetch::runtime_fetch_tests::env_scope(&[
+        "RSRS_DATA_DIR", "RSRS_CLIENT_ONLY", "RSRS_RPC_PORT", "RSRS_RPC_TOKEN",
+        "RSRS_MCP_ALLOW", "RSRS_MCP_ALLOW_TOOLS", "ONEMEMORY_MCP_ALLOW", "ONEMEMORY_MCP_ALLOW_TOOLS",
+        "RESPIRE_MCP_ALLOW", "RESPIRE_MCP_ALLOW_TOOLS", "RSRS_MCP_DENY", "RSRS_MCP_DENY_TOOLS",
+        "ONEMEMORY_MCP_DENY", "ONEMEMORY_MCP_DENY_TOOLS", "RESPIRE_MCP_DENY", "RESPIRE_MCP_DENY_TOOLS",
+    ])?;
+    std::env::set_var("RSRS_DATA_DIR", dir.path());
+    std::env::set_var("RSRS_CLIENT_ONLY", "1");
+    std::env::set_var("RSRS_RPC_PORT", server.addr().port().to_string());
+    std::env::set_var("RSRS_RPC_TOKEN", "fixture");
+    let owner = json!({
+        "server":"respire", "bin":"fixture", "pid":1, "v":1, "installation_root":dir.path(),
+        "account_id":"account", "instance_id":"fixture", "generation":7
+    });
+    let sse_reply = r#"{"jsonrpc":"2.0","id":9,"result":{"ok":true}}"#;
+    let worker = std::thread::spawn(move || -> anyhow::Result<()> {
+        let discovery = server.recv_timeout(Duration::from_secs(5))?.context("discovery")?;
+        discovery.reply(&owner.to_string())?;
+        let req1 = server.recv_timeout(Duration::from_secs(5))?.context("req1")?;
+        let err_body = r#"{"error":"scope mismatch"}"#;
+        write!(req1.into_stream(), "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{err_body}", err_body.len())?;
+        let discovery2 = server.recv_timeout(Duration::from_secs(5))?.context("discovery2")?;
+        discovery2.reply(&owner.to_string())?;
+        let req2 = server.recv_timeout(Duration::from_secs(5))?.context("req2")?;
+        let sse_body = format!("data: {sse_reply}\n");
+        write!(req2.into_stream(), "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse_body}", sse_body.len())?;
+        Ok(())
+    });
+    let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).redirects(0).timeout(Duration::from_secs(5)).build();
+    let mut verified = None;
+    let id1 = json!(1);
+    let mut pending1 = vec![&id1];
+    let mut out1 = Vec::new();
+    let err = forward(&agent, &[("X-Respire-Mcp-Allow", None), ("X-Respire-Mcp-Deny", None)], &mut verified, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, &mut pending1, &mut out1).unwrap_err();
+    assert!(err.to_string().contains("409") && err.to_string().contains("scope mismatch"), "{err}");
+    assert!(verified.is_none());
+
+    let id9 = json!(9);
+    let mut pending9 = vec![&id9];
+    let mut out9 = Vec::new();
+    forward(&agent, &[("X-Respire-Mcp-Allow", None), ("X-Respire-Mcp-Deny", None)], &mut verified, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#, &mut pending9, &mut out9)?;
+    worker.join().map_err(|_| anyhow::anyhow!("worker panicked"))??;
+    assert_eq!(serde_json::from_slice::<Value>(&out9)?, serde_json::from_str::<Value>(sse_reply)?);
+    Ok(())
+}
+
 mod permissions;

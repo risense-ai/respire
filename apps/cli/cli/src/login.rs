@@ -50,6 +50,10 @@ fn login_origin(explicit: Option<&str>, stored: Option<&str>) -> Result<String> 
     ))
 }
 
+fn tty_prompt() -> bool {
+    respire::prompt::interactive() && !crate::json_mode()
+}
+
 fn browser_authorization(
     addr: &str,
     user: Option<&str>,
@@ -63,7 +67,7 @@ fn browser_authorization(
         None if addr == "https://api.dev.rsrs.rs" || addr == "https://api-dev.rsrs.rs" => {
             "https://dash.dev.rsrs.rs".to_owned()
         }
-        None if respire::prompt::interactive() => {
+        None if tty_prompt() => {
             origin(&respire::prompt::ask("dashboard origin: ")?)
                 .context("invalid OAuth dashboard from terminal input; supply an HTTPS origin")?
         }
@@ -173,9 +177,8 @@ fn prepare_authorization(
     dashboard: Option<&str>,
     no_open: bool,
 ) -> Result<(String, HostAuthAuthorization)> {
-    let password_mode = if interactive && !oauth && pass.is_none() && respire::prompt::interactive()
-    {
-        let choice = respire::prompt::ask("login method: 1 OAuth (default), 2 password/TOTP: ")?;
+    let password_mode = if interactive && !oauth && pass.is_none() && tty_prompt() {
+        let choice = respire::prompt::ask_default("login method: 1 OAuth (default), 2 password/TOTP: ")?;
         ensure!(
             matches!(choice.trim(), "" | "1" | "2"),
             "select login method 1 or 2"
@@ -193,12 +196,12 @@ fn prepare_authorization(
     }
     let user = match user {
         Some(user) => user.to_owned(),
-        None if respire::prompt::interactive() => respire::prompt::ask("username: ")?,
+        None if tty_prompt() => respire::prompt::ask("username: ")?,
         None => anyhow::bail!("interactive login requires a terminal or --user"),
     };
     let password = match pass {
         Some(pass) => pass.to_owned(),
-        None if respire::prompt::interactive() => respire::prompt::ask_secret("login password: ")?,
+        None if tty_prompt() => respire::prompt::ask_secret("login password: ")?,
         None => anyhow::bail!("interactive login requires a terminal or --pass"),
     };
     Ok((user.trim().to_owned(), HostAuthAuthorization::Password {
@@ -223,8 +226,8 @@ pub(crate) fn run(
     let last = selected_session()
         .ok()
         .and_then(|session| session["addr"].as_str().map(ToOwned::to_owned));
-    let selected_addr = if interactive && addr.is_none() && respire::prompt::interactive() {
-        let selected = respire::prompt::ask("server HTTPS origin (Enter = current/public): ")?;
+    let selected_addr = if interactive && addr.is_none() && tty_prompt() {
+        let selected = respire::prompt::ask_default("server HTTPS origin (Enter = current/public): ")?;
         (!selected.trim().is_empty()).then(|| selected.trim().to_owned())
     } else {
         None
@@ -241,7 +244,7 @@ pub(crate) fn run(
     let input = HostAuthLoginContinuation {
         legacy_password,
         migrate_local,
-        offer_local_merge: interactive && !migrate_local && respire::prompt::interactive(),
+        offer_local_merge: interactive && !migrate_local && tty_prompt(),
         ..Default::default()
     };
     let input = crate::host_rpc::initial_login_input(input);
@@ -285,7 +288,7 @@ fn supply_login_inputs(
             && requested.insert(field.as_str()) && !supplied.contains(field),
             "Runtime requested unsupported, repeated or already supplied login input");
     }
-    ensure!(respire::prompt::interactive(),
+    ensure!(tty_prompt(),
         "login requires an interactive terminal for additional input; original operation was retained");
     // Resolve the admitted offer before asking for source-library credentials.
     if requested.contains("merge_local") {
@@ -363,7 +366,7 @@ fn run_account_control(
     if matches!(&authorization, HostAuthAuthorization::Password { totp: Some(_), .. }) {
         supplied.insert("totp".to_owned());
     }
-    if input.migrate_local && respire::prompt::interactive() {
+    if input.migrate_local && tty_prompt() {
         input.source_secret = source_secret_input()?;
         supplied.insert("source_secret".to_owned());
     }
@@ -467,7 +470,7 @@ pub(crate) fn migrate_vault(
         .context("select the legacy account first")?;
     let password = match pass {
         Some(value) => value.to_owned(),
-        None if respire::prompt::interactive() => respire::prompt::ask_secret("login password: ")?,
+        None if tty_prompt() => respire::prompt::ask_secret("login password: ")?,
         None => anyhow::bail!("migration requires --pass or an interactive terminal"),
     };
     let authorization = HostAuthAuthorization::Password {

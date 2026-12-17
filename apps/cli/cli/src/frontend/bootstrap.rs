@@ -336,13 +336,13 @@ fn emit_runtime_help() -> Result<()> {
     }
 }
 
-fn is_short_v_version(args: &[String]) -> Option<bool> {
+fn is_short_v_version(args: &[std::ffi::OsString]) -> Option<bool> {
     let mut json = false;
     let mut version = false;
     for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
-            "-v" => version = true,
+        match arg.to_str() {
+            Some("--json") => json = true,
+            Some("-v") => version = true,
             _ => return None,
         }
     }
@@ -354,22 +354,26 @@ fn is_short_v_version(args: &[String]) -> Option<bool> {
 }
 
 fn preprocess_args() -> Preparsed {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let direct = args.iter().any(|arg| arg == "--direct");
-    args.retain(|arg| arg != "--direct" && arg != "--client-only");
-    if args.iter().any(|arg| arg == "--roots") {
+    preprocess_os_args(std::env::args_os().skip(1).collect())
+}
+
+fn preprocess_os_args(mut args: Vec<std::ffi::OsString>) -> Preparsed {
+    let direct = args.iter().any(|arg| arg.to_str() == Some("--direct"));
+    args.retain(|arg| !matches!(arg.to_str(), Some("--direct" | "--client-only")));
+    if args.iter().any(|arg| arg.to_str() == Some("--roots")) {
         let mut data_dir = None;
         let mut index = 0;
         while index < args.len() {
-            match args[index].as_str() {
-                "--roots" | "--json" => {}
-                "--data-dir" if data_dir.is_none() => {
+            match args[index].to_str() {
+                Some("--roots" | "--json") => {}
+                Some("--data-dir") if data_dir.is_none() => {
                     index += 1;
                     match args
                         .get(index)
+                        .and_then(|value| value.to_str())
                         .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
                     {
-                        Some(value) => data_dir = Some(value.clone()),
+                        Some(value) => data_dir = Some(value.to_owned()),
                         None => {
                             return Preparsed::Invalid(
                                 "--roots requires a nonempty --data-dir".to_owned(),
@@ -392,21 +396,21 @@ fn preprocess_args() -> Preparsed {
     }
     if args
         .iter()
-        .find(|arg| arg.as_str() != "--json")
-        .is_some_and(|arg| arg == "--runtime-internal")
+        .find(|arg| arg.to_str() != Some("--json"))
+        .is_some_and(|arg| arg.to_str() == Some("--runtime-internal"))
     {
         if args
             .iter()
-            .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+            .any(|arg| matches!(arg.to_str(), Some("--help" | "-h")))
             && args.iter().all(|arg| {
                 matches!(
-                    arg.as_str(),
-                    "--runtime-internal" | "--help" | "-h" | "--json"
+                    arg.to_str(),
+                    Some("--runtime-internal" | "--help" | "-h" | "--json")
                 )
             })
         {
             return Preparsed::RuntimeHelp {
-                json: json_mode() || args.iter().any(|arg| arg == "--json"),
+                json: json_mode() || args.iter().any(|arg| arg.to_str() == Some("--json")),
             };
         }
         let mut flags = rpc::RuntimeFlags {
@@ -418,15 +422,16 @@ fn preprocess_args() -> Preparsed {
         let mut json = false;
         let mut index = 0;
         while index < args.len() {
-            match args[index].as_str() {
-                "--runtime-internal" | "--no-open" => {}
-                "--json" => json = true,
-                "--status" => flags.status = true,
-                "--stop" => flags.stop = true,
-                "--port" => {
+            match args[index].to_str() {
+                Some("--runtime-internal" | "--no-open") => {}
+                Some("--json") => json = true,
+                Some("--status") => flags.status = true,
+                Some("--stop") => flags.stop = true,
+                Some("--port") => {
                     index += 1;
                     match args
                         .get(index)
+                        .and_then(|value| value.to_str())
                         .and_then(|value| value.parse::<u16>().ok())
                         .filter(|port| *port > 0)
                     {
@@ -438,10 +443,14 @@ fn preprocess_args() -> Preparsed {
                         }
                     }
                 }
-                "--host" => {
+                Some("--host") => {
                     index += 1;
-                    match args.get(index).filter(|host| !host.is_empty()) {
-                        Some(host) => flags.host = host.clone(),
+                    match args
+                        .get(index)
+                        .and_then(|host| host.to_str())
+                        .filter(|host| !host.is_empty())
+                    {
+                        Some(host) => flags.host = host.to_owned(),
                         None => {
                             return Preparsed::Invalid(
                                 "internal runtime requires --host".to_owned(),
@@ -450,7 +459,10 @@ fn preprocess_args() -> Preparsed {
                     }
                 }
                 other => {
-                    return Preparsed::Invalid(format!("unknown internal runtime flag: {other}"))
+                    return Preparsed::Invalid(format!(
+                        "unknown internal runtime flag: {}",
+                        other.unwrap_or("<non-utf8>")
+                    ))
                 }
             }
             index += 1;
@@ -462,8 +474,22 @@ fn preprocess_args() -> Preparsed {
         }
         return Preparsed::Runtime { flags, json };
     }
-    Preparsed::Cli {
-        direct,
-        args: args.into_iter().map(std::ffi::OsString::from).collect(),
+    Preparsed::Cli { direct, args }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preprocess_os_args_handles_flags_without_panicking() {
+        assert!(matches!(
+            preprocess_os_args(vec!["--direct".into(), "status".into()]),
+            Preparsed::Cli { direct: true, args } if args == vec![std::ffi::OsString::from("status")]
+        ));
+        assert!(matches!(
+            preprocess_os_args(vec!["--json".into(), "-v".into()]),
+            Preparsed::Version { json: true }
+        ));
     }
 }

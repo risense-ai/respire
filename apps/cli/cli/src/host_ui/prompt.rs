@@ -15,13 +15,18 @@ fn flush() {
     let _ = std::io::stdout().flush();
 }
 
-/// Plain one-line prompt (username and similar).
-pub fn ask(prompt: &str) -> Result<String> {
+/// Plain one-line prompt allowing empty input (for defaultable choices).
+pub fn ask_default(prompt: &str) -> Result<String> {
     print!("  {prompt}");
     flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
-    let v = line.trim().to_owned();
+    Ok(line.trim().to_owned())
+}
+
+/// Plain one-line prompt (username and similar).
+pub fn ask(prompt: &str) -> Result<String> {
+    let v = ask_default(prompt)?;
     if v.is_empty() {
         return Err(anyhow!("empty input, cancelled"));
     }

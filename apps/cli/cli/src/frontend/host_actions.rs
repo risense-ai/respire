@@ -88,7 +88,11 @@ pub(super) fn run_inject(
                 if !t.likely_installed && t.id != "generic" {
                     continue;
                 }
-                let changed = match respire::inject::inject_one(t.id) {
+                let changed = match if remove {
+                    respire::inject::remove_one(t.id)
+                } else {
+                    respire::inject::inject_one(t.id)
+                } {
                     Ok(changed) => changed,
                     Err(error) => {
                         let message = format!("{}: {error:#}", t.id);
@@ -105,13 +109,17 @@ pub(super) fn run_inject(
                 items.push(OutputItem::new(
                     t.id,
                     OutputStatus::Ok,
-                    if changed { "updated" } else { "unchanged" },
+                    if changed {
+                        if remove { "removed" } else { "updated" }
+                    } else {
+                        "unchanged"
+                    },
                 ));
             }
             let status = if failures.is_empty() {
                 OutputStatus::Ok
             } else {
-                OutputStatus::Warn
+                OutputStatus::Fail
             };
             let mut result = ResultEnvelope::new(
                 "inject",
@@ -449,7 +457,7 @@ pub(super) fn run_register(
         .filter(|s| !s.is_empty())
         .unwrap_or(crate::client_config::DEFAULT_SERVER_ADDR);
     // Missing args: interactive prompt (TTY and not --json); args the prompt cannot fill still error.
-    let interactive = respire::prompt::interactive();
+    let interactive = respire::prompt::interactive() && !crate::json_mode();
     let user: String = match user.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(u) => u.to_owned(),
         None if interactive => {
