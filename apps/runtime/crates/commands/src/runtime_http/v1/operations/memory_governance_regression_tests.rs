@@ -27,14 +27,16 @@ fn fixture_hash_transport(
     } else if text.contains("completely-disjoint-orthogonal-entry") {
         vec[3] = 1.0;
     } else if text.contains("zxq-concurrent-empty-cand") {
-        // Zero lexical overlap with the library fixture words and an
-        // orthogonal cosine axis, so the empty-candidate concurrency case
-        // keeps a truly empty candidate set under the no-gate fusion path.
+        // Orthogonal cosine axis. The concurrency query shares no tokens with
+        // the seeded library rows (rank.rs tokenize keeps ASCII terms of
+        // length >= 2), so its candidate set stays empty under the no-gate
+        // fusion path; the 201/409 race assertion below relies on that.
         vec[6] = 1.0;
     } else if text.contains("zxq-stale-empty-cand") {
-        // Zero lexical overlap with the library fixture words and an
-        // orthogonal cosine axis, so the stale-token step keeps a truly
-        // empty candidate set and the review token stays complete.
+        // Orthogonal cosine axis. The stale query still shares the zxq/empty/cand
+        // tokens with the winner content above (rank.rs tokenize keeps ASCII
+        // terms of length >= 2), so BM25 may match; the 409 candidate_set_stale
+        // assertion below does not depend on an empty candidate set.
         vec[7] = 1.0;
     } else if text.contains("gov-needle") {
         vec[0] = 1.0;

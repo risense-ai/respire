@@ -43,7 +43,8 @@ absolute or median cosine gate on the default path (an explicit `cos_min`,
 `cos_margin`, or `cos_relative_ratio` keeps its documented rejection semantics
 and runs only the absolute/ratio/margin primitives — no median adaptation).
 Semantic and lexical channels are min-max normalized over the whole authorized
-candidate pool (`(value - min) / (max - min)` when `max - min >= 1e-12`, with a
+candidate pool (`(value - min) / (max - min)` when the semantic span
+`max - min > 1e-6` and the lexical span `max - min >= 1e-12`, with a
 constant semantic channel mapping to all zeros as in respire 3.0 `semantic.go
 minMax` while a constant lexical channel keeps its absolute calibrated value),
 default hybrid fusion uses `lexical_weight = 0.50` with `semantic_power = 1.0`,

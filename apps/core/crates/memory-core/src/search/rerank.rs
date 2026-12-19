@@ -319,7 +319,8 @@ fn rerank_semantic_with_time_source(
             .iter()
             .any(|field| exact_phrase_matches(&field.to_lowercase(), &exact_query));
         // respire 3.0 semantic.go minMax: a constant channel maps to all zeros
-        // (mx - mn < 1e-12 → no division by zero). With a zero semantic anchor
+        // (semantic pool span <= 1e-6 → no division by zero; the lexical
+        // channel uses its own 1e-12 span check). With a zero semantic anchor
         // the score floor falls back to the BM25/recency channels, matching 3.0,
         // which also degrades to pure lexical recall on an all-equal pool.
         let stretch = if pool_span > 1e-6 {
