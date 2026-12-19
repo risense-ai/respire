@@ -37,6 +37,12 @@ fn fixture_hash_transport(
         // just under the gate and the page reports 24 instead of 25.
         vec[0] = 0.45 + (index / 24.0) * 0.55;
         vec[1] = (1.0 - vec[0] * vec[0]).max(0.0).sqrt();
+    } else if text.contains("zxq-anchor-lowcos") {
+        // Anchor row on an orthogonal axis: cosine 0.0 becomes the pool
+        // minimum under min-max fusion, so its stretch collapses to 0 and
+        // the score floor excludes it while the twenty-five real candidates
+        // keep a positive stretch and qualify.
+        vec[6] = 1.0;
     } else {
         vec[1] = 1.0;
     }
@@ -109,6 +115,22 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 
         entry.importance = "important".into();
         assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &entry, "sse-fixture")?)?);
     }
+    // Anchor row with zero lexical overlap and an orthogonal cosine: it
+    // pins the pool minimum to 0.0 so the twenty-five real candidates all
+    // keep a positive min-max stretch and qualify.
+    let mut anchor = writes::new_entry(
+        "sse-fixture".into(),
+        "zxq anchor lowcos".into(),
+        "zxq-anchor-lowcos orthogonal anchor".into(),
+    );
+    anchor.id = "cand-anchor".into();
+    anchor.importance = "important".into();
+    assert!(store.put(&MemoryEngine::seal(
+        &keys,
+        &embedder,
+        &anchor,
+        "sse-fixture"
+    )?)?);
     // Trivial entry matching the exact needle must be excluded from candidate classification.
     let mut trivial = writes::new_entry(
         "sse-fixture".into(),
