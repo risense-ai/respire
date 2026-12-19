@@ -21,7 +21,19 @@ fn fixture_hash_transport(
         .unwrap_or_default();
     let mut vec = vec![0.0_f32; 8];
     if text.contains("unified candidate pagination needle") {
-        vec[0] = 1.0;
+        // respire 2.0 fuses the semantic channel with a full-pool min-max
+        // stretch, so a constant cosine channel maps to all zeros (rerank.rs
+        // `pool_cos_bounds`). A single shared embedding for every candidate
+        // would therefore score 0 and admit none, breaking the pagination
+        // contract. Give each candidate a distinct cosine so the pool has a
+        // real span and every candidate qualifies.
+        let index = text
+            .rsplit(" item ")
+            .next()
+            .and_then(|suffix| suffix.trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
+        vec[0] = 0.30 + (index / 24.0) * 0.70;
+        vec[1] = (1.0 - vec[0] * vec[0]).max(0.0).sqrt();
     } else {
         vec[1] = 1.0;
     }

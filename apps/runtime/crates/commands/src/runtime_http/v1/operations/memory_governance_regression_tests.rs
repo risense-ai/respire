@@ -26,8 +26,11 @@ fn fixture_hash_transport(
         vec[1] = 0.994_987_4;
     } else if text.contains("completely-disjoint-orthogonal-entry") {
         vec[3] = 1.0;
-    } else if text.contains("concurrent-empty-cand-entry") {
-        vec[4] = 1.0;
+    } else if text.contains("zxq-concurrent-empty-cand") {
+        // Zero lexical overlap with the library fixture words and an
+        // orthogonal cosine axis, so the empty-candidate concurrency case
+        // keeps a truly empty candidate set under the no-gate fusion path.
+        vec[6] = 1.0;
     } else if text.contains("stale-empty-cand-entry") {
         vec[5] = 1.0;
     } else if text.contains("gov-needle") {
@@ -229,7 +232,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "POST",
             "/v1/memories",
             Some(json!({
-                "content": "concurrent-empty-cand-entry",
+                "content": "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14",
                 "space_id": "outline-fixture",
                 "importance": "important",
                 "allow_root": true,
@@ -241,7 +244,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "POST",
             "/v1/memories",
             Some(json!({
-                "content": "concurrent-empty-cand-entry",
+                "content": "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14",
                 "space_id": "outline-fixture",
                 "importance": "important",
                 "allow_root": true,
@@ -296,7 +299,8 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     assert_eq!(
         items_after
             .iter()
-            .filter(|it| it["content"] == "concurrent-empty-cand-entry")
+            .filter(|it| it["content"]
+                == "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14")
             .count(),
         1,
         "concurrent empty-candidate race must persist at most once"
@@ -467,7 +471,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "POST",
             "/v1/memories",
             Some(json!({
-                "content": "concurrent-empty-cand-entry",
+                "content": "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14",
                 "space_id": "outline-fixture",
                 "importance": "important",
                 "allow_root": true,

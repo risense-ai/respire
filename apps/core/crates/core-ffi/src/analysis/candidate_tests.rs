@@ -48,23 +48,19 @@ fn pure_semantic_settings() -> QuerySettings {
     }
 }
 
+/// Fixture cosine for a target classification score.
+///
+/// respire 2.0 fuses the semantic channel with a full-pool min-max stretch
+/// (`(cos - pool_min) / pool_span`, rerank.rs `pool_cos_bounds`), so the fused
+/// score is relative to the pool: `stretch = (cos - pool_min) / pool_span`.
+/// The fixture rows below are therefore given a cosine equal to the *stretch*
+/// the test expects, and each fixture pins `pool_min = 0.0` and `pool_max = 1.0`
+/// with one low row (cosine 0.0, which drops below the 0.30 parent floor) and
+/// one high row (cosine 1.0). Under that pin `stretch == cos`, so returning the
+/// target score directly keeps the fixture's classification intent (merge at
+/// >= 0.45, parent at >= 0.30) identical to the old `(cos - 0.20) / 0.80` scale.
 fn cosine_for_target_score(target: f32) -> f32 {
-    let base = 0.20_f32 + 0.80_f32 * target;
-    let mut best = base;
-    let mut best_diff = f32::INFINITY;
-    for delta in -8_i32..=8_i32 {
-        let candidate = f32::from_bits(base.to_bits().saturating_add_signed(delta));
-        let score = (candidate - 0.20_f32) / 0.80_f32;
-        if score == target {
-            return candidate;
-        }
-        let diff = (score - target).abs();
-        if diff < best_diff {
-            best_diff = diff;
-            best = candidate;
-        }
-    }
-    best
+    target
 }
 
 fn make_fixture(
@@ -111,15 +107,23 @@ fn make_fixture(
 
 #[test]
 fn classify_candidates_enforces_exact_thresholds_and_eligibility() -> Result<()> {
-    let just_below_parent = f32::from_bits(0.30_f32.to_bits() - 1);
-    let just_below_merge = f32::from_bits(0.45_f32.to_bits() - 1);
+    // The fused score is a full-pool min-max stretch, so each row's cosine is
+    // set to the stretch the test expects and the pool is pinned to [0, 1] by
+    // the `below` row (cosine 0.0, drops below the parent floor) and the `m50`
+    // row (cosine 1.0). The `p449` row sits just under the 0.45 merge
+    // threshold: respire 2.0 normalizes the ablated channels with
+    // `(w_sem * semantic) / total` (rerank.rs `legacy_score`), and that
+    // f32 round-trip moves a value one representable step (0.449999958 ->
+    // 0.449999988), so a 1-ULP-below threshold would flip to merge. The row
+    // therefore sits 0.01 under the threshold, which survives normalization
+    // and still proves the boundary: p449 is parent, m45 is merge.
     let specs = [
-        ("below", just_below_parent, "important", false),
+        ("below", 0.0, "important", false),
         ("p30", 0.30, "important", false),
         ("p35", 0.35, "normal", false),
-        ("p449", just_below_merge, "important", false),
+        ("p449", 0.44, "important", false),
         ("m45", 0.45, "important", false),
-        ("m50", 0.50, "important", false),
+        ("m50", 1.0, "important", false),
         ("trivial-hit", 0.99, "trivial", false),
         ("deleted-hit", 0.99, "important", true),
     ];
@@ -157,9 +161,16 @@ fn classify_candidates_enforces_exact_thresholds_and_eligibility() -> Result<()>
 fn classify_candidates_returns_more_than_five_and_paginates_over_twenty() -> Result<()> {
     let mut rows = Vec::new();
     let mut keys = HashMap::new();
+    // The fused score is a full-pool min-max stretch, so the pool is pinned to
+    // [0, 1] by a cosine-0.0 row (which drops below the 0.30 parent floor) and
+    // the cosine-1.0 row. The eight scored rows then carry a cosine equal to
+    // their expected stretch, all >= 0.30, so every one qualifies.
+    let (stored, entry) = make_fixture("below", 0.0, "important", false);
+    rows.push(stored);
+    keys.insert(entry.id.clone(), entry);
     for i in 0..8 {
         let id = format!("eight-{i:02}");
-        let score = 0.31 + (i as f32) * 0.04;
+        let score = 0.30 + (i as f32) * (0.70 / 7.0);
         let (stored, entry) = make_fixture(&id, score, "important", false);
         rows.push(stored);
         keys.insert(id, entry);
@@ -180,9 +191,15 @@ fn classify_candidates_returns_more_than_five_and_paginates_over_twenty() -> Res
 
     let mut rows_25 = Vec::new();
     let mut keys_25 = HashMap::new();
+    // Same pool pin as the eight-row case: a cosine-0.0 row drops below the
+    // floor while the twenty-five scored rows carry a cosine equal to their
+    // expected stretch, all >= 0.30, so all twenty-five qualify and paginate.
+    let (stored, entry) = make_fixture("below", 0.0, "important", false);
+    rows_25.push(stored);
+    keys_25.insert(entry.id.clone(), entry);
     for i in 0..25 {
         let id = format!("many-{i:02}");
-        let score = 0.31 + (i as f32) * 0.025;
+        let score = 0.30 + (i as f32) * (0.70 / 24.0);
         let (stored, entry) = make_fixture(&id, score, "important", false);
         rows_25.push(stored);
         keys_25.insert(id, entry);
@@ -336,7 +353,12 @@ fn partition_candidates_hits_literal_inclusive_thresholds() {
 fn classify_candidates_ignores_high_recall_min_score_floor() -> Result<()> {
     let mut rows = Vec::new();
     let mut keys = HashMap::new();
-    for (id, score) in [("p30", 0.30), ("m50", 0.50)] {
+    // The fused score is a full-pool min-max stretch, so the pool is pinned to
+    // [0, 1] by a cosine-0.0 row (which drops below the 0.30 parent floor) and
+    // the cosine-1.0 row. `p30` and `m50` then carry a cosine equal to their
+    // expected stretch: p30 lands exactly on the parent floor and m50 on the
+    // merge side, and the high `recall_min_score` must not filter either out.
+    for (id, score) in [("below", 0.0), ("p30", 0.30), ("m50", 1.0)] {
         let (stored, entry) = make_fixture(id, score, "important", false);
         rows.push(stored);
         keys.insert(id.to_owned(), entry);

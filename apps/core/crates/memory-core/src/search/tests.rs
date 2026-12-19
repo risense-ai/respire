@@ -886,6 +886,60 @@ fn default_path_has_no_cosine_gate_and_lexical_orders_by_bm25() {
 }
 
 #[test]
+fn explicit_cos_min_with_relative_ratio_uses_ratio_gate() {
+    // Regression for the explicit-path composition: when cos_min is set
+    // together with cos_relative_ratio, resolve_cos_gate must NOT short-circuit
+    // to the absolute floor (rerank.rs early return requires ratio and margin
+    // to be absent). The gate becomes max(cos_min, ratio * top): with cos_min
+    // 0.40 and ratio 0.90 over a pool whose top cosine is 0.90, the ratio arm
+    // yields 0.81, so every row below 0.81 is rejected even though it clears
+    // the 0.40 absolute floor. A cos_min short-circuit would admit all four
+    // rows and the assertion below would fail.
+    let mut query = vec![0.0f32; 768];
+    query[0] = 1.0;
+    let make_row = |id: &str, cos: f32, title: &str| {
+        let mut row = StoredMemory::new_pending(id.into());
+        let mut v = vec![0.0f32; 768];
+        v[0] = cos;
+        v[1] = (1.0 - cos * cos).sqrt();
+        row.local_embedding = Some(v);
+        row.local_title = title.into();
+        row
+    };
+    let r0 = make_row("noise-low", 0.72, "Unrelated storage note");
+    let r1 = make_row("exact-title", 0.75, "Order export timeout");
+    let r2 = make_row("noise-mid", 0.80, "Frontend layout guide");
+    let r3 = make_row("noise-high", 0.90, "Database migration log");
+    let rows = [&r0, &r1, &r2, &r3];
+
+    let mut settings = crate::query::QuerySettings::default();
+    settings.now = Some(chrono::Utc::now());
+    settings.cos_min = Some(0.40);
+    settings.cos_relative_ratio = Some(0.90);
+    let ranked = rerank_semantic_with_settings(
+        &rows,
+        &query,
+        "Order export timeout",
+        &Default::default(),
+        &settings,
+    );
+    let gate = settings.diagnostics.borrow().cos_gate;
+    assert!(
+        gate > 0.40,
+        "cos_min + cos_relative_ratio must compose to the ratio gate, got cos_gate {gate}"
+    );
+    let admitted: Vec<usize> = ranked.iter().map(|(idx, _)| *idx).collect();
+    assert!(
+        admitted.contains(&3),
+        "the top-cosine row must survive the composed gate, got admitted {admitted:?}"
+    );
+    assert!(
+        !admitted.contains(&0) && !admitted.contains(&1) && !admitted.contains(&2),
+        "rows below ratio * top must be rejected even when they clear cos_min, got admitted {admitted:?}"
+    );
+}
+
+#[test]
 fn granite_narrow_band_separates_target_without_cosine_gate() {
     // granite-311m-r2 style pool: every cosine sits inside a narrow 0.73-0.90
     // band, so an absolute or median gate would saturate or drop the pool.
