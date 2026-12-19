@@ -32,7 +32,10 @@ fn fixture_hash_transport(
             .next()
             .and_then(|suffix| suffix.trim().parse::<f32>().ok())
             .unwrap_or(0.0);
-        vec[0] = 0.30 + (index / 24.0) * 0.70;
+        // The lower bound must clear sim_min after min-max fusion so all
+        // twenty-five candidates qualify; a 0.30 floor leaves the lowest row
+        // just under the gate and the page reports 24 instead of 25.
+        vec[0] = 0.45 + (index / 24.0) * 0.55;
         vec[1] = (1.0 - vec[0] * vec[0]).max(0.0).sqrt();
     } else {
         vec[1] = 1.0;

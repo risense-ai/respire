@@ -31,8 +31,11 @@ fn fixture_hash_transport(
         // orthogonal cosine axis, so the empty-candidate concurrency case
         // keeps a truly empty candidate set under the no-gate fusion path.
         vec[6] = 1.0;
-    } else if text.contains("stale-empty-cand-entry") {
-        vec[5] = 1.0;
+    } else if text.contains("zxq-stale-empty-cand") {
+        // Zero lexical overlap with the library fixture words and an
+        // orthogonal cosine axis, so the stale-token step keeps a truly
+        // empty candidate set and the review token stays complete.
+        vec[7] = 1.0;
     } else if text.contains("gov-needle") {
         vec[0] = 1.0;
     } else {
@@ -213,7 +216,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "/v1/memories/candidates",
             Some(TOKEN),
             Some(json!({
-                "content": "stale-empty-cand-entry",
+                "content": "zxq-stale-empty-cand-4b8e2d1a-7f3c-4a96-b1d5-6e0f8c2a9b47",
                 "space_id": "outline-fixture"
             })),
         )
@@ -271,14 +274,14 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     let winner_json: Value = serde_json::from_slice(&winner_body)?;
     let empty_created_id = winner_json["id"].as_str().context("winner id")?.to_owned();
 
-    // Now submit stale-empty-cand-entry with the pre-commit empty-candidate review_token:
+    // Now submit the zxq stale token with the pre-commit empty-candidate review_token:
     // commit-time snapshot validation must reject with 409 candidate_set_stale and not persist it.
     let stale_empty_resp = send_gated(
         app,
         "POST",
         "/v1/memories",
         Some(json!({
-            "content": "stale-empty-cand-entry",
+            "content": "zxq-stale-empty-cand-4b8e2d1a-7f3c-4a96-b1d5-6e0f8c2a9b47",
             "space_id": "outline-fixture",
             "importance": "important",
             "allow_root": true,
@@ -306,7 +309,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
         "concurrent empty-candidate race must persist at most once"
     );
     assert!(
-        !items_after.iter().any(|it| it["content"] == "stale-empty-cand-entry"),
+        !items_after.iter().any(|it| it["content"] == "zxq-stale-empty-cand-4b8e2d1a-7f3c-4a96-b1d5-6e0f8c2a9b47"),
         "stale empty-candidate write must not persist"
     );
 
