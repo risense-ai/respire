@@ -21,7 +21,28 @@ fn fixture_hash_transport(
         .unwrap_or_default();
     let mut vec = vec![0.0_f32; 8];
     if text.contains("unified candidate pagination needle") {
-        vec[0] = 1.0;
+        // respire 2.0 fuses the semantic channel with a full-pool min-max
+        // stretch, so a constant cosine channel maps to all zeros (rerank.rs
+        // `pool_cos_bounds`). A single shared embedding for every candidate
+        // would therefore score 0 and admit none, breaking the pagination
+        // contract. Give each candidate a distinct cosine so the pool has a
+        // real span and every candidate qualifies.
+        let index = text
+            .rsplit(" item ")
+            .next()
+            .and_then(|suffix| suffix.trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
+        // The lower bound must clear sim_min after min-max fusion so all
+        // twenty-five candidates qualify; a 0.30 floor leaves the lowest row
+        // just under the gate and the page reports 24 instead of 25.
+        vec[0] = 0.45 + (index / 24.0) * 0.55;
+        vec[1] = (1.0 - vec[0] * vec[0]).max(0.0).sqrt();
+    } else if text.contains("zxq-anchor-lowcos") {
+        // Anchor row on an orthogonal axis: cosine 0.0 becomes the pool
+        // minimum under min-max fusion, so its stretch collapses to 0 and
+        // the score floor excludes it while the twenty-five real candidates
+        // keep a positive stretch and qualify.
+        vec[6] = 1.0;
     } else {
         vec[1] = 1.0;
     }
@@ -94,6 +115,22 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 
         entry.importance = "important".into();
         assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &entry, "sse-fixture")?)?);
     }
+    // Anchor row with zero lexical overlap and an orthogonal cosine: it
+    // pins the pool minimum to 0.0 so the twenty-five real candidates all
+    // keep a positive min-max stretch and qualify.
+    let mut anchor = writes::new_entry(
+        "sse-fixture".into(),
+        "zxq anchor lowcos".into(),
+        "zxq-anchor-lowcos orthogonal anchor".into(),
+    );
+    anchor.id = "cand-anchor".into();
+    anchor.importance = "important".into();
+    assert!(store.put(&MemoryEngine::seal(
+        &keys,
+        &embedder,
+        &anchor,
+        "sse-fixture"
+    )?)?);
     // Trivial entry matching the exact needle must be excluded from candidate classification.
     let mut trivial = writes::new_entry(
         "sse-fixture".into(),

@@ -26,10 +26,18 @@ fn fixture_hash_transport(
         vec[1] = 0.994_987_4;
     } else if text.contains("completely-disjoint-orthogonal-entry") {
         vec[3] = 1.0;
-    } else if text.contains("concurrent-empty-cand-entry") {
-        vec[4] = 1.0;
-    } else if text.contains("stale-empty-cand-entry") {
-        vec[5] = 1.0;
+    } else if text.contains("zxq-concurrent-empty-cand") {
+        // Orthogonal cosine axis. The concurrency query shares no tokens with
+        // the seeded library rows (rank.rs tokenize keeps ASCII terms of
+        // length >= 2), so its candidate set stays empty under the no-gate
+        // fusion path; the 201/409 race assertion below relies on that.
+        vec[6] = 1.0;
+    } else if text.contains("zxq-stale-empty-cand") {
+        // Orthogonal cosine axis. The stale query still shares the zxq/empty/cand
+        // tokens with the winner content above (rank.rs tokenize keeps ASCII
+        // terms of length >= 2), so BM25 may match; the 409 candidate_set_stale
+        // assertion below does not depend on an empty candidate set.
+        vec[7] = 1.0;
     } else if text.contains("gov-needle") {
         vec[0] = 1.0;
     } else {
@@ -210,7 +218,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "/v1/memories/candidates",
             Some(TOKEN),
             Some(json!({
-                "content": "stale-empty-cand-entry",
+                "content": "zxq-stale-empty-cand-4b8e2d1a-7f3c-4a96-b1d5-6e0f8c2a9b47",
                 "space_id": "outline-fixture"
             })),
         )
@@ -229,7 +237,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "POST",
             "/v1/memories",
             Some(json!({
-                "content": "concurrent-empty-cand-entry",
+                "content": "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14",
                 "space_id": "outline-fixture",
                 "importance": "important",
                 "allow_root": true,
@@ -241,7 +249,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "POST",
             "/v1/memories",
             Some(json!({
-                "content": "concurrent-empty-cand-entry",
+                "content": "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14",
                 "space_id": "outline-fixture",
                 "importance": "important",
                 "allow_root": true,
@@ -268,14 +276,14 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     let winner_json: Value = serde_json::from_slice(&winner_body)?;
     let empty_created_id = winner_json["id"].as_str().context("winner id")?.to_owned();
 
-    // Now submit stale-empty-cand-entry with the pre-commit empty-candidate review_token:
+    // Now submit the zxq stale token with the pre-commit empty-candidate review_token:
     // commit-time snapshot validation must reject with 409 candidate_set_stale and not persist it.
     let stale_empty_resp = send_gated(
         app,
         "POST",
         "/v1/memories",
         Some(json!({
-            "content": "stale-empty-cand-entry",
+            "content": "zxq-stale-empty-cand-4b8e2d1a-7f3c-4a96-b1d5-6e0f8c2a9b47",
             "space_id": "outline-fixture",
             "importance": "important",
             "allow_root": true,
@@ -296,13 +304,14 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     assert_eq!(
         items_after
             .iter()
-            .filter(|it| it["content"] == "concurrent-empty-cand-entry")
+            .filter(|it| it["content"]
+                == "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14")
             .count(),
         1,
         "concurrent empty-candidate race must persist at most once"
     );
     assert!(
-        !items_after.iter().any(|it| it["content"] == "stale-empty-cand-entry"),
+        !items_after.iter().any(|it| it["content"] == "zxq-stale-empty-cand-4b8e2d1a-7f3c-4a96-b1d5-6e0f8c2a9b47"),
         "stale empty-candidate write must not persist"
     );
 
@@ -467,7 +476,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
             "POST",
             "/v1/memories",
             Some(json!({
-                "content": "concurrent-empty-cand-entry",
+                "content": "zxq-concurrent-empty-cand-9f3a7b2e-4c1d-4e8a-b5f6-0d2e7a9c3b14",
                 "space_id": "outline-fixture",
                 "importance": "important",
                 "allow_root": true,
