@@ -186,26 +186,26 @@ test("Quick feedback modal copies prompt, launches AI assistant, opens GitHub, a
   await dialog.locator(".feedback-preview summary").click();
   assert.match(await dialog.locator("[data-fb-diag-json]").innerText(), /"runtimeVersion": "2\.0\.3"/);
 
-  // Copy prompt with star enabled, then switch to feature with star disabled.
+  // Star checkbox is strictly opt-in (unchecked by default).
+  assert.equal(await dialog.locator("[data-fb-star]").isChecked(), false);
   await dialog.locator("[data-fb-desc]").fill("Model switch hangs during verify");
   await dialog.locator("[data-fb-copy]").click();
   await page.waitForFunction(() => window.__copied.length === 1);
   const firstPrompt = await page.evaluate(() => window.__copied.at(-1));
   assert.match(firstPrompt, /Issue Type\*\*: bug/);
   assert.match(firstPrompt, /Never read or leak sensitive data/);
-  assert.match(firstPrompt, /gh api -X PUT \/user\/starred\/risense-ai\/respire/);
+  assert.match(firstPrompt, /Do NOT star the repository/);
 
   await dialog.locator('[data-fb-type="feature"]').click();
-  await dialog.locator("[data-fb-star]").uncheck();
+  await dialog.locator("[data-fb-star]").check();
   await dialog.locator("[data-fb-copy]").click();
   await page.waitForFunction(() => window.__copied.length === 2);
   const secondPrompt = await page.evaluate(() => window.__copied.at(-1));
   assert.match(secondPrompt, /Issue Type\*\*: feature/);
-  assert.match(secondPrompt, /Do NOT star the repository/);
+  assert.match(secondPrompt, /gh api -X PUT \/user\/starred\/risense-ai\/respire/);
 
-  // Switch back to bug, re-check star, launch Codex, and test Open on GitHub.
+  // Switch back to bug with star opted in, launch Codex, and test Open on GitHub.
   await dialog.locator('[data-fb-type="bug"]').click();
-  await dialog.locator("[data-fb-star]").check();
   await dialog.locator("[data-fb-agent]").selectOption("codex");
   await dialog.locator("[data-fb-launch]").click();
   await page.waitForFunction(() => document.querySelector("[data-fb-status]")?.innerText.includes("Codex"));
@@ -234,8 +234,8 @@ test("Quick feedback modal copies prompt, launches AI assistant, opens GitHub, a
   const zhDialog = page.locator("dialog.feedback-dialog[open]");
   await zhDialog.waitFor();
   await page.waitForFunction(() => document.querySelector("[data-fb-gh]")?.dataset.available === "true");
-  assert.match(await zhDialog.locator("h2").innerText(), /快速反馈/);
-  assert.match(await zhDialog.locator("[data-fb-launch]").innerText(), /启动 AI 诊断并提 Issue/);
+  assert.match(await zhDialog.locator("h2").innerText(), /\u5feb\u901f\u53cd\u9988/);
+  assert.match(await zhDialog.locator("[data-fb-launch]").innerText(), /\u542f\u52a8 AI \u8bca\u65ad\u5e76\u63d0 Issue/);
 
   if (shotDir) {
     await zhDialog.screenshot({ path: join(shotDir, "feedback-zh.png") });

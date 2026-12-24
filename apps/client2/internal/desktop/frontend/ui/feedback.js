@@ -6,17 +6,18 @@ const el = (tag, props) => Object.assign(document.createElement(tag), props);
 export async function openFeedbackDialog(ctx) {
   if (document.querySelector("dialog.feedback-dialog[open]")) return;
   const dlg = el("dialog", { className: "dialog feedback-dialog" });
+  const q = (s) => dlg.querySelector(s), opt = (v, x) => el("option", { value: v, textContent: x });
   let kind = "bug", agents = [], gh = false;
   dlg.innerHTML =
     `<header class="dialog-heading"><h2>${h(t("Report Issue / Feedback"))}</h2><button type="button" class="icon-button" data-fb-close aria-label="${h(t("Close"))}">&times;</button></header>` +
     `<div class="dialog-body feedback-body"><div class="feedback-row"><div class="segmented" role="radiogroup">` +
-    `<button type="button" role="radio" data-fb-type="bug" aria-checked="true">${h(t("Bug report"))}</button>` +
-    `<button type="button" role="radio" data-fb-type="feature" aria-checked="false">${h(t("Feature request"))}</button>` +
+    `<button role="radio" data-fb-type="bug" aria-checked="true">${h(t("Bug report"))}</button>` +
+    `<button role="radio" data-fb-type="feature" aria-checked="false">${h(t("Feature request"))}</button>` +
     `</div><span class="feedback-gh-badge" data-fb-gh>${h(t("Checking..."))}</span></div>` +
     `<label class="feedback-field"><span>${h(t("Description"))}</span><textarea rows="4" data-fb-desc></textarea></label>` +
     `<div class="feedback-checks">` +
     `<label class="feedback-check"><input type="checkbox" data-fb-diag checked /><span>${h(t("Include diagnostics"))}</span></label>` +
-    `<label class="feedback-check"><input type="checkbox" data-fb-star checked /><span>${h(t("Star risense-ai/respire"))}</span></label></div>` +
+    `<label class="feedback-check"><input type="checkbox" data-fb-star /><span>${h(t("Star risense-ai/respire"))}</span></label></div>` +
     `<details class="feedback-preview"><summary>${h(t("Preview diagnostics"))}</summary><pre data-fb-diag-json></pre></details>` +
     `<label class="feedback-field"><span>${h(t("Local AI CLI"))}</span><select data-fb-agent></select></label>` +
     `<p class="feedback-status" data-fb-status role="status" hidden></p></div>` +
@@ -24,7 +25,7 @@ export async function openFeedbackDialog(ctx) {
     `<button type="button" data-fb-open-gh>${h(t("Open on GitHub"))}</button>` +
     `<button type="button" data-fb-copy>${h(t("Copy Prompt"))}</button>` +
     `<button type="button" class="primary" data-fb-launch disabled>${h(t("Launch AI Assistant"))}</button></footer>`;
-  const q = (s) => dlg.querySelector(s), desc = q("[data-fb-desc]"), sel = q("[data-fb-agent]"), st = q("[data-fb-status]"), go = q("[data-fb-launch]");
+  const desc = q("[data-fb-desc]"), sel = q("[data-fb-agent]"), st = q("[data-fb-status]"), go = q("[data-fb-launch]");
   const say = (m, e) => { st.hidden = !m; st.textContent = m || ""; st.dataset.error = !!e; };
   const close = () => { dlg.close?.(); dlg.remove(); };
   dlg.oncancel = (e) => { e.preventDefault(); close(); };
@@ -47,11 +48,11 @@ export async function openFeedbackDialog(ctx) {
   };
   document.body.append(dlg);
   dlg.showModal?.();
-  let snap = { clientVersion: ctx?.desktop?.version || "", platform: ctx?.desktop?.platform || "", connected: !!ctx?.desktop?.connected };
-  try { const r = await ctx.api("feedback-context"); if (r) { agents = r.agents || []; gh = !!r.ghAvailable; snap = r.diagnostics || snap; } } catch {}
+  const d = ctx?.desktop || {}; let snap = { clientVersion: d.version || "", platform: d.platform || "", connected: !!d.connected };
+  try { const r = await ctx.api("feedback-context"); if (r) { agents = r.agents || []; gh = !!r.ghAvailable; snap = r.diagnostics || snap; } } catch (e) { say(e?.message || t("Action failed."), true); }
   const b = q("[data-fb-gh]"), av = agents.filter((a) => a.available);
   b.textContent = t(gh ? "GitHub CLI (gh) detected" : "GitHub CLI (gh) not found"); b.dataset.available = gh;
-  sel.replaceChildren(...(av.length ? av.map((a) => el("option", { value: a.id, textContent: a.name })) : [el("option", { value: "", textContent: t("No local AI CLI") })]));
+  sel.replaceChildren(...(av.length ? av.map((a) => opt(a.id, a.name)) : [opt("", t("No local AI CLI"))]));
   sel.disabled = go.disabled = !av.length;
   q("[data-fb-diag-json]").textContent = JSON.stringify(snap, null, 2);
 }

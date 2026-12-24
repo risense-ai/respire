@@ -147,12 +147,27 @@ func TestFeedbackRoutes(t *testing.T) {
 		t.Fatalf("expected 400 for unsupported agent, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// POST /api/feedback-open-github builds a valid GitHub URL without panicking on nil app.
+	// POST /api/feedback-open-github fails explicitly when no browser opener is configured.
 	openPayload, _ := json.Marshal(feedbackOpenInput{
 		IssueType:          "feature",
 		Description:        "Quick issue shortcut",
 		IncludeDiagnostics: true,
 	})
+	req = httptest.NewRequest(http.MethodPost, "/api/feedback-open-github", bytes.NewReader(openPayload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Respire-Client", "1")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 without browser opener, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/feedback-open-github invokes opener with the pre-filled GitHub URL.
+	var openedURL string
+	d.openFeedbackURL = func(u string) error {
+		openedURL = u
+		return nil
+	}
 	req = httptest.NewRequest(http.MethodPost, "/api/feedback-open-github", bytes.NewReader(openPayload))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Respire-Client", "1")
@@ -170,8 +185,8 @@ func TestFeedbackRoutes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &openResp); err != nil {
 		t.Fatal(err)
 	}
-	if !openResp.OK || !strings.HasPrefix(openResp.Result.URL, feedbackIssuesURL) {
-		t.Fatalf("unexpected open-github response: %+v", openResp)
+	if !openResp.OK || !strings.HasPrefix(openResp.Result.URL, feedbackIssuesURL) || openedURL != openResp.Result.URL {
+		t.Fatalf("unexpected open-github response: resp=%+v opened=%q", openResp, openedURL)
 	}
 
 	// POST /api/feedback-prompt generates prompts with and without diagnostics/star.

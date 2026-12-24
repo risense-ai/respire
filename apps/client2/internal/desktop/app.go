@@ -50,8 +50,9 @@ type desktop struct {
 	quitting      atomic.Bool
 	tray          *application.SystemTray
 	notifier      *notifications.NotificationService
-	native        nativeAppearance
-	resolvedTheme string
+	native          nativeAppearance
+	resolvedTheme   string
+	openFeedbackURL func(string) error
 }
 
 func Run(m *host.Manager, buildVersion string) {
