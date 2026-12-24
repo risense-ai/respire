@@ -77,7 +77,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
+		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.feedbackRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any

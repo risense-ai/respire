@@ -25,6 +25,7 @@ import {
   t,
 } from "./ui/i18n.js";
 import { createWizard } from "./onboarding/wizard.js";
+import { openFeedbackDialog } from "./ui/feedback.js";
 applyTypography();
 // The window is an app surface, not a browser page: no native context menu.
 document.addEventListener("contextmenu", (event) => event.preventDefault());
@@ -466,6 +467,7 @@ function openCloseDialog() {
   dialog.showModal?.();
 }
 window.addEventListener("respire-close-request", openCloseDialog);
+$("#feedback-entry")?.addEventListener("click", () => openFeedbackDialog(ctx));
 (async () => {
   try {
     ctx.desktop = await api("state");
