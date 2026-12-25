@@ -205,7 +205,8 @@ export function accountSteps(wizard, {
       const settled = await api("auth-settle", { kind: "session" });
       if (settled?.status) ctx.status = settled.status;
       await ctx.refresh();
-      if (!session().has_token) throw Error(i18nMessages.mdb367cb6aae9f2dd);
+      if (!settled?.settled && !session().has_token)
+        throw Error(i18nMessages.mdb367cb6aae9f2dd);
       wizard.state.material = issuedRecoveryMaterial(envelope);
       wizard.state.accountPhase = "autosync";
       render();

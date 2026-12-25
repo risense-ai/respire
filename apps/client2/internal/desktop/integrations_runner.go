@@ -42,11 +42,11 @@ func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (string
 		return "", err
 	}
 	msg := "CLI ready"
-	if runtime.GOOS == "windows" {
-		if _, lookErr := d.integrations.lookPath("rsrs"); lookErr != nil {
+	if runtime.GOOS == "darwin" {
+		if err := host.ConfigureUserShellPath(); err != nil {
 			msg = "CLI ready (manual PATH setup needed)"
 		}
-	} else if err := host.ConfigureUserShellPath(); err != nil {
+	} else if _, lookErr := d.integrations.lookPath("rsrs"); lookErr != nil {
 		msg = "CLI ready (manual PATH setup needed)"
 	}
 	return msg, step(100, msg)

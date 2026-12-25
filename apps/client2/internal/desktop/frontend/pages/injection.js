@@ -3,13 +3,9 @@ import { heading } from "./overview.js";
 import { hostIcons } from "../icons.js";
 import { t } from "../ui/i18n.js";
 
-const TOAST_MS = 3600;
-const bar = (p) => {
-  const pct = Math.max(8, Math.min(96, Number(p) || 15));
-  return `<div class="ag-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>`;
-};
-const hasBusy = (s) =>
-  Boolean(s?.cli?.busy || s?.mcp?.busy || (s?.targets || []).some((it) => it.busy));
+const TOAST_MS=3600;
+const bar=p=>{const pct=Math.max(8,Math.min(96,Number(p)||15));return `<div class="ag-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>`;};
+const hasBusy=s=>Boolean(s?.cli?.busy||s?.mcp?.busy||(s?.targets||[]).some(x=>x.busy));
 
 export function injection(root, ctx) {
   let state = null,

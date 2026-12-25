@@ -156,6 +156,25 @@ func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 						}
 						if tok, err := d.m.LocalSessionHasToken(); err == nil && tok {
 							settled = true
+							if !env.Summary.Session.HasToken {
+								var doc map[string]any
+								if json.Unmarshal(raw, &doc) == nil {
+									summary, _ := doc["summary"].(map[string]any)
+									if summary == nil {
+										summary = map[string]any{}
+										doc["summary"] = summary
+									}
+									sess, _ := summary["session"].(map[string]any)
+									if sess == nil {
+										sess = map[string]any{}
+										summary["session"] = sess
+									}
+									sess["has_token"] = true
+									if patched, mErr := json.Marshal(doc); mErr == nil {
+										lastStatus = patched
+									}
+								}
+							}
 							break
 						}
 					} else if env.Summary.Autosync == nil || *env.Summary.Autosync == input.ExpectedAutosync {
