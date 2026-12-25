@@ -40,7 +40,11 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == "GET" && r.URL.Path == "/api/runtime-status":
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()
+		scope := d.telemetry.scopeToken()
 		result, err = d.m.RuntimeStatus(ctx)
+		if err == nil {
+			d.telemetry.observeStatus(result.(json.RawMessage), scope)
+		}
 	case r.Method == "GET" && r.URL.Path == "/api/live-telemetry":
 		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
 		defer cancel()
@@ -73,7 +77,11 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == "GET" && r.URL.Path == "/api/model-profile-state":
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()
+		scope := d.telemetry.scopeToken()
 		catalog, catalogErr := d.m.ModelCatalogRPC(ctx)
+		if catalogErr == nil {
+			d.telemetry.observeCatalog(catalog, scope)
+		}
 		progress, progressErr := d.m.ModelProgress(ctx)
 		result = map[string]any{"catalog": catalog, "progress": progress}
 		err = catalogErr
@@ -116,7 +124,13 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		result, err = d.m.StartModelSwitch(ctx, body.Model, body.Engine, body.Variant)
+		receipt, switchErr := d.m.StartModelSwitch(ctx, body.Model, body.Engine, body.Variant)
+		result, err = receipt, switchErr
+		if err != nil {
+			d.telemetry.action(d, "model.switch_fail."+classifyTelemetryErr(err))
+		} else {
+			d.telemetry.watchSwitch(d, receipt)
+		}
 	case r.URL.Path == "/api/model-download":
 		if r.Method != "POST" || r.Header.Get("X-Respire-Client") != "1" {
 			w.WriteHeader(http.StatusForbidden)
@@ -138,6 +152,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			break
 		}
 		result = map[string]string{"id": id}
+		d.telemetry.action(d, "model.download_start")
 	case r.URL.Path == "/api/model-download-cancel":
 		if r.Method != "POST" || r.Header.Get("X-Respire-Client") != "1" {
 			w.WriteHeader(http.StatusForbidden)
@@ -157,6 +172,7 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			break
 		}
 		result = i18n.Messageb4504619611a78dc
+		d.telemetry.action(d, "model.download_cancel")
 	case r.Method == "GET" && r.URL.Path == "/api/operation":
 		result, err = d.m.Operation(r.URL.Query().Get("id"))
 	case isBusinessActionRoute(r.URL.Path):
@@ -396,6 +412,7 @@ func resolveReleaseOpenURL(clientVer, target string) (string, bool) {
 // keys. patchPreferences applies them and api.go's actionInput shape check
 // carries a matching JSON field for each, so the two lists cannot drift.
 var preferencePatchKeys = []string{
+	"telemetryEnabled",
 	"autoRuntime", "autoUpdate", "runtimeChannel", "clientChannel",
 	"layout", "theme", "language", "modelMirror", "proxyMode", "clientUpdateInterval", "runtimeUpdateInterval",
 	"clientAutoUpdate", "clientAutoRestart", "runtimeAutoUpdate", "runtimeAutoRestart",
@@ -407,6 +424,7 @@ var preferencePatchKeys = []string{
 // field for patchPreferences.
 func preferencePatchTargets(p *host.Preferences) map[string]any {
 	return map[string]any{
+		"telemetryEnabled":      &p.TelemetryEnabled,
 		"autoRuntime":           &p.AutoRuntime,
 		"autoUpdate":            &p.AutoUpdate,
 		"runtimeChannel":        &p.RuntimeChannel,

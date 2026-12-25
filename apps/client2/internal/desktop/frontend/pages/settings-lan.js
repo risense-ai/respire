@@ -45,7 +45,7 @@ export function lanPanel(root, ctx) {
     "LAN Sharing",
     `<div class="setting-row"><div><strong>${h("Allow LAN access (0.0.0.0)")}</strong><p>${h("Listen on all network interfaces for LAN clients. Disabled by default (loopback only).")}</p></div><input type="checkbox" data-lan-toggle aria-label="${h("Allow LAN access (0.0.0.0)")}"></div>` +
       `<div class="panel-body" data-lan-status></div>` +
-      `<div class="panel-body" style="display:flex;flex-wrap:wrap;gap:8px">` +
+      `<div class="panel-body lan-actions">` +
       `<button type="button" class="primary" data-lan-token-reset>${h("Generate / Reset LAN Token")}</button>` +
       `<button type="button" data-lan-token-revoke>${h("Revoke LAN Token")}</button>` +
       `</div>` +
@@ -68,8 +68,8 @@ export function lanPanel(root, ctx) {
     onceBox.hidden = false;
     onceBox.innerHTML =
       `<p class="warning-text">${h(t("Shown once only. Copy now and store securely."))}</p>` +
-      `<pre data-lan-token-value style="user-select:all;word-break:break-all;white-space:pre-wrap;margin:8px 0">${h(token)}</pre>` +
-      `<div style="display:flex;flex-wrap:wrap;gap:8px">` +
+      `<pre data-lan-token-value class="lan-token-value">${h(token)}</pre>` +
+      `<div class="lan-actions">` +
       `<button type="button" class="primary" data-lan-token-copy>${h(t("Copy token"))}</button>` +
       `<button type="button" data-lan-token-dismiss>${h(t("Dismiss"))}</button>` +
       `</div>`;

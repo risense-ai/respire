@@ -202,6 +202,20 @@ export function quickPanelAdapter(assets,{locale,failStatus=false,surface="quick
         observed.resize++;
         return ok(res,{});
       }
+      if(req.method==="POST"&&url.pathname==="/api/telemetry-event"){
+        if(req.headers.origin!==origin||req.headers["x-respire-client"]!=="1"||
+            !String(req.headers["content-type"]||"").startsWith("application/json"))return deny(req,res,403);
+        let body="";
+        for await(const chunk of req){
+          body+=chunk;
+          if(body.length>1024)return deny(req,res,400);
+        }
+        JSON.parse(body);
+        return ok(res,{});
+      }
+      if(workspace&&req.method==="GET"&&url.pathname==="/api/telemetry-preview"){
+        return response(res,200,{enabled:true,endpoint:"https://telemetry.rsrs.rs/v1/client2/batch",payload:null});
+      }
       const name=url.pathname.slice(1),type=mime.get(extname(name));
       if(req.method==="GET"&&safe(name)&&type&&assets.has(name)&&(extname(name)!==".html"||name===(workspace?"workspace.html":"quickpanel.html")))
         return res.writeHead(200,{"Content-Type":type}).end(assets.get(name));

@@ -77,6 +77,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 		}
 	}
 	const fullPatch = `{
+		"telemetryEnabled":false,
 		"autoRuntime":false,"autoUpdate":false,"runtimeChannel":"stable","clientChannel":"dev",
 		"layout":"compact","theme":"dark","language":"en","proxyMode":"direct",
 		"modelMirror":" https://HF-MIRROR.COM/ ","clientUpdateInterval":"5m","runtimeUpdateInterval":"1h",
@@ -100,6 +101,12 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 	request(http.MethodPost, "/api/preferences", fullPatch, true)
 	want.ModelMirror = "https://hf-mirror.com"
 	assertState(want)
+	request(http.MethodPost, "/api/preferences", `{"telemetryEnabled":true}`, true)
+	want.TelemetryEnabled = true
+	assertState(want)
+	request(http.MethodPost, "/api/preferences", `{"telemetryEnabled":false}`, true)
+	want.TelemetryEnabled = false
+	assertState(want)
 	request(http.MethodPost, "/api/preferences", `{"modelMirror":"  "}`, true)
 	want.ModelMirror = "auto"
 	assertState(want)
@@ -108,6 +115,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 	assertState(want)
 	before := readFile()
 	for _, rejected := range []string{
+		`{"telemetryEnabled":"false"}`,
 		`{"unknown":true}`, `{"theme":"light","modelMirror":"ftp://bad"}`, `{"modelMirror":"https://"}`,
 		`{"closeBehavior":"invalid"}`,
 		`{"modelMirror":"https://example.com/path"}`, `{"modelMirror":"https://example.com/?query=1"}`,
@@ -197,6 +205,7 @@ func TestPatchPreferencesKeepsUnsentFields(t *testing.T) {
 	base := host.Preferences{}
 	if err := json.Unmarshal([]byte(`{
 		"autoRuntime": true, "autoUpdate": true,
+		"telemetryEnabled": true,
 		"runtimeChannel": "stable", "clientChannel": "stable",
 		"layout": "sidebar", "theme": "dark", "language": "zh",
 		"clientUpdateInterval": "6h", "runtimeUpdateInterval": "6h",
@@ -218,6 +227,9 @@ func TestPatchPreferencesKeepsUnsentFields(t *testing.T) {
 	}
 	if !patched.RuntimeAutoRestart || !patched.RuntimeAutoUpdate {
 		t.Fatalf("runtimeAutoRestart/runtimeAutoUpdate must survive the patch, got %+v", patched)
+	}
+	if !patched.TelemetryEnabled {
+		t.Fatal("unsent telemetry preference must survive the patch")
 	}
 	if patched.OnboardingStep != "model" || patched.OnboardingSyncChoice != "cloud" || !patched.ClientAutoUpdate {
 		t.Fatalf("unrelated fields must survive the patch, got %+v", patched)

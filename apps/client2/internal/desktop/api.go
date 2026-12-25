@@ -21,17 +21,18 @@ import (
 // this shape check — patchPreferences applies them — so the struct must
 // carry one JSON field per preferencePatchKeys entry.
 type actionInput struct {
-	Enabled        bool   `json:"enabled"`
-	AutoRuntime    bool   `json:"autoRuntime"`
-	AutoUpdate     bool   `json:"autoUpdate"`
-	Command        string `json:"command"`
-	RuntimeChannel string `json:"runtimeChannel"`
-	ClientChannel  string `json:"clientChannel"`
-	Layout         string `json:"layout"`
-	Theme          string `json:"theme"`
-	Language       string `json:"language"`
-	ModelMirror    string `json:"modelMirror"`
-	ProxyMode      string `json:"proxyMode"`
+	TelemetryEnabled bool   `json:"telemetryEnabled"`
+	Enabled          bool   `json:"enabled"`
+	AutoRuntime      bool   `json:"autoRuntime"`
+	AutoUpdate       bool   `json:"autoUpdate"`
+	Command          string `json:"command"`
+	RuntimeChannel   string `json:"runtimeChannel"`
+	ClientChannel    string `json:"clientChannel"`
+	Layout           string `json:"layout"`
+	Theme            string `json:"theme"`
+	Language         string `json:"language"`
+	ModelMirror      string `json:"modelMirror"`
+	ProxyMode        string `json:"proxyMode"`
 
 	ClientUpdateInterval  string `json:"clientUpdateInterval"`
 	RuntimeUpdateInterval string `json:"runtimeUpdateInterval"`
@@ -76,7 +77,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.modelsVMRoute(w, r) || d.accountsVMRoute(w, r) || d.feedbackRoute(w, r) || d.integrationsRoute(w, r) || d.uiStreamRoute(w, r) || d.businessRoute(w, r) {
+		if d.telemetryRoute(w, r) || d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.modelsVMRoute(w, r) || d.accountsVMRoute(w, r) || d.feedbackRoute(w, r) || d.integrationsRoute(w, r) || d.uiStreamRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any

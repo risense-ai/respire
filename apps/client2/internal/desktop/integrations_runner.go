@@ -12,7 +12,8 @@ import (
 	"respire-client2/internal/host"
 )
 
-func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (string, error) {
+func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (message string, err error) {
+	defer func() { d.integrationAction("cli", enable, err) }()
 	step := func(n int, msg string) error { return d.integrationStep(ctx, "cli", "", n, msg) }
 	if err := step(15, "Checking embedded CLI..."); err != nil {
 		return "", err
@@ -61,8 +62,10 @@ func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (string
 	return msg, step(100, msg)
 }
 
-func (d *desktop) toggleMCPIntegration(ctx context.Context, enable bool) (string, error) {
-	progress, message := 50, "Enabling local MCP endpoint..."
+func (d *desktop) toggleMCPIntegration(ctx context.Context, enable bool) (message string, err error) {
+	defer func() { d.integrationAction("mcp", enable, err) }()
+	progress := 50
+	message = "Enabling local MCP endpoint..."
 	if !enable {
 		progress, message = 30, "Removing local MCP entries..."
 	}
@@ -136,7 +139,8 @@ func (d *desktop) verifyIntegrationMCP(id string, enable bool) error {
 	return nil
 }
 
-func (d *desktop) toggleAgentIntegration(ctx context.Context, id string, enable, mirror bool) (string, error) {
+func (d *desktop) toggleAgentIntegration(ctx context.Context, id string, enable, mirror bool) (message string, err error) {
+	defer func() { d.integrationAction(id, enable, err) }()
 	step := func(n int, msg string) error { return d.integrationStep(ctx, "agent", id, n, msg) }
 	spec, isPlugin := integrationPluginSpec(id)
 	if !isPlugin {

@@ -300,6 +300,10 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       });
       case "/api/plugins": return reply([]);
       case "/api/stats": return reply(envelope());
+      case "/api/telemetry-event": return reply({});
+      case "/api/telemetry-preview":
+        return response.writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ enabled: preferences.telemetryEnabled !== false, endpoint: "https://telemetry.rsrs.rs/v1/client2/batch", payload: null }));
       case "/api/file-dialog": return reply(scenario.fileDialog ? scenario.fileDialog(body) : "");
       default: throw new Error(`Unexpected route ${request.method} ${path}`);
     }

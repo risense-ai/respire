@@ -36,6 +36,7 @@ func (d *desktop) runtimeOperationRoute(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		err := d.m.StreamRuntimeOperation(ctx, id, func(event runtimesdk.OperationEvent) error {
+			d.telemetry.observeOperation(d, event.Data)
 			data, err := json.Marshal(event)
 			if err != nil {
 				return err
@@ -62,6 +63,7 @@ func (d *desktop) runtimeOperationRoute(w http.ResponseWriter, r *http.Request) 
 		}
 		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 	} else {
+		d.telemetry.observeOperationJSON(d, result)
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	}
 	return true

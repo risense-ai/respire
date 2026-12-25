@@ -129,3 +129,5 @@ nav button.active .nav-vec, nav button.is-drawing .nav-vec { animation: nav-vec-
   .model-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-variant-grid { grid-template-rows: auto; min-block-size: auto; }
 }
+.lan-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.lan-token-value { user-select:all; word-break:break-all; white-space:pre-wrap; margin:8px 0; }
