@@ -133,9 +133,11 @@ for (const language of ["en", "zh"]) {
     });
     context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
     // Refuse public requests even if the UI accidentally tries to submit the preview.
-    await context.route(url => url.origin !== new URL(fixture.url).origin, route => {
-      errors.push(`Unexpected external request: ${route.request().url()}`);
-      return route.abort();
+    const fixtureOrigin = new URL(fixture.url).origin;
+    context.on("request", request => {
+      if (new URL(request.url()).origin !== fixtureOrigin) {
+        errors.push(`Unexpected external request: ${request.url()}`);
+      }
     });
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
@@ -270,9 +272,11 @@ test("wizard and quickpanel emit view entry and exit beacons", async t => {
     assert.deepEqual([...errors, ...fixture.errors], []);
   });
   context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
-  await context.route(url => url.origin !== new URL(fixture.url).origin, route => {
-    errors.push(`Unexpected external request: ${route.request().url()}`);
-    return route.abort();
+  const fixtureOrigin = new URL(fixture.url).origin;
+  context.on("request", request => {
+    if (new URL(request.url()).origin !== fixtureOrigin) {
+      errors.push(`Unexpected external request: ${request.url()}`);
+    }
   });
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
@@ -294,8 +298,9 @@ test("wizard and quickpanel emit view entry and exit beacons", async t => {
   await page.locator("#qp-body .qp-metrics").waitFor();
   // Unload keepalive requests may outlive the browser's response event owner.
   const quickpanelExit = fixture.waitForView("quickpanel", false);
-  await page.goto(`${fixture.url}#settings`);
+  await page.evaluate(url => location.assign(url), `${fixture.url}#settings`);
   assert.equal((await quickpanelExit).kind, "view");
+  await page.locator('[data-page="settings"].view-page').waitFor();
   for (const name of ["wizard", "quickpanel"]) {
     const body = fixture.calls.find(call => call.path === "/api/telemetry-event" && call.body.name === name && call.body.open === false).body;
     assert.equal(body.kind, "view");
