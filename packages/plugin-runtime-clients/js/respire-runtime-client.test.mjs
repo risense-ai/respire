@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './respire-runtime-client.resilience.test.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, rm, chmod } from 'node:fs/promises';
@@ -506,7 +507,7 @@ test('discovery does not fall back on HTTP ProblemDetails colliding with transpo
       () => f.client({ env }).connect(),
       err => err instanceof RuntimeError && err.status === 503 && err.code === collidingCode,
     );
-    assert.deepEqual(f.calls.map(c => `${c.method} ${c.path}`), ['GET /v1/health']);
+    assert.deepEqual(f.calls.map(c => `${c.method} ${c.path}`), ['GET /v1/health', 'GET /v1/health']);
   }
 });
 

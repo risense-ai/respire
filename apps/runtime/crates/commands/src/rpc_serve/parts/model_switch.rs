@@ -13,6 +13,31 @@ pub(crate) struct ModelSwitchReservation {
 static SHADOW_SERVING: AtomicBool = AtomicBool::new(false);
 static INCUMBENT_READS: AtomicUsize = AtomicUsize::new(0);
 
+/// Count detached V1 recall workers until their store and model use ends.
+pub(crate) struct V1RecallInFlightGuard;
+
+impl V1RecallInFlightGuard {
+    pub(crate) fn try_start() -> Result<Option<Self>> {
+        let _admission = PROFILE_ADMISSION.try_lock()
+            .map_err(|_| anyhow::anyhow!("model admission unavailable"))?;
+        if STOPPING.load(Ordering::Acquire)
+            || (model_switch_running() && !SHADOW_SERVING.load(Ordering::Acquire)) {
+            return Ok(None);
+        }
+        INCUMBENT_READS.fetch_add(1, Ordering::AcqRel);
+        RUNNING.fetch_add(1, Ordering::AcqRel);
+        Ok(Some(Self))
+    }
+}
+
+impl Drop for V1RecallInFlightGuard {
+    fn drop(&mut self) {
+        INCUMBENT_READS.fetch_sub(1, Ordering::AcqRel);
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+        wake_dispatcher();
+    }
+}
+
 mod shadow_switch {
     use super::*;
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/shadow_switch.rs"));
@@ -269,4 +294,30 @@ pub(crate) fn record_switch_result(task_id: &str, result: Result<&Value, &anyhow
     };
     set_profile_state(state.clone());
     state
+}
+
+struct RunningGuard {
+    status: bool,
+    light: bool,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+        if self.light {
+            LIGHT_RUNNING.fetch_sub(1, Ordering::AcqRel);
+        }
+        if self.status {
+            RUNNING_STATUS.fetch_sub(1, Ordering::AcqRel);
+        }
+        wake_dispatcher();
+    }
+}
+
+struct ClassifyGuard;
+impl Drop for ClassifyGuard {
+    fn drop(&mut self) {
+        SYNC_CONTEXT.with(|context| context.set(None));
+        CLASSIFY_RUNNING.store(false, Ordering::Release);
+    }
 }

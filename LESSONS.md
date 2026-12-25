@@ -144,3 +144,11 @@ all later commits or all historical acceptance cases have been verified.
 - **Root Cause**: Layout-only Playwright checks (`test-layout-stability-e2e.mjs`, `test-desktop-text-overflow-e2e.mjs`) do not drive new controls, and `httptest` fixtures do not exercise real `rsrs-runtime` process restarts, port binding, or token lifecycle.
 - **Guardrail Target**: Require every UI feature/interaction PR to include a dedicated Playwright E2E suite in `apps/client2/scripts/run-frontend-ci.mjs` (such as `test-settings-lan-e2e.mjs`) plus bilingual (`en`/`zh`) screenshots, and require every cross-component or Runtime-facing PR to run an isolated-profile real-binary test (such as `TestRealRuntimeLanToggleAndTokenFlow`) before requesting merge, as enforced in [AGENTS.md](AGENTS.md).
 - **Status**: Active workflow requirement (`#185`).
+
+### L-020: Foreground Recall Starving Discovery and Status (#326)
+
+- **Symptom**: Long recall or hybrid diary work can block authenticated health and status admission.
+- **Root Cause**: Inference ran on the owner dispatcher under the serving write gate, and the verified library callback retained the session mutex.
+- **Prevention**: Snapshot and revalidate session authority outside its mutex; admit recall briefly, then run bounded read-only workers. Keep health budgets independent, share device-space ownership among readers, pin query logging to the captured space, and fence model cutover with in-flight counters.
+- **Guard Target**: `recall_keeps_health_and_status_responsive`, session callback re-entry, device-space lease release, and SQLite contention tests exercise the boundaries. Client tests cover cancellation, bounded health retries, and separate client/server problem phases.
+- **Verification**: Client and Go/TypeScript SDK checks were exercised in the #326 worktree. Verified by host Rust unit/router regressions (`runtime_callback_releases_session_lock_and_rejects_changed_session`, `only_sqlite_contention_degrades_the_count`, `recall_keeps_health_and_status_responsive`) alongside Go/TypeScript/Rust SDK and JS/Python client checks.

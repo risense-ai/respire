@@ -57,6 +57,7 @@ mod private_model_route;
 mod problem;
 mod reads;
 mod recall;
+mod recall_dispatch;
 mod registration;
 mod rest_dispatch;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -161,13 +162,18 @@ async fn admit(
 ) -> V1Result<Response> {
     let (parts, body) = request.into_parts();
     let local = local_addr(&parts, state.bound);
+    let budget = if parts.uri.path() == "/v1/health" {
+        &health::HEALTH_BUDGET
+    } else {
+        &owner_control::AUTH_BUDGET
+    };
     let lan_cred = if peer.ip().is_loopback() {
         owner_request::validate(&parts, peer)?;
         super::authorize_headers_parts(&parts, peer, local, state.allow_lan)
             .map_err(owner_request::denial_problem)?;
         None
     } else {
-        Some(transport::require_local_bearer_with_lan(&parts, peer, local, state.allow_lan).await?)
+        Some(transport::require_local_bearer_with_lan(&parts, peer, local, state.allow_lan, budget).await?)
     };
     let result = tokio::time::timeout(
         crate::network::IO_WAIT,
@@ -192,7 +198,7 @@ async fn admit(
         }
     };
     if let Some(cred) = lan_cred {
-        owner_control::bounded_blocking(move || {
+        owner_control::bounded_on(budget, move || {
             if transport::bearer_is_current(&cred) {
                 Ok(())
             } else {

@@ -1,7 +1,7 @@
 use super::{
-    reads,
     registration::{bind, RouteSpec, Verb},
-    rest_dispatch::{self, LibraryContext},
+    rest_dispatch,
+    recall_dispatch::RecallContext,
     transport, V1Result,
 };
 use axum::{
@@ -62,8 +62,11 @@ async fn handle(
     query.project = input.project;
     let include_related = input.related.unwrap_or(true);
     let keys = transport::session_keys(scope.clone()).await?;
-    let hits = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
-        reads::with_memory_store(ctx, input.space_id, |store, device_local| {
+    let log_text = query.text.clone();
+    let log_project = query.project.clone().unwrap_or_default();
+    let (mut hits, ids, scores, log_space) = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
+        let effective_space = ctx.memory_space(input.space_id.clone())?;
+        ctx.with_memory_store(input.space_id, |store, device_local| {
             let (hits, related) = rank(ctx, &keys, store, &query, device_local, include_related)
                 .map_err(super::writes::write_failure)?;
             let items = hits.iter().map(|(score, entry)| {
@@ -90,24 +93,30 @@ async fn handle(
             );
             let recorded_events = hook_events.finish();
             let ids: Vec<_> = hits.iter().map(|(_, entry)| entry.id.clone()).collect();
-            let request_id = if respire_app::service::workspace_mode() == "normal" {
-                let request_id = uuid::Uuid::new_v4().to_string();
-                let scores: Vec<_> = hits.iter().map(|(score, _)| *score).collect();
-                store.log_query_request(&request_id, &query.text, query.project.as_deref().unwrap_or_default(), "", &ids, &scores)
-                    .map_err(super::writes::write_failure)?;
-                Some(request_id)
-            } else { None };
-            Ok(json!({"hits":items,"related":related,"request_id":request_id,"host_plugin_events":recorded_events}))
+            let scores: Vec<_> = hits.iter().map(|(score, _)| *score).collect();
+            Ok((json!({"hits":items,"related":related,"request_id":null,"host_plugin_events":recorded_events}), ids, scores, effective_space))
         })
     })
     .await?;
-    super::owner_control::bounded_blocking(move || transport::with_scope(&scope, || Ok(())))
-        .await?;
+    if respire_app::service::workspace_mode() == "normal" {
+        let request_id = super::recall_dispatch::submit_recall_query_log(scope, move |ctx| {
+            if respire_app::service::workspace_mode() != "normal" {
+                return Ok(None);
+            }
+            super::reads::with_memory_store(ctx, Some(log_space), |store, _| {
+                let id = uuid::Uuid::new_v4().to_string();
+                store.log_query_request(&id, &log_text, &log_project, "", &ids, &scores)
+                    .map_err(super::writes::write_failure)?;
+                Ok(Some(id))
+            })
+        }).await?;
+        hits["request_id"] = json!(request_id);
+    }
     transport::json_response(StatusCode::OK, hits)
 }
 
 fn rank(
-    ctx: &LibraryContext<'_>,
+    ctx: &RecallContext<'_>,
     keys: &SessionKeys,
     store: &respire_app::transport::local::LocalStore,
     query: &MemoryQuery,

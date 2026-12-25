@@ -24,7 +24,7 @@ static ACTIVE: Mutex<Option<NativeOwner>> = Mutex::new(None);
 static QUEUE: OnceLock<mpsc::SyncSender<DispatchWork>> = OnceLock::new();
 static DISPATCH_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOCAL_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(WORK_LIMIT);
-static AUTH_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+pub(super) static AUTH_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 const WORK_LIMIT: usize = 16;
 const WORK_DEADLINE: Duration = Duration::from_secs(2);
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
@@ -86,6 +86,7 @@ pub(super) enum OwnerAuth {
 struct Work {
     call: OwnerCall,
     auth: OwnerAuth,
+    started: Instant,
     deadline: Instant,
     reply: oneshot::Sender<V1Result<Response>>,
 }
@@ -324,14 +325,23 @@ pub(super) fn consume_create_grant_proof(proof: &str) -> V1Result<OwnerAuth> {
 pub(super) async fn bounded_blocking<T: Send + 'static>(
     run: impl FnOnce() -> V1Result<T> + Send + 'static,
 ) -> V1Result<T> {
-    let permit = AUTH_BUDGET.try_acquire().map_err(|_| busy())?;
+    bounded_on(&AUTH_BUDGET, run).await
+}
+
+pub(super) async fn bounded_on<T: Send + 'static>(
+    budget: &'static tokio::sync::Semaphore,
+    run: impl FnOnce() -> V1Result<T> + Send + 'static,
+) -> V1Result<T> {
+    let started = Instant::now();
+    let permit = budget.try_acquire().map_err(|_| busy())?;
     let worker = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         run()
     });
     match tokio::time::timeout(WORK_DEADLINE, worker).await {
         Ok(Ok(result)) => result,
-        _ => Err(busy()),
+        Ok(Err(_)) => Err(super::transport::unavailable()),
+        Err(_) => Err(busy().with_phase_since("check_timeout", started)),
     }
 }
 
@@ -351,8 +361,9 @@ pub(super) async fn submit(
     auth: OwnerAuth,
     deadline: Instant,
 ) -> V1Result<Response> {
-    if Instant::now() >= deadline {
-        return Err(busy());
+    let started = Instant::now();
+    if started >= deadline {
+        return Err(busy().with_phase_since("queue_timeout", started));
     }
     let is_create_grant = matches!(call, OwnerCall::CreateGrant { .. });
     let sender = QUEUE.get().ok_or_else(unavailable)?;
@@ -361,6 +372,7 @@ pub(super) async fn submit(
         .try_send(DispatchWork::Scoped(Work {
             call,
             auth,
+            started,
             deadline,
             reply,
         }))
@@ -371,8 +383,9 @@ pub(super) async fn submit(
             StatusCode::SERVICE_UNAVAILABLE,
             "grant_create_outcome_unknown",
             "Grant creation outcome unknown",
-        )),
-        _ => Err(busy()),
+        ).with_phase_since("commit_unknown", started)),
+        Ok(Err(_)) => Err(super::transport::unavailable()),
+        Err(_) => Err(busy().with_phase_since("queue_timeout", started)),
     }
 }
 
@@ -380,11 +393,12 @@ fn service_work(work: Work, store: Option<&LocalStore>, ownership: &LibraryLock)
     let Work {
         call,
         auth,
+        started,
         deadline,
         reply,
     } = work;
     if reply.is_closed() || Instant::now() >= deadline {
-        let _ = reply.send(Err(busy()));
+        let _ = reply.send(Err(busy().with_phase_since("queue_timeout", started)));
         return;
     }
     let mut reply = Some(reply);
@@ -490,7 +504,7 @@ fn busy() -> Problem {
         StatusCode::SERVICE_UNAVAILABLE,
         "runtime_unavailable",
         "Runtime unavailable",
-    )
+    ).with_phase("queue_full")
 }
 
 /// Handle the bodyless logout request from a verified native owner.

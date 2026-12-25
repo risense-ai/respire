@@ -1,7 +1,7 @@
 use super::{
     super::{
         reads,
-        rest_dispatch::{self, Access, LibraryContext},
+        rest_dispatch::{self, Access},
         transport::{self, RestScope},
         writes, Problem, V1Result,
     },
@@ -47,7 +47,7 @@ pub(super) async fn plan(scope: RestScope, input: PlanRequest) -> V1Result<Respo
         return Err(transport::invalid());
     }
     let response = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
-        reads::check_space(ctx, input.space_id)?;
+        ctx.check_space(input.space_id)?;
         // Legacy auto mode scans every eligible root even when a target is supplied.
         let target = if input.auto { None } else { input.parent_id.as_deref() };
         if let Some(id) = target {
@@ -62,7 +62,7 @@ pub(super) async fn plan(scope: RestScope, input: PlanRequest) -> V1Result<Respo
                 return Err(writes::missing_memory());
             }
         }
-        let (revision, generation) = version(ctx)?;
+        let (revision, generation) = version(ctx.store)?;
         let plans = service::scoped_deepen_plan(ctx.store, &ctx.scope.account, target)
             .map_err(plan_failure)?;
         let mut groups = Vec::new();
@@ -88,7 +88,7 @@ pub(super) async fn plan(scope: RestScope, input: PlanRequest) -> V1Result<Respo
             groups,
             created: Instant::now(),
         };
-        check_version(ctx, &preview)?;
+        check_version(ctx.store, &preview)?;
         let plan_id = Uuid::new_v4().to_string();
         let body =
             transport::json_response(StatusCode::OK, json!({"plan_id": plan_id, "moves": moves}))?;
@@ -127,7 +127,7 @@ pub(super) async fn apply(scope: RestScope, input: ApplyRequest) -> V1Result<Res
             .get(&input.plan_id)
             .filter(|plan| &plan.scope == ctx.scope && plan.created.elapsed() < PREVIEW_LIFETIME)
             .ok_or_else(missing_plan)?;
-        check_version(ctx, preview)?;
+        check_version(ctx.store, preview)?;
         let preview = Arc::clone(preview);
         let job = state::registry().begin(ctx.scope.clone(), "organize_deepen")?;
         let receipt = transport::json_response(StatusCode::ACCEPTED, job.accepted()?)?;
@@ -170,20 +170,18 @@ pub(super) async fn apply(scope: RestScope, input: ApplyRequest) -> V1Result<Res
     .await
 }
 
-fn version(ctx: &LibraryContext<'_>) -> V1Result<(String, String)> {
-    let revision = ctx
-        .store
+fn version(store: &respire_app::transport::local::LocalStore) -> V1Result<(String, String)> {
+    let revision = store
         .memory_revision()
         .map_err(|_| transport::unavailable())?;
-    let generation = ctx
-        .store
+    let generation = store
         .active_generation_key()
         .map_err(|_| transport::unavailable())?;
     Ok((revision, generation))
 }
 
-fn check_version(ctx: &LibraryContext<'_>, preview: &Preview) -> V1Result<()> {
-    let (revision, generation) = version(ctx)?;
+fn check_version(store: &respire_app::transport::local::LocalStore, preview: &Preview) -> V1Result<()> {
+    let (revision, generation) = version(store)?;
     if preview.revision != revision || preview.generation != generation {
         return Err(Problem::new(
             StatusCode::CONFLICT,

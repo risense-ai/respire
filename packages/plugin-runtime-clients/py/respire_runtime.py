@@ -24,6 +24,7 @@ UNSCOPED_POSTS = {
     "/v1/query-log/mark": "write",
 }
 SECRET_KEY = re.compile(r"^(?:[\w-]*(?:pass(?:word|wd)|pwd|api[_ -]?key|access[_ -]?key|token|authorization|secret|private[_ -]?key)|\u5bc6\u7801|\u53e3\u4ee4|\u79c1\u94a5)$", re.I)
+ALLOWED_PROTOCOL_KEYS = frozenset(("review_token",))
 SECRET_TEXT = re.compile(
     r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|"
     r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}|"
@@ -39,16 +40,21 @@ def contains_secret(value):
     if isinstance(value, (list, tuple)):
         return any(contains_secret(item) for item in value)
     if isinstance(value, dict):
-        return any((SECRET_KEY.fullmatch(key) and item is not None and item != "")
+        return any((key not in ALLOWED_PROTOCOL_KEYS and SECRET_KEY.fullmatch(key) and item is not None and item != "")
                    or contains_secret(item) for key, item in value.items())
     return False
 
 
 class RuntimeError(Exception):
-    def __init__(self, code, message, status=None):
+    def __init__(self, code, message, status=None, problem=None, phase=None):
         super().__init__(message)
         self.code = code
         self.status = status
+        self.problem = problem
+        self.phase = phase
+        self.server_phase = problem.get("phase") if isinstance(problem, dict) else None
+        if not isinstance(self.server_phase, str):
+            self.server_phase = None
 
 
 def _origin(value):
@@ -170,17 +176,17 @@ class RuntimeClient:
                 if not _local(candidate):
                     raise RuntimeError("invalid_endpoint", "Local discovery must name a loopback origin")
                 try:
-                    health = self._send(candidate, "/v1/health", timeout=self.timeouts["health"])
+                    health = self._health(candidate, "connect_health")
                     if endpoint.get("instance_id") and endpoint["instance_id"] != health.get("instance_id"):
                         raise RuntimeError("endpoint_mismatch", "Runtime endpoint identity does not match health")
                     self._connected(candidate, health)
                     return self
                 except RuntimeError as error:
                     # Only unreachable endpoints advance the documented discovery chain.
-                    if error.code not in ("transport_error", "timeout"):
+                    if error.status is not None or error.code not in ("transport_error", "timeout"):
                         raise
         url = self.target or _port_url(self.env.get("RSRS_RPC_PORT", 15169))
-        health = self._send(url, "/v1/health", timeout=self.timeouts["health"])
+        health = self._health(url, "connect_health")
         self._connected(url, health)
         return self
 
@@ -191,7 +197,7 @@ class RuntimeClient:
         self.url = url
         self.health_info = health
 
-    def _send(self, base, path, method="GET", body=None, timeout=None, *, owner_token=None, proof=None):
+    def _send(self, base, path, method="GET", body=None, timeout=None, *, owner_token=None, proof=None, phase="request"):
         target = urlsplit(base)
         connection_type = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
         budget = (self.timeouts["recall"] if timeout is None else timeout) / 1000
@@ -220,8 +226,6 @@ class RuntimeClient:
             wire.settimeout(_remaining(deadline))
             response = connection.getresponse()
             _remaining(deadline)
-            if not 200 <= response.status < 300:
-                raise RuntimeError("http_error", "Runtime returned HTTP {}".format(response.status), response.status)
             if response.status == 204:
                 return None
             chunks = []
@@ -232,25 +236,52 @@ class RuntimeClient:
                     break
                 chunks.append(chunk)
             _remaining(deadline)
+            if not 200 <= response.status < 300:
+                problem = None
+                if "json" in (response.getheader("Content-Type") or "").lower():
+                    try:
+                        problem = json.loads(b"".join(chunks))
+                    except (ValueError, UnicodeError):
+                        pass
+                code = problem.get("code") if isinstance(problem, dict) else None
+                if not isinstance(code, str) or not code:
+                    code = "http_error"
+                raise RuntimeError(code, "Runtime returned HTTP {}".format(response.status), response.status, problem)
             try:
                 return json.loads(b"".join(chunks))
             except (ValueError, UnicodeError) as error:
                 raise RuntimeError("invalid_json", "Runtime returned invalid JSON") from error
+        except RuntimeError as error:
+            error.phase = phase
+            raise
         except (socket.timeout, TimeoutError) as error:
-            raise RuntimeError("timeout", "Runtime request timed out") from error
+            raise RuntimeError("timeout", "Runtime request timed out", phase=phase) from error
         except (OSError, http.client.HTTPException) as error:
             if expired.is_set():
-                raise RuntimeError("timeout", "Runtime request timed out") from error
-            raise RuntimeError("transport_error", "Runtime transport failed") from error
+                raise RuntimeError("timeout", "Runtime request timed out", phase=phase) from error
+            raise RuntimeError("transport_error", "Runtime transport failed", phase=phase) from error
         finally:
             if watchdog is not None:
                 watchdog.cancel()
                 watchdog.join()
             connection.close()
 
-    def health(self):
+    def _health(self, base, phase):
+        deadline = time.monotonic() + self.timeouts["health"] / 1000
+        for attempt in range(2):
+            try:
+                return self._send(base, "/v1/health", timeout=_remaining(deadline) * 1000, phase=phase)
+            except RuntimeError as error:
+                error.phase = phase
+                if (attempt or error.status != 503
+                        or (isinstance(error.problem, dict) and error.problem.get("retryable") is False)
+                        or deadline - time.monotonic() <= 0.15):
+                    raise
+                time.sleep(0.15)
+
+    def health(self, phase="request"):
         self.connect()
-        health = _validate_health(self._send(self.url, "/v1/health", timeout=self.timeouts["health"]))
+        health = _validate_health(self._health(self.url, phase))
         if self.expected_scope is not None:
             _same_scope(self.expected_scope, _scope(health))
         return health
@@ -275,7 +306,7 @@ class RuntimeClient:
         if write and unscoped_tier is None:
             if body is None and method == "DELETE":
                 pinned = _scope(dict(self.health_info, **(self.expected_scope or {})))
-                _same_scope(pinned, _scope(self.health()))
+                _same_scope(pinned, _scope(self.health("prewrite_health")))
             else:
                 if not isinstance(body, dict):
                     raise RuntimeError("scope_unavailable", "Guarded write body must be an object")
@@ -287,7 +318,7 @@ class RuntimeClient:
                 pinned = _scope(dict(self.health_info, **(self.expected_scope or {})))
                 expected = _scope(dict(pinned, **submitted))
                 _same_scope(pinned, expected)
-                _same_scope(expected, _scope(self.health()))
+                _same_scope(expected, _scope(self.health("prewrite_health")))
                 body = dict(body, expected_scope=expected)
         tier = "health" if route == "/v1/health" else unscoped_tier or ("write" if write else "recall")
         timeout = self.timeouts[tier]

@@ -25,6 +25,7 @@ export interface Options {
   env?: Record<string, string | undefined>;
   /** Milliseconds in both clients. Defaults: 3000 / 18000 / 60000. */
   timeouts?: Partial<Timeouts>;
+  signal?: AbortSignal;
 }
 export interface OwnerLease {
   access_token: string;
@@ -35,16 +36,21 @@ export interface OwnerLease {
 export const TIMEOUTS: Readonly<Timeouts>;
 export function containsSecret(value: unknown): boolean;
 export class RuntimeError extends Error {
-  constructor(code: string, message: string, status?: number | null);
+  constructor(code: string, message: string, status?: number | null, problem?: Json, phase?: RequestPhase);
   code: string;
   status: number | null;
+  problem: Json;
+  phase: RequestPhase;
+  serverPhase: string | null;
 }
+export type RequestPhase = 'connect_health' | 'prewrite_health' | 'request' | null;
 export class RuntimeClient {
   constructor(options?: Options);
   readonly url: string | null;
   readonly healthInfo: Health | null;
   readonly mainDataDir: string;
   readonly remote: boolean;
+  signal?: AbortSignal;
   connect(): Promise<this>;
   health(): Promise<Health>;
   request(method: string, path: string, body?: Json): Promise<Json>;

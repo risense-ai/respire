@@ -23,18 +23,12 @@ pub fn with_runtime_library<T>(
     canonical_profile: &std::path::Path,
     action: impl FnOnce(&str, uuid::Uuid, RuntimeLibrary<'_>) -> T,
 ) -> Result<Option<T>> {
-    let unlocked = RUNTIME_SESSION
-        .lock()
-        .map_err(|_| anyhow::anyhow!("runtime session lock poisoned"))?;
-    let Some(session) = unlocked.as_ref() else {
+    let Some(session) = verified_session(canonical_profile)? else {
         return Ok(None);
     };
     let Some(owner) = session.owner.as_deref() else {
         return Ok(None);
     };
-    if !current_runtime_session(session, canonical_profile)? {
-        return Ok(None);
-    }
     Ok(Some(action(
         owner,
         session.authority_epoch,
@@ -46,16 +40,26 @@ pub fn open_runtime_model_switch_row(
     canonical_profile: &std::path::Path,
     stored: &crate::StoredMemory,
 ) -> Result<Option<crate::MemoryEntry>> {
-    let unlocked = RUNTIME_SESSION
-        .lock()
-        .map_err(|_| anyhow::anyhow!("runtime session lock poisoned"))?;
-    let Some(session) = unlocked.as_ref() else {
+    let Some(session) = verified_session(canonical_profile)? else {
         return Ok(None);
     };
-    if !current_runtime_session(session, canonical_profile)? {
+    Ok(Some(crate::MemoryEngine::open(&session.keys, stored)?))
+}
+
+pub(super) fn verified_session(profile: &std::path::Path) -> Result<Option<super::RuntimeSession>> {
+    let snapshot = RUNTIME_SESSION.lock()
+        .map_err(|_| anyhow::anyhow!("runtime session lock poisoned"))?.clone();
+    let Some(snapshot) = snapshot else { return Ok(None) };
+    if !current_runtime_session(&snapshot, profile)? {
         return Ok(None);
     }
-    Ok(Some(crate::MemoryEngine::open(&session.keys, stored)?))
+    let current = RUNTIME_SESSION.lock()
+        .map_err(|_| anyhow::anyhow!("runtime session lock poisoned"))?;
+    let live = current.as_ref().is_some_and(|session| {
+        session.profile == snapshot.profile && session.authority_epoch == snapshot.authority_epoch
+    });
+    drop(current);
+    Ok(live.then_some(snapshot))
 }
 
 /// Keeps the verified keys private while a switch runs between vault checks.
@@ -74,6 +78,20 @@ impl RuntimeLibrary<'_> {
 }
 
 impl ModelSwitchVault {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub fn with_device_space_read_only<T>(
+        &self, account: &str, profile: &std::path::Path, installation: &std::path::Path, raw: &str,
+        current: impl Fn() -> bool, run: impl FnOnce(&LocalStore) -> T,
+    ) -> Result<Option<T>> {
+        device_spaces::with_device_space_reader(&self.0, account, profile, installation, raw,
+            current, run, LocalStore::open_read_only, false)
+    }
+
+    pub fn with_library<T>(&self, owner: &str, profile: &std::path::Path,
+        run: impl FnOnce(RuntimeLibrary<'_>) -> T) -> T {
+        run(RuntimeLibrary(&self.0, owner, profile))
+    }
+
     pub fn from_session(keys: SessionKeys) -> Self {
         Self(keys)
     }
@@ -93,6 +111,7 @@ impl ModelSwitchVault {
             &target.raw,
             current,
             run,
+            true,
         )
     }
 
@@ -136,6 +155,35 @@ mod tests {
     use respire_protocol::credentials::{RuntimeUnlock, CREDENTIAL_SCHEMA_V};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn runtime_callback_releases_session_lock_and_rejects_changed_session() -> Result<()> {
+        let _isolate = crate::test_lock::Isolate::new()?;
+        let (credential, _, salt, wrapped, nonce) = new_vault_v4()?;
+        let path = write_session_json(&json!({
+            "user": "callback-owner", "vault_version": 4, "kdf_salt": salt,
+            "wrapped_urk": wrapped, "urk_nonce": nonce,
+        }))?;
+        let profile = crate::service::data_dir().canonicalize()?;
+        let mut input = json!({
+            "schema_version": CREDENTIAL_SCHEMA_V, "profile": profile,
+            "session_sha256": format!("{:x}", Sha256::digest(std::fs::read(&path)?)),
+            "instance_id": uuid::Uuid::new_v4().to_string(), "generation": 1,
+        });
+        input["super_password"] = json!(credential);
+        supply_runtime_session(serde_json::from_value(input)?)?;
+        let released = with_runtime_library(&profile, |owner, _, _| {
+            assert_eq!(owner, "callback-owner");
+            RUNTIME_SESSION.try_lock().is_ok()
+        })?;
+        assert_eq!(released, Some(true));
+        let mut changed = super::super::read_session_json()?;
+        changed["user"] = json!("replacement-owner");
+        write_session_json(&changed)?;
+        assert!(with_runtime_library(&profile, |_, _, _| () )?.is_none());
+        clear_runtime_session()?;
+        Ok(())
+    }
 
     #[test]
     fn offline_session_can_open_model_switch_rows_until_cleared() -> Result<()> {

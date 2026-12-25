@@ -2,6 +2,7 @@ import { readFile, lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const TIMEOUTS = Object.freeze({ health: 3000, recall: 18000, write: 60000 });
 const SCOPE_KEYS = ['account_id', 'instance_id', 'generation', 'space_id', 'data_dir'];
@@ -26,12 +27,14 @@ export function containsSecret(value) {
 }
 
 export class RuntimeError extends Error {
-  constructor(code, message, status = null, problem = null) {
+  constructor(code, message, status = null, problem = null, phase = null) {
     super(message);
     this.name = 'RuntimeError';
     this.code = code;
     this.status = status;
     this.problem = problem;
+    this.phase = phase;
+    this.serverPhase = typeof problem?.phase === 'string' ? problem.phase : null;
   }
 }
 
@@ -114,6 +117,7 @@ export class RuntimeClient {
       options.port !== undefined ? portUrl(options.port) : null;
     if (this.remote && !this.target) fail('invalid_target', 'Remote profiles require an explicit target');
     this.token = options.token;
+    this.signal = options.signal;
     this.env = env;
     this.expectedScope = options.expectedScope === undefined ? null : scopeOf(options.expectedScope);
     this.timeouts = { ...TIMEOUTS, ...options.timeouts };
@@ -138,7 +142,7 @@ export class RuntimeClient {
         const candidate = origin(endpoint.url);
         if (!local(candidate)) fail('invalid_endpoint', 'Local discovery must name a loopback origin');
         try {
-          const health = await this._send(candidate, '/v1/health', 'GET', undefined, this.timeouts.health);
+          const health = await this._health(candidate, 'connect_health');
           if (endpoint.instance_id && endpoint.instance_id !== health.instance_id) {
             fail('endpoint_mismatch', 'Runtime endpoint identity does not match health');
           }
@@ -151,7 +155,7 @@ export class RuntimeClient {
       }
     }
     const url = this.target ?? portUrl(this.env.RSRS_RPC_PORT ?? 15169);
-    const health = await this._send(url, '/v1/health', 'GET', undefined, this.timeouts.health);
+    const health = await this._health(url, 'connect_health');
     this._connected(url, health);
     return this;
   }
@@ -163,15 +167,17 @@ export class RuntimeClient {
     this.healthInfo = health;
   }
 
-  async _send(base, path, method, body, timeout, auth = this.token, proof) {
+  async _send(base, path, method, body, timeout, auth = this.token, proof, phase = 'request') {
     const url = new URL(path, base);
     const headers = { Accept: 'application/json' };
     if (auth) headers.Authorization = `Bearer ${auth}`;
     if (proof) headers['X-Respire-Handshake-Proof'] = proof;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let response;
-    const signal = AbortSignal.timeout(timeout);
+    const deadline = AbortSignal.timeout(Math.max(1, Math.ceil(timeout)));
+    const signal = this.signal ? AbortSignal.any([this.signal, deadline]) : deadline;
     try {
+      if (this.signal?.aborted) throw new RuntimeError('cancelled', 'Runtime request cancelled');
       response = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'manual', signal });
       if (!response.ok) {
@@ -204,18 +210,37 @@ export class RuntimeClient {
       if (response.status === 204) return null;
       return await response.json();
     } catch (error) {
-      if (error instanceof RuntimeError) throw error;
-      if (signal.aborted) throw new RuntimeError('timeout', 'Runtime request timed out');
-      if (error instanceof SyntaxError) throw new RuntimeError('invalid_json', 'Runtime returned invalid JSON');
-      const transportError = new RuntimeError('transport_error', 'Runtime transport failed');
+      if (this.signal?.aborted) throw new RuntimeError('cancelled', 'Runtime request cancelled', null, null, phase);
+      if (error instanceof RuntimeError) { error.phase = phase; throw error; }
+      if (signal.aborted) throw new RuntimeError('timeout', 'Runtime request timed out', null, null, phase);
+      if (error instanceof SyntaxError) throw new RuntimeError('invalid_json', 'Runtime returned invalid JSON', null, null, phase);
+      const transportError = new RuntimeError('transport_error', 'Runtime transport failed', null, null, phase);
       transportError.cause = error;
       throw transportError;
     }
   }
 
-  async health() {
+  async _health(base, phase) {
+    const deadline = Date.now() + this.timeouts.health;
+    for (let attempt = 0; ; attempt++) {
+      if (this.signal?.aborted) throw new RuntimeError('cancelled', 'Runtime request cancelled', null, null, phase);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new RuntimeError('timeout', 'Runtime request timed out', null, null, phase);
+      try {
+        return await this._send(base, '/v1/health', 'GET', undefined,
+          remaining, this.token, undefined, phase);
+      } catch (error) {
+        if (attempt || error.status !== 503 || error.problem?.retryable === false ||
+            this.signal?.aborted || deadline - Date.now() <= 150) throw error;
+        try { await delay(150, undefined, { signal: this.signal }); }
+        catch { throw new RuntimeError('cancelled', 'Runtime request cancelled', null, null, phase); }
+      }
+    }
+  }
+
+  async health(phase = 'request') {
     await this.connect();
-    const health = validateHealth(await this._send(this.url, '/v1/health', 'GET', undefined, this.timeouts.health));
+    const health = validateHealth(await this._health(this.url, phase));
     if (this.expectedScope) sameScope(this.expectedScope, scopeOf(health));
     return health;
   }
@@ -243,7 +268,7 @@ export class RuntimeClient {
       const pinned = scopeOf({ ...this.healthInfo, ...this.expectedScope });
       const expected = scopeOf({ ...pinned, ...submitted });
       sameScope(pinned, expected);
-      sameScope(expected, scopeOf(await this.health()));
+      sameScope(expected, scopeOf(await this.health('prewrite_health')));
       if (method !== 'DELETE' || body !== undefined) body = { ...body, expected_scope: expected };
     }
     const timeout = this.timeouts[route === '/v1/health' ? 'health' : unscopedTier ?? (write ? 'write' : 'recall')];

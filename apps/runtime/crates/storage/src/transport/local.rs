@@ -131,6 +131,13 @@ fn map_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
     }))
 }
 
+pub fn is_sqlite_busy(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
 impl LocalStore {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_model_default(path, || Ok(None))
@@ -187,6 +194,10 @@ impl LocalStore {
 
     /// Benchmark an initialized library without migrations or database writes.
     pub fn open_read_only(path: &Path) -> Result<Self> {
+        Self::open_read_only_with_timeout(path, std::time::Duration::from_secs(30))
+    }
+
+    pub fn open_read_only_with_timeout(path: &Path, timeout: std::time::Duration) -> Result<Self> {
         if let Some(parent) = path.parent() {
             respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
         }
@@ -194,8 +205,8 @@ impl LocalStore {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ).with_context(|| format!("failed to open read-only memory db: {}", path.display()))?;
+        connection.busy_timeout(timeout)?;
         schema_version::require_supported(&connection)?;
-        connection.busy_timeout(std::time::Duration::from_secs(30))?;
         witness::register_witness_functions(&connection)?;
         Ok(Self { connection })
     }

@@ -346,7 +346,7 @@ async fn candidates(
     let account = scope.account.clone();
     let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
-        reads::with_memory_store(ctx, input.space_id, |store, _| {
+        ctx.with_memory_store(input.space_id, |store, _| {
             let page = classify_candidates_snapshot(
                 store,
                 &keys,

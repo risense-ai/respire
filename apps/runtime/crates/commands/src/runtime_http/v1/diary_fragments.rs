@@ -67,7 +67,7 @@ async fn search(
     }
     let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
-        reads::with_memory_store(ctx, space, |store, local| {
+        ctx.with_memory_store(space, |store, local| {
             let result = respire_app::diary::search(store, &keys, &text, limit, max_chars, hybrid)
                 .map_err(writes::write_failure)?;
             if !local && result.pending_fragments > 0 {
@@ -99,7 +99,7 @@ async fn fragment(
     }
     let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
-        reads::with_memory_store(ctx, space, |store, _| {
+        ctx.with_memory_store(space, |store, _| {
             respire_app::diary::read_fragment(
                 store, &keys, &source, &fragment, neighbors, max_chars,
             )
