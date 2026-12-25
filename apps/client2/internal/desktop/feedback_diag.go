@@ -67,10 +67,11 @@ type feedbackContext struct {
 }
 
 var (
-	secretKeyValueRe = regexp.MustCompile(`(?i)\b(authorization|bearer|token|secret|password|api[_-]?key|rsrs_lan_[a-z0-9_]+)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;]+)`)
 	urlUserInfoRe    = regexp.MustCompile(`(https?://)[^/\s@]+@`)
 	lanTokenRe       = regexp.MustCompile(`rsrs_lan_[a-zA-Z0-9_-]+`)
-	bearerRe         = regexp.MustCompile(`(?i)\bbearer\s+[a-zA-Z0-9._~+/-]+=*`)
+	authHeaderRe     = regexp.MustCompile(`(?i)(["']?authorization["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?i:(?:basic|bearer|digest|token|negotiate)\s+)?[^\s,;"'}\]\)]+)`)
+	bearerRe         = regexp.MustCompile(`(?i)\bbearer\s+[a-zA-Z0-9._~+/=-]+`)
+	secretKeyValueRe = regexp.MustCompile(`(?i)(["']?[a-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key)[a-z0-9_.-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;"'}\]\)]+)`)
 )
 
 func sanitizeFeedbackText(raw, homeDir string) string {
@@ -91,11 +92,12 @@ func sanitizeFeedbackText(raw, homeDir string) string {
 		}
 	}
 	text = urlUserInfoRe.ReplaceAllString(text, "${1}<redacted>@")
-	text = bearerRe.ReplaceAllString(text, "Bearer <redacted>")
 	text = lanTokenRe.ReplaceAllString(text, "<redacted-lan-token>")
-	text = secretKeyValueRe.ReplaceAllString(text, "${1}=<redacted>")
-	if len(text) > 500 {
-		text = text[:500] + "..."
+	text = authHeaderRe.ReplaceAllString(text, "${1}<redacted>")
+	text = bearerRe.ReplaceAllString(text, "Bearer <redacted>")
+	text = secretKeyValueRe.ReplaceAllString(text, "${1}<redacted>")
+	if runes := []rune(text); len(runes) > 500 {
+		text = string(runes[:500]) + "..."
 	}
 	return text
 }

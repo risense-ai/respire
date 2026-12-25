@@ -33,23 +33,23 @@ var icon []byte
 var lightIcon []byte
 
 type desktop struct {
-	taskStreams   downloadStreams
-	app           *application.App
-	window        *application.WebviewWindow
-	panel         *application.WebviewWindow
-	m             *host.Manager
-	mu            sync.Mutex
-	updateMu      sync.Mutex
-	clientVersion string
-	clientNotes   string
-	clientSource  string
-	clientError   string
-	updateCancel  context.CancelFunc
-	closing       chan struct{}
-	restarting    bool
-	quitting      atomic.Bool
-	tray          *application.SystemTray
-	notifier      *notifications.NotificationService
+	taskStreams     downloadStreams
+	app             *application.App
+	window          *application.WebviewWindow
+	panel           *application.WebviewWindow
+	m               *host.Manager
+	mu              sync.Mutex
+	updateMu        sync.Mutex
+	clientVersion   string
+	clientNotes     string
+	clientSource    string
+	clientError     string
+	updateCancel    context.CancelFunc
+	closing         chan struct{}
+	restarting      bool
+	quitting        atomic.Bool
+	tray            *application.SystemTray
+	notifier        *notifications.NotificationService
 	native          nativeAppearance
 	resolvedTheme   string
 	openFeedbackURL func(string) error

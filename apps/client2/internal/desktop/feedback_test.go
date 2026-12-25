@@ -14,13 +14,25 @@ import (
 
 func TestSanitizeFeedbackText(t *testing.T) {
 	home := `C:\Users\alice`
-	raw := `failed reading C:\Users\alice\.rsrs\log with Authorization: Bearer super-secret-token and rsrs_lan_abcdef123456 at https://user:pass@example.com/api`
+	raw := `failed reading C:\Users\alice\.rsrs\log with Authorization: Bearer super-secret-token and Authorization: Basic dXNlcjpwYXNz and access_token=tok_123 refresh_token: ref_456 client_secret=sec_789 {"token": "json_secret", "api-key": "k_abc"} and rsrs_lan_abcdef123456 at https://user:pass@example.com/api`
 	got := sanitizeFeedbackText(raw, home)
 	if strings.Contains(got, "alice") {
 		t.Fatalf("expected home path redacted, got %q", got)
 	}
-	if strings.Contains(got, "super-secret-token") || strings.Contains(got, "rsrs_lan_abcdef123456") || strings.Contains(got, "user:pass") {
-		t.Fatalf("expected secrets redacted, got %q", got)
+	for _, secret := range []string{
+		"super-secret-token",
+		"dXNlcjpwYXNz",
+		"tok_123",
+		"ref_456",
+		"sec_789",
+		"json_secret",
+		"k_abc",
+		"rsrs_lan_abcdef123456",
+		"user:pass",
+	} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("expected secret %q redacted, got %q", secret, got)
+		}
 	}
 	if !strings.Contains(got, "~") {
 		t.Fatalf("expected ~ replacement for home dir, got %q", got)
