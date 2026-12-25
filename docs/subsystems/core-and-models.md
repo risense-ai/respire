@@ -38,35 +38,36 @@ open SQLite, access keyrings, or perform production filesystem/network I/O.
 Inference errors preserve their cause across the ABI rather than becoming empty
 successful results (`inference_error_keeps_the_underlying_cause_in_the_abi_response`).
 
-Retrieval scoring in `rerank.rs` is model-agnostic: `resolve_cos_gate` applies no
-absolute or median cosine gate on the default path (an explicit `cos_min`,
-`cos_margin`, or `cos_relative_ratio` keeps its documented rejection semantics
-and runs only the absolute/ratio/margin primitives — no median adaptation).
-Semantic and lexical channels are min-max normalized over the whole authorized
-candidate pool (`(value - min) / (max - min)` when the semantic span
-`max - min > 1e-6` and the lexical span `max - min >= 1e-12`, with a
-constant semantic channel mapping to all zeros as in respire 3.0 `semantic.go
-minMax` while a constant lexical channel keeps its absolute calibrated value),
-default hybrid fusion uses `lexical_weight = 0.50` with `semantic_power = 1.0`,
-and auxiliary priors (`recency`, `hot`, `tree_axis`) are bounded tie-breakers
-(`aux_cap_ratio = 0.25`, `w_sem = 0.80`), MMR deduplication uses pool-centered
-cosine (`centered_cosine`) to prevent high-baseline anisotropy false-kills, and
-queries without embeddings degrade cleanly to BM25 lexical admission.
+Retrieval uses [ModelCalibration](../../apps/core/crates/memory-core/src/search/calibration.rs)
+from the active embedder identity, propagated internally without changing wire JSON.
+Granite 311M uses a noise floor/full scale of 0.825/0.890, Granite 97M and
+other Granite models use 0.815/0.885, M3 and other BGE models use 0.420/0.750,
+and BGE Chinese models use 0.450/0.760. Unknown models and test fixtures use
+0.20/1.00. Matching trims ASCII case and an optional owner prefix. Cosine at
+or below the noise floor contributes zero; above it, the semantic channel is
+clamped from (cosine - noise_floor) / (max(pool_max, full_scale_cos) - noise_floor).
+The maximum covers the full authorized pool before importance tiers, so a
+narrow unrelated pool or a single entry cannot manufacture semantic relevance.
 
-Two respire 3.0 retrieval behaviors are NOT implemented here (differences from
-3.0, stated explicitly rather than claimed as alignment):
+The default hard cosine gate is removed. Explicit cos_min, cos_relative_ratio,
+and cos_margin retain absolute, relative-top, and top-minus-median rejection
+semantics without an adaptive median floor. Disabled gates return immediately;
+ratio-only gates scan linearly, and only margin gates sort the pool.
 
-- **No model-specific min-cos floor.** respire 3.0 `runtime/server/semantic.go
-  applySemanticMinCos` zeroes the semantic channel for every doc whose raw
-  cosine falls below a per-model floor (`RESPIRE3_SEMANTIC_MIN_COS`, default
-  0.84 for `granite-311m-r2`, 0/off for unknown models) while keeping the entry
-  reachable via its BM25 half. 2.0 has no such floor: admission relies on
-  `sim_min` / `recall_min_score` and the lexical channel instead.
-- **No abstain gate.** respire 3.0 `applyAbstainGate` (default on,
-  `RESPIRE3_ABSTAIN_GATE=0/off` disables) empties the result set with an
-  `abstained` + `abstain_reason` when a question's content lies wholly outside
-  the corpus vocabulary. 2.0 has no abstain gate: an out-of-vocabulary query
-  may return low-score noise, bounded by `sim_min` / `recall_min_score`.
+BM25 preserves its absolute [0, 1] IDF-weighted query coverage from rank.rs;
+it is never stretched against the candidate pool and keyword ablation zeros
+it even with normalize_ablation=false. Default hybrid fusion retains
+lexical_weight=0.50 and semantic_power=1.0. Auxiliary priors remain bounded
+by aux_cap_ratio=0.25 with w_sem=0.80. Attention scores cannot exceed the
+calibrated base score, so relative heads cannot revive unrelated entries.
+MMR uses pool-centered cosine, and
+queries without embeddings degrade to lexical admission. Strong lexical
+evidence can still retrieve entries below the semantic noise floor.
+
+There is no corpus-wide applyAbstainGate or vocabulary-based abstention:
+calibrated semantic evidence, preserved lexical coverage, sim_min, and
+recall_min_score determine results. No abstained or abstain_reason fields
+are added to the wire schema.
 
 ## Failure/compatibility rules
 

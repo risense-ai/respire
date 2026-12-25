@@ -484,6 +484,13 @@ fn query_input(profile: &crate::embedding::EmbeddingProfile, text: &str) -> Stri
 }
 
 impl Embedder for BgeEmbedder {
+    fn model_id(&self) -> Option<&str> {
+        Some(if crate::search::ModelCalibration::is_known_family(self.model_name()) {
+            self.model_name()
+        } else {
+            self.spec().model_id.as_str()
+        })
+    }
     fn try_embed(&self, text: &str) -> Result<Vec<f32>> {
         self.validate_prefix(&self.spec().document_prefix)?;
         self.embed_inner(&format!("{}{}", self.spec().document_prefix, text))

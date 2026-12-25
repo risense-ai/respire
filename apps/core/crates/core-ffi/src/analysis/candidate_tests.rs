@@ -48,19 +48,23 @@ fn pure_semantic_settings() -> QuerySettings {
     }
 }
 
-/// Fixture cosine for a target classification score.
-///
-/// respire 2.0 fuses the semantic channel with a full-pool min-max stretch
-/// (`(cos - pool_min) / pool_span`, rerank.rs `pool_cos_bounds`), so the fused
-/// score is relative to the pool: `stretch = (cos - pool_min) / pool_span`.
-/// The fixture rows below are therefore given a cosine equal to the *stretch*
-/// the test expects, and each fixture pins `pool_min = 0.0` and `pool_max = 1.0`
-/// with one low row (cosine 0.0, which drops below the 0.30 parent floor) and
-/// one high row (cosine 1.0). Under that pin `stretch == cos`, so returning the
-/// target score directly keeps the fixture's classification intent (merge at
-/// >= 0.45, parent at >= 0.30) identical to the old `(cos - 0.20) / 0.80` scale.
 fn cosine_for_target_score(target: f32) -> f32 {
-    target
+    let base = 0.20_f32 + 0.80_f32 * target;
+    let mut best = base;
+    let mut best_diff = f32::INFINITY;
+    for delta in -8_i32..=8_i32 {
+        let candidate = f32::from_bits(base.to_bits().saturating_add_signed(delta));
+        let score = (candidate - 0.20_f32) / 0.80_f32;
+        if score == target {
+            return candidate;
+        }
+        let diff = (score - target).abs();
+        if diff < best_diff {
+            best_diff = diff;
+            best = candidate;
+        }
+    }
+    best
 }
 
 fn make_fixture(
@@ -107,23 +111,15 @@ fn make_fixture(
 
 #[test]
 fn classify_candidates_enforces_exact_thresholds_and_eligibility() -> Result<()> {
-    // The fused score is a full-pool min-max stretch, so each row's cosine is
-    // set to the stretch the test expects and the pool is pinned to [0, 1] by
-    // the `below` row (cosine 0.0, drops below the parent floor) and the `m50`
-    // row (cosine 1.0). The `p449` row sits just under the 0.45 merge
-    // threshold: respire 2.0 normalizes the ablated channels with
-    // `(w_sem * semantic) / total` (rerank.rs `legacy_score`), and that
-    // f32 round-trip moves a value one representable step (0.449999958 ->
-    // 0.449999988), so a 1-ULP-below threshold would flip to merge. The row
-    // therefore sits 0.01 under the threshold, which survives normalization
-    // and still proves the boundary: p449 is parent, m45 is merge.
+    let just_below_parent = f32::from_bits(0.30_f32.to_bits() - 1);
+    let just_below_merge = f32::from_bits(0.45_f32.to_bits() - 1);
     let specs = [
-        ("below", 0.0, "important", false),
+        ("below", just_below_parent, "important", false),
         ("p30", 0.30, "important", false),
         ("p35", 0.35, "normal", false),
-        ("p449", 0.44, "important", false),
+        ("p449", just_below_merge, "important", false),
         ("m45", 0.45, "important", false),
-        ("m50", 1.0, "important", false),
+        ("m50", 0.50, "important", false),
         ("trivial-hit", 0.99, "trivial", false),
         ("deleted-hit", 0.99, "important", true),
     ];
@@ -161,16 +157,9 @@ fn classify_candidates_enforces_exact_thresholds_and_eligibility() -> Result<()>
 fn classify_candidates_returns_more_than_five_and_paginates_over_twenty() -> Result<()> {
     let mut rows = Vec::new();
     let mut keys = HashMap::new();
-    // The fused score is a full-pool min-max stretch, so the pool is pinned to
-    // [0, 1] by a cosine-0.0 row (which drops below the 0.30 parent floor) and
-    // the cosine-1.0 row. The eight scored rows then carry a cosine equal to
-    // their expected stretch, all >= 0.30, so every one qualifies.
-    let (stored, entry) = make_fixture("below", 0.0, "important", false);
-    rows.push(stored);
-    keys.insert(entry.id.clone(), entry);
     for i in 0..8 {
         let id = format!("eight-{i:02}");
-        let score = 0.30 + (i as f32) * (0.70 / 7.0);
+        let score = 0.31 + (i as f32) * 0.04;
         let (stored, entry) = make_fixture(&id, score, "important", false);
         rows.push(stored);
         keys.insert(id, entry);
@@ -191,15 +180,9 @@ fn classify_candidates_returns_more_than_five_and_paginates_over_twenty() -> Res
 
     let mut rows_25 = Vec::new();
     let mut keys_25 = HashMap::new();
-    // Same pool pin as the eight-row case: a cosine-0.0 row drops below the
-    // floor while the twenty-five scored rows carry a cosine equal to their
-    // expected stretch, all >= 0.30, so all twenty-five qualify and paginate.
-    let (stored, entry) = make_fixture("below", 0.0, "important", false);
-    rows_25.push(stored);
-    keys_25.insert(entry.id.clone(), entry);
     for i in 0..25 {
         let id = format!("many-{i:02}");
-        let score = 0.30 + (i as f32) * (0.70 / 24.0);
+        let score = 0.31 + (i as f32) * 0.025;
         let (stored, entry) = make_fixture(&id, score, "important", false);
         rows_25.push(stored);
         keys_25.insert(id, entry);
@@ -289,7 +272,9 @@ fn remember_candidates_and_candidate_report_dispatch_are_identical() -> Result<(
             "features": null
         }));
     }
-    crate::resident::publish(json!({"key": key, "model": "m3", "snapshots": snapshots, "removed": []}))?;
+    crate::resident::publish(
+        json!({"key": key, "model": "m3", "snapshots": snapshots, "removed": []}),
+    )?;
     let mut state = crate::business::State::new(false);
     let remember = crate::business::dispatch(
         &mut state,
@@ -353,12 +338,7 @@ fn partition_candidates_hits_literal_inclusive_thresholds() {
 fn classify_candidates_ignores_high_recall_min_score_floor() -> Result<()> {
     let mut rows = Vec::new();
     let mut keys = HashMap::new();
-    // The fused score is a full-pool min-max stretch, so the pool is pinned to
-    // [0, 1] by a cosine-0.0 row (which drops below the 0.30 parent floor) and
-    // the cosine-1.0 row. `p30` and `m50` then carry a cosine equal to their
-    // expected stretch: p30 lands exactly on the parent floor and m50 on the
-    // merge side, and the high `recall_min_score` must not filter either out.
-    for (id, score) in [("below", 0.0), ("p30", 0.30), ("m50", 1.0)] {
+    for (id, score) in [("p30", 0.30), ("m50", 0.50)] {
         let (stored, entry) = make_fixture(id, score, "important", false);
         rows.push(stored);
         keys.insert(id.to_owned(), entry);
@@ -375,12 +355,181 @@ fn classify_candidates_ignores_high_recall_min_score_floor() -> Result<()> {
         0,
     )?;
     assert_eq!(
-        report.merge.iter().map(|s| s.entry.id.as_str()).collect::<Vec<_>>(),
+        report
+            .merge
+            .iter()
+            .map(|s| s.entry.id.as_str())
+            .collect::<Vec<_>>(),
         vec!["m50"]
     );
     assert_eq!(
-        report.parent.iter().map(|s| s.entry.id.as_str()).collect::<Vec<_>>(),
+        report
+            .parent
+            .iter()
+            .map(|s| s.entry.id.as_str())
+            .collect::<Vec<_>>(),
         vec!["p30"]
     );
+    Ok(())
+}
+
+struct CalibratedEmbedder(&'static str);
+
+impl EmbeddingSource for CalibratedEmbedder {
+    fn model_id(&self) -> Option<&str> {
+        Some(self.0)
+    }
+    fn dims(&self) -> usize {
+        4
+    }
+    fn try_embed(&self, text: &str) -> Result<Vec<f32>> {
+        FixedScoreEmbedder.try_embed(text)
+    }
+    fn try_embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        FixedScoreEmbedder.try_embed_query(text)
+    }
+    fn split_text(&self, text: &str) -> Result<Vec<String>> {
+        FixedScoreEmbedder.split_text(text)
+    }
+}
+
+fn calibrated_candidates(
+    model: &'static str,
+    specs: &[(&str, f32)],
+    fusion: &str,
+) -> Result<CandidateReport> {
+    let mut rows = Vec::new();
+    let mut keys = HashMap::new();
+    for &(id, cosine) in specs {
+        let (mut row, mut entry) = make_fixture(id, 0.0, "important", false);
+        row.local_embedding = Some(vec![cosine, (1.0 - cosine * cosine).sqrt(), 0.0, 0.0]);
+        // Root nodes with incidental overlap, not an exact phrase or strong coverage.
+        entry.title = format!("Storage {id}");
+        entry.content = "Routine maintenance scheduling".into();
+        row.local_title = entry.title.clone();
+        row.local_content_head = entry.content.clone();
+        assert!(row.local_parent_id.is_empty());
+        rows.push(row);
+        keys.insert(entry.id.clone(), entry);
+    }
+    classify_candidates(
+        &keys,
+        &CalibratedEmbedder(model),
+        &rows,
+        &MemoryQuery::new(
+            "storage graph transaction rollback isolation validation causality embedding",
+        ),
+        &QuerySettings {
+            fusion: fusion.into(),
+            ..Default::default()
+        },
+        20,
+        0,
+    )
+}
+
+fn assert_empty_calibrated_report(report: &CandidateReport) {
+    assert!(
+        report.merge.is_empty(),
+        "unexpected merge: {:?}",
+        report.merge
+    );
+    assert!(
+        report.parent.is_empty(),
+        "unexpected parent: {:?}",
+        report.parent
+    );
+    assert!(!report.truncated);
+    assert_eq!(report.total_candidates, 0);
+    assert_eq!(report.next_offset, None);
+}
+
+fn assert_calibrated_cases(
+    model: &'static str,
+    noise: &[(&str, f32)],
+    related: f32,
+    duplicate: f32,
+) -> Result<()> {
+    for fusion in ["legacy", "attention", "attention_anchor", "auto"] {
+        assert_empty_calibrated_report(&calibrated_candidates(model, noise, fusion)?);
+        // Exercise each positive against the same unrelated background. Bounds
+        // include the positive without adding artificial low/high anchors.
+        for (id, cosine) in [("related", related), ("duplicate", duplicate)] {
+            let mut specs = noise.to_vec();
+            specs.push((id, cosine));
+            let report = calibrated_candidates(model, &specs, fusion)?;
+            let (expected, empty) = if id == "related" {
+                (&report.parent, &report.merge)
+            } else {
+                (&report.merge, &report.parent)
+            };
+            assert_eq!(
+                expected
+                    .iter()
+                    .map(|row| row.entry.id.as_str())
+                    .collect::<Vec<_>>(),
+                [id],
+                "{model} {fusion}"
+            );
+            assert!(empty.is_empty(), "{model} {fusion}");
+            assert_eq!(report.total_candidates, 1);
+            assert!(!report.truncated);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn classify_candidates_granite_311m_rejects_unrelated_nonconstant_pool() -> Result<()> {
+    assert_calibrated_cases(
+        "granite-311m-r2",
+        &[("noise-a", 0.74), ("noise-b", 0.77), ("noise-c", 0.81)],
+        0.87,
+        0.91,
+    )
+}
+
+#[test]
+fn classify_candidates_m3_rejects_unrelated_nonconstant_pool() -> Result<()> {
+    assert_calibrated_cases(
+        "m3",
+        &[("noise-a", 0.20), ("noise-b", 0.29), ("noise-c", 0.38)],
+        0.65,
+        0.78,
+    )
+}
+
+#[test]
+fn classify_candidates_calibrates_granite_97m_and_chinese_bge() -> Result<()> {
+    for (model, noise, related, duplicate) in [
+        ("granite-97m-r2", [0.74, 0.78, 0.81], 0.865, 0.91),
+        ("bge-base-zh-v1.5", [0.20, 0.30, 0.44], 0.67, 0.79),
+        ("bge-small-zh-v1.5", [0.20, 0.30, 0.44], 0.67, 0.79),
+    ] {
+        let specs = vec![
+            ("noise-a", noise[0]),
+            ("noise-b", noise[1]),
+            ("noise-c", noise[2]),
+        ];
+        assert_calibrated_cases(model, &specs, related, duplicate)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn classify_candidates_single_granite_entry_preserves_absolute_evidence() -> Result<()> {
+    for fusion in ["legacy", "attention", "attention_anchor", "auto"] {
+        let report = calibrated_candidates("granite-311m-r2", &[("duplicate", 0.92)], fusion)?;
+        assert_eq!(report.merge.len(), 1);
+        assert_eq!(report.merge[0].entry.id, "duplicate");
+        assert!(report.parent.is_empty());
+        assert_eq!(report.total_candidates, 1);
+        assert!(!report.truncated);
+        assert_empty_calibrated_report(&calibrated_candidates(
+            "granite-311m-r2",
+            &[("noise", 0.78)],
+            fusion,
+        )?);
+    }
     Ok(())
 }

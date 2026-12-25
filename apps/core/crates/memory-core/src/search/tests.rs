@@ -2,6 +2,176 @@ use super::*;
 use crate::i18n::fixtures::search as text;
 
 #[test]
+fn model_identity_and_calibration_stay_internal_to_the_request() -> anyhow::Result<()> {
+    struct NamedEmbedder;
+    impl Embedder for NamedEmbedder {
+        fn model_id(&self) -> Option<&str> {
+            Some("granite-311m-r2")
+        }
+        fn dims(&self) -> usize {
+            2
+        }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            vec![1.0, 0.0]
+        }
+    }
+    let embedder: Box<dyn Embedder> = Box::new(NamedEmbedder);
+    assert_eq!(Embedder::model_id(&embedder), Some("granite-311m-r2"));
+    assert_eq!(
+        EmbeddingSource::model_id(&embedder),
+        Some("granite-311m-r2")
+    );
+    let default_wire = serde_json::to_value(crate::query::QuerySettings::default())?;
+    let override_settings = crate::query::QuerySettings::default().with_model_calibration("m3");
+    assert_eq!(serde_json::to_value(&override_settings)?, default_wire);
+    let roundtrip: crate::query::QuerySettings = serde_json::from_value(default_wire)?;
+    assert_eq!(roundtrip.resolved_calibration.get(), None);
+    let keys = std::collections::HashMap::<String, crate::MemoryEntry>::new();
+    let rows = Vec::<StoredMemory>::new();
+    let query = crate::MemoryQuery::new("probe");
+    for scored in [false, true] {
+        for settings in [
+            crate::query::QuerySettings::default(),
+            override_settings.clone(),
+        ] {
+            let expected = settings
+                .resolved_calibration
+                .get()
+                .unwrap_or_else(|| ModelCalibration::for_model(Some("granite-311m-r2")));
+            if scored {
+                crate::query::MemoryEngine::recall_local_scored(
+                    &keys, &embedder, &rows, &query, &settings,
+                )?;
+            } else {
+                crate::query::MemoryEngine::recall_local(
+                    &keys, &embedder, &rows, &query, &settings,
+                )?;
+            }
+            assert_eq!(settings.resolved_calibration.get(), Some(expected));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn kw_ablation_with_normalize_ablation_false_does_not_leak_lexical_score() {
+    let mut hit = StoredMemory::new_pending("hit".into());
+    hit.local_title = "storage transaction rollback".into();
+    hit.local_embedding = Some(vec![0.70, (1.0_f32 - 0.70_f32.powi(2)).sqrt()]);
+    let mut miss = hit.clone();
+    miss.id = "miss".into();
+    miss.local_title = "garden planting season".into();
+    let rows = [&hit, &miss];
+    let lexical = crate::rank::LexicalIndex::build(&rows).scores("storage transaction rollback");
+    assert!(lexical[0] > lexical[1]);
+    for max_fusion in [false, true] {
+        let settings = crate::query::QuerySettings {
+            ablate: "kw,recency,hot,tree".into(),
+            normalize_ablation: false,
+            route_on: false,
+            sim_min: 0.0,
+            debug_score: true,
+            max_fusion,
+            ..Default::default()
+        };
+        let ranked = rerank_semantic_with_settings(
+            &rows,
+            &[1.0, 0.0],
+            "storage transaction rollback",
+            &Default::default(),
+            &settings,
+        );
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(
+            ranked[0].1, ranked[1].1,
+            "ablation must remove lexical evidence"
+        );
+        for row in &settings.diagnostics.borrow().scores {
+            assert_eq!(row["kw"], 0.0);
+        }
+    }
+}
+
+#[test]
+fn tiered_recall_keeps_lexical_scale_consistent_across_importance_tiers() -> anyhow::Result<()> {
+    struct FixedEmbedder;
+    impl Embedder for FixedEmbedder {
+        fn dims(&self) -> usize {
+            2
+        }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            vec![1.0, 0.0]
+        }
+    }
+    let titles = [
+        ("important-hit", "important", "storage graph"),
+        ("normal-hit", "normal", "storage graph"),
+        ("normal-noise", "normal", "garden planting"),
+        ("trivial-hit", "trivial", "storage graph"),
+    ];
+    let mut rows = Vec::new();
+    let mut keys = std::collections::HashMap::new();
+    for (id, importance, title) in titles {
+        let entry: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "Context", "tags": [], "title": title, "content": title,
+            "user": "test", "computer": "test", "project": "", "parent_id": "",
+            "created_at": "2026-12-01T00:00:00.000Z",
+            "updated_at": "2026-12-01T00:00:00.000Z", "emotion": -1.0,
+            "importance": importance,
+        }))?;
+        let mut row = StoredMemory::new_pending(id.into());
+        row.local_embedding = Some(vec![0.10, (1.0_f32 - 0.10_f32.powi(2)).sqrt()]);
+        row.local_title = title.into();
+        row.local_content_head = title.into();
+        row.local_importance = importance.into();
+        keys.insert(id.to_owned(), entry);
+        rows.push(row);
+    }
+    let refs: Vec<_> = rows.iter().collect();
+    let query = "storage graph rollback isolation";
+    let expected = crate::rank::LexicalIndex::build(&refs).scores(query);
+    assert!(expected[0] > 0.0 && expected[0] < 1.0);
+    let settings = crate::query::QuerySettings {
+        route_on: false,
+        ablate: "recency,hot,tree".into(),
+        sim_min: 0.0,
+        recall_min_score: 0.0,
+        mmr_lambda: 1.0,
+        debug_score: true,
+        ..Default::default()
+    };
+    let hits = crate::query::MemoryEngine::recall_local_scored(
+        &keys,
+        &FixedEmbedder,
+        &rows,
+        &crate::MemoryQuery::new(query).limit(10),
+        &settings,
+    )?;
+    assert_eq!(
+        settings.diagnostics.borrow().tiers,
+        ["important", "normal", "trivial"]
+    );
+    let diagnostics = settings.diagnostics.borrow();
+    for (index, row) in rows.iter().enumerate() {
+        let score = diagnostics
+            .scores
+            .iter()
+            .find(|score| score["id"] == row.id)
+            .unwrap();
+        let kw = score["kw"].as_f64().unwrap() as f32;
+        assert!(
+            (kw - expected[index]).abs() < 1e-6,
+            "{} lost absolute BM25 coverage",
+            row.id
+        );
+    }
+    let score_for = |id| hits.iter().find(|(_, entry)| entry.id == id).unwrap().0;
+    assert!((score_for("important-hit") - score_for("normal-hit")).abs() < 1e-6);
+    assert!((score_for("important-hit") - score_for("trivial-hit")).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
 fn attention_head_distribution_is_a_probability_over_candidates() {
     let p = head_distribution(&[0.1, 0.9, 0.5], 1.0);
     let total: f32 = p.iter().sum();
@@ -334,11 +504,8 @@ fn rerank_semantic_filters_by_threshold() {
     lexical_noise.local_title = "unrelated phrase".into();
     lexical_noise.local_recall_count = 1000;
     let rows = [&semantic_hit, &lexical_noise];
-    // Pool-min-max (3.0-aligned): the cos span [0.10, 0.45] normalizes to
-    // [0, 1] for both rows, and the BM25 channel normalizes to [0, 1] as well,
-    // so a strong lexical match compensates a zero semantic stretch instead of
-    // being gated. Both rows are admitted and tie; ordering falls back to the
-    // score tie-break by index.
+    // Absolute lexical coverage can outweigh weak semantic evidence without
+    // a hard cosine gate. Keyword ablation must remove that compensation.
     let settings = crate::query::QuerySettings::default();
     let found = rerank_semantic_with_settings(
         &rows,
@@ -349,7 +516,7 @@ fn rerank_semantic_filters_by_threshold() {
     );
     assert_eq!(
         found.iter().map(|row| row.0).collect::<Vec<_>>(),
-        vec![0, 1]
+        vec![1, 0]
     );
     assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 0);
     // With the lexical channel ablated the noise row loses its compensation and
@@ -449,7 +616,7 @@ fn high_baseline_768d_granite_distribution_separates_target_and_filters_noise() 
     ];
     let refs: Vec<&StoredMemory> = rows.iter().collect();
     let tree = crate::engine::build_tree_meta(&refs);
-    let settings = crate::query::QuerySettings::default();
+    let settings = crate::query::QuerySettings::default().with_model_calibration("granite-311m-r2");
     let ranked = rerank_semantic_with_settings_at(
         &refs,
         &query_vec,
@@ -459,7 +626,7 @@ fn high_baseline_768d_granite_distribution_separates_target_and_filters_noise() 
         now,
     );
     // The 0.40/median cos gate is gone (respire 3.0 has no cosine gate); the
-    // narrow 0.72-0.90 granite band is instead separated by pool min-max.
+    // narrow granite band is separated by the active model calibration.
     assert_eq!(
         settings.diagnostics.borrow().cos_gate,
         0.0,
@@ -491,6 +658,9 @@ fn high_baseline_768d_granite_distribution_separates_target_and_filters_noise() 
 fn tiered_recall_reuses_full_pool_bounds_on_768d_high_baseline() -> anyhow::Result<()> {
     struct Fixed768Embedder;
     impl Embedder for Fixed768Embedder {
+        fn model_id(&self) -> Option<&str> {
+            Some("granite-311m-r2")
+        }
         fn dims(&self) -> usize {
             768
         }
@@ -711,7 +881,7 @@ fn centered_mmr_preserves_distinct_topics_on_high_baseline_768d() -> anyhow::Res
 }
 
 #[test]
-fn pool_minmax_calibration_keeps_low_similarity_pool_below_score_floor() {
+fn disabled_cos_gate_preserves_absolute_calibration_on_low_similarity_pool() {
     let mut query = vec![0.0f32; 768];
     query[0] = 1.0;
     let make_low_row = |id: &str, cos: f32| {
@@ -727,67 +897,62 @@ fn pool_minmax_calibration_keeps_low_similarity_pool_below_score_floor() {
     let r_mid = make_low_row("mid", 0.25);
     let r_top = make_low_row("top", 0.30);
     let rows = [&r_low, &r_mid, &r_top];
-    let mut settings = crate::query::QuerySettings::default();
-    settings.fusion = "legacy".into();
-    settings.now = Some(chrono::Utc::now());
-    // No absolute/median cos gate on this path (aligned with respire 3.0): all
-    // three rows are admitted. The default score floor (sim_min=0.10) rejects
-    // the zero-anchor pool minimum, and the stretched low-similarity rows stay
-    // far below 1.0 instead of saturating the semantic axis.
-    let ranked_filtered = rerank_semantic_with_settings(
-        &rows,
-        &query,
-        "completely different query",
-        &Default::default(),
-        &settings,
-    );
-    assert_eq!(
-        settings.diagnostics.borrow().dropped_by_cos,
-        0,
-        "no absolute or median cosine gate drops rows on this path"
-    );
-    assert_eq!(
-        settings.diagnostics.borrow().dropped_by_floor,
-        1,
-        "the zero-anchor pool minimum must fall below the score floor"
-    );
-    assert!(
-        ranked_filtered.iter().all(|(_, score)| *score < 0.50),
-        "low-similarity pool must not stretch to 1.0, got {:?}",
-        ranked_filtered
-    );
-    assert!(
-        ranked_filtered.len() < 3,
-        "the score floor must reject at least the zero-anchor pool minimum"
-    );
-    settings.sim_min = 0.0;
-    let ranked = rerank_semantic_with_settings(
-        &rows,
-        &query,
-        "completely different query",
-        &Default::default(),
-        &settings,
-    );
-    // With the score floor off, the pool minimum (zero semantic anchor) and the
-    // stretched rows all return, ordered by the pool-min-max cosine, and every
-    // score stays well below 1.0.
-    assert_eq!(
-        ranked.len(),
-        3,
-        "with sim_min off every admitted row must return"
-    );
-    assert_eq!(ranked[0].0, 2);
-    assert_eq!(ranked[1].0, 1);
-    assert_eq!(ranked[2].0, 0);
-    assert!(
-        ranked[0].1 < 0.50,
-        "low-similarity pool must keep calibrated low score, got {}",
-        ranked[0].1
-    );
-    assert!(
-        (ranked[0].1 - ranked[2].1) < 0.50,
-        "must not stretch low-similarity pool to [0, 1]"
-    );
+    for cos_min in [None, Some(0.0)] {
+        let mut settings = crate::query::QuerySettings::default();
+        settings.cos_min = cos_min;
+        settings.fusion = "legacy".into();
+        settings.now = Some(chrono::Utc::now());
+        // Without a cosine gate, absolute calibration keeps every unrelated row
+        // below the default score floor (sim_min=0.10).
+        let ranked_filtered = rerank_semantic_with_settings(
+            &rows,
+            &query,
+            "completely different query",
+            &Default::default(),
+            &settings,
+        );
+        assert_eq!(
+            settings.diagnostics.borrow().dropped_by_cos,
+            0,
+            "no absolute or median cosine gate drops rows on this path"
+        );
+        assert_eq!(
+            settings.diagnostics.borrow().dropped_by_floor,
+            3,
+            "all unrelated rows must fall below the score floor"
+        );
+        assert!(
+            ranked_filtered.is_empty(),
+            "low-similarity pool must not stretch to 1.0, got {:?}",
+            ranked_filtered
+        );
+        settings.sim_min = 0.0;
+        let ranked = rerank_semantic_with_settings(
+            &rows,
+            &query,
+            "completely different query",
+            &Default::default(),
+            &settings,
+        );
+        // With the score floor off, every row returns with a calibrated low score.
+        assert_eq!(
+            ranked.len(),
+            3,
+            "with sim_min off every admitted row must return"
+        );
+        assert_eq!(ranked[0].0, 2);
+        assert_eq!(ranked[1].0, 1);
+        assert_eq!(ranked[2].0, 0);
+        assert!(
+            ranked[0].1 < 0.20,
+            "low-similarity pool must keep calibrated low score, got {}",
+            ranked[0].1
+        );
+        assert!(
+            (ranked[0].1 - ranked[2].1) < 0.20,
+            "must not stretch low-similarity pool to [0, 1]"
+        );
+    }
 }
 
 #[test]
@@ -810,7 +975,7 @@ fn default_path_has_no_cosine_gate_and_lexical_orders_by_bm25() {
     let rows = [&r0, &r1, &r2, &r3];
 
     // Default path: no 0.40/median cosine gate (respire 3.0 gates nothing);
-    // ordering comes from pool min-max cosine plus BM25, and the strongest
+    // ordering comes from calibrated cosine plus BM25, and the strongest
     // lexical match is admitted even though its cosine sits mid-pack.
     let mut settings = crate::query::QuerySettings::default();
     settings.now = Some(chrono::Utc::now());
@@ -846,7 +1011,7 @@ fn default_path_has_no_cosine_gate_and_lexical_orders_by_bm25() {
         &Default::default(),
         &kw_ablated,
     );
-    // With the lexical channel ablated, scores come from the pool-min-max
+    // With the lexical channel ablated, scores come from calibrated
     // cosine alone: the strongest cosine (0.90) must outrank the mid-pack
     // exact-title row; the gate itself is gone (3.0 gates nothing).
     assert_eq!(
@@ -969,7 +1134,7 @@ fn granite_narrow_band_separates_target_without_cosine_gate() {
         make_row("target", 0.90, &recent, "Target note"),
     ];
     let refs: Vec<&StoredMemory> = rows.iter().collect();
-    let settings = crate::query::QuerySettings::default();
+    let settings = crate::query::QuerySettings::default().with_model_calibration("granite-311m-r2");
     let ranked = rerank_semantic_with_settings_at(
         &refs,
         &query_vec,
@@ -1018,13 +1183,7 @@ fn granite_narrow_band_separates_target_without_cosine_gate() {
 
 #[test]
 fn all_equal_cosine_pool_degrades_without_panic() {
-    // respire 3.0 semantic.go minMax: a constant channel maps to all zeros.
-    // With semantic == 0 and w_sem > 0 the aux term is capped at
-    // aux_cap_ratio * semantic == 0 (rerank.rs aux computation), so recency /
-    // hot / tree_axis contribute NOTHING here and every fused score lands at
-    // 0.0 — the assertion below. Ordering therefore falls back to the stable
-    // index tie-break, not to the lexical/aux channels. A fabricated semantic
-    // spread would reorder rows; the pool must not panic and scores stay finite.
+    // Equal cosines below the Granite noise floor carry no semantic evidence.
     fn vec768_with_cos(cos: f32) -> Vec<f32> {
         let mut v = vec![0.0f32; 768];
         v[0] = cos;
@@ -1049,7 +1208,8 @@ fn all_equal_cosine_pool_degrades_without_panic() {
         make_row("third-note", &recent, "Third equal note"),
     ];
     let refs: Vec<&StoredMemory> = rows.iter().collect();
-    let mut settings = crate::query::QuerySettings::default();
+    let mut settings =
+        crate::query::QuerySettings::default().with_model_calibration("granite-311m-r2");
     settings.now = Some(now);
     settings.sim_min = 0.0;
     settings.debug_score = true;
@@ -1068,22 +1228,25 @@ fn all_equal_cosine_pool_degrades_without_panic() {
     );
     assert!(
         !ranked.is_empty(),
-        "an all-equal pool must still return rows through the aux channels"
+        "with sim_min off the equal pool must return finite scores"
     );
     for (idx, score) in &ranked {
         assert!(score.is_finite(), "row {} must have a finite score", idx);
         assert!(*score <= 1.0, "row {} score must stay within [0, 1]", idx);
-        assert_eq!(*score, 0.0, "a constant pool has no semantic spread, so the shared aux cap leaves every score at zero");
+        assert_eq!(
+            *score, 0.0,
+            "cosine below the model floor has no semantic evidence or auxiliary allowance"
+        );
     }
     let scores = settings.diagnostics.borrow();
     for row in &scores.scores {
         assert_eq!(
             row["sem"], 0.0,
-            "a constant cosine pool must map the semantic anchor to zero"
+            "cosine below the model floor must map the semantic anchor to zero"
         );
         assert_eq!(
             row["stretch"], 0.0,
-            "a constant cosine pool must map stretch to zero"
+            "cosine below the model floor must map stretch to zero"
         );
     }
     // Ordering falls back to the stable index tie-break: no row may be dropped
