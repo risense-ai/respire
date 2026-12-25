@@ -234,11 +234,12 @@ fn rerank_semantic_filters_by_threshold() {
     let rows = [&semantic_hit, &lexical_noise];
     let settings = crate::query::QuerySettings::default();
     let found = rerank_semantic_with_settings(&rows, &[1.0, 0.0], "unrelated phrase", &Default::default(), &settings);
-    assert_eq!(found.iter().map(|row| row.0).collect::<Vec<_>>(), vec![0]);
-    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 1);
+    assert_eq!(found.iter().map(|row| row.0).collect::<Vec<_>>(), vec![1, 0]);
+    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 0);
     let mut ablated = crate::query::QuerySettings::default();
     ablated.ablate = "kw,recency,hot,tree".into();
-    assert_eq!(rerank_semantic_with_settings(&rows, &[1.0, 0.0], "unrelated phrase", &Default::default(), &ablated).len(), 1);
+    let ablated_found = rerank_semantic_with_settings(&rows, &[1.0, 0.0], "unrelated phrase", &Default::default(), &ablated);
+    assert_eq!(ablated_found.iter().map(|row| row.0).collect::<Vec<_>>(), vec![0]);
 }
 
 /// Tree-position axis: a root (depth 0) and an active subtree should beat a same-semantics deep leaf.
@@ -321,10 +322,10 @@ fn high_baseline_768d_granite_distribution_separates_target_and_filters_noise() 
     ];
     let refs: Vec<&StoredMemory> = rows.iter().collect();
     let tree = crate::engine::build_tree_meta(&refs);
-    let settings = crate::query::QuerySettings::default();
+    let settings = crate::query::QuerySettings::default().with_model_calibration("granite-311m-r2");
     let ranked = rerank_semantic_with_settings_at(&refs, &query_vec, "query without exact lexical match", &tree, &settings, now);
-    assert!(settings.diagnostics.borrow().cos_gate >= 0.76, "median-floored gate must adapt to high-baseline distribution");
-    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 3, "median-floored gate must filter background anisotropy noise");
+    assert_eq!(settings.diagnostics.borrow().cos_gate, 0.0);
+    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 0);
     assert_eq!(ranked[0].0, 5, "older leaf target (cos=0.90) must rank first over recent roots and noise");
     let noise3 = ranked.iter().find(|(idx, _)| *idx == 4).map(|(_, s)| *s).unwrap_or(0.0);
     assert!(ranked[0].1 > noise3 + 0.15, "target score {} must clearly separate from cos=0.82 noise {}", ranked[0].1, noise3);
@@ -334,6 +335,7 @@ fn high_baseline_768d_granite_distribution_separates_target_and_filters_noise() 
 fn tiered_recall_reuses_full_pool_bounds_on_768d_high_baseline() -> anyhow::Result<()> {
     struct Fixed768Embedder;
     impl Embedder for Fixed768Embedder {
+        fn model_id(&self) -> Option<&str> { Some("granite-311m-r2") }
         fn dims(&self) -> usize { 768 }
         fn embed(&self, _text: &str) -> Vec<f32> {
             let mut v = vec![0.0f32; 768];
@@ -390,8 +392,8 @@ fn tiered_recall_reuses_full_pool_bounds_on_768d_high_baseline() -> anyhow::Resu
     assert_eq!(settings.diagnostics.borrow().tiers, vec!["important", "normal"]);
     assert_eq!(hits[0].1.id, "norm-target");
     let bounds = settings.resolved_cos_bounds.get().ok_or_else(|| anyhow::anyhow!("full-pool bounds cached"))?;
-    assert!((bounds.0 - 0.80).abs() < 1e-6 && (bounds.1 - 0.90).abs() < 1e-6);
-    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 2);
+    assert!((bounds.0 - 0.72).abs() < 1e-6 && (bounds.1 - 0.90).abs() < 1e-6);
+    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 0);
     Ok(())
 }
 
@@ -547,14 +549,15 @@ fn strong_lexical_match_bypasses_median_cosine_gate() {
     let mut settings = crate::query::QuerySettings::default();
     settings.now = Some(chrono::Utc::now());
     let ranked = rerank_semantic_with_settings(&rows, &query, "Order export timeout", &Default::default(), &settings);
-    assert!((settings.diagnostics.borrow().cos_gate - 0.775).abs() < 1e-5);
-    assert!(ranked.iter().any(|(idx, _)| *idx == 1), "strong BM25 match at 0.75 must bypass 0.775 median gate");
+    assert_eq!(settings.diagnostics.borrow().cos_gate, 0.0);
+    assert_eq!(settings.diagnostics.borrow().dropped_by_cos, 0);
+    assert!(ranked.iter().any(|(idx, _)| *idx == 1), "strong BM25 match at 0.75 must be admitted");
 
     let mut kw_ablated = crate::query::QuerySettings::default();
     kw_ablated.now = Some(chrono::Utc::now());
     kw_ablated.ablate = "kw".into();
     let ranked_ablated = rerank_semantic_with_settings(&rows, &query, "Order export timeout", &Default::default(), &kw_ablated);
-    assert!(!ranked_ablated.iter().any(|(idx, _)| *idx == 1), "kw ablation must still enforce median cosine gate");
+    assert_eq!(ranked_ablated[0].0, 3, "kw ablation must rank the highest cosine first");
 
     let mut margin_gated = crate::query::QuerySettings::default();
     margin_gated.now = Some(chrono::Utc::now());

@@ -18,6 +18,46 @@ func TestLoadPreferencesMissingFileStartsWizard(t *testing.T) {
 	if prefs.OnboardingStep != "language" || prefs.OnboardingSyncChoice != "" {
 		t.Fatalf("unexpected first-run step state: %+v", prefs)
 	}
+	if !prefs.TelemetryEnabled {
+		t.Fatal("fresh install must enable telemetry by default")
+	}
+}
+
+func TestTelemetryPreferencesMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want bool
+	}{
+		{"legacy", `{"theme":"dark"}`, true},
+		{"enabled", `{"telemetryEnabled":true}`, true},
+		{"disabled", `{"telemetryEnabled":false}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			if err := os.WriteFile(path, []byte(tc.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := loadPreferencesFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.TelemetryEnabled != tc.want {
+				t.Fatalf("loaded telemetry = %v, want %v", loaded.TelemetryEnabled, tc.want)
+			}
+			var imported Preferences
+			var stored map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tc.data), &imported); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.data), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if got := MigratePreferences(imported, stored).TelemetryEnabled; got != tc.want {
+				t.Fatalf("imported telemetry = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestLoadPreferencesLegacyFileMigratesToCompleted(t *testing.T) {

@@ -22,6 +22,7 @@ for (const [suite, testRunner] of [
   ["models-page", true],
   ["settings-proxy", false],
   ["settings-lan", false],
+  ["telemetry-timer", true],
   ["prototype-and-budget", true],
 ]) {
   const file = suite === "prototype-and-budget" ? "scripts/test-prototype-and-budget.mjs" : `scripts/test-${suite}.cjs`;
@@ -53,6 +54,7 @@ try {
   run(process.execPath, ["scripts/test-core-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-v1-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-telemetry-e2e.mjs"]);
   run(process.execPath, ["scripts/test-feedback-e2e.mjs"]);
   run(process.execPath, ["scripts/test-integrations-stream-e2e.mjs"]);
   run(process.execPath, ["scripts/test-layout-stability-e2e.mjs"]);

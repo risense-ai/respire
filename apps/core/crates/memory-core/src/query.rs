@@ -256,6 +256,9 @@ pub struct QuerySettings {
     #[serde(skip)]
     pub resolved_cos_min: std::cell::Cell<Option<f32>>,
     #[serde(skip)]
+    /// Request-scoped override or inferred calibration; use fresh settings after a model change.
+    pub resolved_calibration: std::cell::Cell<Option<crate::search::ModelCalibration>>,
+    #[serde(skip)]
     pub resolved_cos_bounds: std::cell::Cell<Option<(f32, f32)>>,
     #[serde(skip)]
     pub lexical_scores: std::cell::RefCell<Option<std::collections::HashMap<String, f32>>>,
@@ -281,6 +284,11 @@ pub struct RecallDiagnostics {
 }
 
 impl QuerySettings {
+    pub fn with_model_calibration(self, model: &str) -> Self {
+        self.resolved_calibration.set(Some(crate::search::ModelCalibration::for_model(Some(model))));
+        self
+    }
+
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("cos_min", self.cos_min), ("cos_relative_ratio", self.cos_relative_ratio),
@@ -348,6 +356,7 @@ impl Default for QuerySettings {
             debug_score: false,
             resolved_cos_min: Default::default(),
             resolved_cos_bounds: Default::default(),
+            resolved_calibration: Default::default(),
             lexical_scores: Default::default(),
             lexical_indexes: Default::default(),
             diagnostics: Default::default(),

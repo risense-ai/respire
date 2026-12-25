@@ -15,6 +15,7 @@ use crate::StoredMemory;
 /// Semantic-embed trait.
 /// Demo uses HashingEmbedder (zero deps); production can swap fastembed/bge.
 pub trait Embedder: Send + Sync {
+    fn model_id(&self) -> Option<&str> { None }
     fn dims(&self) -> usize;
     fn embed(&self, text: &str) -> Vec<f32>;
     /// Preserve native inference errors before any storage mutation.
@@ -36,12 +37,14 @@ pub trait Embedder: Send + Sync {
 
 /// Request-scoped sources may borrow synchronous host transport without crossing threads.
 pub trait EmbeddingSource {
+    fn model_id(&self) -> Option<&str> { None }
     fn dims(&self) -> usize;
     fn try_embed(&self, text: &str) -> anyhow::Result<Vec<f32>>;
     fn try_embed_query(&self, text: &str) -> anyhow::Result<Vec<f32>>;
     fn split_text(&self, text: &str) -> anyhow::Result<Vec<String>>;
 }
 impl<T: Embedder + ?Sized> EmbeddingSource for T {
+    fn model_id(&self) -> Option<&str> { Embedder::model_id(self) }
     fn dims(&self) -> usize { Embedder::dims(self) }
     fn try_embed(&self, text: &str) -> anyhow::Result<Vec<f32>> { Embedder::try_embed(self, text) }
     fn try_embed_query(&self, text: &str) -> anyhow::Result<Vec<f32>> { Embedder::try_embed_query(self, text) }
@@ -71,6 +74,7 @@ impl Default for HashingEmbedder {
 }
 
 impl<T: Embedder + ?Sized> Embedder for Box<T> {
+    fn model_id(&self) -> Option<&str> { (**self).model_id() }
     fn try_embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
         (**self).try_embed(text)
     }
@@ -452,12 +456,28 @@ pub fn routing(query: &str, settings: &crate::query::QuerySettings) -> respire_p
     }
 }
 
+mod attention;
+mod calibration;
+pub use calibration::{ModelCalibration, resolve_cos_bounds, resolve_cos_gate};
+use calibration::{entry_cosine, pool_cos_bounds, stretch_cosine};
 mod rerank;
 pub use rerank::{
     document_text, rerank_locally, rerank_semantic, rerank_semantic_with_settings,
-    rerank_semantic_with_settings_at, resolve_cos_bounds, resolve_cos_gate,
+    rerank_semantic_with_settings_at,
 };
 
 #[cfg(test)]
 #[path = "search/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "search/calibration_tests.rs"]
+mod calibration_tests;
+
+#[cfg(test)]
+#[path = "search/attention_tests.rs"]
+mod attention_tests;
+
+#[cfg(test)]
+#[path = "search/rerank_tests.rs"]
+mod rerank_tests;

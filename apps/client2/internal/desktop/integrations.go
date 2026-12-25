@@ -264,6 +264,7 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 		"message":    mcpJob.Message,
 		"error":      mcpJob.Error,
 	}
+	d.telemetry.observeAgents(targets)
 	return map[string]any{
 		"cli":      cliState,
 		"mcp":      mcpState,
