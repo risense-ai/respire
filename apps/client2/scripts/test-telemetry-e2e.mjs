@@ -133,8 +133,7 @@ for (const language of ["en", "zh"]) {
     });
     context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
     // Refuse public requests even if the UI accidentally tries to submit the preview.
-    await context.route("**/*", route => {
-      if (new URL(route.request().url()).origin === new URL(fixture.url).origin) return route.continue();
+    await context.route(url => url.origin !== new URL(fixture.url).origin, route => {
       errors.push(`Unexpected external request: ${route.request().url()}`);
       return route.abort();
     });
@@ -271,8 +270,7 @@ test("wizard and quickpanel emit view entry and exit beacons", async t => {
     assert.deepEqual([...errors, ...fixture.errors], []);
   });
   context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
-  await context.route("**/*", route => {
-    if (new URL(route.request().url()).origin === new URL(fixture.url).origin) return route.continue();
+  await context.route(url => url.origin !== new URL(fixture.url).origin, route => {
     errors.push(`Unexpected external request: ${route.request().url()}`);
     return route.abort();
   });
