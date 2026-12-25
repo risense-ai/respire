@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -92,14 +93,17 @@ func (d *desktop) notifyUIStream() {
 	}
 }
 
-func (d *desktop) buildStateSnapshot(ctx context.Context) map[string]any {
+func (d *desktop) buildStateSnapshot(ctx context.Context) (map[string]any, error) {
 	hCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	h, body, healthErr := d.m.DashboardHealth(hCtx)
 	cancel()
 	auto, autoErr := d.isAutostartEnabled()
 	info, readErr := d.m.Installed()
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, readErr
+	}
 	var external *host.ExternalRuntime
-	if readErr != nil && os.IsNotExist(readErr) {
+	if errors.Is(readErr, os.ErrNotExist) {
 		eCtx, eCancel := context.WithTimeout(ctx, 2*time.Second)
 		externalItem, externalErr := d.m.External(eCtx)
 		eCancel()
@@ -113,7 +117,6 @@ func (d *desktop) buildStateSnapshot(ctx context.Context) map[string]any {
 	connected := healthErr == nil
 	state := map[string]any{
 		"lan":             d.m.LanState(ctx, h, healthErr),
-		"vmCapabilities":  []string{"models-vm.v1", "accounts-vm.v1"},
 		"probedCombos":    d.modelsHub.list(modelScopeKey(h)),
 		"version":         version,
 		"platform":        host.Platform(),
@@ -142,16 +145,25 @@ func (d *desktop) buildStateSnapshot(ctx context.Context) map[string]any {
 	}
 	if !connected {
 		state["connectionError"] = healthErr.Error()
+		if host.IsUnavailable(healthErr) {
+			if hasToken, sessionErr := d.m.LocalSessionHasToken(); sessionErr == nil {
+				state["localSessionHasToken"] = hasToken
+			} else {
+				state["localSessionError"] = sessionErr.Error()
+			}
+		}
 	} else {
 		state["engine"] = d.m.EngineSnapshot(h.InstallationRoot, h.Exe)
 	}
 	if autoErr != nil {
 		state["autostartError"] = autoErr.Error()
 	}
-	if address, addressErr := d.m.DeviceServerAddress(); addressErr == nil {
+	if address, addressErr := d.m.DeviceServerAddress(); addressErr != nil {
+		state["serverAddressError"] = addressErr.Error()
+	} else {
 		state["serverAddress"] = address
 	}
-	return state
+	return state, nil
 }
 
 func updaterState(d *desktop) any {
@@ -179,7 +191,10 @@ func (d *desktop) shouldDebounceDisconnect(connected bool) bool {
 }
 
 func (d *desktop) buildUIPayload(ctx context.Context) ([]byte, bool) {
-	state := d.buildStateSnapshot(ctx)
+	state, err := d.buildStateSnapshot(ctx)
+	if err != nil {
+		return nil, false
+	}
 	connected, _ := state["connected"].(bool)
 	if d.shouldDebounceDisconnect(connected) {
 		return nil, false

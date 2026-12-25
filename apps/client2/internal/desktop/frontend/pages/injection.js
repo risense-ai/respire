@@ -6,8 +6,7 @@ import { t } from "../ui/i18n.js";
 export function injection(root, ctx) {
   let state = null,
     showAll = false,
-    loading = false,
-    pollTimer = null;
+    loading = false;
 
   const icon = (item) => {
     const ic = hostIcons[item.id];
@@ -99,16 +98,6 @@ export function injection(root, ctx) {
     renderAgents();
   };
 
-  const schedulePoll = () => {
-    clearTimeout(pollTimer);
-    if (!root.isConnected || !state) return;
-    const busy =
-      state.cli?.busy ||
-      state.mcp?.busy ||
-      (state.targets || []).some((it) => it.busy);
-    if (busy) pollTimer = setTimeout(load, 1500);
-  };
-
   async function load() {
     if (loading || !root.isConnected) return;
     loading = true;
@@ -117,7 +106,6 @@ export function injection(root, ctx) {
       if (!root.isConnected) return;
       state = next;
       render();
-      schedulePoll();
     } catch (err) {
       if (root.isConnected)
         $("[data-agents]", root).innerHTML = `<div class="empty">${h(err.message)}</div>`;
@@ -139,7 +127,6 @@ export function injection(root, ctx) {
       api("integrations-toggle", { kind, enable })
         .then(() => {
           if (kind !== "activity") notify(t("Applying in background..."));
-          schedulePoll();
         })
         .catch((err) => {
           notify(err.message, true);
@@ -162,7 +149,6 @@ export function injection(root, ctx) {
       api("integrations-toggle", { kind: "agent", id, enable })
         .then(() => {
           notify(t("Applying in background..."));
-          schedulePoll();
         })
         .catch((err) => {
           notify(err.message, true);
@@ -210,7 +196,6 @@ export function injection(root, ctx) {
     refresh: load,
     update: () => {},
     dispose() {
-      clearTimeout(pollTimer);
       document.removeEventListener("respire-integrations", onStream);
     },
   };

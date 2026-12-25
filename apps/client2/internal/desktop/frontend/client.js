@@ -185,18 +185,34 @@ function setRefreshText(element, value) {
   const text = value == null ? "" : `${value}`;
   if (element.textContent !== text) element.textContent = text;
 }
+function renderChrome(withAppearance = true) {
+  if (withAppearance) appearance();
+  $("#connection-dot").classList.toggle("online", Boolean(ctx.desktop?.connected));
+  setRefreshText($("#connection-label"), ctx.desktop.connected
+    ? t(i18nMessages.m3053ee2f4c18204a)
+    : t(i18nMessages.mcef1537a814bdc68));
+  setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
+  setRefreshText($("#client-platform"), ctx.desktop.platform);
+  const s = ctx.status?.summary || {}, sync = s.sync_live || {};
+  setRefreshText($("#nav-memory-count"), number(s.local_alive));
+  setRefreshText($("#status-summary"), ctx.desktop.connected
+    ? currentLanguage() === "zh"
+      ? `${number(s.local_alive)}${i18nMessages.mb744c153d9ad8e8d}${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
+      : `${number(s.local_alive)} memories · ${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
+    : t(i18nMessages.mcef1537a814bdc68));
+  setRefreshText($("#sync-summary"), ctx.statusError
+    ? i18nMessages.m23dfe4404e8a5ebe
+    : currentLanguage() === "zh"
+      ? `${i18nMessages.me0a0d9df9e272b07}${sync.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sync.pending)}${i18nMessages.m49025184d9da0006}${number(sync.conflicts)}`
+      : `Sync ${sync.phase || "—"} · pending ${number(sync.pending)} · conflicts ${number(sync.conflicts)}`);
+  view?.update?.();
+}
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
     ctx.desktop = await api("state");
     appearance();
-    $("#connection-dot").classList.toggle("online", ctx.desktop.connected);
-    setRefreshText($("#connection-label"), ctx.desktop.connected
-      ? t(i18nMessages.m3053ee2f4c18204a)
-      : t(i18nMessages.mcef1537a814bdc68));
-    setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
-    setRefreshText($("#client-platform"), ctx.desktop.platform);
     if (ctx.desktop.connected) {
       const statusScope = `${ctx.desktop.health?.account_id || ""}|${ctx.desktop.health?.instance_id || ""}`;
       try {
@@ -215,20 +231,7 @@ async function refresh() {
       ctx.statusScope = "";
       ctx.statusError = ctx.desktop.connectionError || t(i18nMessages.mcef1537a814bdc68);
     }
-    const s = ctx.status?.summary || {};
-    setRefreshText($("#nav-memory-count"), number(s.local_alive));
-    setRefreshText($("#status-summary"), ctx.desktop.connected
-      ? currentLanguage() === "zh"
-        ? `${number(s.local_alive)}${i18nMessages.mb744c153d9ad8e8d}${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
-        : `${number(s.local_alive)} memories · ${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
-      : t(i18nMessages.mcef1537a814bdc68));
-    const sync = s.sync_live || {};
-    setRefreshText($("#sync-summary"), ctx.statusError
-      ? i18nMessages.m23dfe4404e8a5ebe
-      : currentLanguage() === "zh"
-        ? `${i18nMessages.me0a0d9df9e272b07}${sync.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sync.pending)}${i18nMessages.m49025184d9da0006}${number(sync.conflicts)}`
-        : `Sync ${sync.phase || "—"} · pending ${number(sync.pending)} · conflicts ${number(sync.conflicts)}`);
-    view?.update?.();
+    renderChrome(false);
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -412,25 +415,16 @@ ctx.desktop = p.desktop;
 ctx.status = p.status ?? ctx.status;
 ctx.statusScope = p.statusScope ?? ctx.statusScope;
 ctx.statusError = p.statusError ?? "";
-appearance();
-$("#connection-dot").classList.toggle("online", !!ctx.desktop.connected);
-setRefreshText($("#connection-label"), ctx.desktop.connected ? t(i18nMessages.m3053ee2f4c18204a) : t(i18nMessages.mcef1537a814bdc68));
-setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
-setRefreshText($("#client-platform"), ctx.desktop.platform);
-const s = ctx.status?.summary || {}, sy = s.sync_live || {};
-setRefreshText($("#nav-memory-count"), number(s.local_alive));
-setRefreshText($("#status-summary"), ctx.desktop.connected ? currentLanguage() === "zh" ? `${number(s.local_alive)}${i18nMessages.mb744c153d9ad8e8d}${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}` : `${number(s.local_alive)} memories · ${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}` : t(i18nMessages.mcef1537a814bdc68));
-setRefreshText($("#sync-summary"), ctx.statusError ? i18nMessages.m23dfe4404e8a5ebe : currentLanguage() === "zh" ? `${i18nMessages.me0a0d9df9e272b07}${sy.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sy.pending)}${i18nMessages.m49025184d9da0006}${number(sy.conflicts)}` : `Sync ${sy.phase || "—"} · pending ${number(sy.pending)} · conflicts ${number(sy.conflicts)}`);
 if (p.integrations) document.dispatchEvent(new CustomEvent("respire-integrations", { detail: p.integrations }));
-view?.update?.();
+renderChrome();
 }
 function startUIStream() {
 if (uiES || typeof EventSource === "undefined") return;
 try {
 uiES = new EventSource("/api/ui-stream");
-uiES.addEventListener("ui-state", (e) => { uiLive = true; clearTimeout(pollTimer); try { applyUI(JSON.parse(e.data)); } catch {} });
-uiES.onerror = () => { uiLive = false; uiES?.close(); uiES = null; clearTimeout(pollTimer); pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden)); };
-} catch { uiLive = false; }
+uiES.addEventListener("ui-state", (e) => { uiLive = ctx.uiLive = true; clearTimeout(pollTimer); try { applyUI(JSON.parse(e.data)); } catch {} });
+uiES.onerror = () => { uiLive = ctx.uiLive = false; uiES?.close(); uiES = null; clearTimeout(pollTimer); pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden)); };
+} catch { uiLive = ctx.uiLive = false; }
 }
 async function poll() {
 if (uiLive) return;
@@ -513,7 +507,7 @@ route();
 const firstPoll = poll();
 startUIStream();
 try {
-await restorePendingRecoveryMaterials(ctx);
+await restorePendingRecoveryMaterials();
 } catch (error) {
 notify(error.message, true);
 }

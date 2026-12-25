@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
 	"net/http"
 	"os"
 	"strings"
@@ -40,29 +38,6 @@ type feedbackPromptInput struct {
 	IncludeDiagnostics bool                  `json:"includeDiagnostics"`
 	AllowStar          bool                  `json:"allowStar"`
 	ClientErrors       []feedbackClientError `json:"clientErrors,omitempty"`
-}
-
-var errFeedbackForbidden = errors.New("desktop feedback action requires a JSON POST from the client")
-
-func decodeFeedbackJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if r.Method != http.MethodPost || r.Header.Get("X-Respire-Client") != "1" || mediaErr != nil || media != "application/json" {
-		return errFeedbackForbidden
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, feedbackMaxBody))
-	if err != nil {
-		return err
-	}
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	var extra any
-	if trailing := dec.Decode(&extra); trailing != io.EOF {
-		return errors.New("feedback request must contain one JSON object")
-	}
-	return nil
 }
 
 func (d *desktop) openExternalFeedbackURL(targetURL string) error {
@@ -100,9 +75,9 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 
 	case "/api/feedback-prompt":
 		var input feedbackPromptInput
-		if err := decodeFeedbackJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, feedbackMaxBody, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errFeedbackForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeError(status, err)
@@ -136,9 +111,9 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 
 	case "/api/feedback-launch":
 		var input feedbackLaunchInput
-		if err := decodeFeedbackJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, feedbackMaxBody, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errFeedbackForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeError(status, err)
@@ -200,9 +175,9 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 
 	case "/api/feedback-open-github":
 		var input feedbackOpenInput
-		if err := decodeFeedbackJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, feedbackMaxBody, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errFeedbackForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeError(status, err)

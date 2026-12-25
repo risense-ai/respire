@@ -183,6 +183,36 @@ export async function startModelsFixture({ scenario = {} } = {}) {
           }),
         });
       }
+      case "/api/models-vm": {
+        const runCmd = (name, args = {}) => execute({ name, id: `vm-${++sequence}`, args, confirmed: true }).envelope;
+        const inventories = Object.fromEntries(["granite-311m-r2", "granite-97m-r2", "m3", "bge-base-zh-v1.5"].map(m => {
+          const defs = MODEL_VARIANTS[m] || [["quantized", 102400]];
+          const set = installed.get(m);
+          return [m, {
+            model: m, model_dir: `models/${m}`, tokenizer_installed: hasModel(m), cpu_container_ready: true,
+            variants: defs.map(([name, size]) => ({ name, size, bytes: size, installed: Boolean(set?.has(name)), path: set?.has(name) ? `models/${m}/${variantPath(name)}` : "" })),
+          }];
+        }));
+        return reply({
+          scope: `${health.instance_id}/${health.account_id}/${health.generation}`,
+          probed: [...probed],
+          inventories, inventoryErrors: {},
+          operations: scenario.operations ?? [...jobs.values()].filter(job => job.state === "running"),
+          profileState: { catalog: { summary: { active } }, progress: { summary: { operation: modelOperation(), switch: { state: "ready" } } } },
+          agentConfig: runCmd("agent_config"), legacyEngine: runCmd("model_engine"), classificationConfig: runCmd("classification_config", { backend: "ds" }),
+        });
+      }
+      case "/api/accounts-vm": {
+        const runCmd = (name, args = {}) => execute({ name, id: `vm-${++sequence}`, args, confirmed: true }).envelope;
+        return reply({ pendingAuth: {}, accounts: runCmd("account_list"), spaces: runCmd("space_list"), serverAddress: scenario.state?.serverAddress || "" });
+      }
+      case "/api/account-server-save": {
+        execute({ name: "server_set", id: `vm-${++sequence}`, args: { addr: body.addr }, confirmed: true });
+        execute({ name: "autosync_set", id: `vm-${++sequence}`, args: { enabled: Boolean(body.autosync) }, confirmed: true });
+        return reply({ saved: true });
+      }
+      case "/api/auth-settle": return reply({ settled: true });
+      case "/api/auth-pending": return reply({});
       case "/api/model-profile-state": return reply({ catalog: { summary: { active } }, progress: { summary: { operation: modelOperation(), switch: { state: "ready" } } } });
       case "/api/model-download": {
         const { model, variant } = body;

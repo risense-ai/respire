@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -268,29 +266,6 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 	}
 }
 
-func decodeIntegrationJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if r.Method != http.MethodPost || r.Header.Get("X-Respire-Client") != "1" || mediaErr != nil || media != "application/json" {
-		return errIntegrationForbidden
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil {
-		return err
-	}
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	var extra any
-	if trailing := dec.Decode(&extra); trailing != io.EOF {
-		return errors.New("integration request must contain one JSON object")
-	}
-	return nil
-}
-
-var errIntegrationForbidden = errors.New("desktop integration action requires a JSON POST from the client")
-
 func (d *desktop) runIntegrationBackground(kind, targetID, startMsg string, fn func(context.Context) (string, error)) integrationJob {
 	job := d.integrations.start(kind, targetID, startMsg)
 	d.notifyUIStream()
@@ -376,9 +351,9 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 			Enable bool   `json:"enable"`
 			Mirror bool   `json:"mirror"`
 		}
-		if err := decodeIntegrationJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, 4096, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errIntegrationForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeError(status, err)
@@ -462,9 +437,9 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 
 	case "/api/integrations-cleanup-legacy":
 		var input struct{}
-		if err := decodeIntegrationJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, 4096, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errIntegrationForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeError(status, err)
@@ -489,9 +464,9 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 
 	case "/api/integrations-clear-grants":
 		var input struct{}
-		if err := decodeIntegrationJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, 4096, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errIntegrationForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeError(status, err)

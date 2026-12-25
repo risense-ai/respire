@@ -3,11 +3,37 @@ package desktop
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
 	"regexp"
 	"strings"
 
 	"respire-client2/internal/host"
 )
+
+var errClientForbidden = errors.New("desktop action requires a JSON POST from the client")
+
+func decodeClientJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if r.Method != http.MethodPost || r.Header.Get("X-Respire-Client") != "1" || mediaErr != nil || media != "application/json" {
+		return errClientForbidden
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return errors.New("desktop action must contain one JSON object")
+	}
+	return nil
+}
 
 var (
 	winVerbatimUNC   = regexp.MustCompile(`(?i)\\\\\?\\UNC\\`)

@@ -202,16 +202,9 @@ export function accountSteps(wizard, {
     try {
       validateAuthentication(wizard.state.accountMode, values);
       const envelope = await runAuthentication(wizard.state.accountMode, values);
-      if (ctx.desktop?.vmCapabilities?.includes("accounts-vm.v1")) {
-        const settled = await api("auth-settle", { kind: "session" });
-        if (settled?.status) ctx.status = settled.status;
-        await ctx.refresh();
-      } else {
-        for (let i = 0; i < 10 && !session().has_token; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          await ctx.refresh();
-        }
-      }
+      const settled = await api("auth-settle", { kind: "session" });
+      if (settled?.status) ctx.status = settled.status;
+      await ctx.refresh();
       if (!session().has_token) throw Error(i18nMessages.mdb367cb6aae9f2dd);
       wizard.state.material = issuedRecoveryMaterial(envelope);
       wizard.state.accountPhase = "autosync";
@@ -247,19 +240,9 @@ export function accountSteps(wizard, {
     try {
       wizard.state.autoSync = enabled;
       await execute("autosync_set", { enabled });
-      let reported;
-      if (ctx.desktop?.vmCapabilities?.includes("accounts-vm.v1")) {
-        const settled = await api("auth-settle", { kind: "autosync", expectedAutosync: enabled });
-        if (settled?.status) ctx.status = settled.status;
-        reported = ctx.status?.summary?.autosync;
-      } else {
-        for (let i = 0; i < 10; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          await ctx.refresh();
-          reported = ctx.status?.summary?.autosync;
-          if (reported === undefined || Boolean(reported) === enabled) break;
-        }
-      }
+      const settled = await api("auth-settle", { kind: "autosync", expectedAutosync: enabled });
+      if (settled?.status) ctx.status = settled.status;
+      const reported = ctx.status?.summary?.autosync;
       if (reported !== undefined && Boolean(reported) !== enabled) throw Error(i18nMessages.m49dacf0182f2865e);
       wizard.state.accountPhase = "auth";
       if (wizard.state.material) {

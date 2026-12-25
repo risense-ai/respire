@@ -212,31 +212,21 @@ export function models(root, ctx) {
       view.indexInFlight = false;
       view.probed.clear();
     }
-    const useVM = Boolean(ctx.desktop?.vmCapabilities?.includes("models-vm.v1"));
-    const inventory = useVM ? Promise.resolve() : Promise.all(CURATED_MODELS.map(({ id }) => loadInventory(id, owner)));
+    const inventory = Promise.resolve();
     try {
-      let agentResult, engineResult, backendResult, jobsResult, state;
-      if (useVM) {
-        const vm = await api("models-vm");
-        if (!isCurrent(owner)) return;
-        ctx.modelInventory.hydrate(vm?.inventories);
-        for (const [id, msg] of Object.entries(vm?.inventoryErrors || {})) {
-          view.inventoryErrors.add(id);
-          if (id === view.modelID) notify(msg, true);
-        }
-        if (Array.isArray(vm?.probed) && ctx.desktop) ctx.desktop.probedCombos = vm.probed;
-        agentResult = vm?.agentError ? { error: Error(vm.agentError) } : { value: vm?.agentConfig };
-        engineResult = vm?.legacyEngineError ? { error: Error(vm.legacyEngineError) } : { value: vm?.legacyEngine };
-        backendResult = vm?.classificationError ? { error: Error(vm.classificationError) } : { value: vm?.classificationConfig };
-        jobsResult = { value: vm?.operations || [] };
-        state = vm?.profileState || null;
-      } else {
-        [agentResult, engineResult, backendResult, jobsResult, state] = await Promise.all([
-          ...[execute("agent_config"), execute("model_engine"), execute("classification_config", { backend: "ds" }), api("operations")]
-            .map((request) => request.then((value) => ({ value }), (error) => ({ error }))),
-          fetchProfileState(),
-        ]);
+      const vm = await api("models-vm");
+      if (!isCurrent(owner)) return;
+      ctx.modelInventory.hydrate(vm?.inventories);
+      for (const [id, msg] of Object.entries(vm?.inventoryErrors || {})) {
+        view.inventoryErrors.add(id);
+        if (id === view.modelID) notify(msg, true);
       }
+      if (Array.isArray(vm?.probed) && ctx.desktop) ctx.desktop.probedCombos = vm.probed;
+      const agentResult = vm?.agentError ? { error: Error(vm.agentError) } : { value: vm?.agentConfig };
+      const engineResult = vm?.legacyEngineError ? { error: Error(vm.legacyEngineError) } : { value: vm?.legacyEngine };
+      const backendResult = vm?.classificationError ? { error: Error(vm.classificationError) } : { value: vm?.classificationConfig };
+      const jobsResult = { value: vm?.operations || [] };
+      const state = vm?.profileState || null;
       if (!isCurrent(owner)) return;
       const jobs = jobsResult.value || [];
       const job = jobs.find(({ name, state }) => name === "index_rebuild" && state === "running");
@@ -482,7 +472,7 @@ export function models(root, ctx) {
       if (disposed) return;
       const owner = scope();
       const modelKey = activeSelectionKey();
-      const vmIdle = ctx.desktop?.vmCapabilities?.includes("models-vm.v1") && !ctx.desktop?.health?.inference?.foreground?.active;
+      const vmIdle = Boolean(ctx.uiLive && !ctx.desktop?.health?.inference?.foreground?.active);
       if (!vmIdle && !telemetryBusy && owner && root.isConnected !== false && (typeof document === "undefined" || !document.hidden)) {
         telemetryBusy = true;
         try {

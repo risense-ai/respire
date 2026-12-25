@@ -83,9 +83,9 @@ func (p *modelProbeHub) list(scope string) []string {
 	return out
 }
 
-func (d *desktop) runReadOp(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+func (d *desktop) runDesktopOp(ctx context.Context, name string, args json.RawMessage, confirmed bool) (json.RawMessage, error) {
 	id := "desktop-" + uuid.NewString()
-	if _, err := d.m.Submit(name, id, args, false, ""); err != nil {
+	if _, err := d.m.Submit(name, id, args, confirmed, ""); err != nil {
 		return nil, err
 	}
 	defer func() { _ = d.m.Acknowledge(id) }()
@@ -173,17 +173,17 @@ func (d *desktop) modelsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 	if catErr == nil && progErr == nil {
 		resp["profileState"] = map[string]any{"catalog": catalog, "progress": progress}
 	}
-	if env, err := d.runReadOp(ctx, "agent_config", nil); err != nil {
+	if env, err := d.runDesktopOp(ctx, "agent_config", nil, false); err != nil {
 		resp["agentError"] = cleanDisplayText(err.Error())
 	} else {
 		resp["agentConfig"] = env
 	}
-	if env, err := d.runReadOp(ctx, "model_engine", nil); err != nil {
+	if env, err := d.runDesktopOp(ctx, "model_engine", nil, false); err != nil {
 		resp["legacyEngineError"] = cleanDisplayText(err.Error())
 	} else {
 		resp["legacyEngine"] = env
 	}
-	if env, err := d.runReadOp(ctx, "classification_config", json.RawMessage(`{"backend":"ds"}`)); err != nil {
+	if env, err := d.runDesktopOp(ctx, "classification_config", json.RawMessage(`{"backend":"ds"}`), false); err != nil {
 		resp["classificationError"] = cleanDisplayText(err.Error())
 	} else {
 		resp["classificationConfig"] = env

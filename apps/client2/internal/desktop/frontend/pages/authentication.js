@@ -77,25 +77,14 @@ export function recoveryMaterialDialog(envelope, { note = RECOVERY_NOTE, request
   return element;
 }
 
-let accountsVmEnabled = false;
 const syncAuthPending = (key, requestId) => {
-  if (accountsVmEnabled && typeof window !== "undefined" && window.fetch)
+  if (typeof window !== "undefined" && typeof window.fetch === "function")
     api("auth-pending", { key, requestId: requestId || "" }).catch(() => {});
 };
-export async function restorePendingRecoveryMaterials(ctx) {
-  accountsVmEnabled = Boolean(ctx?.desktop?.vmCapabilities?.includes("accounts-vm.v1"));
-  let pendingJobs;
-  if (accountsVmEnabled) {
-    const vm = await api("accounts-vm");
-    for (const [k, id] of Object.entries(vm?.pendingAuth || {})) pendingAuthentication.set(k, id);
-    pendingJobs = vm?.pendingRecovery || [];
-  } else {
-    const jobs = await api("operations");
-    pendingJobs = [];
-    for (const pending of jobs.filter((job) => job.materialPending))
-      pendingJobs.push(await api("operation-recover", { id: pending.id }));
-  }
-  for (const job of pendingJobs) {
+export async function restorePendingRecoveryMaterials() {
+  const jobs = await api("operations");
+  for (const pending of jobs.filter((job) => job.materialPending)) {
+    const job = await api("operation-recover", { id: pending.id });
     if (job.state !== "done") {
       notify(job.error || i18nMessages.ma5e995778f27d199, true);
       continue;

@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"respire-client2/internal/host"
-	"respire-client2/internal/i18n"
 )
 
 type authStateHub struct {
@@ -57,50 +54,6 @@ func (a *authStateHub) snapshot(ops []host.Operation) map[string]string {
 	return out
 }
 
-func (d *desktop) runConfirmedWriteOp(ctx context.Context, name string, args json.RawMessage) error {
-	id := "desktop-" + uuid.NewString()
-	if _, err := d.m.Submit(name, id, args, true, ""); err != nil {
-		return err
-	}
-	defer func() { _ = d.m.Acknowledge(id) }()
-	for {
-		op, err := d.m.Operation(id)
-		if err != nil {
-			return err
-		}
-		if op.State != "running" {
-			if op.State != "done" {
-				msg := cleanDisplayText(op.Error)
-				if msg == "" {
-					msg = "operation failed"
-				}
-				return errors.New(msg)
-			}
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(15 * time.Millisecond):
-		}
-	}
-}
-
-func decodeAccountActionJSON(w http.ResponseWriter, r *http.Request, out any) error {
-	if r.Method != http.MethodPost || r.Header.Get("X-Respire-Client") != "1" {
-		return errIntegrationForbidden
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(out); err != nil {
-		return err
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errors.New(i18n.Messaged8d27c196a37710e)
-	}
-	return nil
-}
-
 func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 	switch r.URL.Path {
 	case "/api/accounts-vm", "/api/auth-pending", "/api/auth-settle", "/api/account-server-save":
@@ -121,41 +74,17 @@ func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
 		ops := d.m.Operations()
-		resp := map[string]any{
-			"pendingAuth":     d.authHub.snapshot(ops),
-			"pendingRecovery": []map[string]any{},
-		}
-		if env, err := d.runReadOp(ctx, "account_list", nil); err != nil {
+		resp := map[string]any{"pendingAuth": d.authHub.snapshot(ops)}
+		if env, err := d.runDesktopOp(ctx, "account_list", nil, false); err != nil {
 			resp["accountsError"] = cleanDisplayText(err.Error())
 		} else {
 			resp["accounts"] = env
 		}
-		if env, err := d.runReadOp(ctx, "space_list", nil); err != nil {
+		if env, err := d.runDesktopOp(ctx, "space_list", nil, false); err != nil {
 			resp["spacesError"] = cleanDisplayText(err.Error())
 		} else {
 			resp["spaces"] = env
 		}
-		pendingRecovery := []map[string]any{}
-		for _, op := range ops {
-			if !op.MaterialPending {
-				continue
-			}
-			rec, err := d.m.Recover(op.ID)
-			if err != nil {
-				pendingRecovery = append(pendingRecovery, map[string]any{
-					"id": op.ID, "state": "failed", "error": cleanDisplayText(err.Error()), "materialPending": true,
-				})
-				continue
-			}
-			pendingRecovery = append(pendingRecovery, map[string]any{
-				"id":              rec.ID,
-				"state":           rec.State,
-				"error":           cleanDisplayText(rec.Error),
-				"materialPending": rec.MaterialPending,
-				"envelope":        rec.Envelope,
-			})
-		}
-		resp["pendingRecovery"] = pendingRecovery
 		if addr, err := d.m.DeviceServerAddress(); err != nil {
 			resp["serverAddressError"] = cleanDisplayText(err.Error())
 		} else {
@@ -169,9 +98,9 @@ func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 			Key       string `json:"key"`
 			RequestID string `json:"requestId"`
 		}
-		if err := decodeAccountActionJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, 8192, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errIntegrationForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeErr(status, err)
@@ -190,9 +119,9 @@ func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 			Kind             string `json:"kind"`
 			ExpectedAutosync bool   `json:"expectedAutosync"`
 		}
-		if err := decodeAccountActionJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, 8192, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errIntegrationForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeErr(status, err)
@@ -257,9 +186,9 @@ func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 			Addr     string `json:"addr"`
 			Autosync bool   `json:"autosync"`
 		}
-		if err := decodeAccountActionJSON(w, r, &input); err != nil {
+		if err := decodeClientJSON(w, r, 8192, &input); err != nil {
 			status := http.StatusBadRequest
-			if errors.Is(err, errIntegrationForbidden) {
+			if errors.Is(err, errClientForbidden) {
 				status = http.StatusForbidden
 			}
 			writeErr(status, err)
@@ -268,12 +197,12 @@ func (d *desktop) accountsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		addrJSON, _ := json.Marshal(map[string]string{"addr": strings.TrimSpace(input.Addr)})
-		if err := d.runConfirmedWriteOp(ctx, "server_set", addrJSON); err != nil {
+		if _, err := d.runDesktopOp(ctx, "server_set", addrJSON, true); err != nil {
 			writeErr(http.StatusInternalServerError, err)
 			return true
 		}
 		autoJSON, _ := json.Marshal(map[string]bool{"enabled": input.Autosync})
-		if err := d.runConfirmedWriteOp(ctx, "autosync_set", autoJSON); err != nil {
+		if _, err := d.runDesktopOp(ctx, "autosync_set", autoJSON, true); err != nil {
 			writeErr(http.StatusInternalServerError, err)
 			return true
 		}
