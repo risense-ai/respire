@@ -111,6 +111,7 @@ impl ModelSwitchVault {
             &target.raw,
             current,
             run,
+            true,
         )
     }
 

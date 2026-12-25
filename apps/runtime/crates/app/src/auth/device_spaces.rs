@@ -214,6 +214,7 @@ impl RuntimeLibrary<'_> {
             raw,
             current,
             run,
+            false,
         )
     }
 
@@ -249,9 +250,10 @@ pub(super) fn with_device_space_store_in<T>(
     raw: &str,
     current: impl Fn() -> bool,
     run: impl FnOnce(&LocalStore) -> T,
+    exclusive: bool,
 ) -> Result<Option<T>> {
     with_device_space_reader(keys, account, profile, installation_dir, raw, current, run,
-        LocalStore::open_existing_device_space, true)
+        LocalStore::open_existing_device_space, exclusive)
 }
 
 pub(super) fn with_device_space_reader<T>(
