@@ -37,7 +37,7 @@ organize: [i18nMessages.mff0934736802c998, organize],
 "session-import": [i18nMessages.mc565fe326df60aae, sessionImport],
 models: [i18nMessages.mc243416c93c07db7, models],
 accounts: [i18nMessages.m36d905ba1af35450, accounts],
-injection: [i18nMessages.m202a0f6e0434231a, injection],
+injection: ["Agent Integrations", injection],
 grants: [i18nMessages.m129727729d8606db, grants],
 settings: [i18nMessages.mdf3d58c7d84b85f2, settings],
 updates: [i18nMessages.m3055a035f0eb7a8b, updates],
@@ -405,12 +405,39 @@ status?.retrieval_index?.scheduled || status?.model_operation?.active)) return 3
 const streaming = ctx.desktop?.health?.capabilities?.includes("sse.operations.v1");
 return streaming ? 30000 : hidden ? 15000 : 3000;
 }
-let pollTimer;
+let pollTimer, uiES, uiLive = false;
+function applyUI(p) {
+if (!p?.desktop) return;
+ctx.desktop = p.desktop;
+ctx.status = p.status ?? ctx.status;
+ctx.statusScope = p.statusScope ?? ctx.statusScope;
+ctx.statusError = p.statusError ?? "";
+appearance();
+$("#connection-dot").classList.toggle("online", !!ctx.desktop.connected);
+setRefreshText($("#connection-label"), ctx.desktop.connected ? t(i18nMessages.m3053ee2f4c18204a) : t(i18nMessages.mcef1537a814bdc68));
+setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
+setRefreshText($("#client-platform"), ctx.desktop.platform);
+const s = ctx.status?.summary || {}, sy = s.sync_live || {};
+setRefreshText($("#nav-memory-count"), number(s.local_alive));
+setRefreshText($("#status-summary"), ctx.desktop.connected ? currentLanguage() === "zh" ? `${number(s.local_alive)}${i18nMessages.mb744c153d9ad8e8d}${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}` : `${number(s.local_alive)} memories · ${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}` : t(i18nMessages.mcef1537a814bdc68));
+setRefreshText($("#sync-summary"), ctx.statusError ? i18nMessages.m23dfe4404e8a5ebe : currentLanguage() === "zh" ? `${i18nMessages.me0a0d9df9e272b07}${sy.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sy.pending)}${i18nMessages.m49025184d9da0006}${number(sy.conflicts)}` : `Sync ${sy.phase || "—"} · pending ${number(sy.pending)} · conflicts ${number(sy.conflicts)}`);
+if (p.integrations) document.dispatchEvent(new CustomEvent("respire-integrations", { detail: p.integrations }));
+view?.update?.();
+}
+function startUIStream() {
+if (uiES || typeof EventSource === "undefined") return;
+try {
+uiES = new EventSource("/api/ui-stream");
+uiES.addEventListener("ui-state", (e) => { uiLive = true; clearTimeout(pollTimer); try { applyUI(JSON.parse(e.data)); } catch {} });
+uiES.onerror = () => { uiLive = false; uiES?.close(); uiES = null; clearTimeout(pollTimer); pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden)); };
+} catch { uiLive = false; }
+}
 async function poll() {
+if (uiLive) return;
 clearTimeout(pollTimer);
 await refresh();
 clearTimeout(pollTimer);
-pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden));
+if (!uiLive) pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden));
 }
 function openCloseDialog() {
 if (document.querySelector("dialog.close-confirm-dialog[open]")) return;
@@ -474,6 +501,7 @@ if (preferred) setLanguage(preferred);
 }
 route();
 const firstPoll = poll();
+startUIStream();
 try {
 await restorePendingRecoveryMaterials();
 } catch (error) {

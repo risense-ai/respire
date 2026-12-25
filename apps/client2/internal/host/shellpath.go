@@ -36,6 +36,11 @@ func shellPathManualGuidance(reason error) error {
 		reason, strings.TrimSuffix(shellPathBlock(), "\n"))
 }
 
+// ConfigureUserShellPath exposes the idempotent shell PATH setup for desktop integrations.
+func ConfigureUserShellPath() error {
+	return configureUserShellPath()
+}
+
 // configureUserShellPath writes the owned PATH block into the current user's
 // ~/.zprofile. It is idempotent: an existing block short-circuits, existing
 // content and permissions are preserved, and the write is atomic.

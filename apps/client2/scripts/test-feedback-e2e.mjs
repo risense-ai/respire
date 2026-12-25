@@ -20,6 +20,12 @@ async function startFeedbackFixture() {
   const calls = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/api/ui-stream") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+      res.write(": keepalive\n\n");
+      req.on("close", () => res.end());
+      return;
+    }
     if (!url.pathname.startsWith("/api/")) {
       if (url.pathname === "/wails/runtime.js") {
         res.writeHead(200, { "Content-Type": "text/javascript" }).end();

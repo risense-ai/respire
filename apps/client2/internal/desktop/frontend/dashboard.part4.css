@@ -512,16 +512,49 @@ body[data-layout="compact"] .view-scroll {
   justify-content: flex-end;
   gap: 0.5rem;
 }
-
+.topbar, dialog.dialog, #notice { background: var(--glass-bg); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); }
+.panel, .metric, .workspace-label, dialog.dialog { box-shadow: var(--panel-edge), var(--panel-shadow); }
+input[type="checkbox"].ip-check {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 1.15rem;
+  width: 1.15rem;
+  height: 1.15rem;
+  min-width: 0;
+  padding: 0;
+  margin: 0.15rem 0 0;
+  border-radius: 5px;
+  border: 1.5px solid var(--line);
+  background: var(--panel);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  transition: background-color var(--spring), border-color var(--spring), box-shadow var(--spring), transform var(--spring);
+}
+input[type="checkbox"].ip-check::before {
+  content: "";
+  width: 0.56rem;
+  height: 0.32rem;
+  border-left: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  transform: rotate(-45deg) scale(0);
+  margin-top: -0.1rem;
+  transition: transform var(--spring);
+}
+input[type="checkbox"].ip-check:checked { background: var(--amber); border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); }
+input[type="checkbox"].ip-check:checked::before { transform: rotate(-45deg) scale(1); }
+.dev-int-list { display: grid; gap: 0.9rem; }
+.dev-int-group { display: grid; gap: 0.45rem; }
+.dev-int-row { display: flex; align-items: flex-start; gap: 0.65rem; cursor: pointer; }
+.dev-int-copy { display: grid; gap: 0.15rem; min-width: 0; }
+.dev-int-copy small { color: var(--muted); font-size: 0.8rem; }
+.dev-int-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding-inline-start: 1.8rem; }
+.legacy-banner .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
 @media (max-width: 1000px) {
-  .view-scroll {
-    --page-heading-size: calc(10rem / var(--ui-scale, 1));
-  }
-  .model-card-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .model-variant-grid {
-    grid-template-rows: auto;
-    min-block-size: auto;
-  }
+  .view-scroll { --page-heading-size: calc(10rem / var(--ui-scale, 1)); }
+  .model-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-variant-grid { grid-template-rows: auto; min-block-size: auto; }
 }

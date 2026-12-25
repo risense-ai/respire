@@ -53,6 +53,8 @@ type desktop struct {
 	native          nativeAppearance
 	resolvedTheme   string
 	openFeedbackURL func(string) error
+	integrations    integrationHub
+	uiHub           uiStreamHub
 }
 
 func Run(m *host.Manager, buildVersion string) {
@@ -114,13 +116,19 @@ func Run(m *host.Manager, buildVersion string) {
 		log.Fatal(err)
 	}
 	// Set the initial canvas through options; WebView2 may not exist in startup events.
-	background := application.NewRGB(248, 246, 242)
+	background := application.NewRGBA(246, 245, 241, 236)
 	theme := m.Preferences().Theme
 	if theme == "dark" || theme == "system" && d.app.Env.IsDarkMode() {
-		background = application.NewRGB(36, 37, 31)
+		background = application.NewRGBA(28, 29, 24, 236)
 	}
-	// Native window frame: the OS provides the title bar and its controls.
-	d.window = d.app.Window.NewWithOptions(application.WebviewWindowOptions{Name: "main", Title: "Respire", Width: 1180, Height: 800, MinWidth: 800, MinHeight: 600, URL: "/workspace.html", Hidden: hasArg("--tray"), DefaultContextMenuDisabled: true, BackgroundColour: background})
+	// Native window frame with OS translucent Mica backdrop on Windows 11.
+	d.window = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name: "main", Title: "Respire", Width: 1180, Height: 800, MinWidth: 800, MinHeight: 600,
+		URL: "/workspace.html", Hidden: hasArg("--tray"), DefaultContextMenuDisabled: true,
+		BackgroundType:   application.BackgroundTypeTranslucent,
+		BackgroundColour: background,
+		Windows:          application.WindowsWindow{BackdropType: application.Mica},
+	})
 	// Tray quick panel: a frameless popup anchored to the tray icon; it hides
 	// itself on focus loss so a tray click toggles it like a flyout.
 	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{

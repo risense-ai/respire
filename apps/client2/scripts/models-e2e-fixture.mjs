@@ -249,7 +249,25 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       case "/api/operation": return reply(jobs.get(id));
       case "/api/operations": return reply(scenario.operations ?? [...jobs.values()].filter(job => job.state === "running"));
       case "/api/operation-ack": return reply(jobs.delete(body.id));
+      case "/api/ui-stream": {
+        response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+        response.write(": keepalive\n\n");
+        const keep = setInterval(() => response.write(": keepalive\n\n"), 15000);
+        request.on("close", () => clearInterval(keep));
+        return;
+      }
       case "/api/inject-targets": return reply(scenario.agents ?? []);
+      case "/api/integrations-state": return reply(scenario.integrations ?? {
+        cli: { enabled: true, installed: true, version: "2.0.2", path: "C:/fixture/bin/rsrs.exe", shellPathConfigured: true, busy: false },
+        mcp: { enabled: true, endpoint: "http://127.0.0.1:15169/mcp", configJson: '{"mcpServers":{"respire":{"url":"http://127.0.0.1:15169/mcp"}}}', busy: false },
+        activity: { enabled: true },
+        legacyPrompts: { count: 0, targets: [] },
+        targets: [
+          { id: "codex", name: "codex", capability: "plugin", detected: true, enabled: false, busy: false },
+          { id: "claude", name: "claude code", capability: "mcp", detected: true, enabled: true, busy: false },
+          { id: "grok", name: "grok build", capability: "mcp", detected: false, enabled: false, busy: false },
+        ],
+      });
       case "/api/plugins": return reply([]);
       case "/api/stats": return reply(envelope());
       case "/api/file-dialog": return reply(scenario.fileDialog ? scenario.fileDialog(body) : "");

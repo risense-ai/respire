@@ -77,7 +77,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.feedbackRoute(w, r) || d.businessRoute(w, r) {
+		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.feedbackRoute(w, r) || d.integrationsRoute(w, r) || d.uiStreamRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any
@@ -112,7 +112,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 				"proxy": d.m.ProxyInfo(),
 				"task":  d.m.TaskSnapshot(), "connected": healthErr == nil,
 				"managed":   healthErr == nil && d.m.Owns(h.Exe),
-				"installed": info, "externalRuntime": external, "health": body,
+				"installed": info, "bootstrap": d.m.BootstrapStatus(r.Context()), "externalRuntime": external, "health": body,
 				"clientUpdate": map[string]any{
 					"state": d.app.Updater.State(), "latest": latest, "notes": notes,
 					"source": source, "error": clientErr, "cancellable": updateCancel != nil,
@@ -220,6 +220,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 						err = patchErr
 					} else {
 						err = d.savePreferences(prefs)
+						d.notifyUIStream()
 					}
 					result = i18n.Messagefb006a9b0c6a9727
 				case "/api/rpc":

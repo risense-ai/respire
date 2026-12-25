@@ -65,6 +65,9 @@ en.WebView2ManualNote=Microsoft Edge WebView2 Runtime could not be installed aut
 Source: "..\dist\respire-windows-{#Arch}.exe"; DestDir: "{app}"; DestName: "Respire.exe"; Flags: ignoreversion
 Source: "..\dist\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+#if FileExists("..\dist\bootstrap\bootstrap.json")
+Source: "..\dist\bootstrap\*"; DestDir: "{app}\bootstrap"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Tasks]
 Name: "addpath"; Description: "{cm:AddPathTask}"
