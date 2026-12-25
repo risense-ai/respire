@@ -56,6 +56,13 @@ func (d *desktop) lanActionRoute(w http.ResponseWriter, r *http.Request, hooks .
 	switch r.URL.Path {
 	case "/api/lan-set":
 		result, err = d.m.SetAllowLan(r.Context(), input.Enabled)
+		if err == nil {
+			if input.Enabled {
+				d.telemetry.action(d, "lan.toggle_on")
+			} else {
+				d.telemetry.action(d, "lan.toggle_off")
+			}
+		}
 	case "/api/lan-token-reset":
 		var token string
 		reset := tokenHooks.resetLanToken

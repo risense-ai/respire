@@ -38,6 +38,28 @@ silently starting polling (`Runtime SSE delivers progress and completion without
 
 ## Failure/compatibility rules
 
+### Anonymous usage telemetry
+
+Client2 enables `telemetryEnabled` on fresh installs and when migrating a
+preference file that lacks the field; an explicit `false` remains disabled.
+Settings exposes the switch and a JSON preview. Saving or importing an opt-out
+cancels an active shipment, clears the anonymous UUID and counters, and removes
+`telemetry-buckets.json` from the Client2 root. Re-enabling creates a new UUID.
+
+The desktop bridge accepts only bounded view counters and allowlisted actions.
+Configuration snapshots contain fixed choices, booleans, model slugs, and agent
+counts, never account identifiers, model paths, mirror URLs, or issue content.
+Cumulative daily previews and unsent deltas are retained separately for 14 UTC
+days. A successful batch POST acknowledges only the captured deltas, preserving
+events recorded during the request. A failed POST retains pending data.
+
+Shipping starts after one minute, repeats every six hours, and gets a final
+1.5-second shutdown attempt through the host HTTP client. Named isolated
+instances suppress remote shipping unless `RESPIRE_TELEMETRY_URL` is explicitly
+set. The default endpoint is `https://telemetry.rsrs.rs/v1/client2/batch`.
+See [Go telemetry tests](../../apps/client2/internal/desktop/telemetry_test.go)
+and the bilingual [telemetry E2E](../../apps/client2/scripts/test-telemetry-e2e.mjs).
+
 <a id="req-ui-001"></a>
 ### Requirement: [REQ-UI-001] Keep all 16 views and asset budgets
 

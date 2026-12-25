@@ -26,6 +26,7 @@ t,
 } from "./ui/i18n.js";
 import { createWizard } from "./onboarding/wizard.js";
 import { openFeedbackDialog } from "./ui/feedback.js";
+import { telemetryView } from "./ui/telemetry.js";
 applyTypography();
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -67,8 +68,14 @@ const wizard = createWizard(ctx, {
 onFinish: () => route(),
 });
 ctx.openWizard = () => wizard.show({ reopen: true });
+const trackView = telemetryView(ctx);
+ctx.updateTelemetryView = () => trackView(document.hidden ? "" : wizard.isActive() ? "wizard" : current || "");
+document.addEventListener("visibilitychange", ctx.updateTelemetryView);
+window.addEventListener("pagehide", () => trackView());
+window.addEventListener("pageshow", ctx.updateTelemetryView);
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 function appearance() {
+ctx.updateTelemetryView();
 const prefs = ctx.desktop?.preferences || {};
 const theme =
 prefs.theme || localStorage.getItem("respire-theme") || "system";
@@ -119,6 +126,7 @@ navigate("overview");
 return;
 }
 current = page;
+ctx.updateTelemetryView();
 view?.dispose?.();
 notify("");
 const root = document.createElement("section");
@@ -182,62 +190,62 @@ navCounts.running = false;
 // Keep unchanged refresh labels' text nodes intact, including for accessibility.
 // Compare the live DOM rather than cached values so external changes are repaired.
 function setRefreshText(element, value) {
-  const text = value == null ? "" : `${value}`;
-  if (element.textContent !== text) element.textContent = text;
+const text = value == null ? "" : `${value}`;
+if (element.textContent !== text) element.textContent = text;
 }
 function renderChrome(withAppearance = true) {
-  if (withAppearance) appearance();
-  $("#connection-dot").classList.toggle("online", Boolean(ctx.desktop?.connected));
-  setRefreshText($("#connection-label"), ctx.desktop.connected
-    ? t(i18nMessages.m3053ee2f4c18204a)
-    : t(i18nMessages.mcef1537a814bdc68));
-  setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
-  setRefreshText($("#client-platform"), ctx.desktop.platform);
-  const s = ctx.status?.summary || {}, sync = s.sync_live || {};
-  setRefreshText($("#nav-memory-count"), number(s.local_alive));
-  setRefreshText($("#status-summary"), ctx.desktop.connected
-    ? currentLanguage() === "zh"
-      ? `${number(s.local_alive)}${i18nMessages.mb744c153d9ad8e8d}${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
-      : `${number(s.local_alive)} memories · ${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
-    : t(i18nMessages.mcef1537a814bdc68));
-  setRefreshText($("#sync-summary"), ctx.statusError
-    ? i18nMessages.m23dfe4404e8a5ebe
-    : currentLanguage() === "zh"
-      ? `${i18nMessages.me0a0d9df9e272b07}${sync.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sync.pending)}${i18nMessages.m49025184d9da0006}${number(sync.conflicts)}`
-      : `Sync ${sync.phase || "—"} · pending ${number(sync.pending)} · conflicts ${number(sync.conflicts)}`);
-  view?.update?.();
+if (withAppearance) appearance();
+$("#connection-dot").classList.toggle("online", Boolean(ctx.desktop?.connected));
+setRefreshText($("#connection-label"), ctx.desktop.connected
+? t(i18nMessages.m3053ee2f4c18204a)
+: t(i18nMessages.mcef1537a814bdc68));
+setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
+setRefreshText($("#client-platform"), ctx.desktop.platform);
+const s = ctx.status?.summary || {}, sync = s.sync_live || {};
+setRefreshText($("#nav-memory-count"), number(s.local_alive));
+setRefreshText($("#status-summary"), ctx.desktop.connected
+? currentLanguage() === "zh"
+? `${number(s.local_alive)}${i18nMessages.mb744c153d9ad8e8d}${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
+: `${number(s.local_alive)} memories · ${s.workspace || "normal"} · Runtime ${ctx.desktop.health?.bin || "—"}`
+: t(i18nMessages.mcef1537a814bdc68));
+setRefreshText($("#sync-summary"), ctx.statusError
+? i18nMessages.m23dfe4404e8a5ebe
+: currentLanguage() === "zh"
+? `${i18nMessages.me0a0d9df9e272b07}${sync.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sync.pending)}${i18nMessages.m49025184d9da0006}${number(sync.conflicts)}`
+: `Sync ${sync.phase || "—"} · pending ${number(sync.pending)} · conflicts ${number(sync.conflicts)}`);
+view?.update?.();
 }
 async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  try {
-    ctx.desktop = await api("state");
-    appearance();
-    if (ctx.desktop.connected) {
-      const statusScope = `${ctx.desktop.health?.account_id || ""}|${ctx.desktop.health?.instance_id || ""}`;
-      try {
-        ctx.status = await api("runtime-status");
-        ctx.statusScope = statusScope;
-        ctx.statusError = "";
-      } catch (error) {
-        if (ctx.statusScope !== statusScope) {
-          ctx.status = null;
-          ctx.statusScope = "";
-        }
-        ctx.statusError = error.message;
-      }
-    } else {
-      ctx.status = null;
-      ctx.statusScope = "";
-      ctx.statusError = ctx.desktop.connectionError || t(i18nMessages.mcef1537a814bdc68);
-    }
-    renderChrome(false);
-  } catch (error) {
-    notify(error.message, true);
-  } finally {
-    refreshing = false;
-  }
-  refreshNavCounts();
+if (refreshing) return;
+refreshing = true;
+try {
+ctx.desktop = await api("state");
+appearance();
+if (ctx.desktop.connected) {
+const statusScope = `${ctx.desktop.health?.account_id || ""}|${ctx.desktop.health?.instance_id || ""}`;
+try {
+ctx.status = await api("runtime-status");
+ctx.statusScope = statusScope;
+ctx.statusError = "";
+} catch (error) {
+if (ctx.statusScope !== statusScope) {
+ctx.status = null;
+ctx.statusScope = "";
+}
+ctx.statusError = error.message;
+}
+} else {
+ctx.status = null;
+ctx.statusScope = "";
+ctx.statusError = ctx.desktop.connectionError || t(i18nMessages.mcef1537a814bdc68);
+}
+renderChrome(false);
+} catch (error) {
+notify(error.message, true);
+} finally {
+refreshing = false;
+}
+refreshNavCounts();
 }
 all("nav [data-page]").forEach((button) =>
 button.addEventListener("click", () => navigate(button.dataset.page)),
@@ -475,14 +483,14 @@ dialog.showModal?.();
 window.addEventListener("respire-close-request", openCloseDialog);
 $("#feedback-entry")?.addEventListener("click", () => openFeedbackDialog(ctx));
 $(".sidebar")?.addEventListener("click", (e) => {
-  const btn = e.target.closest("nav button");
-  if (!btn) return;
-  btn.classList.remove("is-drawing");
-  void btn.offsetWidth;
-  btn.classList.add("is-drawing");
+const btn = e.target.closest("nav button");
+if (!btn) return;
+btn.classList.remove("is-drawing");
+void btn.offsetWidth;
+btn.classList.add("is-drawing");
 });
 $(".sidebar")?.addEventListener("animationend", (e) => {
-  if (e.animationName === "nav-vec-draw") e.target.closest("nav button")?.classList.remove("is-drawing");
+if (e.animationName === "nav-vec-draw") e.target.closest("nav button")?.classList.remove("is-drawing");
 });
 setErrorReportHook({ label: () => t("Report Issue"), open: (errorMessage) => openFeedbackDialog(ctx, { errorMessage }) });
 const onWinErr = (k, m, x) => { recordClientError(k, m, x); notify(m, true); };

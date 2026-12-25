@@ -33,6 +33,7 @@ var icon []byte
 var lightIcon []byte
 
 type desktop struct {
+	telemetry       telemetryHub
 	taskStreams     downloadStreams
 	app             *application.App
 	window          *application.WebviewWindow
@@ -68,6 +69,15 @@ func Run(m *host.Manager, buildVersion string) {
 	defer f.Close()
 	log.SetOutput(f)
 	d := &desktop{m: m, closing: make(chan struct{})}
+	if m.Preferences().TelemetryEnabled {
+		if _, err := d.telemetry.preview(d); err != nil {
+			log.Printf("telemetry init: %v", err)
+		}
+	} else {
+		if err := d.telemetry.disableAndPurge(d); err != nil {
+			log.Printf("telemetry init: %v", err)
+		}
+	}
 	defer d.native.close()
 	files, err := fs.Sub(frontend, "frontend")
 	if err != nil {
@@ -110,8 +120,14 @@ func Run(m *host.Manager, buildVersion string) {
 		Windows:        application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: filepath.Join(m.Root, "webview2")},
 		Linux:          application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ApplicationID: "ai.risense.respire.client2"},
 		SingleInstance: singleInstance,
-		OnShutdown:     func() { close(d.closing); d.app.Updater.StopPeriodicCheck() },
-		ErrorHandler:   func(err error) { log.Printf("desktop: %v", err) },
+		OnShutdown: func() {
+			close(d.closing)
+			d.app.Updater.StopPeriodicCheck()
+			if err := d.telemetry.flush(d, context.Background(), 1500*time.Millisecond); err != nil {
+				log.Printf("telemetry shutdown: %v", err)
+			}
+		},
+		ErrorHandler: func(err error) { log.Printf("desktop: %v", err) },
 	})
 	m.OpenBrowser = d.app.Browser.OpenURL
 	if err = d.initUpdater(); err != nil {
@@ -185,12 +201,20 @@ func Run(m *host.Manager, buildVersion string) {
 	tray.SetIcon(lightIcon)
 	tray.SetTooltip(i18n.Message65a1eae4003b6450)
 	menu := d.app.NewMenu()
-	menu.Add(i18n.Message4cb24309b4bbda43).OnClick(func(*application.Context) { d.window.Show(); d.window.Focus() })
-	menu.Add(i18n.Message4f5556b67eb3a11e).OnClick(func(*application.Context) { go d.task(i18n.Message4f5556b67eb3a11e, m.Start) })
+	menu.Add(i18n.Message4cb24309b4bbda43).OnClick(func(*application.Context) { d.telemetry.action(d, "tray.open_main"); d.window.Show(); d.window.Focus() })
+	menu.Add(i18n.Message4f5556b67eb3a11e).OnClick(func(*application.Context) {
+		d.telemetry.action(d, "tray.start_runtime")
+		go d.task(i18n.Message4f5556b67eb3a11e, m.Start)
+	})
 	menu.Add(i18n.Messagee71856e1449d90ff).OnClick(func(*application.Context) {
+		d.telemetry.action(d, "tray.stop_runtime")
 		go d.task(i18n.Messagee71856e1449d90ff, func() error { return m.Stop(false) })
 	})
-	menu.Add(i18n.Messageedfd72b34b782b9a).OnClick(func(*application.Context) { d.window.Show(); go d.checkClient(false) })
+	menu.Add(i18n.Messageedfd72b34b782b9a).OnClick(func(*application.Context) {
+		d.telemetry.action(d, "tray.check_update")
+		d.window.Show()
+		go d.checkClient(false)
+	})
 	menu.AddSeparator()
 	menu.Add(i18n.Message97de2f726109e41f).OnClick(func(*application.Context) { d.quitApp() })
 	tray.SetMenu(menu)
@@ -328,6 +352,7 @@ func startRuntimeForStartup(ctx context.Context, m interface {
 func (d *desktop) background() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go d.telemetryBackground(ctx)
 	go func() {
 		select {
 		case <-d.closing:

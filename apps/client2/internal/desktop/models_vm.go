@@ -135,6 +135,7 @@ func (d *desktop) modelsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 	inventories := map[string]any{}
 	inventoryErrors := map[string]string{}
 	var catalog, progress json.RawMessage
+	telemetryScope := d.telemetry.scopeToken()
 	var catErr, progErr error
 
 	var wg sync.WaitGroup
@@ -162,6 +163,9 @@ func (d *desktop) modelsVMRoute(w http.ResponseWriter, r *http.Request) bool {
 		progress, progErr = d.m.ModelProgress(ctx)
 	}()
 	wg.Wait()
+	if catErr == nil {
+		d.telemetry.observeCatalog(catalog, telemetryScope)
+	}
 
 	resp := map[string]any{
 		"scope":           scope,

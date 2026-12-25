@@ -4,8 +4,26 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"time"
 )
+
+var integrationTelemetryTarget = regexp.MustCompile(`^[a-z0-9_-]+$`)
+
+func (d *desktop) integrationAction(target string, enable bool, err error) {
+	if !integrationTelemetryTarget.MatchString(target) {
+		target = "unknown"
+	}
+	verb := "install"
+	if !enable {
+		verb = "uninstall"
+	}
+	name := "integration." + target + "." + verb + "_ok"
+	if err != nil {
+		name = "integration." + target + "." + verb + "_fail." + classifyTelemetryErr(err)
+	}
+	d.telemetry.action(d, name)
+}
 
 type integrationPath struct {
 	path    string
