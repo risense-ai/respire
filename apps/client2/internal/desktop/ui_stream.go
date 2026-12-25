@@ -113,6 +113,8 @@ func (d *desktop) buildStateSnapshot(ctx context.Context) map[string]any {
 	connected := healthErr == nil
 	state := map[string]any{
 		"lan":             d.m.LanState(ctx, h, healthErr),
+		"vmCapabilities":  []string{"models-vm.v1", "accounts-vm.v1"},
+		"probedCombos":    d.modelsHub.list(modelScopeKey(h)),
 		"version":         version,
 		"platform":        host.Platform(),
 		"endpoint":        d.m.Endpoint,

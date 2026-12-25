@@ -77,10 +77,25 @@ export function recoveryMaterialDialog(envelope, { note = RECOVERY_NOTE, request
   return element;
 }
 
-export async function restorePendingRecoveryMaterials() {
-  const jobs = await api("operations");
-  for (const pending of jobs.filter((job) => job.materialPending)) {
-    const job = await api("operation-recover", { id: pending.id });
+let accountsVmEnabled = false;
+const syncAuthPending = (key, requestId) => {
+  if (accountsVmEnabled && typeof window !== "undefined" && window.fetch)
+    api("auth-pending", { key, requestId: requestId || "" }).catch(() => {});
+};
+export async function restorePendingRecoveryMaterials(ctx) {
+  accountsVmEnabled = Boolean(ctx?.desktop?.vmCapabilities?.includes("accounts-vm.v1"));
+  let pendingJobs;
+  if (accountsVmEnabled) {
+    const vm = await api("accounts-vm");
+    for (const [k, id] of Object.entries(vm?.pendingAuth || {})) pendingAuthentication.set(k, id);
+    pendingJobs = vm?.pendingRecovery || [];
+  } else {
+    const jobs = await api("operations");
+    pendingJobs = [];
+    for (const pending of jobs.filter((job) => job.materialPending))
+      pendingJobs.push(await api("operation-recover", { id: pending.id }));
+  }
+  for (const job of pendingJobs) {
     if (job.state !== "done") {
       notify(job.error || i18nMessages.ma5e995778f27d199, true);
       continue;
@@ -128,13 +143,15 @@ export async function executeAuthentication(name, args = {}, options = {}) {
       } catch (error) {
         if (!error.requestId || error.operation?.state === "failed") throw error;
         pendingAuthentication.set(key, error.requestId);
+        syncAuthPending(key, error.requestId);
         result = await continueAuthentication(error.requestId);
       }
     }
     pendingAuthentication.delete(key);
+    syncAuthPending(key, "");
     return result;
   } catch (error) {
-    if (error.operation?.state === "failed") pendingAuthentication.delete(key);
+    if (error.operation?.state === "failed") { pendingAuthentication.delete(key); syncAuthPending(key, ""); }
     throw error;
   }
 }
@@ -252,116 +269,46 @@ export function authenticationPanel(root, ctx, refresh) {
       return;
     }
     if (kind === "login" || kind === "register") {
-      if (ctx.desktop?.serverAddressError) {
-        notify(ctx.desktop.serverAddressError, true);
-        return;
-      }
+      if (ctx.desktop?.serverAddressError) { notify(ctx.desktop.serverAddressError, true); return; }
       const title = kind === "login" ? i18nMessages.m7bc96f0ded6264ed : i18nMessages.m223713a2813dd96d;
-      dialog({
-        title,
-        body:
-          input(
-            "addr",
-            i18nMessages.m2388cbc6a486af9f,
-            ctx.desktop?.serverAddress || "",
-            { required: true },
-          ) +
-          input("user", i18nMessages.m9c8a86c042690469, "", { required: true }) +
-          input("password", i18nMessages.mfb5bbea8d049c01d, "", {
-            type: "password",
-            required: true,
-          }) +
-          (kind === "register"
-            ? input("confirmation", i18nMessages.md0c9a0e81079a7b2, "", {
-                type: "password",
-                required: true,
-              })
-            : input("super", i18nMessages.mf154ba4a94e32fcb, "", {
-                type: "password",
-              }) + input("totp",i18nMessages.m3d4f12962a12d043,"",{type:"password"})),
-        submit: title,
-        onSubmit: async (values) => {
-          validateAuthentication(kind, values);
-          const result = await runAuthentication(kind, values);
-          await done(result, title);
-        },
-      });
+      const body = input("addr", i18nMessages.m2388cbc6a486af9f, ctx.desktop?.serverAddress || "", { required: true }) +
+        input("user", i18nMessages.m9c8a86c042690469, "", { required: true }) +
+        input("password", i18nMessages.mfb5bbea8d049c01d, "", { type: "password", required: true }) +
+        (kind === "register"
+          ? input("confirmation", i18nMessages.md0c9a0e81079a7b2, "", { type: "password", required: true })
+          : input("super", i18nMessages.mf154ba4a94e32fcb, "", { type: "password" }) + input("totp", i18nMessages.m3d4f12962a12d043, "", { type: "password" }));
+      dialog({ title, body, submit: title, onSubmit: async (values) => { validateAuthentication(kind, values); await done(await runAuthentication(kind, values), title); } });
       return;
     }
     if (kind === "reset") {
       dialog({
         title: i18nMessages.m3f54af44006e9616,
-        body:
-          i18nMessages.m59a6af2abd9f3cb2 +
-          input("super", i18nMessages.me958e8f3dd4968c7, "", {
-            type: "password",
-          }) +
-          input("password", i18nMessages.m22436d1f48ae7ff0, "", {
-            type: "password",
-          }),
+        body: i18nMessages.m59a6af2abd9f3cb2 + input("super", i18nMessages.me958e8f3dd4968c7, "", { type: "password" }) + input("password", i18nMessages.m22436d1f48ae7ff0, "", { type: "password" }),
         submit: i18nMessages.m9c9f88e4444bc980,
         onSubmit: async (values) => {
-          if (
-            !(await confirm(
-              i18nMessages.m3f54af44006e9616,
-              i18nMessages.mfbaaa92acbbf40bc,
-              i18nMessages.m916afcd85322d732,
-            ))
-          )
-            return false;
-          const result = await executeAuthentication(
-            "auth_reset",
-            {},
-            {
-              secret: JSON.stringify(
-                { ...(values.super && { super: values.super }), ...(values.password && { password: values.password }) },
-              ),
-            },
-          );
-          await done(result, i18nMessages.mbd9438aefe6a5161);
+          if (!(await confirm(i18nMessages.m3f54af44006e9616, i18nMessages.mfbaaa92acbbf40bc, i18nMessages.m916afcd85322d732))) return false;
+          const secret = JSON.stringify({ ...(values.super && { super: values.super }), ...(values.password && { password: values.password }) });
+          await done(await executeAuthentication("auth_reset", {}, { secret }), i18nMessages.mbd9438aefe6a5161);
         },
       });
       return;
     }
+    const fields = [
+      ["addr", i18nMessages.m5fc148ba14963dba], ["user", i18nMessages.m962cbddaf9a4c24a],
+      ["password", i18nMessages.m0256341c20fb23ad, "password"], ["super", i18nMessages.ma351c6a1726c9a2a, "password"],
+      ["secret", i18nMessages.m9a8e8345e54c5c42, "password"], ["kdf_salt", "kdf_salt", "text", true],
+      ["wrapped_urk", "wrapped_urk", "text", true], ["urk_nonce", "urk_nonce", "text", true],
+    ];
     dialog({
-      title: i18nMessages.m291040f417ab14ce,
-      wide: true,
-      body:
-        i18nMessages.m4d07b3b5167af5cb +
-        input("addr", i18nMessages.m5fc148ba14963dba) +
-        input("user", i18nMessages.m962cbddaf9a4c24a) +
-        input("password", i18nMessages.m0256341c20fb23ad, "", {
-          type: "password",
-        }) +
-        input("super", i18nMessages.ma351c6a1726c9a2a, "", { type: "password" }) +
-        input("secret", i18nMessages.m9a8e8345e54c5c42, "", {
-          type: "password",
-        }) +
-        input("kdf_salt", "kdf_salt", "", { required: true }) +
-        input("wrapped_urk", "wrapped_urk", "", { required: true }) +
-        input("urk_nonce", "urk_nonce", "", { required: true }),
+      title: i18nMessages.m291040f417ab14ce, wide: true,
+      body: i18nMessages.m4d07b3b5167af5cb + fields.map(([n, l, t, r]) => input(n, l, "", { ...(t && t !== "text" ? { type: t } : {}), ...(r ? { required: true } : {}) })).join(""),
       submit: i18nMessages.me7eb07075f22c45f,
       onSubmit: async (values) => {
         const { addr, user, ...credentials } = values;
-        if (!credentials.super && !(credentials.password && credentials.secret))
-          throw Error(i18nMessages.m06c0a14887e39712);
-        if (
-          !(await confirm(
-            i18nMessages.me1be73b629e5527b,
-            i18nMessages.mbefcf07229bc45b0,
-            i18nMessages.me0534b8a4e46a0cb,
-          ))
-        )
-          return false;
-        const result = await executeAuthentication(
-          "auth_recover",
-          {
-            ...(addr.trim() ? { addr: addr.trim() } : {}),
-            ...(user.trim() ? { user: user.trim() } : {}),
-          },
-          { secret: JSON.stringify(credentials) },
-        );
-        await done(result, i18nMessages.m13951b6a5a5cd4db);
+        if (!credentials.super && !(credentials.password && credentials.secret)) throw Error(i18nMessages.m06c0a14887e39712);
+        if (!(await confirm(i18nMessages.me1be73b629e5527b, i18nMessages.mbefcf07229bc45b0, i18nMessages.me0534b8a4e46a0cb))) return false;
+        const args = { ...(addr.trim() ? { addr: addr.trim() } : {}), ...(user.trim() ? { user: user.trim() } : {}) };
+        await done(await executeAuthentication("auth_recover", args, { secret: JSON.stringify(credentials) }), i18nMessages.m13951b6a5a5cd4db);
       },
     });
   };

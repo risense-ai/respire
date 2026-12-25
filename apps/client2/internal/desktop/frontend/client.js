@@ -513,7 +513,7 @@ route();
 const firstPoll = poll();
 startUIStream();
 try {
-await restorePendingRecoveryMaterials();
+await restorePendingRecoveryMaterials(ctx);
 } catch (error) {
 notify(error.message, true);
 }

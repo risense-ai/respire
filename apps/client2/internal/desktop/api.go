@@ -77,7 +77,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.feedbackRoute(w, r) || d.integrationsRoute(w, r) || d.uiStreamRoute(w, r) || d.businessRoute(w, r) {
+		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.modelsVMRoute(w, r) || d.accountsVMRoute(w, r) || d.feedbackRoute(w, r) || d.integrationsRoute(w, r) || d.uiStreamRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any
@@ -104,8 +104,10 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			latest, notes, source, clientErr, theme, updateCancel := d.clientVersion, d.clientNotes, d.clientSource, d.clientError, d.resolvedTheme, d.updateCancel
 			d.mu.Unlock()
 			result = map[string]any{
-				"lan":     d.m.LanState(r.Context(), h, healthErr),
-				"version": version, "platform": host.Platform(), "endpoint": d.m.Endpoint, "root": d.m.Root,
+				"lan":            d.m.LanState(r.Context(), h, healthErr),
+				"vmCapabilities": []string{"models-vm.v1", "accounts-vm.v1"},
+				"probedCombos":   d.modelsHub.list(modelScopeKey(h)),
+				"version":        version, "platform": host.Platform(), "endpoint": d.m.Endpoint, "root": d.m.Root,
 				"defaultModel": host.DefaultModelID,
 				"theme":        theme,
 				"preferences":  d.m.Preferences(), "autostart": auto,

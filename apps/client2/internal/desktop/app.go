@@ -55,6 +55,8 @@ type desktop struct {
 	openFeedbackURL func(string) error
 	integrations    integrationHub
 	uiHub           uiStreamHub
+	modelsHub       modelProbeHub
+	authHub         authStateHub
 }
 
 func Run(m *host.Manager, buildVersion string) {

@@ -114,15 +114,15 @@ export function accounts(root, ctx) {
     if (loading) return;
     loading = true;
     attempted = true;
-    const results = await Promise.allSettled([
-      execute("account_list"),
-      execute("space_list"),
-    ]);
-    if (!root.isConnected) {
-      loading = false;
-      return;
+    let profileResult, spaceResult;
+    if (ctx.desktop?.vmCapabilities?.includes("accounts-vm.v1")) {
+      const vm = await api("accounts-vm");
+      profileResult = vm?.accountsError ? { status: "rejected", reason: Error(vm.accountsError) } : { status: "fulfilled", value: vm?.accounts };
+      spaceResult = vm?.spacesError ? { status: "rejected", reason: Error(vm.spacesError) } : { status: "fulfilled", value: vm?.spaces };
+    } else {
+      [profileResult, spaceResult] = await Promise.allSettled([execute("account_list"), execute("space_list")]);
     }
-    const [profileResult, spaceResult] = results;
+    if (!root.isConnected) { loading = false; return; }
     if (profileResult.status === "fulfilled") {
       const profiles = rows(profileResult.value, "accounts");
       $("[data-accounts]", root).className = "";
@@ -295,8 +295,12 @@ export function accounts(root, ctx) {
     event.preventDefault();
     action($("[type=submit]", event.target), async () => {
       const value = Object.fromEntries(new FormData(event.target));
-      await execute("server_set", { addr: value.addr.trim() });
-      await execute("autosync_set", { enabled: Boolean(value.autosync) });
+      if (ctx.desktop?.vmCapabilities?.includes("accounts-vm.v1")) {
+        await api("account-server-save", { addr: value.addr.trim(), autosync: Boolean(value.autosync) });
+      } else {
+        await execute("server_set", { addr: value.addr.trim() });
+        await execute("autosync_set", { enabled: Boolean(value.autosync) });
+      }
       notify(i18nMessages.m203fe077b567bad5);
       await ctx.refresh();
     });
