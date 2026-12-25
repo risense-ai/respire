@@ -84,6 +84,7 @@ struct Provider<'call> {
     embedder: Box<dyn respire_core::search::EmbeddingSource + 'call>,
 }
 impl respire_core::search::EmbeddingSource for Provider<'_> {
+    fn model_id(&self) -> Option<&str> { self.embedder.model_id() }
     fn dims(&self) -> usize { self.embedder.dims() }
     fn try_embed(&self, text: &str) -> Result<Vec<f32>> { self.embedder.try_embed(text) }
     fn try_embed_query(&self, text: &str) -> Result<Vec<f32>> { self.embedder.try_embed_query(text) }
@@ -91,12 +92,20 @@ impl respire_core::search::EmbeddingSource for Provider<'_> {
 }
 
 struct External<'call> {
+    model: String,
     profile: respire_core::embedding::EmbeddingProfile,
     provider: String,
     timeout: u64,
     transport: crate::RequestTransport<'call>,
 }
 impl respire_core::search::EmbeddingSource for External<'_> {
+    fn model_id(&self) -> Option<&str> {
+        Some(if respire_core::search::ModelCalibration::is_known_family(&self.model) {
+            &self.model
+        } else {
+            &self.profile.model_id
+        })
+    }
     fn dims(&self) -> usize { self.profile.dimensions }
     fn try_embed(&self, text: &str) -> Result<Vec<f32>> { self.run(text, false) }
     fn try_embed_query(&self, text: &str) -> Result<Vec<f32>> { self.run(text, true) }
@@ -233,7 +242,7 @@ impl State {
         if let Some(config) = self.config.as_ref().filter(|config| config["backend"].as_str() == Some("host_transport")) {
             let identity = respire_core::embedding::index_identity(text(config,"model")?, config)?;
             ensure!(config["model"].as_str() == Some(name) || identity == name, "embedding profile does not match the loaded configuration");
-            return Ok((Provider { embedder:Box::new(External { profile:respire_core::embedding::EmbeddingProfile::from_config(text(config,"model")?, config)?, provider:text(config,"provider")?.to_owned(), timeout:config["execution_timeout_secs"].as_u64().filter(|value| *value > 0).context("host embedding requires a positive execution_timeout_secs")?, transport:transport.context("host embedding requires a transport callback on this call")? }) }, None));
+            return Ok((Provider { embedder:Box::new(External { model:text(config, "model")?.to_owned(), profile:respire_core::embedding::EmbeddingProfile::from_config(text(config,"model")?, config)?, provider:text(config,"provider")?.to_owned(), timeout:config["execution_timeout_secs"].as_u64().filter(|value| *value > 0).context("host embedding requires a positive execution_timeout_secs")?, transport:transport.context("host embedding requires a transport callback on this call")? }) }, None));
         }
         let (_, provider) = self.provider.as_ref().filter(|(model, provider)| model == name || provider.index_identity() == name)
             .context("model bytes have not been supplied by the host")?;

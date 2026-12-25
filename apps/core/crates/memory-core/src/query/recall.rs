@@ -19,6 +19,9 @@ impl MemoryEngine {
     ) -> Result<Vec<MemoryEntry>> {
         // Kind/project filter
         settings.validate()?;
+        if settings.resolved_calibration.get().is_none() {
+            settings.resolved_calibration.set(Some(crate::search::ModelCalibration::for_model(embedder.model_id())));
+        }
         settings.diagnostics.replace(Default::default());
         let filtered: Vec<&StoredMemory> = stored_list
             .iter()
@@ -69,6 +72,9 @@ impl MemoryEngine {
         settings: &QuerySettings,
     ) -> Result<Vec<(f32, MemoryEntry)>> {
         settings.validate()?;
+        if settings.resolved_calibration.get().is_none() {
+            settings.resolved_calibration.set(Some(crate::search::ModelCalibration::for_model(embedder.model_id())));
+        }
         settings.diagnostics.replace(Default::default());
         let filtered: Vec<&StoredMemory> = stored_list
             .iter()

@@ -362,3 +362,164 @@ fn classify_candidates_ignores_high_recall_min_score_floor() -> Result<()> {
     );
     Ok(())
 }
+
+struct CalibratedEmbedder(&'static str);
+
+impl EmbeddingSource for CalibratedEmbedder {
+    fn model_id(&self) -> Option<&str> {
+        Some(self.0)
+    }
+    fn dims(&self) -> usize {
+        4
+    }
+    fn try_embed(&self, text: &str) -> Result<Vec<f32>> {
+        FixedScoreEmbedder.try_embed(text)
+    }
+    fn try_embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        FixedScoreEmbedder.try_embed_query(text)
+    }
+    fn split_text(&self, text: &str) -> Result<Vec<String>> {
+        FixedScoreEmbedder.split_text(text)
+    }
+}
+
+fn calibrated_candidates(
+    model: &'static str,
+    specs: &[(&str, f32)],
+    fusion: &str,
+) -> Result<CandidateReport> {
+    let mut rows = Vec::new();
+    let mut keys = HashMap::new();
+    for &(id, cosine) in specs {
+        let (mut row, mut entry) = make_fixture(id, 0.0, "important", false);
+        row.local_embedding = Some(vec![cosine, (1.0 - cosine * cosine).sqrt(), 0.0, 0.0]);
+        // Root nodes with incidental overlap, not an exact phrase or strong coverage.
+        entry.title = format!("Storage {id}");
+        entry.content = "Routine maintenance scheduling".into();
+        row.local_title = entry.title.clone();
+        row.local_content_head = entry.content.clone();
+        assert!(row.local_parent_id.is_empty());
+        rows.push(row);
+        keys.insert(entry.id.clone(), entry);
+    }
+    classify_candidates(
+        &keys,
+        &CalibratedEmbedder(model),
+        &rows,
+        &MemoryQuery::new(
+            "storage graph transaction rollback isolation validation causality embedding",
+        ),
+        &QuerySettings {
+            fusion: fusion.into(),
+            ..Default::default()
+        },
+        20,
+        0,
+    )
+}
+
+fn assert_empty_calibrated_report(report: &CandidateReport) {
+    assert!(
+        report.merge.is_empty(),
+        "unexpected merge: {:?}",
+        report.merge
+    );
+    assert!(
+        report.parent.is_empty(),
+        "unexpected parent: {:?}",
+        report.parent
+    );
+    assert!(!report.truncated);
+    assert_eq!(report.total_candidates, 0);
+    assert_eq!(report.next_offset, None);
+}
+
+fn assert_calibrated_cases(
+    model: &'static str,
+    noise: &[(&str, f32)],
+    related: f32,
+    duplicate: f32,
+) -> Result<()> {
+    for fusion in ["legacy", "attention", "attention_anchor", "auto"] {
+        assert_empty_calibrated_report(&calibrated_candidates(model, noise, fusion)?);
+        // Exercise each positive against the same unrelated background. Bounds
+        // include the positive without adding artificial low/high anchors.
+        for (id, cosine) in [("related", related), ("duplicate", duplicate)] {
+            let mut specs = noise.to_vec();
+            specs.push((id, cosine));
+            let report = calibrated_candidates(model, &specs, fusion)?;
+            let (expected, empty) = if id == "related" {
+                (&report.parent, &report.merge)
+            } else {
+                (&report.merge, &report.parent)
+            };
+            assert_eq!(
+                expected
+                    .iter()
+                    .map(|row| row.entry.id.as_str())
+                    .collect::<Vec<_>>(),
+                [id],
+                "{model} {fusion}"
+            );
+            assert!(empty.is_empty(), "{model} {fusion}");
+            assert_eq!(report.total_candidates, 1);
+            assert!(!report.truncated);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn classify_candidates_granite_311m_rejects_unrelated_nonconstant_pool() -> Result<()> {
+    assert_calibrated_cases(
+        "granite-311m-r2",
+        &[("noise-a", 0.74), ("noise-b", 0.77), ("noise-c", 0.81)],
+        0.87,
+        0.91,
+    )
+}
+
+#[test]
+fn classify_candidates_m3_rejects_unrelated_nonconstant_pool() -> Result<()> {
+    assert_calibrated_cases(
+        "m3",
+        &[("noise-a", 0.20), ("noise-b", 0.29), ("noise-c", 0.38)],
+        0.65,
+        0.78,
+    )
+}
+
+#[test]
+fn classify_candidates_calibrates_granite_97m_and_chinese_bge() -> Result<()> {
+    for (model, noise, related, duplicate) in [
+        ("granite-97m-r2", [0.74, 0.78, 0.81], 0.865, 0.91),
+        ("bge-base-zh-v1.5", [0.20, 0.30, 0.44], 0.67, 0.79),
+        ("bge-small-zh-v1.5", [0.20, 0.30, 0.44], 0.67, 0.79),
+    ] {
+        let specs = vec![
+            ("noise-a", noise[0]),
+            ("noise-b", noise[1]),
+            ("noise-c", noise[2]),
+        ];
+        assert_calibrated_cases(model, &specs, related, duplicate)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn classify_candidates_single_granite_entry_preserves_absolute_evidence() -> Result<()> {
+    for fusion in ["legacy", "attention", "attention_anchor", "auto"] {
+        let report = calibrated_candidates("granite-311m-r2", &[("duplicate", 0.92)], fusion)?;
+        assert_eq!(report.merge.len(), 1);
+        assert_eq!(report.merge[0].entry.id, "duplicate");
+        assert!(report.parent.is_empty());
+        assert_eq!(report.total_candidates, 1);
+        assert!(!report.truncated);
+        assert_empty_calibrated_report(&calibrated_candidates(
+            "granite-311m-r2",
+            &[("noise", 0.78)],
+            fusion,
+        )?);
+    }
+    Ok(())
+}
