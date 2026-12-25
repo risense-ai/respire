@@ -256,6 +256,16 @@ body[data-layout="compact"] .view-scroll {
   flex: none;
   padding: 0 0.4rem;
 }
+.notice-report {
+  flex: none;
+  white-space: nowrap;
+  padding: 0.1rem 0.45rem;
+  font-size: 0.75rem;
+  border-radius: 6px;
+}
+.notice-report[hidden] {
+  display: none;
+}
 
 /* Desktop cards expand to full content height without nested scrollbars. */
 .view-scroll,

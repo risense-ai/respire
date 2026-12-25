@@ -1,9 +1,9 @@
-import { h } from "./core.js";
+import { h, getClientErrors } from "./core.js";
 import { t } from "./i18n.js";
 
 const el = (tag, props) => Object.assign(document.createElement(tag), props);
 
-export async function openFeedbackDialog(ctx) {
+export async function openFeedbackDialog(ctx, opts = {}) {
   if (document.querySelector("dialog.feedback-dialog[open]")) return;
   const dlg = el("dialog", { className: "dialog feedback-dialog" });
   const q = (s) => dlg.querySelector(s), opt = (v, x) => el("option", { value: v, textContent: x });
@@ -34,7 +34,8 @@ export async function openFeedbackDialog(ctx) {
     if (e.target === dlg || hit("[data-fb-close]")) return close();
     const tb = hit("[data-fb-type]");
     if (tb) { kind = tb.dataset.fbType; return dlg.querySelectorAll("[data-fb-type]").forEach((b) => b.setAttribute("aria-checked", String(b === tb))); }
-    const p = { issueType: kind, description: desc.value.trim(), includeDiagnostics: q("[data-fb-diag]").checked, allowStar: q("[data-fb-star]").checked };
+    const errs = getClientErrors();
+    const p = { issueType: kind, description: desc.value.trim(), includeDiagnostics: q("[data-fb-diag]").checked, allowStar: q("[data-fb-star]").checked, ...(errs.length ? { clientErrors: errs } : {}) };
     try {
       if (hit("[data-fb-copy]")) { await navigator.clipboard.writeText((await ctx.api("feedback-prompt", p))?.prompt || ""); say(t("Prompt copied.")); }
       else if (hit("[data-fb-open-gh]")) { await ctx.api("feedback-open-github", { issueType: kind, description: p.description, includeDiagnostics: p.includeDiagnostics }); say(t("Opened GitHub issue page.")); }
@@ -46,10 +47,12 @@ export async function openFeedbackDialog(ctx) {
     } catch (err) { say(err?.message || t("Action failed."), true); }
     finally { go.disabled = !agents.some((a) => a.available); }
   };
+  if (opts.errorMessage) desc.value = opts.errorMessage;
   document.body.append(dlg);
   dlg.showModal?.();
   const d = ctx?.desktop || {}; let snap = { clientVersion: d.version || "", platform: d.platform || "", connected: !!d.connected };
   try { const r = await ctx.api("feedback-context"); if (r) { agents = r.agents || []; gh = !!r.ghAvailable; snap = r.diagnostics || snap; } } catch (e) { say(e?.message || t("Action failed."), true); }
+  const errs = getClientErrors(); if (errs.length) snap = { ...snap, clientErrors: errs };
   const b = q("[data-fb-gh]"), av = agents.filter((a) => a.available);
   b.textContent = t(gh ? "GitHub CLI (gh) detected" : "GitHub CLI (gh) not found"); b.dataset.available = gh;
   sel.replaceChildren(...(av.length ? av.map((a) => opt(a.id, a.name)) : [opt("", t("No local AI CLI"))]));

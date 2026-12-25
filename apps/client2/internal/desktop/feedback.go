@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -18,24 +19,27 @@ const (
 )
 
 type feedbackLaunchInput struct {
-	AgentID            string `json:"agentId"`
-	IssueType          string `json:"issueType"`
-	Description        string `json:"description"`
-	IncludeDiagnostics bool   `json:"includeDiagnostics"`
-	AllowStar          bool   `json:"allowStar"`
+	AgentID            string                `json:"agentId"`
+	IssueType          string                `json:"issueType"`
+	Description        string                `json:"description"`
+	IncludeDiagnostics bool                  `json:"includeDiagnostics"`
+	AllowStar          bool                  `json:"allowStar"`
+	ClientErrors       []feedbackClientError `json:"clientErrors,omitempty"`
 }
 
 type feedbackOpenInput struct {
-	IssueType          string `json:"issueType"`
-	Description        string `json:"description"`
-	IncludeDiagnostics bool   `json:"includeDiagnostics"`
+	IssueType          string                `json:"issueType"`
+	Description        string                `json:"description"`
+	IncludeDiagnostics bool                  `json:"includeDiagnostics"`
+	ClientErrors       []feedbackClientError `json:"clientErrors,omitempty"`
 }
 
 type feedbackPromptInput struct {
-	IssueType          string `json:"issueType"`
-	Description        string `json:"description"`
-	IncludeDiagnostics bool   `json:"includeDiagnostics"`
-	AllowStar          bool   `json:"allowStar"`
+	IssueType          string                `json:"issueType"`
+	Description        string                `json:"description"`
+	IncludeDiagnostics bool                  `json:"includeDiagnostics"`
+	AllowStar          bool                  `json:"allowStar"`
+	ClientErrors       []feedbackClientError `json:"clientErrors,omitempty"`
 }
 
 var errFeedbackForbidden = errors.New("desktop feedback action requires a JSON POST from the client")
@@ -112,14 +116,16 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 		desc := strings.TrimSpace(input.Description)
 		if desc == "" {
 			desc = "(No description provided)"
-		} else if len(desc) > feedbackMaxDesc {
-			desc = desc[:feedbackMaxDesc]
+		} else if runes := []rune(desc); len(runes) > feedbackMaxDesc {
+			desc = string(runes[:feedbackMaxDesc])
 		}
 		var diagPtr *feedbackDiagnostics
 		if input.IncludeDiagnostics {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			diag := d.buildFeedbackDiagnostics(ctx)
 			cancel()
+			home, _ := os.UserHomeDir()
+			diag.ClientErrors = sanitizeClientErrors(input.ClientErrors, home)
 			diagPtr = &diag
 		}
 		json.NewEncoder(w).Encode(map[string]any{
@@ -148,8 +154,8 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 			writeError(http.StatusBadRequest, errors.New("description is required"))
 			return true
 		}
-		if len(desc) > feedbackMaxDesc {
-			desc = desc[:feedbackMaxDesc]
+		if runes := []rune(desc); len(runes) > feedbackMaxDesc {
+			desc = string(runes[:feedbackMaxDesc])
 		}
 		spec, ok := findFeedbackAgentSpec(input.AgentID)
 		if !ok {
@@ -166,6 +172,8 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			diag := d.buildFeedbackDiagnostics(ctx)
 			cancel()
+			home, _ := os.UserHomeDir()
+			diag.ClientErrors = sanitizeClientErrors(input.ClientErrors, home)
 			diagPtr = &diag
 		}
 		prompt := buildFeedbackPrompt(issueType, desc, diagPtr, input.AllowStar)

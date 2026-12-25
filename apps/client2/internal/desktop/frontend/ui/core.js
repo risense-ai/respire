@@ -30,17 +30,30 @@ export function rows(envelope, key) {
   return [];
 }
 export const raw = (value) => JSON.stringify(value, null, 2);
+const cErrs = [];
+let errHook = null;
+export const getClientErrors = () => [...cErrs];
+export const setErrorReportHook = (h) => { errHook = h; };
+export function recordClientError(kind, message, meta = {}) {
+  const m = String(message || "").trim();
+  if (!m) return;
+  const last = cErrs[cErrs.length - 1];
+  if (last && last.kind === kind && last.message === m) return;
+  cErrs.push({ at: new Date().toISOString(), kind, route: typeof location === "undefined" ? "" : location.hash, message: m.slice(0, 500), ...meta });
+  if (cErrs.length > 8) cErrs.shift();
+}
 export function notify(message, error = false) {
   const node = typeof document === "undefined" ? null : document.querySelector?.("#notice");
   if (!node) return;
-  node.classList.toggle("error", Boolean(message && error));
+  const e = Boolean(message && error);
+  if (e) recordClientError("notice", message);
+  node.classList.toggle("error", e);
   node.hidden = !message;
-  if (!message || !document.createElement) {
-    node.textContent = message || "";
-    return;
-  }
+  if (!message || !document.createElement) { node.textContent = message || ""; return; }
   if (node.firstElementChild) {
     node.firstElementChild.textContent = message;
+    const rb = node.children?.[1];
+    if (errHook && rb?.getAttribute?.("data-notice-report") !== null && rb?.getAttribute) { rb.hidden = !e; rb.textContent = errHook.label(); }
     return;
   }
   const text = document.createElement("span");
@@ -52,7 +65,15 @@ export function notify(message, error = false) {
   dismiss.setAttribute("aria-label", i18nMessages.mNoticeDismiss);
   dismiss.textContent = "×";
   dismiss.addEventListener("click", () => notify(""));
-  node.replaceChildren(text, dismiss);
+  if (!errHook) { node.replaceChildren(text, dismiss); return; }
+  const rb = document.createElement("button");
+  rb.type = "button";
+  rb.className = "notice-report";
+  rb.setAttribute("data-notice-report", "");
+  rb.textContent = errHook.label();
+  rb.hidden = !e;
+  rb.addEventListener("click", () => errHook.open(text.textContent));
+  node.replaceChildren(text, rb, dismiss);
 }
 export class ApiTransportError extends TypeError {}
 
@@ -76,9 +97,12 @@ export async function api(path, body, signal) {
     }
     throw error;
   });
-  const data = await response.json();
-  if (!response.ok || !data.ok)
-    throw Object.assign(new Error(data.error || `${i18nMessages.md8804b190e701500}${response.status})`), { status: response.status });
+  const data = response.ok ? await response.json() : await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) {
+    const p = "/api/" + path, m = data.error || `${i18nMessages.md8804b190e701500}${response.status})`;
+    recordClientError("http", `HTTP ${response.status} ${p}: ${m}`, { status: response.status, path: p });
+    throw Object.assign(new Error(m), { status: response.status, path: p });
+  }
   return data.result;
 }
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

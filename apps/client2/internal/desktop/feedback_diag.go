@@ -44,19 +44,29 @@ type feedbackOperation struct {
 	Error string `json:"error,omitempty"`
 }
 
+type feedbackClientError struct {
+	At      string `json:"at,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Route   string `json:"route,omitempty"`
+	Status  int    `json:"status,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Message string `json:"message"`
+}
+
 type feedbackDiagnostics struct {
-	ClientVersion    string              `json:"clientVersion"`
-	Platform         string              `json:"platform"`
-	Connected        bool                `json:"connected"`
-	Managed          bool                `json:"managed"`
-	RuntimeVersion   string              `json:"runtimeVersion,omitempty"`
-	Capabilities     []string            `json:"capabilities,omitempty"`
-	Engine           string              `json:"engine,omitempty"`
-	ActiveModel      string              `json:"activeModel,omitempty"`
-	ProxyMode        string              `json:"proxyMode,omitempty"`
-	LanEnabled       bool                `json:"lanEnabled"`
-	HealthError      string              `json:"healthError,omitempty"`
-	RecentOperations []feedbackOperation `json:"recentOperations,omitempty"`
+	ClientVersion    string                `json:"clientVersion"`
+	Platform         string                `json:"platform"`
+	Connected        bool                  `json:"connected"`
+	Managed          bool                  `json:"managed"`
+	RuntimeVersion   string                `json:"runtimeVersion,omitempty"`
+	Capabilities     []string              `json:"capabilities,omitempty"`
+	Engine           string                `json:"engine,omitempty"`
+	ActiveModel      string                `json:"activeModel,omitempty"`
+	ProxyMode        string                `json:"proxyMode,omitempty"`
+	LanEnabled       bool                  `json:"lanEnabled"`
+	HealthError      string                `json:"healthError,omitempty"`
+	RecentOperations []feedbackOperation   `json:"recentOperations,omitempty"`
+	ClientErrors     []feedbackClientError `json:"clientErrors,omitempty"`
 }
 
 type feedbackContext struct {
@@ -197,6 +207,42 @@ func (d *desktop) buildFeedbackDiagnostics(ctx context.Context) feedbackDiagnost
 		})
 	}
 	return diag
+}
+
+func sanitizeClientErrors(in []feedbackClientError, homeDir string) []feedbackClientError {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) > 8 {
+		in = in[len(in)-8:]
+	}
+	out := make([]feedbackClientError, 0, len(in))
+	for _, item := range in {
+		msg := sanitizeFeedbackText(item.Message, homeDir)
+		if msg == "" {
+			continue
+		}
+		at := strings.TrimSpace(item.At)
+		if len(at) > 40 {
+			at = at[:40]
+		}
+		kind := strings.TrimSpace(item.Kind)
+		if len(kind) > 24 {
+			kind = kind[:24]
+		}
+		out = append(out, feedbackClientError{
+			At:      at,
+			Kind:    kind,
+			Route:   sanitizeFeedbackText(item.Route, homeDir),
+			Status:  item.Status,
+			Path:    sanitizeFeedbackText(item.Path, homeDir),
+			Message: msg,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (d *desktop) buildFeedbackContext(ctx context.Context) feedbackContext {

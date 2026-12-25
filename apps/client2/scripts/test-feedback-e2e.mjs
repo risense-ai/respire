@@ -39,6 +39,10 @@ async function startFeedbackFixture() {
       res.writeHead(200, { "Content-Type": types[extname(target)] || "application/octet-stream" }).end(data);
       return;
     }
+    if (url.pathname === "/api/fail-416") {
+      res.writeHead(416, { "Content-Type": "text/plain" }).end("Range Not Satisfiable");
+      return;
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
@@ -170,7 +174,7 @@ test("Quick feedback modal copies prompt, launches AI assistant, opens GitHub, a
   });
   page.on("pageerror", (err) => errors.push(err.stack || err.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(msg.text());
+    if (msg.type() === "error" && !msg.text().includes("416 (Range Not Satisfiable)")) errors.push(msg.text());
   });
 
   await page.goto(`${fixture.url}#overview`);
@@ -240,4 +244,24 @@ test("Quick feedback modal copies prompt, launches AI assistant, opens GitHub, a
   if (shotDir) {
     await zhDialog.screenshot({ path: join(shotDir, "feedback-zh.png") });
   }
+  await zhDialog.locator("[data-fb-close]").first().click();
+
+  // Verify automatic capture of non-JSON HTTP 416 and uncaught JS errors, plus toast Report button.
+  await page.evaluate(async () => {
+    const { api } = await import("/ui/core.js");
+    try { await api("fail-416"); } catch {}
+    window.dispatchEvent(new ErrorEvent("error", { message: "Simulated ReferenceError" }));
+  });
+  const toastReport = page.locator("#notice.error [data-notice-report]");
+  await toastReport.waitFor({ state: "visible" });
+  await toastReport.click();
+  const errDialog = page.locator("dialog.feedback-dialog[open]");
+  await errDialog.waitFor();
+  assert.match(await errDialog.locator("[data-fb-desc]").inputValue(), /Simulated ReferenceError/);
+  await errDialog.locator("[data-fb-copy]").click();
+  await page.waitForFunction(() => window.__copied.length === 1);
+  const promptCall = fixture.calls.filter((c) => c.path === "/api/feedback-prompt").at(-1);
+  assert.ok(Array.isArray(promptCall.body.clientErrors), "expected clientErrors attached to prompt request");
+  assert.ok(promptCall.body.clientErrors.some((e) => e.status === 416 && e.path === "/api/fail-416"));
+  assert.ok(promptCall.body.clientErrors.some((e) => e.kind === "js" && e.message.includes("Simulated ReferenceError")));
 });

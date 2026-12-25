@@ -219,6 +219,27 @@ func TestFeedbackRoutes(t *testing.T) {
 			},
 		},
 		{
+			name: "bug_with_sanitized_client_errors_and_rune_truncation",
+			input: feedbackPromptInput{
+				IssueType:          "bug",
+				Description:        strings.Repeat("a", feedbackMaxDesc-1) + "\u4e2d\u6587",
+				IncludeDiagnostics: true,
+				AllowStar:          false,
+				ClientErrors: []feedbackClientError{
+					{Kind: "http", Status: 416, Path: "/api/test", Message: "HTTP 416 access_token=tok_secret"},
+				},
+			},
+			wantParts: []string{
+				`"clientErrors"`,
+				`"status": 416`,
+				`access_token=\u003credacted\u003e`,
+			},
+			omitParts: []string{
+				"tok_secret",
+				"\ufffd",
+			},
+		},
+		{
 			name:  "feature_empty_desc_no_diag_no_star",
 			input: feedbackPromptInput{IssueType: "feature", Description: "", IncludeDiagnostics: false, AllowStar: false},
 			wantParts: []string{
