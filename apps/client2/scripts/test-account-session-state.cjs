@@ -58,6 +58,7 @@ const dependencies = {
   },
   api(name, args) {
     apiCalls.push({ name, args });
+    if (name === 'accounts-vm') return Promise.resolve({ accounts: { summary: {}, details: [] }, spaces: { summary: {}, details: [] } });
     return name === 'file-dialog' ? fileDialog() : handlers.has(name) ? handlers.get(name)(args) : Promise.resolve({});
   },
   notify() {},

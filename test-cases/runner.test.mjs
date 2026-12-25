@@ -519,7 +519,8 @@ test("bilingual layout fixtures match all 16 gallery headings and have complete 
   validateScreens();
   for (const [name, [heading]] of Object.entries(screens.en)) {
     const page = await readFile(new URL("../prototypes/pages/" + name + ".html", import.meta.url), "utf8");
-    assert(page.includes("<h1>" + heading + "</h1>"));
+    const escaped = heading.replaceAll("&", "&amp;");
+    assert(page.includes("<h1>" + heading + "</h1>") || page.includes("<h1>" + escaped + "</h1>"));
   }
   validateCatalogs({page: {heading: screens.en.models[0]}}, {page: {heading: screens.zh.models[0]}});
   assert.throws(() => validateCatalogs({page: {heading: "Models"}}, {page: {title: "Models"}}), /keys differ/);

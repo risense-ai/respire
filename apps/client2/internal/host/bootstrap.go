@@ -65,7 +65,7 @@ func bootstrapDir() (string, error) {
 	if override := os.Getenv(bootstrapEnvOverride); override != "" {
 		return override, nil
 	}
-	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		return "", errBootstrapAbsent
 	}
 	exe, err := os.Executable()
@@ -73,7 +73,7 @@ func bootstrapDir() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(filepath.Dir(exe), "..", "Resources", "bootstrap")
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
 		dir = filepath.Join(filepath.Dir(exe), "bootstrap")
 	}
 	if _, err = os.Stat(dir); err != nil {

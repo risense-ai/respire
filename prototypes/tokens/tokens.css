@@ -1,8 +1,8 @@
 :root {
   font-size: clamp(14px, 0.5rem + 0.62vw, 18.8px);
-  --paper: #f7f7f2;
-  --sidebar: #f3efe8;
-  --panel: #fffefa;
+  --paper: #f6f5f1;
+  --sidebar: rgba(239, 236, 229, 0.72);
+  --panel: rgba(255, 255, 255, 0.84);
   --ink: #1c302d;
   --muted: #51645e;
   --pine: #183e34;
@@ -11,7 +11,9 @@
   --amber-soft: #f4ebdc;
   --amber-line: #d4c2a6;
   --mint: #e2eee4;
-  --rule: #d6ded4;
+  --rule: rgba(28, 29, 25, 0.08);
+  --panel-edge: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --panel-shadow: 0 1px 2px rgba(20, 20, 18, 0.03), 0 8px 24px -6px rgba(28, 25, 20, 0.055);
   --space: 1rem;
   --radius: .8rem;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;

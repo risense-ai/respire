@@ -36,8 +36,8 @@
     "zh": "空间成员"
   },
   "injection": {
-    "en": "Install prompts and plugins.",
-    "zh": "安装提示词与插件。"
+    "en": "Developer & Agent Integrations",
+    "zh": "开发者与 Agent 集成"
   },
   "stats": {
     "en": "Local recall statistics",

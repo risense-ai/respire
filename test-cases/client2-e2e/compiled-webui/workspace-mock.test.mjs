@@ -184,7 +184,37 @@ test("Models receives only its exact synthetic product-shaped local catalog and 
   assert.equal((await get("/api/model-variants?model=m3&extra=true")).status,400);
   assert.equal((await get("/api/model-variants?model=unknown")).status,400);
   assert.equal((await (await get("/api/model-profile-state")).json()).result.catalog.details.active.model,"m3");
+  const vm=await (await get("/api/models-vm")).json();
+  assert.equal(vm.result.inventories.m3.model,"m3");
+  assert.equal(vm.result.agentConfig.summary.recall_mode,"quality");
+  assert.equal(vm.result.legacyEngine.summary.engine,"cpu");
+  assert.equal(vm.result.classificationConfig.summary.backend,"ds");
   const model=workspaceMock("models");
   assert.deepEqual(exec(model,"model_engine",{}).envelope.summary,{engine:"cpu",model:"quantized"});
   assert.throws(()=>exec(model,"model_switch",{engine:"gpu"}));
+});
+
+test("Accounts VM, Integrations state, and UI stream keep read-only boundaries",async t=>{
+  const acc=quickPanelAdapter(new Map(),{locale:"en",surface:"accounts",wails:Buffer.alloc(0)});
+  await once(acc.app.listen(0,"127.0.0.1"),"listening");
+  t.after(()=>new Promise(resolve=>acc.app.close(resolve)));
+  const accOrigin="http://127.0.0.1:"+acc.app.address().port;
+  const accVM=await (await fetch(accOrigin+"/api/accounts-vm")).json();
+  assert.equal(accVM.result.accounts.summary.accounts[0].current,true);
+  assert.equal(accVM.result.spaces.summary.spaces[0].current,true);
+  assert.deepEqual(acc.receipts(),{issued:2,acknowledged:2,pending:0});
+
+  const inj=quickPanelAdapter(new Map(),{locale:"en",surface:"injection",wails:Buffer.alloc(0)});
+  await once(inj.app.listen(0,"127.0.0.1"),"listening");
+  t.after(()=>new Promise(resolve=>inj.app.close(resolve)));
+  const injOrigin="http://127.0.0.1:"+inj.app.address().port;
+  const injState=await (await fetch(injOrigin+"/api/integrations-state")).json();
+  assert.equal(injState.result.targets[0].name,"CARD018 synthetic agent");
+  assert(inj.operations.has("integrations_state"));
+  assert.equal((await fetch(injOrigin+"/api/integrations-toggle",{method:"POST",headers:{Origin:injOrigin,"X-Respire-Client":"1","Content-Type":"application/json"},body:'{"kind":"agent","id":"codex","enable":true}'})).status,404);
+  const controller=new AbortController();
+  const sse=await fetch(injOrigin+"/api/ui-stream",{signal:controller.signal});
+  assert.equal(sse.status,200);
+  assert.match(sse.headers.get("content-type"),/text\/event-stream/);
+  controller.abort();
 });

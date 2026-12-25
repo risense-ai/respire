@@ -196,13 +196,12 @@ async function check(browser,surface,locale){
           ? [view.locator("[data-grants] .row strong"),grantName,"grant_list"]
           : members
             ? [dialog.locator("[data-members] .row strong"),memberName,"space_members"]
-            : [view.locator("[data-agents] .ag-name strong"),injectionTarget.name,"inject_targets"];
+            : [view.locator("[data-agents] .ag-name strong"),injectionTarget.name,"integrations_state"];
         const witness=locator.filter({hasText:text});
         await witness.waitFor({state:"visible",timeout:5000});
         assert.equal(await witness.count(),1);
         assert.equal(await witness.innerText(),text);
         assert(operations.has(read),"Missing actual positive surface load");
-        if(surface==="injection")assert.equal(await view.locator("[data-mode]").inputValue(),"readonly");
       }else if(settings){
         const data=storage.locator('input[name="dir"]');
         await data.waitFor({state:"visible",timeout:5000});
@@ -280,11 +279,16 @@ async function check(browser,surface,locale){
     phase="terminal";
     checkpoint="acknowledgement";
     assert(observed.state>=1&&observed.status>=1,"Missing ready-state bridge requests");
-    const deadline=Date.now()+1000;
-    while((receipts().issued===0||receipts().pending>0)&&Date.now()<deadline)
-      await new Promise(resolve=>setTimeout(resolve,25));
-    assert(receipts().issued>0&&receipts().issued===receipts().acknowledged,
-      "Missing browser acknowledgement for owned terminal reads");
+    if(["wizard","injection"].includes(surface)){
+      assert.equal(receipts().issued,0);
+      assert.equal(receipts().pending,0);
+    }else{
+      const deadline=Date.now()+1000;
+      while((receipts().issued===0||receipts().pending>0)&&Date.now()<deadline)
+        await new Promise(resolve=>setTimeout(resolve,25));
+      assert(receipts().issued>0&&receipts().issued===receipts().acknowledged,
+        "Missing browser acknowledgement for owned terminal reads");
+    }
     assert.equal(await page.locator("#notice.error:not([hidden])").count(),0);
     assert.equal(observed.denied,0);
     assert.deepEqual(failures,[]);

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -48,8 +49,11 @@ func (m *Manager) Start() error {
 	return m.start(context.Background(), true)
 }
 
-// PrepareRuntimeForStartup reuses a running Runtime or starts the verified local selection.
+// PrepareRuntimeForStartup promotes any newer embedded payload and starts the verified local selection.
 func (m *Manager) PrepareRuntimeForStartup(ctx context.Context) error {
+	if _, err := m.EnsureEmbeddedBootstrap(ctx); err != nil {
+		log.Printf("embedded bootstrap skipped: %v", err)
+	}
 	return m.start(ctx, false)
 }
 

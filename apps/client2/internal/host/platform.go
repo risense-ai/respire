@@ -72,6 +72,11 @@ func samePath(a, b string) bool {
 	return a == b
 }
 
+// WindowsDOSPath strips Win32 extended-length verbatim prefixes (\\?\C:\... -> C:\..., \\?\UNC\... -> \\...) for human-facing display and DOS-only tools.
+func WindowsDOSPath(path string) string {
+	return windowsDOSPath(path)
+}
+
 func windowsDOSPath(path string) string {
 	const unc = `\\?\UNC\`
 	if len(path) >= len(unc) && strings.EqualFold(path[:len(unc)], unc) {

@@ -36,6 +36,60 @@ func shellPathManualGuidance(reason error) error {
 		reason, strings.TrimSuffix(shellPathBlock(), "\n"))
 }
 
+// ConfigureUserShellPath exposes the idempotent shell PATH setup for desktop integrations.
+func ConfigureUserShellPath() error {
+	return configureUserShellPath()
+}
+
+// RemoveUserShellPath atomically removes the owned Respire PATH block from ~/.zprofile.
+func RemoveUserShellPath() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	profile := filepath.Join(home, shellPathFile)
+	existing, err := os.ReadFile(profile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	text := string(existing)
+	start := strings.Index(text, shellPathBegin)
+	end := strings.Index(text, shellPathEnd)
+	if start < 0 || end < start {
+		return nil
+	}
+	afterEnd := end + len(shellPathEnd)
+	if afterEnd < len(text) && text[afterEnd] == '\n' {
+		afterEnd++
+	}
+	cleaned := text[:start] + text[afterEnd:]
+	mode := os.FileMode(0644)
+	if info, statErr := os.Stat(profile); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(home, "."+shellPathFile+".respire-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err = tmp.WriteString(cleaned); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, profile)
+}
+
 // configureUserShellPath writes the owned PATH block into the current user's
 // ~/.zprofile. It is idempotent: an existing block short-circuits, existing
 // content and permissions are preserved, and the write is atomic.

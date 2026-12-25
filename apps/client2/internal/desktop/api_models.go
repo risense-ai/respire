@@ -73,6 +73,17 @@ func (d *desktop) modelActionRoute(w http.ResponseWriter, r *http.Request) bool 
 	if err != nil {
 		writeError(modelActionStatus(err), err)
 	} else {
+		if probe {
+			if probeRes, ok := result.(host.ModelProbeResult); ok {
+				if h, _, hErr := d.m.Health(ctx); hErr == nil {
+					d.modelsHub.mark(modelScopeKey(h), body.Model, body.Variant, body.Engine, probeRes.OK)
+					d.notifyUIStream()
+				}
+			}
+		} else {
+			d.modelsHub.clearVariant(body.Model, body.Variant)
+			d.notifyUIStream()
+		}
 		encode.Encode(map[string]any{"ok": true, "result": result})
 	}
 	return true

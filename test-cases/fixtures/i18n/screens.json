@@ -57,7 +57,7 @@
       "Members"
     ],
     "injection": [
-      "IDE integration",
+      "Developer & Agent Integrations",
       "IDE injection"
     ],
     "settings": [
@@ -123,7 +123,7 @@
       "成员"
     ],
     "injection": [
-      "集成开发环境",
+      "开发者与 Agent 集成",
       "开发环境注入"
     ],
     "settings": [
