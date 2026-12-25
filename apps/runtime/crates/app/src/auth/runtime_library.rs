@@ -84,7 +84,7 @@ impl ModelSwitchVault {
         current: impl Fn() -> bool, run: impl FnOnce(&LocalStore) -> T,
     ) -> Result<Option<T>> {
         device_spaces::with_device_space_reader(&self.0, account, profile, installation, raw,
-            current, run, LocalStore::open_read_only)
+            current, run, LocalStore::open_read_only, false)
     }
 
     pub fn with_library<T>(&self, owner: &str, profile: &std::path::Path,
