@@ -22,7 +22,7 @@ impl ModelCalibration {
             return Self::DEFAULT;
         };
         let lower = model.trim().to_ascii_lowercase();
-        let model = lower.rsplit('/').next().unwrap_or(&lower);
+        let model = lower.rsplit_once('/').map_or(lower.as_str(), |(_, tail)| tail);
         if model.starts_with("test-hash:") || model.starts_with("fixture-") {
             return Self::DEFAULT;
         }

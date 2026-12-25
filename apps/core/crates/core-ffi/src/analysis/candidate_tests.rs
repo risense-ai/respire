@@ -272,9 +272,7 @@ fn remember_candidates_and_candidate_report_dispatch_are_identical() -> Result<(
             "features": null
         }));
     }
-    crate::resident::publish(
-        json!({"key": key, "model": "m3", "snapshots": snapshots, "removed": []}),
-    )?;
+    crate::resident::publish(json!({"key": key, "model": "m3", "snapshots": snapshots, "removed": []}))?;
     let mut state = crate::business::State::new(false);
     let remember = crate::business::dispatch(
         &mut state,
@@ -355,19 +353,11 @@ fn classify_candidates_ignores_high_recall_min_score_floor() -> Result<()> {
         0,
     )?;
     assert_eq!(
-        report
-            .merge
-            .iter()
-            .map(|s| s.entry.id.as_str())
-            .collect::<Vec<_>>(),
+        report.merge.iter().map(|s| s.entry.id.as_str()).collect::<Vec<_>>(),
         vec!["m50"]
     );
     assert_eq!(
-        report
-            .parent
-            .iter()
-            .map(|s| s.entry.id.as_str())
-            .collect::<Vec<_>>(),
+        report.parent.iter().map(|s| s.entry.id.as_str()).collect::<Vec<_>>(),
         vec!["p30"]
     );
     Ok(())

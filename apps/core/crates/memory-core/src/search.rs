@@ -477,3 +477,7 @@ mod calibration_tests;
 #[cfg(test)]
 #[path = "search/attention_tests.rs"]
 mod attention_tests;
+
+#[cfg(test)]
+#[path = "search/rerank_tests.rs"]
+mod rerank_tests;
