@@ -34,7 +34,9 @@ camelCase, Python uses snake_case (`mainDataDir` / `main_data_dir`,
 | Writes | Pin identity at discovery, recheck health before guarded mutations, and submit `expected_scope` containing `account_id`, `instance_id`, `generation`, plus `space_id` and `data_dir` when present. An explicit option or payload scope must match the pinned identity, including supplied optional fields. Missing identity rejects guarded writes. |
 | Secret check | Block recognizable keys, tokens, private-key PEMs, and credential assignments recursively before discovery or submission. Remove sensitive fields before retrying; nothing is silently redacted. This heuristic cannot identify every secret. |
 | Deadlines | `timeouts` uses milliseconds: health/handshake `3000`, recall/reads `18000`, candidates/writes `60000`. Override individual tiers when needed. |
-| Failures | `RuntimeError.code` identifies local failures; HTTP errors preserve `status`. Response bodies and credentials are excluded from errors. Redirects are never followed and writes are never retried. |
+| Failures | `RuntimeError.code` and `status` preserve HTTP problems, including the decoded `problem`. Client `phase` identifies `connect_health`, `prewrite_health`, or `request`; `serverPhase` / `server_phase` preserves the server problem phase. Redirects are never followed and writes are never retried. |
+| Health retries | `connect()` and `health()` retry a retryable HTTP 503 at most once after 150 ms, within the original health budget. `retryable: false` suppresses retry. No write is replayed. |
+| Cancellation | JS accepts `options.signal` / `client.signal`; an aborted caller receives `cancelled`, including during health backoff. |
 
 `recall(payload)`, `candidates(payload)`, and `write(payload)` POST to
 `/v1/memories/recall`, `/v1/memories/candidates`, and `/v1/memories`.

@@ -50,6 +50,35 @@ the current item without changing `updated_at` or storing a write receipt, even 
 supplies an operation ID or idempotency key. The production-router regression is
 `empty_patch_preserves_memory_on_production_router`.
 
+The recall queue holds up to 32 requests, including up to eight active workers.
+Waiting for a worker and owner dispatch share one two-second admission budget.
+The owner captures the verified scope, Vault, model selection, database, and
+active space, then releases the serving write gate. Up to eight blocking recall
+workers open read-only stores with scoped Core index roots. This applies to
+memory recall, candidates, diary search/fragments, and deepening plans. Device
+spaces share process ownership leases while native directory verification stays
+live. Query logging follows recall on the authoritative store and explicitly
+targets the captured space. Scope and bearer checks run again before results
+leave the worker. In-flight counters keep logout, drain, and model cutover from
+overtaking those workers; paused model admission rejects new recalls.
+
+Health has sixteen independent worker permits, including bearer verification.
+It never competes for the general authentication budget. Its local count uses
+a 20 ms SQLite busy timeout: busy/locked contention returns HTTP 200 with
+`local_total: null`; other database errors fail closed with HTTP 503. The
+`recall_keeps_health_and_status_responsive` production-router regression delays
+recall and hybrid diary search beyond 2.5 seconds while probing health and status.
+
+Problem documents may include `phase`: `queue_full`, `queue_timeout`,
+`check_timeout`, `store_not_ready`, or `commit_unknown`. HTTP 503 preserves
+`runtime_unavailable`; uncertain memory publication preserves HTTP 409 and
+`memory_write_outcome_unknown`. Warning records contain only fixed code/phase
+and integer elapsed milliseconds. Shared plugin clients retain the server phase
+separately from the client stage (`connect_health`, `prewrite_health`, `request`).
+Only connect/health probes retry HTTP 503, at most once after 150 ms within the
+original deadline unless `retryable: false`; writes never retry. JS callers may
+cancel requests and backoff with an `AbortSignal`.
+
 ### Asynchronous operations and SSE
 
 Long operations return `202 Accepted` and `operation_id`. The client reads

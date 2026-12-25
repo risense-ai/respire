@@ -540,32 +540,6 @@ pub fn receive_dispatch_job<T>(
     })
 }
 
-struct RunningGuard {
-    status: bool,
-    light: bool,
-}
-
-impl Drop for RunningGuard {
-    fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::AcqRel);
-        if self.light {
-            LIGHT_RUNNING.fetch_sub(1, Ordering::AcqRel);
-        }
-        if self.status {
-            RUNNING_STATUS.fetch_sub(1, Ordering::AcqRel);
-        }
-        wake_dispatcher();
-    }
-}
-
-struct ClassifyGuard;
-impl Drop for ClassifyGuard {
-    fn drop(&mut self) {
-        SYNC_CONTEXT.with(|context| context.set(None));
-        CLASSIFY_RUNNING.store(false, Ordering::Release);
-    }
-}
-
 struct StartupEndpoint {
     owner: Arc<Mutex<respire_app::lock::LibraryLock>>,
     publication: crate::rpc_worker::EndpointPublication,

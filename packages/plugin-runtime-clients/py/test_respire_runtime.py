@@ -22,6 +22,69 @@ LEASE_TOKEN = "-".join(("fixture", "owner", "lease"))
 
 
 class ClientTests(unittest.TestCase):
+    def test_http_problem_codes_never_trigger_discovery_fallback(self):
+        self.endpoint()
+        for code in ("timeout", "transport_error"):
+            self.calls.clear()
+            def respond(_call, reply, _handler):
+                reply({"code": code, "phase": "queue_full"}, 503)
+                return True
+            self.respond = respond
+            error = self.error(code, lambda: self.client(env={"RSRS_RPC_PORT": "1"}).connect())
+            self.assertEqual(error.status, 503)
+            self.assertEqual(error.phase, "connect_health")
+            self.assertEqual(len(self.calls), 2)
+
+    def test_health_retry_budget_and_problem_phases(self):
+        for retryable, expected in ((True, 2), (False, 1)):
+            self.calls.clear()
+            def respond(_call, reply, _handler):
+                reply({"code": "runtime_unavailable", "phase": "queue_timeout", "retryable": retryable},
+                      503, {"Content-Type": "application/problem+json"})
+                return True
+            self.respond = respond
+            error = self.error("runtime_unavailable", lambda: self.client(url=self.url).connect())
+            self.assertEqual(error.status, 503)
+            self.assertEqual(error.phase, "connect_health")
+            self.assertEqual(error.server_phase, "queue_timeout")
+            self.assertEqual(error.problem["retryable"], retryable)
+            self.assertEqual(len(self.calls), expected)
+        self.calls.clear()
+        self.error("runtime_unavailable", lambda: self.client(url=self.url, timeouts={"health": 100}).connect())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_recovered_health_and_prewrite_retry_never_replay_writes(self):
+        def recovering(_call, reply, _handler):
+            if len(self.calls) == 1:
+                reply({"code": "runtime_unavailable", "phase": "queue_full"}, 503)
+                return True
+            return False
+        self.respond = recovering
+        client = self.client(url=self.url)
+        client.connect()
+        self.assertEqual(len(self.calls), 2)
+
+        def unavailable(_call, reply, _handler):
+            reply({"code": "runtime_unavailable", "phase": "check_timeout"}, 503)
+            return True
+        self.respond = unavailable
+        error = self.error("runtime_unavailable", lambda: client.write({"content": "fixture"}))
+        self.assertEqual(error.phase, "prewrite_health")
+        self.assertEqual(error.server_phase, "check_timeout")
+        self.assertEqual(len(self.calls), 4)
+        self.assertTrue(all(call["path"] == "/v1/health" for call in self.calls))
+
+        def uncertain(call, reply, _handler):
+            if call["path"] != "/v1/health":
+                reply({"code": "memory_write_outcome_unknown", "phase": "commit_unknown"}, 409)
+                return True
+            return False
+        self.respond = uncertain
+        error = self.error("memory_write_outcome_unknown", lambda: client.write({"content": "fixture"}))
+        self.assertEqual(error.phase, "request")
+        self.assertEqual(error.server_phase, "commit_unknown")
+        self.assertEqual(sum(call["path"] == "/v1/memories" for call in self.calls), 1)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="respire-plugin-py-")
         self.addCleanup(temporary.cleanup)

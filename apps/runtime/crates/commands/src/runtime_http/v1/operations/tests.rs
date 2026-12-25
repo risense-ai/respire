@@ -14,6 +14,10 @@ use std::{fs, net::SocketAddr, process::Command, thread, time::Duration};
 use tower::ServiceExt;
 
 mod main_create_tests;
+#[path = "resource_route_tests.rs"] mod resource_route_tests;
+use resource_route_tests::check_resource_routes;
+#[path = "../recall_health_tests.rs"]
+mod recall_health_tests;
 #[path = "sse_cursor_tests.rs"]
 mod sse_cursor_tests;
 use sse_cursor_tests::events;
@@ -54,9 +58,9 @@ fn device_local_space_patch_on_production_router() -> Result<()> {
 pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
     if std::env::var_os(CHILD).is_none() {
         let directory = tempfile::tempdir()?;
-        let fixture_root = space_members_tests::fixture_root(directory.path(), matches!(test, TEST | SPACE_TEST))?;
-        let fixture_root = route_fixture_helpers::owner_fixture_root(fixture_root, test == SPACE_TEST)?;
-        if !matches!(test, TEST | SPACE_TEST) {
+        let fixture_root = space_members_tests::fixture_root(directory.path(), matches!(test, TEST | SPACE_TEST | recall_health_tests::TEST))?;
+        let fixture_root = route_fixture_helpers::owner_fixture_root(fixture_root, test == SPACE_TEST || test == recall_health_tests::TEST)?;
+        if !matches!(test, TEST | SPACE_TEST | recall_health_tests::TEST) {
             let profile = fixture_root.join("accounts").join("outline-fixture");
             fs::create_dir_all(&profile)?;
             fs::write(fixture_root.join("client.json"), serde_json::to_vec(&json!({"data_dir": profile}))?)?;
@@ -155,6 +159,10 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         .build()?
         .block_on(async {
             let app = crate::runtime_http::router(BOUND);
+            if test == recall_health_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                return recall_health_tests::check(&app).await;
+            }
             if matches!(test, space_members_tests::INVITE_TEST | main_create_tests::CREATE_TEST | main_create_tests::PATCH_TEST) {
                 crate::rpc_serve::mark_http_fixture_ready();
                 return main_create_tests::check(&app, test).await;
@@ -394,103 +402,6 @@ async fn json_response(response: Response, status: StatusCode) -> Result<Value> 
     Ok(serde_json::from_slice(
         &to_bytes(response.into_body(), 256 * 1024).await?,
     )?)
-}
-
-async fn check_resource_routes(app: &Router) -> Result<()> {
-    organize_analysis_tests::check(app).await?;
-    space_members_tests::check(app).await?;
-    host_config_tests::check(app).await?;
-    super::model_download::tests::check_routes(app).await?;
-    let response = request(app, "GET", "/v1/models/catalog", Some(TOKEN)).await?;
-    let catalog = json_response(response, StatusCode::OK).await?;
-    assert_eq!(catalog["active_model_id"], "granite-311m-r2");
-    assert_eq!(
-        request(app, "GET", "/v1/models/active-assets", Some(TOKEN))
-            .await?
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-
-    let recall = |token, request| send(app, "POST", "/v1/memories/recall", token, Some(request));
-    let query = json!({"query":"orchid fixture keyword", "top_k":1});
-    assert_eq!(recall(None, query.clone()).await?.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(recall(Some(TOKEN), json!({"query":"x","top_k":101})).await?.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(recall(Some(TOKEN), json!({"query":"x","space_id":"other"})).await?.status(), StatusCode::NOT_FOUND);
-    assert_eq!(json_response(recall(Some(TOKEN), query.clone()).await?, StatusCode::OK).await?["hits"], json!([]));
-
-    let content = format!("orchid fixture keyword {}", "\u{1f680}".repeat(26_000));
-    let response = send(
-        app,
-        "POST",
-        "/v1/memories",
-        Some(TOKEN),
-        Some(json!({"space_id":"main","title":"original","content":content})),
-    )
-    .await?;
-    let created = json_response(response, StatusCode::CREATED).await?;
-    let id = created["id"].as_str().context("memory ID")?;
-    let path = format!("/v1/memories/{id}");
-    let response = send(
-        app,
-        "PATCH",
-        &path,
-        Some(TOKEN),
-        Some(json!({"title":"edited","tags":["rest"]})),
-    )
-    .await?;
-    let edited = json_response(response, StatusCode::OK).await?;
-    assert_eq!(edited["id"], id);
-    assert_eq!(edited["content"], content);
-    assert_eq!(edited["title"], "edited");
-    assert_eq!(edited["tags"], json!(["rest"]));
-    assert!(edited["operation_id"].is_string());
-    let mut expected = edited.clone();
-    expected.as_object_mut().context("edited memory object")?.remove("operation_id");
-    let stored = json_response(request(app, "GET", &path, Some(TOKEN)).await?, StatusCode::OK)
-        .await?;
-    assert_eq!(stored, expected);
-    let ranked = json_response(recall(Some(TOKEN), query.clone()).await?, StatusCode::OK).await?;
-    assert_eq!(ranked["hits"][0]["memory"], expected);
-    assert!(ranked["hits"][0]["score"].is_number());
-    materials_tests::check(app, created["id"].as_str().context("created id")?).await?;
-    organize_resort_tests::check(app).await?; memory_export_tests::check(app).await?; memory_share_tests::check(app).await?; model_engine_tests::check(app).await?; organize_plan_tests::check(app).await?; session_import_tests::check(app).await?;
-    assert_eq!(
-        request(app, "DELETE", &path, Some(TOKEN)).await?.status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        request(app, "GET", &path, Some(TOKEN)).await?.status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(json_response(recall(Some(TOKEN), query).await?, StatusCode::OK).await?["hits"], json!([]));
-    memory_lifecycle_tests::check(app, created["id"].as_str().context("created id")?).await?;
-    diagnostics_tests::check(app).await?;
-    organize_analysis_tests::check(app).await?;
-    let add_diary = |content| {
-        send(
-            app,
-            "POST",
-            "/v1/diary",
-            Some(TOKEN),
-            Some(json!({"date":"2026-01-02","content":content})),
-        )
-    };
-    let first = json_response(add_diary("first  \n\n").await?, StatusCode::OK).await?;
-    let second = json_response(add_diary("second").await?, StatusCode::OK).await?;
-    assert_eq!(first["id"], second["id"]);
-    assert_eq!(second["content"], "first  \n\nsecond");
-    let listing = request(
-        app,
-        "GET",
-        "/v1/diary?space_id=main&date=2026-01-02",
-        Some(TOKEN),
-    )
-    .await?;
-    assert_eq!(
-        json_response(listing, StatusCode::OK).await?["entries"],
-        json!([second])
-    );
-    Ok(())
 }
 
 async fn check_organize_suggestions(app: &Router) -> Result<()> {

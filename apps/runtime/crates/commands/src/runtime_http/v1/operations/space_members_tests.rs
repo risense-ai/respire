@@ -115,7 +115,7 @@ pub(super) fn fixture_session(test: &str, salt: String, nonce: String, wrapped: 
         "user": "sse-fixture", "vault_version": 4, "kdf_salt": salt,
         "urk_nonce": nonce, "wrapped_urk": wrapped,
     });
-    if test != super::SPACE_TEST {
+    if test != super::SPACE_TEST && test != super::recall_health_tests::TEST {
         session_data["addr"] = json!("http://[");
         session_data["token"] = json!("fixture-sync-token");
     }

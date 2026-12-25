@@ -33,6 +33,9 @@ pub fn search(
     } else {
         None
     };
+    let mut artifacts = db.as_ref().and_then(|db| db.prepare_cached(
+        "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
+    ).ok());
     for source in diaries(store)? {
         let entry = MemoryEngine::open(keys, &source)
             .with_context(|| format!("cannot decode diary {}", source.id))?;
@@ -49,9 +52,8 @@ pub fn search(
             continue;
         }
         for hit in split(&entry, &revision) {
-            let artifact = if let (Some(db), Some(generation)) = (&db, &generation) {
-                db.query_row(
-                    "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
+            let artifact = if let (Some(statement), Some(generation)) = (&mut artifacts, &generation) {
+                statement.query_row(
                     params![hit.index_id, generation],
                     |r| r.get::<_, Vec<u8>>(0),
                 )
@@ -86,11 +88,10 @@ pub fn search(
         }
     }
     if !snapshots.is_empty()
-        && !core_sdk::index_ready(
-            &snapshots
+        && !core_sdk::index_ready_slices(
+            snapshots
                 .iter()
-                .filter_map(|s| s.features.as_ref().map(|f| f.artifact.clone()))
-                .collect::<Vec<_>>(),
+                .filter_map(|s| s.features.as_ref().map(|f| f.artifact.as_slice())),
         )
         .unwrap_or(false)
     {

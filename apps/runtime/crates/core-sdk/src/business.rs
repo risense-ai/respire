@@ -292,7 +292,11 @@ pub fn generation_key(model: &str) -> Result<String> {
 }
 
 pub fn index_ready(artifacts: &[Vec<u8>]) -> Result<bool> {
-    execute("index_status", json!({"artifacts":artifacts.iter().map(|artifact| STANDARD.encode(artifact)).collect::<Vec<_>>()}))
+    index_ready_slices(artifacts.iter().map(Vec::as_slice))
+}
+
+pub fn index_ready_slices<'a>(artifacts: impl IntoIterator<Item = &'a [u8]>) -> Result<bool> {
+    execute("index_status", json!({"artifacts":artifacts.into_iter().map(|artifact| STANDARD.encode(artifact)).collect::<Vec<_>>()}))
 }
 
 #[cfg(test)]

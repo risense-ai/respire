@@ -14,7 +14,7 @@ use super::{owner_control, transport, transport::RestScope, Problem, V1Result};
 
 
 #[path = "device_space_publication.rs"]
-mod device_space_publication;
+pub(super) mod device_space_publication;
 pub(super) use device_space_publication::Admission;
 use device_space_publication::{await_publication, COMMIT_WAIT};
 
@@ -79,12 +79,12 @@ where
     submit_publication(scope, run, memory_write_unknown, false).await
 }
 
-fn memory_write_unknown() -> Problem {
+pub(super) fn memory_write_unknown() -> Problem {
     Problem::new(
         StatusCode::CONFLICT,
         "memory_write_outcome_unknown",
         "Memory write outcome is unknown; do not retry automatically",
-    )
+    ).with_phase("commit_unknown")
 }
 
 pub(super) async fn submit_publication<T, F>(
@@ -94,7 +94,8 @@ where
     T: Send + 'static,
     F: for<'a> FnOnce(&LibraryContext<'a>, &Admission) -> V1Result<T> + Send + 'static,
 {
-    let deadline = Instant::now() + REQUEST_WAIT;
+    let started = Instant::now();
+    let deadline = started + REQUEST_WAIT;
     let cancelled = Arc::new(AtomicBool::new(false));
     let admission = Arc::new(Admission::default());
     let _abandon = AbandonPreparation {
@@ -105,7 +106,7 @@ where
     let receiver = enqueue(scope, Access::Write, deadline, cancelled, move |ctx| {
         run(ctx, &worker)
     })?;
-    await_publication(&admission, receiver, deadline, COMMIT_WAIT, unknown, allow_original).await
+    await_publication(&admission, receiver, started, deadline, COMMIT_WAIT, unknown, allow_original).await
 }
 
 const REQUEST_WAIT: Duration = Duration::from_secs(2);
@@ -140,6 +141,7 @@ type Completion = Box<dyn for<'a> FnOnce(V1Result<LibraryContext<'a>>) + Send>;
 pub(super) struct Work {
     scope: RestScope,
     access: Access,
+    started: Instant,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
     complete: Completion,
@@ -169,7 +171,7 @@ where
     submit_with_wait(scope, Access::Write, Duration::from_secs(60), run).await
 }
 
-async fn submit_with_wait<T, F>(
+pub(super) async fn submit_with_wait<T, F>(
     scope: RestScope,
     access: Access,
     wait: Duration,
@@ -179,28 +181,19 @@ where
     T: Send + 'static,
     F: for<'a> FnOnce(&LibraryContext<'a>) -> V1Result<T> + Send + 'static,
 {
-    let deadline = Instant::now() + wait;
+    let started = Instant::now();
+    let deadline = started + wait;
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel = CancelOnDrop(Arc::clone(&cancelled));
     let receiver = enqueue(scope, access, deadline, cancelled, run)?;
     match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), receiver).await {
         Ok(Ok(value)) => value,
-        _ => Err(transport::unavailable()),
+        Ok(Err(_)) => Err(transport::unavailable()),
+        Err(_) => Err(transport::unavailable().with_phase_since("queue_timeout", started)),
     }
 }
 
-/// Bound queue admission without timing out a started local inference.
-pub(super) async fn submit_recall<T, F>(scope: RestScope, run: F) -> V1Result<T>
-where
-    T: Send + 'static,
-    F: for<'a> FnOnce(&LibraryContext<'a>) -> V1Result<T> + Send + 'static,
-{
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let _cancel = CancelOnDrop(Arc::clone(&cancelled));
-    enqueue(scope, Access::Read, Instant::now() + REQUEST_WAIT, cancelled, run)?
-        .await
-        .map_err(|_| transport::unavailable())?
-}
+pub(super) use super::recall_dispatch::submit_recall;
 
 /// A background phase waits for the active dispatcher to finish or reject
 /// its work. The deadline bounds queueing, including while draining.
@@ -249,10 +242,12 @@ where
     T: Send + 'static,
     F: for<'a> FnOnce(&LibraryContext<'a>) -> V1Result<T> + Send + 'static,
 {
+    let started = Instant::now();
     let (sender, receiver) = oneshot::channel();
     owner_control::enqueue_rest(Work {
         scope,
         access,
+        started,
         deadline,
         cancelled,
         complete: Box::new(move |context| {
@@ -266,6 +261,7 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
     let Work {
         scope,
         access,
+        started,
         deadline,
         cancelled,
         complete,
@@ -277,7 +273,7 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
             |account, profile, instance, generation, vault_epoch, library| {
                 let result = (|| {
                     if expired() {
-                        return Err(transport::unavailable());
+                        return Err(transport::unavailable().with_phase_since("queue_timeout", started));
                     }
                     if !scope.matches(account, profile, instance, generation, vault_epoch) {
                         return Err(transport::unauthorized());
@@ -298,7 +294,7 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
                         })?;
                     }
                     if expired() {
-                        return Err(transport::unavailable());
+                        return Err(transport::unavailable().with_phase_since("queue_timeout", started));
                     }
                     Ok(LibraryContext {
                         store,
@@ -317,11 +313,12 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
         if attempt.is_err() && !expired() {
             #[cfg(test)]
             super::writes::create_test_admission::note_deferred();
-            return complete.map(|complete| Work { scope, access, deadline, cancelled, complete });
+            return complete.map(|complete| Work { scope, access, started, deadline, cancelled, complete });
         }
     }
     if let Some(done) = complete {
-        done(Err(transport::unavailable()));
+        let phase = if expired() { "queue_timeout" } else { "store_not_ready" };
+        done(Err(transport::unavailable().with_phase_since(phase, started)));
     }
     None
 }

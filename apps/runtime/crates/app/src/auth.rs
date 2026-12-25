@@ -102,18 +102,17 @@ pub fn load_local_session() -> Result<SessionKeys> {
 /// Unlock keys and retain the profile-owner alias from the same file snapshot.
 /// This is local configuration identity, not proof of remote account authentication.
 pub fn load_local_session_with_owner() -> Result<(SessionKeys, Option<String>)> {
-    let data = read_session_json()?;
     if !crate::credential_io::is_private_control() && !cfg!(any(test, feature = "test-support")) {
-        let supplied = RUNTIME_SESSION.lock().map_err(|_| anyhow!("runtime session lock poisoned"))?;
-        let supplied = supplied.as_ref().ok_or_else(|| anyhow::Error::new(
+        let supplied = runtime_library::verified_session(&crate::service::data_dir().canonicalize()?)?
+            .ok_or_else(|| anyhow::Error::new(
             SessionCredentialRequired("runtime_locked: supply private key material from the CLI or Client2")))?;
-        anyhow::ensure!(supplied.profile == crate::service::data_dir().canonicalize()?
-            && supplied.session == session_digest(&data)?, "runtime_locked: session changed; host must supply its key again");
-        return Ok((supplied.keys.clone(), supplied.owner.clone()));
+        return Ok((supplied.keys, supplied.owner));
     }
+    let data = read_session_json()?;
     unlock_local_session_snapshot(&data)
 }
 
+#[derive(Clone)]
 struct RuntimeSession {
     profile: PathBuf,
     session: String,
@@ -191,7 +190,7 @@ fn supply_runtime_session_inner(mut input: respire_protocol::credentials::Runtim
 
 /// Run a serving-only operation against the already verified, unlocked local
 /// owner, without loading a keyring or exposing unlocked key material. The
-/// caller must hold the Runtime identity fence and must not re-enter session I/O.
+/// caller must hold the Runtime identity fence; callbacks run without the session mutex.
 pub fn with_runtime_session_owner<T>(
     canonical_profile: &std::path::Path,
     action: impl FnOnce(&str, uuid::Uuid) -> T,

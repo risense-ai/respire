@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 #[path = "device_space_state.rs"]
 mod state;
+#[path = "device_space_lease.rs"]
+mod lease;
 pub use state::{DeviceSpacePatch, DeviceSpaceRetirement};
 
 const DOMAIN: &[u8] = b"rsrs:device-local-space-owner:1";
@@ -248,6 +250,15 @@ pub(super) fn with_device_space_store_in<T>(
     current: impl Fn() -> bool,
     run: impl FnOnce(&LocalStore) -> T,
 ) -> Result<Option<T>> {
+    with_device_space_reader(keys, account, profile, installation_dir, raw, current, run,
+        LocalStore::open_existing_device_space)
+}
+
+pub(super) fn with_device_space_reader<T>(
+    keys: &SessionKeys, account: &str, profile: &Path, installation_dir: &Path, raw: &str,
+    current: impl Fn() -> bool, run: impl FnOnce(&LocalStore) -> T,
+    open: fn(&Path) -> Result<LocalStore>,
+) -> Result<Option<T>> {
     let Some(id) = id_from_path(raw) else { return Ok(None) };
     let Some(area) = LocalSpaceNamespace::open_existing(installation_dir)? else { return Ok(None) };
     let Some(installation) = area.existing_installation()? else { return Ok(None) };
@@ -261,10 +272,9 @@ pub(super) fn with_device_space_store_in<T>(
                 return Err(DeviceSpaceAuthorityChanged.into());
             }
             ensure!(path.canonicalize()? == path, "device local library path changed");
-            let lock = LibraryLock::try_acquire_device_space(path)?;
-            ensure!(lock.protects(path)?, "device local library ownership changed");
+            let _lease = lease::acquire(path)?;
             respire_core_sdk::with_index_root(Some(path), || {
-                let store = LocalStore::open_existing_device_space(&path.join("onememory.db"))?;
+                let store = open(&path.join("onememory.db"))?;
                 if !current() {
                     return Err(DeviceSpaceAuthorityChanged.into());
                 }

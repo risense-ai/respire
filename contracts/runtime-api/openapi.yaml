@@ -2684,6 +2684,9 @@ components:
             Stable machine-readable error code; not a closed set.
             Model download failures after exhausting permitted fallback sources use
             model_mirror_fallback_exhausted. Do not expose source credentials or signed URLs.
+        phase:
+          type: string
+          description: Failure stage; queue_full, queue_timeout, check_timeout, store_not_ready, or commit_unknown.
         instance:
           type: string
         retryable:
@@ -2705,6 +2708,9 @@ components:
           type: string
         code:
           type: string
+        phase:
+          type: string
+          description: Failure stage; queue_full, queue_timeout, check_timeout, store_not_ready, or commit_unknown.
         instance:
           type: string
         retryable:

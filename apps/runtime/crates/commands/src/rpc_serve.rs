@@ -345,7 +345,7 @@ static STOP_FORCE_REQUESTED: Mutex<Option<Instant>> = Mutex::new(None);
 static STOP_FORCE_TRIGGERED: AtomicBool = AtomicBool::new(false);
 // Order: scope lock, write gate (except short control), ADMISSIONS, then ledger.
 // Stop takes scope + ADMISSIONS; generation advances take ADMISSIONS without upgrading scope.
-static SCOPE_EXECUTION: std::sync::RwLock<()> = std::sync::RwLock::new(());
+pub(crate) static SCOPE_EXECUTION: std::sync::RwLock<()> = std::sync::RwLock::new(());
 static ADMISSIONS: std::sync::LazyLock<Mutex<Vec<Admitted>>> =
     std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 

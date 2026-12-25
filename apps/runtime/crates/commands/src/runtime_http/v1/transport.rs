@@ -8,7 +8,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
-use super::{Problem, V1Result};
+use super::{owner_control, Problem, V1Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AuthCred {
@@ -31,11 +31,20 @@ pub(super) async fn require_local_bearer(
     peer: SocketAddr,
     bound: SocketAddr,
 ) -> V1Result<AuthCred> {
+    require_local_bearer_on(parts, peer, bound, &owner_control::AUTH_BUDGET).await
+}
+
+pub(super) async fn require_local_bearer_on(
+    parts: &axum::http::request::Parts,
+    peer: SocketAddr,
+    bound: SocketAddr,
+    budget: &'static tokio::sync::Semaphore,
+) -> V1Result<AuthCred> {
     let allow_lan = parts
         .extensions
         .get::<super::V1State>()
         .is_some_and(|state| state.allow_lan);
-    require_local_bearer_with_lan(parts, peer, super::local_addr(parts, bound), allow_lan).await
+    require_local_bearer_with_lan(parts, peer, super::local_addr(parts, bound), allow_lan, budget).await
 }
 
 pub(super) async fn require_local_bearer_with_lan(
@@ -43,9 +52,10 @@ pub(super) async fn require_local_bearer_with_lan(
     peer: SocketAddr,
     local: SocketAddr,
     allow_lan: bool,
+    budget: &'static tokio::sync::Semaphore,
 ) -> V1Result<AuthCred> {
     if let Some(candidate) = super::owner_request::admit_selected_with_lan(parts, peer, local, allow_lan)? {
-        return super::owner_control::bounded_blocking(move || {
+        return owner_control::bounded_on(budget, move || {
             super::super::lan_auth::verify_lan_token(&candidate)
                 .map(AuthCred::LanToken)
                 .ok_or_else(unauthorized)
@@ -63,7 +73,7 @@ pub(super) async fn require_local_bearer_with_lan(
         return Err(unauthorized());
     }
     let presented = fingerprint(presented);
-    super::owner_control::bounded_blocking(move || {
+    owner_control::bounded_on(budget, move || {
         let credential = AuthCred::LocalBearer(presented);
         bearer_is_current(&credential).then_some(credential).ok_or_else(unauthorized)
     }).await
@@ -198,7 +208,7 @@ pub(super) fn unauthorized() -> Problem {
 }
 
 pub(super) fn unavailable() -> Problem {
-    Problem::new(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable", "Runtime unavailable")
+    Problem::new(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable", "Runtime unavailable").with_phase("store_not_ready")
 }
 
 pub(super) fn invalid() -> Problem {

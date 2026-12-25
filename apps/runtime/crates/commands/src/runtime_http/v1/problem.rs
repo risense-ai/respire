@@ -11,6 +11,8 @@ pub(in crate::runtime_http) struct Problem {
     bearer_challenge: bool,
     problem_type: Option<&'static str>,
     code: &'static str,
+    phase: Option<&'static str>,
+    started: std::time::Instant,
     title: &'static str,
     detail: Option<&'static str>,
     extensions: Option<serde_json::Map<String, serde_json::Value>>,
@@ -36,6 +38,8 @@ impl Problem {
             bearer_challenge: false,
             problem_type: None,
             code,
+            phase: None,
+            started: std::time::Instant::now(),
             title,
             detail: None,
             extensions: None,
@@ -55,6 +59,8 @@ impl Problem {
             bearer_challenge: false,
             problem_type: Some(problem_type),
             code,
+            phase: None,
+            started: std::time::Instant::now(),
             title,
             detail: Some(detail),
             extensions: Some(extensions),
@@ -63,6 +69,21 @@ impl Problem {
 }
 
 impl Problem {
+    pub(in crate::runtime_http) fn with_phase(mut self, phase: &'static str) -> Self {
+        self.phase = Some(phase);
+        self
+    }
+
+    pub(in crate::runtime_http) fn with_phase_since(
+        mut self,
+        phase: &'static str,
+        started: std::time::Instant,
+    ) -> Self {
+        self.phase = Some(phase);
+        self.started = started;
+        self
+    }
+
     pub(in crate::runtime_http) fn bearer_challenge(mut self) -> Self {
         self.bearer_challenge = true;
         self
@@ -89,6 +110,7 @@ impl Problem {
             "retryable".to_owned(),
             json!(self.status == StatusCode::SERVICE_UNAVAILABLE),
         );
+        if let Some(phase) = self.phase { object.insert("phase".to_owned(), json!(phase)); }
         if let Some(extensions) = &self.extensions {
             for (key, value) in extensions {
                 object.insert(key.clone(), value.clone());
@@ -100,6 +122,10 @@ impl Problem {
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
+        if let Some(phase) = self.phase {
+            respire_logging::warn(format_args!("code={} phase={} elapsed_ms={}",
+                self.code, phase, self.started.elapsed().as_millis()));
+        }
         let mut response = (
             self.status,
             [("content-type", "application/problem+json")],
