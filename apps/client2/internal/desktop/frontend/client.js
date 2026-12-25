@@ -412,8 +412,8 @@ let pollTimer, uiES, uiLive = false;
 function applyUI(p) {
 if (!p?.desktop) return;
 ctx.desktop = p.desktop;
-ctx.status = p.status ?? ctx.status;
-ctx.statusScope = p.statusScope ?? ctx.statusScope;
+ctx.status = p.desktop.connected ? (p.status ?? ctx.status) : null;
+ctx.statusScope = p.desktop.connected ? (p.statusScope || ctx.statusScope) : "";
 ctx.statusError = p.statusError ?? "";
 if (p.integrations) document.dispatchEvent(new CustomEvent("respire-integrations", { detail: p.integrations }));
 renderChrome();

@@ -18,13 +18,19 @@ func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (string
 		return "", err
 	}
 	if !enable {
-		if err := step(55, "Keeping the installed CLI package..."); err != nil {
+		if err := step(55, "Removing shell PATH entry..."); err != nil {
 			return "", err
 		}
-		if err := step(85, "Verifying CLI configuration..."); err != nil {
+		if runtime.GOOS == "darwin" {
+			_ = host.RemoveUserShellPath()
+		}
+		if err := step(85, "Saving CLI preference..."); err != nil {
 			return "", err
 		}
-		return "CLI remains installed in ~/.rsrs/bin", step(100, "CLI remains installed in ~/.rsrs/bin")
+		if err := d.updateIntegrationPrefs(func(p *integrationPrefs) { p.CLIDisabled = true }); err != nil {
+			return "", err
+		}
+		return "CLI disconnected", step(100, "CLI disconnected")
 	}
 	promo, err := d.m.EnsureEmbeddedBootstrap(ctx)
 	if err != nil {
@@ -48,6 +54,9 @@ func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (string
 		}
 	} else if _, lookErr := d.integrations.lookPath("rsrs"); lookErr != nil {
 		msg = "CLI ready (manual PATH setup needed)"
+	}
+	if err := d.updateIntegrationPrefs(func(p *integrationPrefs) { p.CLIDisabled = false }); err != nil {
+		return "", err
 	}
 	return msg, step(100, msg)
 }
@@ -167,6 +176,9 @@ func (d *desktop) toggleAgentIntegration(ctx context.Context, id string, enable,
 		msg = "MCP connected"
 		if !enable {
 			msg = "MCP disconnected"
+		}
+		if err := d.updateIntegrationPrefs(func(p *integrationPrefs) { p.CLIDisabled = false }); err != nil {
+			return "", err
 		}
 		return msg, step(100, msg)
 	}

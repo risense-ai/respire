@@ -72,22 +72,11 @@ export function injection(root, ctx) {
       : "";
   };
 
-  const renderDev = () => {
-    const cli = state?.cli || {};
-    const mcp = state?.mcp || {};
-    const act = state?.activity || { enabled: true };
-    const cliPct = Math.max(8, Math.min(96, Number(cli.progress) || 15));
-    const mcpPct = Math.max(8, Math.min(96, Number(mcp.progress) || 15));
-    const cliStatus = cli.busy
-      ? `${t(cli.message || "Configuring in background...")} · ${cliPct}%`
-      : cli.installed
-        ? `${t("Ready")} · rsrs ${cli.version}`
-        : cli.error || t("Not installed");
-    const mcpStatus = mcp.busy
-      ? `${t(mcp.message || "Configuring in background...")} · ${mcpPct}%`
-      : mcp.enabled
-        ? mcp.endpoint || ""
-        : t("Disabled");
+  const renderDev=()=>{
+    const cli=state?.cli||{},mcp=state?.mcp||{},act=state?.activity||{enabled:true};
+    const cliPct=Math.max(8,Math.min(96,Number(cli.progress)||15)),mcpPct=Math.max(8,Math.min(96,Number(mcp.progress)||15));
+    const cliStatus=cli.busy?`${t(cli.message||"Configuring in background...")} · ${cliPct}%`:!cli.installed?cli.error||t("Not installed"):cli.enabled?`${t("Ready")} · rsrs ${cli.version}`:t("Disabled");
+    const mcpStatus=mcp.busy?`${t(mcp.message||"Configuring in background...")} · ${mcpPct}%`:mcp.enabled?mcp.endpoint||"":t("Disabled");
     $("[data-dev-integrations]", root).innerHTML =
       `<label class="dev-int-row"><input type="checkbox" class="ip-check" data-dev-toggle="cli"${cli.enabled || cli.busy ? " checked" : ""}${cli.busy ? " disabled" : ""} /><span class="dev-int-copy"><strong>${h(t("Integrate with Respire CLI (rsrs)"))}</strong><small data-cli-status>${h(cliStatus)}</small>${cli.busy ? bar(cli.progress) : ""}</span></label>` +
       `<div class="dev-int-group"><label class="dev-int-row"><input type="checkbox" class="ip-check" data-dev-toggle="mcp"${mcp.enabled ? " checked" : ""}${mcp.busy ? " disabled" : ""} /><span class="dev-int-copy"><strong>${h(t("Integrate with MCP clients"))}</strong><small>${h(mcpStatus)}</small>${mcp.busy ? bar(mcp.progress) : ""}</span></label>` +
@@ -96,35 +85,17 @@ export function injection(root, ctx) {
       `<div class="dev-int-actions"><button type="button" data-view-activity>${h(t("View Activity"))}</button></div></div>`;
   };
 
-  const renderAgents = () => {
-    const list = $("[data-agents]", root);
-    const items = state?.targets || [];
-    if (!items.length) {
-      list.innerHTML = `<div class="empty">${h(t("No Agent targets available."))}</div>`;
-      return;
-    }
-    const detected = items.filter((it) => it.detected);
-    const rest = items.filter((it) => !it.detected);
-    const shown = showAll ? items : detected;
-    const rows = shown.map((it) => {
-      const cap = it.capability === "plugin" ? t("Plugin") : "MCP";
-      const pct = Math.max(8, Math.min(96, Number(it.progress) || 15));
-      const manualReady = !it.busy && !it.jobError && it.enabled && it.capability === "plugin" && it.auto === false;
-      const status = it.busy
-        ? `${t(it.jobMessage || "Configuring in background...")} · ${pct}%`
-        : it.jobError
-          ? t(it.jobError)
-          : manualReady
-            ? t("Package ready · Load folder in host")
-            : it.enabled
-              ? `${t("Connected")}${it.detail ? " · " + it.detail : ""}`
-              : it.detected
-                ? t("Detected")
-                : t("Not detected");
-      const dot = it.busy ? "stale" : it.jobError ? "err" : it.enabled ? "on" : "";
-      const extra = manualReady
-        ? `<button type="button" class="ag-mini-btn" data-copy-path="${h(it.detail || it.path || "")}">${h(t("Copy Path"))}</button>`
-        : "";
+  const renderAgents=()=>{
+    const list=$("[data-agents]",root),items=state?.targets||[];
+    if(!items.length){list.innerHTML=`<div class="empty">${h(t("No Agent targets available."))}</div>`;return;}
+    const detected=items.filter(it=>it.detected),rest=items.filter(it=>!it.detected),shown=showAll?items:detected;
+    const rows=shown.map(it=>{
+      const cap=it.capability==="plugin"?t("Plugin"):"MCP";
+      const pct=Math.max(8,Math.min(96,Number(it.progress)||15));
+      const manualReady=!it.busy&&!it.jobError&&it.enabled&&it.capability==="plugin"&&it.auto===false;
+      const status=it.busy?`${t(it.jobMessage||"Configuring in background...")} · ${pct}%`:it.jobError?t(it.jobError):manualReady?t("Package ready · Load folder in host"):it.enabled?`${t("Connected")}${it.detail?" · "+it.detail:""}`:it.detected?t("Detected"):t("Not detected");
+      const dot=it.busy?"stale":it.jobError?"err":it.enabled?"on":"";
+      const extra=manualReady?`<button type="button" class="ag-mini-btn" data-copy-path="${h(it.detail||it.path||"")}">${h(t("Copy Path"))}</button>`:"";
       return `<div class="ag-row${it.busy ? " drifted" : ""}" data-row="${h(it.id)}"><span class="ag-icon" aria-hidden="true">${icon(it)}</span><div class="ag-who"><div class="ag-name"><strong>${h(it.name)}</strong><span class="ag-tag">${h(cap)}</span></div><div class="ag-line"><span class="ag-dot ${dot}"></span><small${!it.busy && it.jobError ? ' class="danger-text"' : ""}>${h(status)}</small></div>${it.busy ? bar(it.progress) : ""}</div>${extra}<label class="ag-switch"><input type="checkbox" data-agent-toggle="${h(it.id)}"${it.enabled || it.busy ? " checked" : ""}${it.busy ? " disabled" : ""} /><span class="ag-slider"></span></label></div>`;
     });
     list.innerHTML =

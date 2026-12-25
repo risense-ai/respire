@@ -39,8 +39,8 @@
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n.js",
-      "lines": 202,
-      "sha256": "207b203a57fa41b284b3b1e728da3dee2857538801d34ab1eff4e99b8da49d54",
+      "lines": 205,
+      "sha256": "daeceed206744f0e82dfc75ae91b1278bda9f4c21ad13487ec6a300ce9be3a3e",
       "reason": "Translated UI catalog"
     },
     {

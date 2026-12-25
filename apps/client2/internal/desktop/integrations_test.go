@@ -333,3 +333,22 @@ func TestIntegrationPrefsRejectMalformedUpdates(t *testing.T) {
 		t.Fatalf("failed update modified preferences: %s", got)
 	}
 }
+
+func TestCLIIntegrationDisablePersists(t *testing.T) {
+	d, _ := newIntegrationTestDesktop(t)
+	msg, err := d.toggleCLIIntegration(context.Background(), false)
+	if err != nil {
+		t.Fatalf("disable cli failed: %v", err)
+	}
+	if msg != "CLI disconnected" {
+		t.Fatalf("unexpected disable msg: %q", msg)
+	}
+	if !d.loadIntegrationPrefs().CLIDisabled {
+		t.Fatal("expected CLIDisabled persisted as true")
+	}
+	state := d.buildIntegrationsState(context.Background())
+	cli, _ := state["cli"].(map[string]any)
+	if enabled, _ := cli["enabled"].(bool); enabled {
+		t.Fatalf("expected cli.enabled=false after disable, got %+v", cli)
+	}
+}

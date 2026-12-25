@@ -166,6 +166,9 @@ export const EN_TO_ZH = new Map([
   ["Local MCP enabled", "本机 MCP 已启用"],
   ["Local MCP disconnected", "本机 MCP 已断开"],
   ["CLI ready (manual PATH setup needed)", "CLI 已就绪（需手动配置 PATH）"],
+  ["Removing shell PATH entry...", "正在移除 PATH 配置..."],
+  ["Saving CLI preference...", "正在保存 CLI 偏好..."],
+  ["CLI disconnected", "CLI 已断开"],
 ]);
 
 const PHRASES = [

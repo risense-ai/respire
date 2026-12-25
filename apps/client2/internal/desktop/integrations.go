@@ -15,6 +15,7 @@ import (
 
 type integrationPrefs struct {
 	MCPEnabled       bool            `json:"mcpEnabled"`
+	CLIDisabled      bool            `json:"cliDisabled,omitempty"`
 	RecordActivity   bool            `json:"recordActivity"`
 	InstalledPlugins map[string]bool `json:"installedPlugins,omitempty"`
 	DisabledPlugins  map[string]bool `json:"disabledPlugins,omitempty"`
@@ -240,7 +241,7 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 	})
 
 	cliState := map[string]any{
-		"enabled":             boot.CLIVersion != "",
+		"enabled":             !prefs.CLIDisabled && boot.CLIVersion != "",
 		"installed":           boot.CLIVersion != "",
 		"version":             boot.CLIVersion,
 		"path":                boot.CLIPath,
