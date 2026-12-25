@@ -65,6 +65,8 @@ const mime=new Map([[".html","text/html"],[".css","text/css"],[".js","text/javas
   [".svg","image/svg+xml"],[".woff2","font/woff2"],[".woff","font/woff"]]);
 const requestIDs=new Map([
   ["GET /api/state","state"],["GET /api/runtime-status","status"],["GET /api/operations","operations"],
+  ["GET /api/ui-stream","ui-stream"],["GET /api/models-vm","models-vm"],["GET /api/accounts-vm","accounts-vm"],
+  ["GET /api/integrations-state","integrations-state"],
   ["GET /api/inject-targets","inject-targets"],["GET /api/model-profile-state","model-profile"],
   ["GET /api/model-variants?model=m3","model-variants"],
   ["POST /api/execute","execute"],["POST /api/operation-ack","operation-ack"],
@@ -135,6 +137,37 @@ export function quickPanelAdapter(assets,{locale,failStatus=false,surface="quick
         if(req.method==="GET"&&url.pathname==="/wails/runtime.js")
           return res.writeHead(200,{"Content-Type":"text/javascript"}).end(wails);
         if(req.method==="GET"&&url.pathname==="/api/operations")return ok(res,[]);
+        if(req.method==="GET"&&url.pathname==="/api/ui-stream"){
+          res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-store","Connection":"keep-alive"});
+          res.write(": keepalive\n\n");
+          req.on("close",()=>res.end());
+          return;
+        }
+        let vmOpSeq=0;
+        const runVmOp=(name,args)=>{
+          const id="desktop-00000000-0000-4000-8000-"+String(++vmOpSeq).padStart(12,"0");
+          const op=workspace.execute({name,args,id,confirmed:true,secret:""});
+          workspace.acknowledge({id});
+          return op.envelope;
+        };
+        if(req.method==="GET"&&url.pathname==="/api/integrations-state"){
+          const base={cli:{enabled:true,installed:true,version:"2.0.2",busy:false},mcp:{enabled:true,endpoint:"http://127.0.0.1:15169/mcp",configJson:"{}",busy:false},activity:{enabled:true},legacyPrompts:{count:0,targets:[]}};
+          if(workspace.overviewBootstrap)return ok(res,{...base,targets:[]});
+          if(surface==="injection"){
+            workspace.operations.add("integrations_state");
+            return ok(res,{...base,targets:[{id:injectionTarget.id,name:injectionTarget.name,capability:"plugin",detected:true,enabled:true,auto:true,busy:false}]});
+          }
+        }
+        if(req.method==="GET"&&url.pathname==="/api/accounts-vm"&&workspace.accounts){
+          return ok(res,{pendingAuth:{},accounts:runVmOp("account_list",{}),spaces:runVmOp("space_list",{}),serverAddress:"https://api.respire.example"});
+        }
+        if(req.method==="GET"&&url.pathname==="/api/models-vm"&&(workspace.overviewBootstrap||surface==="models")){
+          if(surface==="models"){
+            workspace.operations.add("model_variants");
+            return ok(res,{scope:"card018-synthetic-instance/card018-synthetic-account/1",probed:[],inventories:{m3:workspace.modelInventory},inventoryErrors:{},operations:[],profileState:workspace.modelProfile,agentConfig:runVmOp("agent_config",{}),legacyEngine:runVmOp("model_engine",{}),classificationConfig:runVmOp("classification_config",{backend:"ds"})});
+          }
+          return ok(res,{scope:"",probed:[],inventories:{},inventoryErrors:{},operations:[],profileState:workspace.modelProfile});
+        }
         if(req.method==="GET"&&url.pathname==="/api/inject-targets"){
           if(workspace.overviewBootstrap)return ok(res,{targets:[]});
           if(surface==="injection"){

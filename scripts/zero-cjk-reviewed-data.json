@@ -316,13 +316,13 @@
     {
       "path": "test-cases/fixtures/i18n/compiled-workspace.json",
       "lines": 17,
-      "sha256": "4f2860e527cbc5a6d3d197da4c8fbf33bc200bc13b86a69bf9dde901c97622e7",
+      "sha256": "cbeb08de84812907e5c70b4a44597fb54c68b48ba3e12e1ebd0af0b26da6f867",
       "reason": "Synthetic compatibility fixture"
     },
     {
       "path": "test-cases/fixtures/i18n/screens.json",
       "lines": 32,
-      "sha256": "57e6d44c48c2977d20fd074609c967b26265323c519e2a8d636f90806e17d064",
+      "sha256": "c25438681780aa6ec1859a50b83da71731641214a9e1ccc6a0a8b2bde09b1347",
       "reason": "Synthetic compatibility fixture"
     },
     {
