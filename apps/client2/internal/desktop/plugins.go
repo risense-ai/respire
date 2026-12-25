@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 type pluginCommand struct {
@@ -89,6 +90,10 @@ func pluginRepo(id string, mirror bool) string {
 	return url
 }
 
+func pluginNeedsGitSource(repo string) bool {
+	return repo != "respire-dsh" && repo != "respire-pi"
+}
+
 func pluginByID(id string) (pluginSpec, bool) {
 	for _, item := range pluginSpecs {
 		if item.repo == id {
@@ -115,7 +120,7 @@ func (d *desktop) PluginStatuses(ctx context.Context) []pluginStatus {
 			Manual: spec.manual,
 		}
 		if spec.command != "" {
-			path, err := exec.LookPath(spec.command)
+			path, err := d.integrations.lookPath(spec.command)
 			item.Command = err == nil && path != ""
 		}
 		if spec.repo == "respire-dsh" {
@@ -140,8 +145,10 @@ func (d *desktop) ensurePlugin(ctx context.Context, id string, mirror bool) (str
 		return "", false, fmt.Errorf(i18n.Message560eedd354f60c9a)
 	}
 	path := d.pluginPath(id)
-	if err := d.updatePluginSource(ctx, path, pluginRepo(id, mirror)); err != nil {
-		return "", false, err
+	if pluginNeedsGitSource(id) {
+		if err := d.syncPluginSource(ctx, path, id, mirror); err != nil {
+			return "", false, err
+		}
 	}
 	if !pluginAuto(id) {
 		return fmt.Sprintf(i18n.Message4df0422d8260574d, spec.name, path), true, nil
@@ -178,7 +185,7 @@ func (d *desktop) pluginCommands(spec pluginSpec, path string) ([]pluginCommand,
 		return []pluginCommand{{name: "bash", args: []string{"install.sh"}, dir: path}}, nil
 	case "respire-codex":
 		return []pluginCommand{
-			{name: spec.command, args: []string{"plugin", "marketplace", "add", "risense-ai/respire-codex", "--ref", "main"}},
+			{name: spec.command, args: []string{"plugin", "marketplace", "add", path}},
 			{name: spec.command, args: []string{"plugin", "add", "respire@rsrsai"}},
 		}, nil
 	case "respire-qoder":
@@ -198,6 +205,25 @@ func (d *desktop) pluginCommands(spec pluginSpec, path string) ([]pluginCommand,
 	default:
 		return nil, fmt.Errorf(i18n.Message4df0422d8260574d, spec.name, path)
 	}
+}
+
+func pluginRemoveCommands(spec pluginSpec) []pluginCommand {
+	var args []string
+	switch spec.repo {
+	case "respire-codex":
+		args = []string{"plugin", "remove", "respire@rsrsai"}
+	case "respire-dsh":
+		args = []string{"plugin", "--profile", "desktop", "remove", "@rsrsai/dsh"}
+	case "respire-pi":
+		args = []string{"uninstall", "npm:@rsrsai/pi"}
+	case "respire-qoder":
+		args = []string{"plugins", "uninstall", "respire-qoder@risense"}
+	case "respire-dimcode":
+		args = []string{"plugin", "uninstall", "respire@risense"}
+	default:
+		return nil
+	}
+	return []pluginCommand{{name: spec.command, args: args}}
 }
 
 func runPluginCommand(ctx context.Context, command pluginCommand, out *pluginOutput) error {
@@ -225,7 +251,7 @@ func runPluginCommand(ctx context.Context, command pluginCommand, out *pluginOut
 		cmd.Stdout = out
 		cmd.Stderr = out
 	}
-	if err = cmd.Run(); err != nil {
+	if err = runConfiguredPluginCommand(cmd); err != nil {
 		if out != nil && out.Len() > 0 {
 			text := strings.TrimSpace(out.String())
 			if text != "" {
@@ -243,18 +269,36 @@ func pluginSourceExists(path string) bool {
 }
 
 func (d *desktop) updatePluginSource(ctx context.Context, path, repo string) error {
-	env, err := d.m.ProxyEnv(os.Environ())
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	env := os.Environ()
+	if d.m != nil {
+		var err error
+		env, err = d.m.ProxyEnv(env)
+		if err != nil {
+			return err
+		}
+	}
+	gitArgs := func(args ...string) []string {
+		return append([]string{"-c", "http.connectTimeout=10", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"}, args...)
 	}
 	if pluginSourceExists(path) {
-		if err := runPluginCommand(ctx, pluginCommand{name: "git", args: []string{"fetch", "--depth", "1", "origin", "main"}, dir: path, env: env}, nil); err != nil {
+		if err := runPluginCommand(ctx, pluginCommand{name: "git", args: gitArgs("fetch", "--depth", "1", repo, "main"), dir: path, env: env}, nil); err != nil {
 			return fmt.Errorf(i18n.Messageb32326a153c42891, err)
 		}
-		if err := runPluginCommand(ctx, pluginCommand{name: "git", args: []string{"merge", "--ff-only", "FETCH_HEAD"}, dir: path, env: env}, nil); err != nil {
+		if err := runPluginCommand(ctx, pluginCommand{name: "git", args: gitArgs("merge", "--ff-only", "FETCH_HEAD"), dir: path, env: env}, nil); err != nil {
 			return fmt.Errorf(i18n.Messageed2d7d77254c9c0e, err)
 		}
 		return nil
 	}
-	return runPluginCommand(ctx, pluginCommand{name: "git", args: []string{"clone", "--depth", "1", "--branch", "main", repo, path}, env: env}, nil)
+	return runPluginCommand(ctx, pluginCommand{name: "git", args: gitArgs("clone", "--depth", "1", "--branch", "main", repo, path), env: env}, nil)
+}
+
+func (d *desktop) syncPluginSource(ctx context.Context, path, repoID string, mirror bool) error {
+	preferMirror := mirror || (d.m != nil && d.m.Preferences().ModelMirror == "mirror")
+	err := d.updatePluginSource(ctx, path, pluginRepo(repoID, preferMirror))
+	if err != nil && !preferMirror && ctx.Err() == nil {
+		return d.updatePluginSource(ctx, path, pluginRepo(repoID, true))
+	}
+	return err
 }

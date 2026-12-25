@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -77,69 +76,13 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.businessRoute(w, r) {
+		if d.lanActionRoute(w, r, hooks...) || d.modelActionRoute(w, r) || d.modelsVMRoute(w, r) || d.accountsVMRoute(w, r) || d.feedbackRoute(w, r) || d.integrationsRoute(w, r) || d.uiStreamRoute(w, r) || d.businessRoute(w, r) {
 			return
 		}
 		var result any
 		var err error
 		if r.Method == "GET" && r.URL.Path == "/api/state" {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			h, body, healthErr := d.m.DashboardHealth(ctx)
-			cancel()
-			auto, autoErr := d.isAutostartEnabled()
-			info, readErr := d.m.Installed()
-			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				err = readErr
-			}
-			var external *host.ExternalRuntime
-			if errors.Is(readErr, os.ErrNotExist) {
-				ctx, cancel = context.WithTimeout(r.Context(), 3*time.Second)
-				externalItem, externalErr := d.m.External(ctx)
-				cancel()
-				if externalErr == nil {
-					external = &externalItem
-				}
-			}
-			d.mu.Lock()
-			latest, notes, source, clientErr, theme, updateCancel := d.clientVersion, d.clientNotes, d.clientSource, d.clientError, d.resolvedTheme, d.updateCancel
-			d.mu.Unlock()
-			result = map[string]any{
-				"lan":     d.m.LanState(r.Context(), h, healthErr),
-				"version": version, "platform": host.Platform(), "endpoint": d.m.Endpoint, "root": d.m.Root,
-				"defaultModel": host.DefaultModelID,
-				"theme":        theme,
-				"preferences":  d.m.Preferences(), "autostart": auto,
-				"proxy": d.m.ProxyInfo(),
-				"task":  d.m.TaskSnapshot(), "connected": healthErr == nil,
-				"managed":   healthErr == nil && d.m.Owns(h.Exe),
-				"installed": info, "externalRuntime": external, "health": body,
-				"clientUpdate": map[string]any{
-					"state": d.app.Updater.State(), "latest": latest, "notes": notes,
-					"source": source, "error": clientErr, "cancellable": updateCancel != nil,
-				},
-			}
-			if healthErr != nil {
-				result.(map[string]any)["connectionError"] = healthErr.Error()
-				if host.IsUnavailable(healthErr) {
-					if hasToken, sessionErr := d.m.LocalSessionHasToken(); sessionErr == nil {
-						result.(map[string]any)["localSessionHasToken"] = hasToken
-					} else {
-						result.(map[string]any)["localSessionError"] = sessionErr.Error()
-					}
-				}
-			} else {
-				// Locally readable inference selection (engine, weight file);
-				// profile models override it client-side via model.catalog.
-				result.(map[string]any)["engine"] = d.m.EngineSnapshot(h.InstallationRoot, h.Exe)
-			}
-			if autoErr != nil {
-				result.(map[string]any)["autostartError"] = autoErr.Error()
-			}
-			if address, addressErr := d.m.DeviceServerAddress(); addressErr != nil {
-				result.(map[string]any)["serverAddressError"] = addressErr.Error()
-			} else {
-				result.(map[string]any)["serverAddress"] = address
-			}
+			result, err = d.buildStateSnapshot(r.Context())
 		} else if r.Method == "POST" && r.Header.Get("X-Respire-Client") == "1" && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 			// Preference keys are only shape-checked here; patchPreferences
 			// applies them, so actionInput must carry one JSON field per
@@ -220,6 +163,7 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 						err = patchErr
 					} else {
 						err = d.savePreferences(prefs)
+						d.notifyUIStream()
 					}
 					result = i18n.Messagefb006a9b0c6a9727
 				case "/api/rpc":
@@ -234,8 +178,11 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			err = errors.New("desktop API request rejected")
 		}
 		if err != nil {
-			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": cleanDisplayText(err.Error())})
 			return
+		}
+		if r.URL.Path != "/api/rpc" {
+			result = scrubDesktopResult(result)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	})

@@ -162,8 +162,8 @@ func TestNoUnconfiguredExecCommandInDesktop(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// These commands intentionally launch a file browser or query OS fonts.
-		allowed := relative == "business.go" || relative == "fonts_darwin.go" || relative == "fonts_linux.go"
+		// These commands intentionally launch a file browser, an interactive feedback terminal, or query OS fonts.
+		allowed := relative == "business.go" || relative == "feedback_launch.go" || relative == "fonts_darwin.go" || relative == "fonts_linux.go"
 		var configured *ast.FuncDecl
 		if relative == "plugins.go" {
 			fn := guardFunction(t, file, "runPluginCommand")

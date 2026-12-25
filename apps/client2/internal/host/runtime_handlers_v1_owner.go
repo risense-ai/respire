@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,23 +45,37 @@ func (m *Manager) signOwnerProof(health *runtimesdk.HealthResponse, scopeBit byt
 	}
 	credDir := filepath.Join(m.DataRoot, "runtime", ".owner-credentials-"+health.InstanceId)
 	credFile := filepath.Join(credDir, "secret")
+	var fileInfo os.FileInfo
 	for _, p := range []string{credDir, credFile} {
 		info, err := os.Lstat(p)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				return "", errOwnerHandshakeBypass
 			}
 			return "", err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&os.ModeSymlink != 0 || modelUninstallRedirect(info) {
 			return "", errors.New("owner credential path must not be a symlink")
 		}
+		fileInfo = info
 	}
-	secret, err := os.ReadFile(credFile)
+	f, err := openLanCredential(credFile)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return "", errOwnerHandshakeBypass
 		}
+		return "", err
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(fileInfo, current) || modelUninstallRedirect(current) {
+		return "", errors.New("owner credential path must not be a symlink")
+	}
+	secret, err := io.ReadAll(io.LimitReader(f, 64))
+	if err != nil {
 		return "", err
 	}
 	if len(secret) != 48 {

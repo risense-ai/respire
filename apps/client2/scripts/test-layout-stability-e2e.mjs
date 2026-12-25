@@ -297,10 +297,9 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
     await limit.fill("42");
     await limit.blur();
     await assertNoNestedScrollbars(page, "session-import", ["[data-sources]", "[data-preview-result]", "[data-apply-result]"]);
-    await navigate("injection", "[data-scope-tab=plugin]");
-    await page.locator("[data-scope-tab=plugin]").click();
-    await page.locator('[data-scope-tab=plugin][aria-selected="true"]').waitFor();
-    await assertNoNestedScrollbars(page, "injection", ["[data-scope-note]", "[data-agents]"]);
+    await navigate("injection", "[data-dev-integrations]");
+    await page.locator("[data-dev-toggle=mcp]").waitFor();
+    await assertNoNestedScrollbars(page, "injection", ["[data-dev-integrations]", "[data-agents]"]);
     await navigate("grants", "[data-grants] .panel");
     await contains(page, "[data-grants]", "Fixture grant");
 

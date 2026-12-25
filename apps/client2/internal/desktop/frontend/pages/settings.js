@@ -390,6 +390,7 @@ export function updates(root, ctx) {
         pairs([
           [i18nMessages.m7e7936979442884c, state.health?.bin || i18nMessages.m3d52574ce1500561],
           [i18nMessages.ma8b6c39dcabfc14b, state.installed?.version || (state.externalRuntime ? `${state.externalRuntime.version}${i18nMessages.mc7d325a79d41fb1a}` : i18nMessages.m156219e305f6cebc)],
+          ...(state.bootstrap?.payload ? [[t("Bundled baseline"), `CLI ${state.bootstrap.payload.cli_version} / Runtime ${state.bootstrap.payload.runtime_version}`]] : []),
           [i18nMessages.m2c4a7f77e6ffede6, latest?.version || i18nMessages.mcdbc0434f568fc9e],
           [i18nMessages.mde0e6877cfcba3c6, latest?.channel || "—"],
         ]) +
