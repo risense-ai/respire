@@ -42,13 +42,16 @@ export function recordClientError(kind, message, meta = {}) {
   cErrs.push({ at: new Date().toISOString(), kind, route: typeof location === "undefined" ? "" : location.hash, message: m.slice(0, 500), ...meta });
   if (cErrs.length > 8) cErrs.shift();
 }
-export function notify(message, error = false) {
+let nTimer;
+export function notify(message, error = false, autoMs = 0) {
+  clearTimeout(nTimer);
   const node = typeof document === "undefined" ? null : document.querySelector?.("#notice");
   if (!node) return;
   const e = Boolean(message && error);
   if (e) recordClientError("notice", message);
   node.classList.toggle("error", e);
   node.hidden = !message;
+  if (message && !e && autoMs > 0) { nTimer = setTimeout(() => notify(""), autoMs); nTimer?.unref?.(); }
   if (!message || !document.createElement) { node.textContent = message || ""; return; }
   if (node.firstElementChild) {
     node.firstElementChild.textContent = message;

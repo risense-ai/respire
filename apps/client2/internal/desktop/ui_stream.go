@@ -278,11 +278,12 @@ func (d *desktop) uiStreamRoute(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "keep-alive")
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		w.WriteHeader(http.StatusInternalServerError)
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(24 * time.Hour)); err != nil {
+		w.WriteHeader(http.StatusNotImplemented)
 		return true
 	}
+	defer controller.SetWriteDeadline(time.Time{})
 	ch, unsub := d.uiHub.subscribe()
 	defer unsub()
 	d.ensureUIStreamLoop()
@@ -300,12 +301,16 @@ func (d *desktop) uiStreamRoute(w http.ResponseWriter, r *http.Request) bool {
 			if _, err := fmt.Fprintf(w, "event: ui-state\ndata: %s\n\n", data); err != nil {
 				return true
 			}
-			flusher.Flush()
+			if err := controller.Flush(); err != nil {
+				return true
+			}
 		case <-keepalive.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return true
 			}
-			flusher.Flush()
+			if err := controller.Flush(); err != nil {
+				return true
+			}
 		}
 	}
 }

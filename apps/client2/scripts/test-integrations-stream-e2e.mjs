@@ -9,7 +9,7 @@ import { findChromium, loadPlaywright } from "./test-models-e2e.mjs";
 const frontend = fileURLToPath(new URL("../internal/desktop/frontend", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 
-async function startFixture() {
+async function startFixture({ streamStatus = 200, holdToggleMs = 0 } = {}) {
   const preferences = { onboardingCompleted: true, language: "en", modelMirror: "auto", proxyMode: "direct" };
   const integrations = {
     cli: { enabled: true, installed: true, version: "2.0.2", path: "C:/fixture/bin/rsrs.exe", shellPathConfigured: true, busy: false },
@@ -17,8 +17,8 @@ async function startFixture() {
     activity: { enabled: true },
     legacyPrompts: { count: 1, targets: ["claude"] },
     targets: [
-      { id: "codex", name: "codex", capability: "plugin", detected: true, enabled: false, busy: false },
-      { id: "claude", name: "claude code", capability: "mcp", detected: true, enabled: true, busy: false },
+      { id: "codex", name: "codex", capability: "plugin", detected: true, enabled: false, busy: false, auto: true },
+      { id: "claude", name: "claude code", capability: "mcp", detected: true, enabled: true, busy: false, detail: "~/.claude.json" },
       { id: "grok", name: "grok build", capability: "mcp", detected: false, enabled: false, busy: false },
     ],
   };
@@ -44,6 +44,10 @@ async function startFixture() {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     if (url.pathname === "/api/ui-stream") {
+      if (streamStatus !== 200) {
+        res.writeHead(streamStatus).end();
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
       streams.add(res);
       pushUI();
@@ -83,9 +87,26 @@ async function startFixture() {
         return reply(integrations);
       case "/api/integrations-toggle": {
         const row = integrations.targets.find((t) => t.id === body.id);
-        if (row) { row.enabled = body.enable; row.busy = false; row.jobMessage = "Installed"; }
+        if (row) {
+          row.enabled = body.enable;
+          row.busy = true;
+          row.jobId = "int-1";
+          row.jobState = "running";
+          row.progress = 60;
+          row.jobMessage = "Installing plugin via Agent CLI...";
+        }
         reply({ queued: true, jobId: "int-1" }, 202);
-        setTimeout(pushUI, 120);
+        const finish = () => {
+          if (row) {
+            row.busy = false;
+            row.jobState = "done";
+            row.progress = 100;
+            row.jobMessage = body.enable ? "Plugin connected" : "Disconnected";
+          }
+          pushUI();
+        };
+        if (holdToggleMs > 0) setTimeout(finish, holdToggleMs);
+        else setTimeout(finish, 180);
         return;
       }
       case "/api/integrations-cleanup-legacy":
@@ -137,10 +158,13 @@ test("Developer & Agent Integrations toggles asynchronously via SSE and translat
   await page.locator("[data-cleanup-legacy]").waitFor();
   assert.match(await page.locator("#view h1").innerText(), /Developer & Agent Integrations/);
 
-  // Toggle codex asynchronously (202 Accepted) and wait for SSE push update.
+  // Toggle codex asynchronously (202 Accepted): show inline progress bar, no noisy start toast, notify on finish.
   await page.locator('[data-agent-toggle="codex"]').click({ force: true });
+  await page.locator('[data-row="codex"] .ag-prog').waitFor();
+  assert.equal(await page.locator("#notice").isHidden(), true, "must not spam start toast on toggle");
   await page.waitForFunction(() => document.querySelector('[data-row="codex"] small')?.textContent.includes("Connected"));
   assert.ok(fixture.calls.some((c) => c.path === "/api/integrations-toggle" && c.body.id === "codex"));
+  await page.waitForFunction(() => !document.querySelector("#notice")?.hidden && document.querySelector("#notice")?.textContent.includes("codex"));
 
   // Copy MCP config & clean up legacy prompt block.
   await page.locator("[data-copy-mcp]").click();
@@ -155,7 +179,7 @@ test("Developer & Agent Integrations toggles asynchronously via SSE and translat
     await page.screenshot({ path: join(shotDir, "vnext-integrations-en.png") });
   }
 
-  // Switch to zh and capture Chinese screenshots.
+  // Switch to zh and capture Chinese screenshots (including progress bar + completion toast and error toast).
   await page.locator("#language-dropdown .dropdown-toggle").click();
   await Promise.all([
     page.waitForNavigation(),
@@ -165,8 +189,48 @@ test("Developer & Agent Integrations toggles asynchronously via SSE and translat
   await page.waitForFunction(() => document.querySelector("#view h1")?.innerText.includes("\u5f00\u53d1\u8005\u4e0e Agent \u96c6\u6210"));
   if (shotDir) {
     await page.screenshot({ path: join(shotDir, "vnext-integrations-zh.png") });
+    await page.evaluate(async () => {
+      const ev = new CustomEvent("respire-integrations", {
+        detail: {
+          cli: { enabled: true, installed: true, version: "2.0.2", busy: false },
+          mcp: { enabled: true, endpoint: "http://127.0.0.1:15169/mcp", configJson: "{}", busy: false },
+          activity: { enabled: true },
+          legacyPrompts: { count: 0, targets: [] },
+          targets: [
+            { id: "codex", name: "codex", capability: "plugin", detected: true, enabled: true, busy: true, progress: 62, jobMessage: "Installing plugin via Agent CLI..." },
+            { id: "claude", name: "claude code", capability: "mcp", detected: true, enabled: true, busy: false, detail: "~/.claude.json" },
+            { id: "dsh", name: "dsh", capability: "plugin", detected: true, enabled: false, busy: false, auto: true },
+          ],
+        },
+      });
+      document.dispatchEvent(ev);
+      (await import("/ui/core.js")).notify("claude code \u00b7 MCP \u5df2\u8fde\u63a5", false, 0);
+    });
+    await page.locator('[data-row="codex"] .ag-prog').waitFor();
+    await page.screenshot({ path: join(shotDir, "toast-and-progress-zh.png") });
+    await page.evaluate(async () => {
+      (await import("/ui/core.js")).notify("codex: \u672a\u627e\u5230 codex CLI", true);
+    });
+    await page.locator("#notice.error").waitFor();
+    await page.screenshot({ path: join(shotDir, "toast-error-zh.png") });
     await page.locator('nav [data-page="overview"]').click();
     await page.locator(".metric").first().waitFor();
     await page.screenshot({ path: join(shotDir, "vnext-overview-zh.png") });
   }
+});
+
+test("Agent Integrations completes via polling when /api/ui-stream returns 501 (Wails v3 buffered AssetServer)", async (t) => {
+  const fixture = await startFixture({ streamStatus: 501, holdToggleMs: 250 });
+  const context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
+  t.after(async () => {
+    try { await context.close(); } finally { await fixture.close(); }
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(`${fixture.url}#injection`);
+  await page.locator('[data-agent-toggle="codex"]').waitFor();
+  await page.locator('[data-agent-toggle="codex"]').click({ force: true });
+  await page.locator('[data-row="codex"] .ag-prog').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-row="codex"] small')?.textContent.includes("Connected"));
+  await page.waitForFunction(() => !document.querySelector("#notice")?.hidden && document.querySelector("#notice")?.textContent.includes("Plugin connected"));
 });

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,13 +11,13 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"respire-client2/internal/host"
 )
 
 type integrationPrefs struct {
-	MCPEnabled     bool `json:"mcpEnabled"`
-	RecordActivity bool `json:"recordActivity"`
+	MCPEnabled       bool            `json:"mcpEnabled"`
+	RecordActivity   bool            `json:"recordActivity"`
+	InstalledPlugins map[string]bool `json:"installedPlugins,omitempty"`
+	DisabledPlugins  map[string]bool `json:"disabledPlugins,omitempty"`
 }
 
 type integrationJob struct {
@@ -26,71 +25,21 @@ type integrationJob struct {
 	Kind      string    `json:"kind"`
 	TargetID  string    `json:"targetId,omitempty"`
 	State     string    `json:"state"`
+	Progress  int       `json:"progress"`
 	Message   string    `json:"message,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 type integrationHub struct {
-	mu   sync.Mutex
-	seq  uint64
-	jobs map[string]integrationJob
-}
-
-func (h *integrationHub) key(kind, targetID string) string {
-	if targetID != "" {
-		return kind + ":" + targetID
-	}
-	return kind
-}
-
-func (h *integrationHub) start(kind, targetID, message string) integrationJob {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.jobs == nil {
-		h.jobs = map[string]integrationJob{}
-	}
-	h.seq++
-	job := integrationJob{
-		ID:        fmt.Sprintf("int-%d-%d", time.Now().Unix(), h.seq),
-		Kind:      kind,
-		TargetID:  targetID,
-		State:     "running",
-		Message:   message,
-		UpdatedAt: time.Now().UTC(),
-	}
-	h.jobs[h.key(kind, targetID)] = job
-	return job
-}
-
-func (h *integrationHub) finish(kind, targetID, message string, err error) integrationJob {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.jobs == nil {
-		h.jobs = map[string]integrationJob{}
-	}
-	prev := h.jobs[h.key(kind, targetID)]
-	prev.Kind = kind
-	prev.TargetID = targetID
-	prev.UpdatedAt = time.Now().UTC()
-	if err != nil {
-		prev.State = "failed"
-		prev.Error = err.Error()
-		prev.Message = ""
-	} else {
-		prev.State = "done"
-		prev.Message = message
-		prev.Error = ""
-	}
-	h.jobs[h.key(kind, targetID)] = prev
-	return prev
-}
-
-func (h *integrationHub) get(kind, targetID string) (integrationJob, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	job, ok := h.jobs[h.key(kind, targetID)]
-	return job, ok
+	mu      sync.Mutex
+	prefsMu sync.Mutex
+	pathMu  sync.Mutex
+	seq     uint64
+	jobs    map[string]integrationJob
+	cancels map[string]context.CancelFunc
+	done    map[string]chan struct{}
+	paths   map[string]integrationPath
 }
 
 type integrationTargetView struct {
@@ -103,6 +52,10 @@ type integrationTargetView struct {
 	Path       string `json:"path,omitempty"`
 	Repo       string `json:"repo,omitempty"`
 	Busy       bool   `json:"busy"`
+	JobID      string `json:"jobId"`
+	JobState   string `json:"jobState"`
+	Progress   int    `json:"progress"`
+	Detail     string `json:"detail"`
 	JobMessage string `json:"jobMessage,omitempty"`
 	JobError   string `json:"jobError,omitempty"`
 }
@@ -112,26 +65,57 @@ func (d *desktop) integrationPrefsPath() string {
 }
 
 func (d *desktop) loadIntegrationPrefs() integrationPrefs {
-	prefs := integrationPrefs{MCPEnabled: true, RecordActivity: true}
-	if d.m == nil || d.m.Root == "" {
-		return prefs
-	}
-	b, err := os.ReadFile(d.integrationPrefsPath())
-	if err != nil {
-		return prefs
-	}
-	_ = json.Unmarshal(b, &prefs)
+	d.integrations.prefsMu.Lock()
+	defer d.integrations.prefsMu.Unlock()
+	prefs, _ := d.readIntegrationPrefs()
 	return prefs
 }
 
+func (d *desktop) readIntegrationPrefs() (integrationPrefs, error) {
+	prefs := integrationPrefs{MCPEnabled: true, RecordActivity: true}
+	if d.m == nil || d.m.Root == "" {
+		return prefs, nil
+	}
+	b, err := os.ReadFile(d.integrationPrefsPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return prefs, nil
+		}
+		return prefs, err
+	}
+	err = json.Unmarshal(b, &prefs)
+	return prefs, err
+}
+
 func (d *desktop) saveIntegrationPrefs(prefs integrationPrefs) error {
+	d.integrations.prefsMu.Lock()
+	defer d.integrations.prefsMu.Unlock()
+	return d.writeIntegrationPrefs(prefs)
+}
+
+func (d *desktop) updateIntegrationPrefs(change func(*integrationPrefs)) error {
+	d.integrations.prefsMu.Lock()
+	defer d.integrations.prefsMu.Unlock()
+	prefs, err := d.readIntegrationPrefs()
+	if err != nil {
+		return err
+	}
+	change(&prefs)
+	return d.writeIntegrationPrefs(prefs)
+}
+
+func (d *desktop) writeIntegrationPrefs(prefs integrationPrefs) error {
 	if d.m == nil || d.m.Root == "" {
 		return errors.New("client data root unavailable")
 	}
 	if err := os.MkdirAll(d.m.Root, 0700); err != nil {
 		return err
 	}
-	return writeJSONFile(d.integrationPrefsPath(), prefs)
+	data, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomicFile(d.integrationPrefsPath(), data, 0600)
 }
 
 func buildMCPConfigJSON(endpoint string) string {
@@ -167,9 +151,14 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 			plugins[p.ID] = &p
 		}
 		seen := map[string]bool{}
+		deepseekDetected := false
 		for _, t := range injectTargets(e) {
 			if t.State == "fresh" || t.State == "stale" {
 				legacyTargets = append(legacyTargets, t.ID)
+			}
+			if t.ID == "deepseek" {
+				deepseekDetected = t.LikelyInstalled
+				continue
 			}
 			if t.ID == "generic" {
 				continue
@@ -186,16 +175,23 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 				view.Capability = "plugin"
 				view.Repo = repo
 				if p != nil {
-					view.Enabled = p.Source
+					view.Enabled = !prefs.DisabledPlugins[view.ID] && (prefs.InstalledPlugins[view.ID] || p.Source)
 					view.Auto = p.Auto
+					if !p.Auto && view.Enabled {
+						view.Detail = displayPath(e, p.Path)
+					}
 					view.Detected = view.Detected || p.Source || p.Command
 				}
 			} else {
 				view.Capability = "mcp"
 				view.Enabled = t.MCP != nil && t.MCP.State == "fresh"
+				if t.MCP != nil {
+					view.Detail = t.MCP.Path
+				}
 			}
 			if job, ok := d.integrations.get("agent", t.ID); ok {
 				view.Busy = job.State == "running"
+				view.JobID, view.JobState, view.Progress = job.ID, job.State, job.Progress
 				view.JobMessage = job.Message
 				view.JobError = job.Error
 			}
@@ -213,14 +209,21 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 				Repo:       ph.repo,
 			}
 			if p != nil {
-				view.Enabled = p.Source
+				view.Enabled = !prefs.DisabledPlugins[view.ID] && (prefs.InstalledPlugins[view.ID] || p.Source)
 				view.Auto = p.Auto
+				if !p.Auto && view.Enabled {
+					view.Detail = displayPath(e, p.Path)
+				}
 				view.Detected = p.Source || p.Command
 			}
 			if job, ok := d.integrations.get("agent", ph.id); ok {
 				view.Busy = job.State == "running"
+				view.JobID, view.JobState, view.Progress = job.ID, job.State, job.Progress
 				view.JobMessage = job.Message
 				view.JobError = job.Error
+			}
+			if ph.id == "dsh" {
+				view.Detected = view.Detected || deepseekDetected
 			}
 			targets = append(targets, view)
 		}
@@ -243,6 +246,9 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 		"path":                boot.CLIPath,
 		"shellPathConfigured": boot.ShellPathConfigured,
 		"busy":                hasCLIJob && cliJob.State == "running",
+		"jobId":               cliJob.ID,
+		"jobState":            cliJob.State,
+		"progress":            cliJob.Progress,
 		"message":             cliJob.Message,
 		"error":               cliJob.Error,
 	}
@@ -251,6 +257,9 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 		"endpoint":   endpoint,
 		"configJson": buildMCPConfigJSON(endpoint),
 		"busy":       hasMCPJob && mcpJob.State == "running",
+		"jobId":      mcpJob.ID,
+		"jobState":   mcpJob.State,
+		"progress":   mcpJob.Progress,
 		"message":    mcpJob.Message,
 		"error":      mcpJob.Error,
 	}
@@ -264,61 +273,6 @@ func (d *desktop) buildIntegrationsState(ctx context.Context) map[string]any {
 		},
 		"targets": targets,
 	}
-}
-
-func (d *desktop) runIntegrationBackground(kind, targetID, startMsg string, fn func(context.Context) (string, error)) integrationJob {
-	job := d.integrations.start(kind, targetID, startMsg)
-	d.notifyUIStream()
-	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		msg, err := fn(bgCtx)
-		d.integrations.finish(kind, targetID, msg, err)
-		d.notifyUIStream()
-	}()
-	return job
-}
-
-func (d *desktop) toggleAgentIntegration(ctx context.Context, id string, enable, mirror bool) (string, error) {
-	isPlugin := false
-	if _, ok := hostPluginRepo[id]; ok {
-		isPlugin = true
-	} else {
-		for _, ph := range pluginOnlyHosts {
-			if ph.id == id {
-				isPlugin = true
-				break
-			}
-		}
-	}
-	if isPlugin {
-		if enable {
-			res, err := d.InjectSet(ctx, id, true, mirror, "plugin")
-			if err != nil {
-				return "", err
-			}
-			if msg, ok := res["message"].(string); ok && msg != "" {
-				return msg, nil
-			}
-			return "Plugin installed and connected", nil
-		}
-		if hasMCPSpec(id) {
-			if _, err := d.InjectSet(ctx, id, false, false, "mcp"); err != nil {
-				return "", err
-			}
-		}
-		return "MCP disconnected (plugin remains managed by host UI)", nil
-	}
-	if !hasMCPSpec(id) {
-		return "", fmt.Errorf("unknown integration target: %s", id)
-	}
-	if _, err := d.InjectSet(ctx, id, enable, false, "mcp"); err != nil {
-		return "", err
-	}
-	if enable {
-		return "MCP configured", nil
-	}
-	return "MCP removed", nil
 }
 
 func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool {
@@ -361,9 +315,7 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 		}
 		switch input.Kind {
 		case "activity":
-			prefs := d.loadIntegrationPrefs()
-			prefs.RecordActivity = input.Enable
-			if err := d.saveIntegrationPrefs(prefs); err != nil {
+			if err := d.updateIntegrationPrefs(func(p *integrationPrefs) { p.RecordActivity = input.Enable }); err != nil {
 				writeError(http.StatusInternalServerError, err)
 				return true
 			}
@@ -371,44 +323,12 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 			json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"queued": false, "enabled": input.Enable}})
 			return true
 
-		case "mcp":
-			prefs := d.loadIntegrationPrefs()
-			prefs.MCPEnabled = input.Enable
-			if err := d.saveIntegrationPrefs(prefs); err != nil {
-				writeError(http.StatusInternalServerError, err)
-				return true
-			}
-			job := d.runIntegrationBackground("mcp", "", "Updating MCP integration...", func(ctx context.Context) (string, error) {
-				if input.Enable {
-					return "Local MCP enabled", nil
+		case "mcp", "cli":
+			job := d.runIntegrationBackground(input.Kind, "", "Updating integration...", func(ctx context.Context) (string, error) {
+				if input.Kind == "mcp" {
+					return d.toggleMCPIntegration(ctx, input.Enable)
 				}
-				for id := range mcpSpecs {
-					_, _ = d.InjectSet(ctx, id, false, false, "mcp")
-				}
-				return "Local MCP disconnected", nil
-			})
-			w.WriteHeader(http.StatusAccepted)
-			json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"queued": true, "jobId": job.ID}})
-			return true
-
-		case "cli":
-			job := d.runIntegrationBackground("cli", "", "Configuring CLI in background...", func(ctx context.Context) (string, error) {
-				if !input.Enable {
-					return "CLI remains installed in ~/.rsrs/bin", nil
-				}
-				promo, err := d.m.EnsureEmbeddedBootstrap(ctx)
-				if err != nil {
-					return "", err
-				}
-				if !promo.Found {
-					if err := d.m.InstallCLI(ctx); err != nil {
-						return "", err
-					}
-				}
-				if err := host.ConfigureUserShellPath(); err != nil {
-					return "CLI ready (manual PATH setup needed)", nil
-				}
-				return "CLI ready", nil
+				return d.toggleCLIIntegration(ctx, input.Enable)
 			})
 			w.WriteHeader(http.StatusAccepted)
 			json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"queued": true, "jobId": job.ID}})
