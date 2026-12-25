@@ -480,6 +480,16 @@ dialog.showModal?.();
 }
 window.addEventListener("respire-close-request", openCloseDialog);
 $("#feedback-entry")?.addEventListener("click", () => openFeedbackDialog(ctx));
+$(".sidebar")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("nav button");
+  if (!btn) return;
+  btn.classList.remove("is-drawing");
+  void btn.offsetWidth;
+  btn.classList.add("is-drawing");
+});
+$(".sidebar")?.addEventListener("animationend", (e) => {
+  if (e.animationName === "nav-vec-draw") e.target.closest("nav button")?.classList.remove("is-drawing");
+});
 setErrorReportHook({ label: () => t("Report Issue"), open: (errorMessage) => openFeedbackDialog(ctx, { errorMessage }) });
 const onWinErr = (k, m, x) => { recordClientError(k, m, x); notify(m, true); };
 window.addEventListener("error", (e) => onWinErr("js", e.message || e.error?.message || "JS error", { path: e.filename || "" }));

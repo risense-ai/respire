@@ -550,6 +550,12 @@ input[type="checkbox"].ip-check:checked::before { transform: rotate(-45deg) scal
 .dev-int-copy small { color: var(--muted); font-size: 0.8rem; }
 .dev-int-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding-inline-start: 1.8rem; }
 .legacy-banner .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; }
+@keyframes nav-vec-draw { 0% { stroke-dashoffset: 100; } 100% { stroke-dashoffset: 0; } }
+@keyframes nav-pill-in { 0% { opacity: 0; transform: translateY(-50%) scaleY(0.35); } 100% { opacity: 1; transform: translateY(-50%) scaleY(1); } }
+.nav-ic { width: 1.125rem; height: 1.125rem; flex: none; transform: none; transition: color 120ms ease; }
+.nav-vec { stroke-dasharray: 100; stroke-dashoffset: 0; }
+nav button.active .nav-ic, nav button.is-drawing .nav-ic, nav button.is-drawing { color: var(--nav-accent); }
+nav button.active .nav-vec, nav button.is-drawing .nav-vec { animation: nav-vec-draw 520ms cubic-bezier(0.65, 0, 0.35, 1) forwards; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
