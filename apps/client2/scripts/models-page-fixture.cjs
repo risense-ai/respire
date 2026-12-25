@@ -114,19 +114,32 @@ function fixture({ model = large, managed = true, installed = false, active = nu
       const path = new URL(url, "http://fixture").pathname;
       requests.push({ path, url, command, method: options?.method });
       let result;
+      const buildVariants = (id) => {
+        const names = id.startsWith("granite-") ? ["quint8_avx2", "standard"] :
+          ["quantized", "fp16", "int8", "uint8", "q4", "q4f16", "bnb4", "fp32"];
+        return { model: id, tokenizer_installed: id === model && installed,
+          variants: names.map(name => ({ name, path: `onnx/${["standard", "fp32"].includes(name) ? "model" : `model_${name}`}.onnx`,
+            installed: id === model && installed && name === variant, size: 10240 })) };
+      };
       switch (path) {
         case "/api/operations": result = job ? [job] : []; break;
         case "/api/operation": result = job; break;
         case "/api/operation-ack": result = true; break;
         case "/api/model-variants": {
-          const id = new URL(url, "http://fixture").searchParams.get("model");
-          const names = id.startsWith("granite-") ? ["quint8_avx2", "standard"] :
-            ["quantized", "fp16", "int8", "uint8", "q4", "q4f16", "bnb4", "fp32"];
-          result = { model: id, tokenizer_installed: id === model && installed,
-            variants: names.map(name => ({ name, path: `onnx/${["standard", "fp32"].includes(name) ? "model" : `model_${name}`}.onnx`,
-              installed: id === model && installed && name === variant, size: 10240 })) };
+          result = buildVariants(new URL(url, "http://fixture").searchParams.get("model"));
           break;
         }
+        case "/api/models-vm":
+          result = {
+            scope: "fixture/account/1", probed: [],
+            inventories: Object.fromEntries(["granite-311m-r2", "granite-97m-r2", "m3", "bge-base-zh-v1.5"].map(id => [id, buildVariants(id)])),
+            inventoryErrors: {}, operations: job ? [job] : [],
+            profileState: { catalog: { summary: { active } }, progress: { summary: {
+              operation: ctx.status.summary.model_operation || { active: false }, switch: { state: "ready" }, ...profile,
+            } } },
+            agentConfig: { summary: {} }, legacyEngine: { summary: engineState }, classificationConfig: { summary: {} },
+          };
+          break;
         case "/api/model-profile-state": result = { catalog: { summary: { active } }, progress: { summary: {
           operation: ctx.status.summary.model_operation || { active: false }, switch: { state: "ready" }, ...profile,
         } } }; break;

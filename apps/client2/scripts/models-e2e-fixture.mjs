@@ -183,6 +183,36 @@ export async function startModelsFixture({ scenario = {} } = {}) {
           }),
         });
       }
+      case "/api/models-vm": {
+        const runCmd = (name, args = {}) => execute({ name, id: `vm-${++sequence}`, args, confirmed: true }).envelope;
+        const inventories = Object.fromEntries(["granite-311m-r2", "granite-97m-r2", "m3", "bge-base-zh-v1.5"].map(m => {
+          const defs = MODEL_VARIANTS[m] || [["quantized", 102400]];
+          const set = installed.get(m);
+          return [m, {
+            model: m, model_dir: `models/${m}`, tokenizer_installed: hasModel(m), cpu_container_ready: true,
+            variants: defs.map(([name, size]) => ({ name, size, bytes: size, installed: Boolean(set?.has(name)), path: set?.has(name) ? `models/${m}/${variantPath(name)}` : "" })),
+          }];
+        }));
+        return reply({
+          scope: `${health.instance_id}/${health.account_id}/${health.generation}`,
+          probed: [...probed],
+          inventories, inventoryErrors: {},
+          operations: scenario.operations ?? [...jobs.values()].filter(job => job.state === "running"),
+          profileState: { catalog: { summary: { active } }, progress: { summary: { operation: modelOperation(), switch: { state: "ready" } } } },
+          agentConfig: runCmd("agent_config"), legacyEngine: runCmd("model_engine"), classificationConfig: runCmd("classification_config", { backend: "ds" }),
+        });
+      }
+      case "/api/accounts-vm": {
+        const runCmd = (name, args = {}) => execute({ name, id: `vm-${++sequence}`, args, confirmed: true }).envelope;
+        return reply({ pendingAuth: {}, accounts: runCmd("account_list"), spaces: runCmd("space_list"), serverAddress: scenario.state?.serverAddress || "" });
+      }
+      case "/api/account-server-save": {
+        execute({ name: "server_set", id: `vm-${++sequence}`, args: { addr: body.addr }, confirmed: true });
+        execute({ name: "autosync_set", id: `vm-${++sequence}`, args: { enabled: Boolean(body.autosync) }, confirmed: true });
+        return reply({ saved: true });
+      }
+      case "/api/auth-settle": return reply({ settled: true });
+      case "/api/auth-pending": return reply({});
       case "/api/model-profile-state": return reply({ catalog: { summary: { active } }, progress: { summary: { operation: modelOperation(), switch: { state: "ready" } } } });
       case "/api/model-download": {
         const { model, variant } = body;
@@ -249,7 +279,25 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       case "/api/operation": return reply(jobs.get(id));
       case "/api/operations": return reply(scenario.operations ?? [...jobs.values()].filter(job => job.state === "running"));
       case "/api/operation-ack": return reply(jobs.delete(body.id));
+      case "/api/ui-stream": {
+        response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+        response.write(": keepalive\n\n");
+        const keep = setInterval(() => response.write(": keepalive\n\n"), 15000);
+        request.on("close", () => clearInterval(keep));
+        return;
+      }
       case "/api/inject-targets": return reply(scenario.agents ?? []);
+      case "/api/integrations-state": return reply(scenario.integrations ?? {
+        cli: { enabled: true, installed: true, version: "2.0.2", path: "C:/fixture/bin/rsrs.exe", shellPathConfigured: true, busy: false },
+        mcp: { enabled: true, endpoint: "http://127.0.0.1:15169/mcp", configJson: '{"mcpServers":{"respire":{"url":"http://127.0.0.1:15169/mcp"}}}', busy: false },
+        activity: { enabled: true },
+        legacyPrompts: { count: 0, targets: [] },
+        targets: [
+          { id: "codex", name: "codex", capability: "plugin", detected: true, enabled: false, busy: false },
+          { id: "claude", name: "claude code", capability: "mcp", detected: true, enabled: true, busy: false },
+          { id: "grok", name: "grok build", capability: "mcp", detected: false, enabled: false, busy: false },
+        ],
+      });
       case "/api/plugins": return reply([]);
       case "/api/stats": return reply(envelope());
       case "/api/file-dialog": return reply(scenario.fileDialog ? scenario.fileDialog(body) : "");

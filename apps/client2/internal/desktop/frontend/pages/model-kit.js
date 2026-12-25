@@ -85,6 +85,24 @@ export const DEVICES = [
   },
 ];
 
+export function validateMirrorURL(isCustom, rawValue) {
+  const value = isCustom ? String(rawValue || "").trim() : rawValue;
+  if (!isCustom) return { ok: true, value };
+  if (!URL.canParse(value)) return { ok: false };
+  const parsed = new URL(value);
+  return ["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password
+    ? { ok: true, value }
+    : { ok: false };
+}
+
+export function pendingDownloadSize(inventory, model, variantName, device) {
+  const variant = inventory?.variants?.find((item) => item.name === variantName);
+  const weights = variant?.installed ? 0 : variant?.size || 0;
+  const needsCPU = model === "m3" && device === "cpu" && variantName === "quantized";
+  const cpuContainer = needsCPU && !inventory?.cpu_container_ready ? inventory?.cpu_container_size || 0 : 0;
+  return weights + cpuContainer;
+}
+
 export const isProfileModel = (model) => model !== "m3";
 
 export function variantFilename(variant) {
@@ -128,6 +146,13 @@ export function createModelInventory(getDesktop) {
     get(model) {
       currentScope();
       return entries.get(model)?.value ?? null;
+    },
+    hydrate(map) {
+      currentScope();
+      if (!map || typeof map !== "object") return;
+      for (const [id, value] of Object.entries(map)) {
+        if (value) entries.set(id, { value });
+      }
     },
     load(model) {
       const owner = currentScope();

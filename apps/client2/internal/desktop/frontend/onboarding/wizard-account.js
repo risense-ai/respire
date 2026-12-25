@@ -1,5 +1,5 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
-import { $, all, h, execute, confirm, notify } from "../ui/core.js";
+import { $, all, h, api, execute, confirm, notify } from "../ui/core.js";
 import { setLanguage, t } from "../ui/i18n.js";
 import {
   issuedRecoveryMaterial,
@@ -202,13 +202,10 @@ export function accountSteps(wizard, {
     try {
       validateAuthentication(wizard.state.accountMode, values);
       const envelope = await runAuthentication(wizard.state.accountMode, values);
-      // Judge by the reported session, not the step marker; a concurrent
-      // refresh may still be in flight, so poll briefly for the receipt.
-      for (let i = 0; i < 10 && !session().has_token; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await ctx.refresh();
-      }
-      if (!session().has_token)
+      const settled = await api("auth-settle", { kind: "session" });
+      if (settled?.status) ctx.status = settled.status;
+      await ctx.refresh();
+      if (!settled?.settled && !session().has_token)
         throw Error(i18nMessages.mdb367cb6aae9f2dd);
       wizard.state.material = issuedRecoveryMaterial(envelope);
       wizard.state.accountPhase = "autosync";
@@ -244,17 +241,10 @@ export function accountSteps(wizard, {
     try {
       wizard.state.autoSync = enabled;
       await execute("autosync_set", { enabled });
-      // Poll briefly: the reported autosync value races the in-flight
-      // status refresh after the write.
-      let reported;
-      for (let i = 0; i < 10; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await ctx.refresh();
-        reported = ctx.status?.summary?.autosync;
-        if (reported === undefined || Boolean(reported) === enabled) break;
-      }
-      if (reported !== undefined && Boolean(reported) !== enabled)
-        throw Error(i18nMessages.m49dacf0182f2865e);
+      const settled = await api("auth-settle", { kind: "autosync", expectedAutosync: enabled });
+      if (settled?.status) ctx.status = settled.status;
+      const reported = ctx.status?.summary?.autosync;
+      if (reported !== undefined && Boolean(reported) !== enabled) throw Error(i18nMessages.m49dacf0182f2865e);
       wizard.state.accountPhase = "auth";
       if (wizard.state.material) {
         await saveStep("recovery");

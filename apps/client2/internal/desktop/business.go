@@ -336,16 +336,16 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 				"installed": info, "health": health, "healthError": errorText(healthErr),
 				"clientUpdate": update, "operations": d.m.Operations(),
 			}
-			err = writeJSONFile(input.Path, report)
+			err = writeJSONFile(input.Path, scrubDesktopResult(report))
 			result = i18n.Message6da4b8699c0c6609
 		}
 	default:
 		return false
 	}
 	if err != nil {
-		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": cleanDisplayText(err.Error())})
 	} else {
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": scrubDesktopResult(result)})
 	}
 	return true
 }
@@ -487,10 +487,13 @@ func allowModelRevealPath(dataRoot, modelDir, target string) (string, bool, erro
 	if strings.TrimSpace(target) == "" {
 		return "", false, nil
 	}
-	abs, err := filepath.Abs(target)
+	abs, err := filepath.Abs(host.WindowsDOSPath(target))
 	if err != nil {
 		return "", false, err
 	}
+	abs = host.WindowsDOSPath(abs)
+	dataRoot = host.WindowsDOSPath(dataRoot)
+	modelDir = host.WindowsDOSPath(modelDir)
 	modelsRoot := ""
 	if dataRoot != "" {
 		modelsRoot = filepath.Join(dataRoot, "models")

@@ -1,4 +1,4 @@
-param([string]$Version = '', [ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64')
+param([string]$Version = '', [ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64', [switch]$BundleBootstrap)
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Version) {

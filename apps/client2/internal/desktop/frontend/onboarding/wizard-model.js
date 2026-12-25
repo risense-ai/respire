@@ -7,6 +7,8 @@ import {
   MIRROR_OPTIONS,
   engineAvailable,
   isProfileModel,
+  pendingDownloadSize,
+  validateMirrorURL,
   variantFilename,
   activeDownloadSession,
   openDownloadModal,
@@ -99,14 +101,9 @@ export function modelSteps(wizard, {
     mirrorSelect.addEventListener("change", updateMirrorField);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const isCustom = mirrorSelect.value === "custom";
-      const value = isCustom ? custom.value.trim() : mirrorSelect.value;
-      if (isCustom) {
-        if (!URL.canParse(value)) return setError(t(i18nMessages.modelMirrorInvalid));
-        const parsed = new URL(value);
-        if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password)
-          return setError(t(i18nMessages.modelMirrorInvalid));
-      }
+      const check = validateMirrorURL(mirrorSelect.value === "custom", custom.value);
+      if (!check.ok) return setError(t(i18nMessages.modelMirrorInvalid));
+      const value = check.value;
       action($("[type=submit]", form), async () => {
         wizard.busy = true;
         try {
@@ -207,12 +204,7 @@ export function modelSteps(wizard, {
   }
 
   function pendingDownloadBytes(inventory) {
-    const variant = inventory.variants.find(
-      (item) => item.name === wizard.state.variant,
-    );
-    const weights = variant?.installed ? 0 : variant?.size || 0;
-    const cpuContainer = needsCPUContainer() && !inventory.cpu_container_ready ? inventory.cpu_container_size : 0;
-    return weights + cpuContainer;
+    return pendingDownloadSize(inventory, wizard.state.model, wizard.state.variant, wizard.state.device);
   }
 
   function needsCPUContainer() {
