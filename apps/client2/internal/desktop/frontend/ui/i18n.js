@@ -4,6 +4,16 @@ import { translations3 } from "./i18n/translations3.js";
 export const ZH_TO_EN = [...translations1, ...translations2, ...translations3];
 
 export const EN_TO_ZH = new Map([
+  ["Enabled", "已启用"],
+  ["Yes", "是"],
+  ["No", "否"],
+  ["Telemetry preview unavailable", "无法获取遥测预览"],
+  ["Usage Telemetry","使用遥测"],
+  ["Share anonymous usage data","分享匿名使用数据"],
+  ["Help improve Respire by sharing feature usage and time spent in views. Enabled by default.","分享功能使用情况和页面停留时长，帮助改进 Respire。默认启用。"],
+  ["Preview telemetry","预览遥测数据"],
+  ["Telemetry preview","遥测数据预览"],
+  ["Endpoint","接收地址"],
   ["Skip to content", "跳到内容"],
   ["Workspace", "工作区"],
   ["Organize & Import", "整理与导入"],

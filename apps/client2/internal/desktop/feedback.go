@@ -139,7 +139,9 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 		}
 		binary, found := resolveFeedbackAgentBinary(spec)
 		if !found {
-			writeError(http.StatusBadRequest, fmt.Errorf("%s CLI is not installed on PATH", spec.name))
+			err := fmt.Errorf("%s CLI is not installed on PATH", spec.name)
+			d.telemetry.action(d, "feedback.launch_fail."+classifyTelemetryErr(err))
+			writeError(http.StatusBadRequest, err)
 			return true
 		}
 		var diagPtr *feedbackDiagnostics
@@ -154,13 +156,16 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 		prompt := buildFeedbackPrompt(issueType, desc, diagPtr, input.AllowStar)
 		promptPath, err := writeFeedbackPromptFile(prompt)
 		if err != nil {
+			d.telemetry.action(d, "feedback.launch_fail."+classifyTelemetryErr(err))
 			writeError(http.StatusInternalServerError, err)
 			return true
 		}
 		if err := launchFeedbackAgent(binary, promptPath); err != nil {
+			d.telemetry.action(d, "feedback.launch_fail."+classifyTelemetryErr(err))
 			writeError(http.StatusInternalServerError, err)
 			return true
 		}
+		d.telemetry.action(d, "feedback.launch_ok")
 		json.NewEncoder(w).Encode(map[string]any{
 			"ok": true,
 			"result": map[string]any{
@@ -200,6 +205,7 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 			writeError(http.StatusInternalServerError, err)
 			return true
 		}
+		d.telemetry.action(d, "feedback.open_github")
 		json.NewEncoder(w).Encode(map[string]any{
 			"ok":     true,
 			"result": map[string]any{"url": targetURL},

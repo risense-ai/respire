@@ -19,14 +19,15 @@ import (
 )
 
 type Preferences struct {
-	AutoRuntime    bool   `json:"autoRuntime"`
-	AutoUpdate     bool   `json:"autoUpdate"`
-	RuntimeChannel string `json:"runtimeChannel"`
-	ClientChannel  string `json:"clientChannel"`
-	Layout         string `json:"layout"`
-	Theme          string `json:"theme"`
-	Language       string `json:"language"`
-	ModelMirror    string `json:"modelMirror"`
+	TelemetryEnabled bool   `json:"telemetryEnabled"`
+	AutoRuntime      bool   `json:"autoRuntime"`
+	AutoUpdate       bool   `json:"autoUpdate"`
+	RuntimeChannel   string `json:"runtimeChannel"`
+	ClientChannel    string `json:"clientChannel"`
+	Layout           string `json:"layout"`
+	Theme            string `json:"theme"`
+	Language         string `json:"language"`
+	ModelMirror      string `json:"modelMirror"`
 	// ProxyMode is "system" (environment variables, then the OS proxy) or
 	// "direct" (never proxy). Empty in older files and migrated to system.
 	ProxyMode string `json:"proxyMode"`
@@ -109,7 +110,8 @@ func NormalizeModelMirror(raw string) (string, error) {
 func defaultPreferences() Preferences {
 	// 2.0.0 opens the stable runtime train.
 	return Preferences{
-		AutoRuntime: true, AutoUpdate: true, RuntimeChannel: "stable", ClientChannel: "stable", Layout: "sidebar", Theme: "system", Language: "",
+		TelemetryEnabled: true,
+		AutoRuntime:      true, AutoUpdate: true, RuntimeChannel: "stable", ClientChannel: "stable", Layout: "sidebar", Theme: "system", Language: "",
 		ProxyMode:            ProxyModeSystem,
 		ModelMirror:          "auto",
 		ClientUpdateInterval: "6h", RuntimeUpdateInterval: "6h", ClientAutoUpdate: true, RuntimeAutoUpdate: true,
@@ -131,6 +133,9 @@ func migratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 // MigratePreferences is the exported form used when importing preference
 // backups produced by older builds.
 func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Preferences {
+	if _, ok := stored["telemetryEnabled"]; !ok {
+		p.TelemetryEnabled = true
+	}
 	if _, ok := stored["clientAutoUpdate"]; !ok {
 		p.ClientAutoUpdate = p.AutoUpdate
 	}

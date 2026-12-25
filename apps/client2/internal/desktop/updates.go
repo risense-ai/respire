@@ -132,8 +132,18 @@ func (d *desktop) savePreferences(p host.Preferences) error {
 			return errors.New(i18n.Message21f9ddbb91524a1b)
 		}
 	}
+	if p.TelemetryEnabled && !d.m.Preferences().TelemetryEnabled {
+		if err := d.telemetry.disableAndPurge(d); err != nil {
+			return err
+		}
+	}
 	if err := d.m.SavePreferences(p); err != nil {
 		return err
+	}
+	if !p.TelemetryEnabled {
+		if err := d.telemetry.disableAndPurge(d); err != nil {
+			return err
+		}
 	}
 	d.applyAppearance()
 	return nil

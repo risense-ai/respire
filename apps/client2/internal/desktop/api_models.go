@@ -65,6 +65,13 @@ func (d *desktop) modelActionRoute(w http.ResponseWriter, r *http.Request) bool 
 	var err error
 	if probe {
 		result, err = d.m.ProbeModelVariant(ctx, body.Model, body.Variant, body.Engine)
+		if err != nil {
+			d.telemetry.action(d, "model.probe_fail")
+		} else if probeResult, ok := result.(host.ModelProbeResult); ok && probeResult.OK {
+			d.telemetry.action(d, "model.probe_ok")
+		} else {
+			d.telemetry.action(d, "model.probe_fail")
+		}
 	} else {
 		var variant string
 		variant, err = d.m.DeleteModelVariant(ctx, body.Model, body.Variant)

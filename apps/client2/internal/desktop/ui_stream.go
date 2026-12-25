@@ -163,6 +163,7 @@ func (d *desktop) buildStateSnapshot(ctx context.Context) (map[string]any, error
 	} else {
 		state["serverAddress"] = address
 	}
+	d.telemetry.observeState(state)
 	return state, nil
 }
 
@@ -207,12 +208,14 @@ func (d *desktop) buildUIPayload(ctx context.Context) ([]byte, bool) {
 			statusScope = fmt.Sprintf("%v|%v", h["account_id"], h["instance_id"])
 		}
 		sCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		telemetryScope := d.telemetry.scopeToken()
 		s, err := d.m.RuntimeStatus(sCtx)
 		cancel()
 		if err != nil {
 			statusError = err.Error()
 		} else {
 			status = s
+			d.telemetry.observeStatus(s, telemetryScope)
 		}
 	} else if ce, ok := state["connectionError"].(string); ok {
 		statusError = ce
