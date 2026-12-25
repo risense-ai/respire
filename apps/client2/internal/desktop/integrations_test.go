@@ -124,6 +124,13 @@ func TestIntegrationsStateAndLegacyCleanup(t *testing.T) {
 		t.Fatalf("expected 202 for async agent toggle, got %d: %s", rec.Code, rec.Body.String())
 	}
 	waitIntegrationJob(t, d, "agent", "claude")
+	beforeCleanup, err := os.ReadFile(claudeMD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(beforeCleanup), "respire:begin") || !strings.Contains(string(beforeCleanup), "# User notes") {
+		t.Fatalf("agent toggle unexpectedly modified CLAUDE.md: %q", string(beforeCleanup))
+	}
 
 	// POST /api/integrations-cleanup-legacy strips legacy markers while keeping user content.
 	req = httptest.NewRequest(http.MethodPost, "/api/integrations-cleanup-legacy", strings.NewReader(`{}`))

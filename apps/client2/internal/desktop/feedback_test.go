@@ -29,6 +29,8 @@ func TestSanitizeFeedbackText(t *testing.T) {
 		"k_abc",
 		"rsrs_lan_abcdef123456",
 		"user:pass",
+		"user:",
+		"https://user",
 	} {
 		if strings.Contains(got, secret) {
 			t.Fatalf("expected secret %q redacted, got %q", secret, got)

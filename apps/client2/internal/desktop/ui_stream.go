@@ -247,13 +247,14 @@ func (d *desktop) ensureUIStreamLoop() {
 	go func() {
 		ticker := time.NewTicker(2500 * time.Millisecond)
 		defer ticker.Stop()
-		defer func() {
-			d.uiHub.mu.Lock()
-			d.uiHub.running = false
-			d.uiHub.mu.Unlock()
-		}()
 		for {
-			if !d.uiHub.hasSubscribers() {
+			d.uiHub.mu.Lock()
+			empty := len(d.uiHub.subs) == 0
+			if empty {
+				d.uiHub.running = false
+			}
+			d.uiHub.mu.Unlock()
+			if empty {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -263,6 +264,9 @@ func (d *desktop) ensureUIStreamLoop() {
 			cancel()
 			select {
 			case <-d.closing:
+				d.uiHub.mu.Lock()
+				d.uiHub.running = false
+				d.uiHub.mu.Unlock()
 				return
 			case <-wake:
 			case <-ticker.C:

@@ -114,28 +114,36 @@ export function accounts(root, ctx) {
     if (loading) return;
     loading = true;
     attempted = true;
-    const vm = await api("accounts-vm");
-    const profileResult = vm?.accountsError ? { status: "rejected", reason: Error(vm.accountsError) } : { status: "fulfilled", value: vm?.accounts };
-    const spaceResult = vm?.spacesError ? { status: "rejected", reason: Error(vm.spacesError) } : { status: "fulfilled", value: vm?.spaces };
-    if (!root.isConnected) { loading = false; return; }
-    if (profileResult.status === "fulfilled") {
-      const profiles = rows(profileResult.value, "accounts");
-      $("[data-accounts]", root).className = "";
-      $("[data-accounts]", root).innerHTML = profiles.length
-        ? `<ul class="clean">${profiles.map((item) => `<li class="row"><div class="row-copy"><strong>${h(item.name)}</strong><small>${h(item.user || item.dir || "")}</small></div>${item.current ? i18nMessages.m2d52f59d92a3504a : `<button data-use="${h(item.name)}${i18nMessages.m4b4e132078ac38ad}`}</li>`).join("")}</ul>`
-        : i18nMessages.m7a8d8a2984c19381;
-    } else
-      $("[data-accounts]", root).textContent = profileResult.reason.message;
-    if (spaceResult.status === "fulfilled") {
-      const spaces = rows(spaceResult.value, "spaces");
-      $("[data-spaces]", root).innerHTML = spaces.length
-        ? `<ul class="clean">${spaces.map((item) => `<li class="row"><div class="row-copy"><strong>${h(item.name)}</strong><small>${h(item.role || item.kind || "")}</small></div>${item.current ? i18nMessages.mcaf22de6f8c631b3 : `<button data-space-use="${h(item.id ? "v1:" + item.id : item.name)}${i18nMessages.m48ab9f10de3bb930}`}${item.is_main || item.current ? "" : `<button class="danger" data-space-remove="${h(item.id ? "v1:" + item.id : item.name)}${i18nMessages.mf2e5d6dbb59fd2c8}`}</li>`).join("")}</ul>`
-        : i18nMessages.m28b00c1b72e7fbc1;
-    } else $("[data-spaces]", root).textContent = spaceResult.reason.message;
-    $("[name=addr]", root).value = ctx.desktop?.serverAddress || "";
-    $("[name=autosync]", root).checked = ctx.status?.summary?.autosync === true;
-    if (ctx.desktop?.serverAddressError) notify(ctx.desktop.serverAddressError, true);
-    loading = false;
+    try {
+      const vm = await api("accounts-vm");
+      const profileResult = vm?.accountsError ? { status: "rejected", reason: Error(vm.accountsError) } : { status: "fulfilled", value: vm?.accounts };
+      const spaceResult = vm?.spacesError ? { status: "rejected", reason: Error(vm.spacesError) } : { status: "fulfilled", value: vm?.spaces };
+      if (!root.isConnected) return;
+      if (profileResult.status === "fulfilled") {
+        const profiles = rows(profileResult.value, "accounts");
+        $("[data-accounts]", root).className = "";
+        $("[data-accounts]", root).innerHTML = profiles.length
+          ? `<ul class="clean">${profiles.map((item) => `<li class="row"><div class="row-copy"><strong>${h(item.name)}</strong><small>${h(item.user || item.dir || "")}</small></div>${item.current ? i18nMessages.m2d52f59d92a3504a : `<button data-use="${h(item.name)}${i18nMessages.m4b4e132078ac38ad}`}</li>`).join("")}</ul>`
+          : i18nMessages.m7a8d8a2984c19381;
+      } else
+        $("[data-accounts]", root).textContent = profileResult.reason.message;
+      if (spaceResult.status === "fulfilled") {
+        const spaces = rows(spaceResult.value, "spaces");
+        $("[data-spaces]", root).innerHTML = spaces.length
+          ? `<ul class="clean">${spaces.map((item) => `<li class="row"><div class="row-copy"><strong>${h(item.name)}</strong><small>${h(item.role || item.kind || "")}</small></div>${item.current ? i18nMessages.mcaf22de6f8c631b3 : `<button data-space-use="${h(item.id ? "v1:" + item.id : item.name)}${i18nMessages.m48ab9f10de3bb930}`}${item.is_main || item.current ? "" : `<button class="danger" data-space-remove="${h(item.id ? "v1:" + item.id : item.name)}${i18nMessages.mf2e5d6dbb59fd2c8}`}</li>`).join("")}</ul>`
+          : i18nMessages.m28b00c1b72e7fbc1;
+      } else $("[data-spaces]", root).textContent = spaceResult.reason.message;
+      $("[name=addr]", root).value = ctx.desktop?.serverAddress || "";
+      $("[name=autosync]", root).checked = ctx.status?.summary?.autosync === true;
+      if (ctx.desktop?.serverAddressError) notify(ctx.desktop.serverAddressError, true);
+    } catch (error) {
+      if (root.isConnected) {
+        $("[data-accounts]", root).textContent = error.message;
+        $("[data-spaces]", root).textContent = error.message;
+      }
+    } finally {
+      loading = false;
+    }
   }
   const commands = {
     sync: "sync",

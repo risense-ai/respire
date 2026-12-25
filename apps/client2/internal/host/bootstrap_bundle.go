@@ -69,6 +69,19 @@ func (m *Manager) EnsureEmbeddedBootstrap(ctx context.Context) (BootstrapPromoti
 	}
 	defer lock.Close()
 
+	// Re-read under lock so a concurrent online upgrade is never downgraded.
+	current, installedErr = m.Installed()
+	switch {
+	case errors.Is(installedErr, os.ErrNotExist):
+	case installedErr != nil:
+		return result, installedErr
+	case semver.Compare("v"+current.Version, "v"+payload.Metadata.RuntimeVersion) >= 0:
+		if semver.Compare("v"+current.Version, "v"+payload.Metadata.RuntimeVersion) > 0 {
+			result.KeptNewerRuntime = true
+		}
+		return result, nil
+	}
+
 	if err := m.publishRuntime(payload.Metadata, stageBootstrapRuntime(payload.Dir), false); err != nil {
 		return result, err
 	}

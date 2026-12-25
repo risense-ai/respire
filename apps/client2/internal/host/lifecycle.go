@@ -50,7 +50,9 @@ func (m *Manager) Start() error {
 
 // PrepareRuntimeForStartup promotes any newer embedded payload and starts the verified local selection.
 func (m *Manager) PrepareRuntimeForStartup(ctx context.Context) error {
-	_, _ = m.EnsureEmbeddedBootstrap(ctx)
+	if _, err := m.EnsureEmbeddedBootstrap(ctx); err != nil {
+		return err
+	}
 	return m.start(ctx, false)
 }
 

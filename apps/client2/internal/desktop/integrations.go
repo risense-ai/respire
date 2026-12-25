@@ -48,7 +48,7 @@ type integrationTargetView struct {
 	Capability string `json:"capability"` // "plugin" | "mcp"
 	Detected   bool   `json:"detected"`
 	Enabled    bool   `json:"enabled"`
-	Auto       bool   `json:"auto,omitempty"`
+	Auto       bool   `json:"auto"`
 	Path       string `json:"path,omitempty"`
 	Repo       string `json:"repo,omitempty"`
 	Busy       bool   `json:"busy"`

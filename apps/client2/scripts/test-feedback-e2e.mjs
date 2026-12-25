@@ -238,8 +238,11 @@ test("Quick feedback modal copies prompt, launches AI assistant, opens GitHub, a
   // Close, switch language to zh, reopen and verify translated labels.
   await dialog.locator("[data-fb-close]").first().click();
   await page.goto(`${fixture.url}#settings`);
-  await page.locator('[data-pref-group="language"] [data-pref-opt="zh"]').click();
-  await page.waitForLoadState("load");
+  await page.locator('[data-pref-group="language"] [data-pref-opt="zh"]').waitFor();
+  await Promise.all([
+    page.waitForNavigation(),
+    page.locator('[data-pref-group="language"] [data-pref-opt="zh"]').click(),
+  ]);
   await page.locator("#feedback-entry").click();
   const zhDialog = page.locator("dialog.feedback-dialog[open]");
   await zhDialog.waitFor();
