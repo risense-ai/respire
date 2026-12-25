@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"time"
 
 	"respire-client2/internal/host"
@@ -40,7 +42,11 @@ func (d *desktop) toggleCLIIntegration(ctx context.Context, enable bool) (string
 		return "", err
 	}
 	msg := "CLI ready"
-	if err := host.ConfigureUserShellPath(); err != nil {
+	if runtime.GOOS == "windows" {
+		if _, lookErr := d.integrations.lookPath("rsrs"); lookErr != nil {
+			msg = "CLI ready (manual PATH setup needed)"
+		}
+	} else if err := host.ConfigureUserShellPath(); err != nil {
 		msg = "CLI ready (manual PATH setup needed)"
 	}
 	return msg, step(100, msg)
@@ -170,17 +176,25 @@ func (d *desktop) toggleAgentIntegration(ctx context.Context, id string, enable,
 		if err := step(30, "Removing Agent integration..."); err != nil {
 			return "", err
 		}
-		removeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		env, err := d.m.ProxyEnv(os.Environ())
-		if err != nil {
-			cancel()
-			return "", err
+		if auto && spec.command != "" {
+			if _, lookErr := d.integrations.lookPath(spec.command); lookErr == nil {
+				removeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				env, err := d.m.ProxyEnv(os.Environ())
+				if err != nil {
+					cancel()
+					return "", err
+				}
+				var removeOut pluginOutput
+				for _, command := range pluginRemoveCommands(spec) {
+					command.env = env
+					if rmErr := runPluginCommand(removeCtx, command, &removeOut); rmErr != nil && !isPluginAlreadyAbsent(rmErr, removeOut.String()) {
+						cancel()
+						return "", rmErr
+					}
+				}
+				cancel()
+			}
 		}
-		for _, command := range pluginRemoveCommands(spec) {
-			command.env = env
-			_ = runPluginCommand(removeCtx, command, nil)
-		}
-		cancel()
 		if hasMCPSpec(id) {
 			if err := step(70, "Removing MCP configuration..."); err != nil {
 				return "", err
@@ -282,4 +296,14 @@ func (d *desktop) toggleAgentIntegration(ctx context.Context, id string, enable,
 		return "", err
 	}
 	return "Plugin connected", step(100, "Plugin connected")
+}
+
+func isPluginAlreadyAbsent(err error, output string) bool {
+	text := strings.ToLower(err.Error() + "\n" + output)
+	for _, needle := range []string{"not found", "not installed", "no plugin", "err_pnpm_no_importer_manifest_found", "unknown plugin"} {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
 }
