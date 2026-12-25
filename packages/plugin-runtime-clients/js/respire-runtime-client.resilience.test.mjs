@@ -70,13 +70,19 @@ test('a deadline exhausted during backoff never starts another request', async t
   let timer;
   const f = await server(t, (_req, reply) => {
     reply(problem(), 503);
-    timer = setTimeout(() => { offset = 1000; }, 10);
   });
   t.after(() => clearTimeout(timer));
   const client = f.client({ timeouts: { health: 500 } });
   const send = client._send.bind(client);
   let attempts = 0;
-  client._send = (...args) => { attempts++; return send(...args); };
+  client._send = async (...args) => {
+    attempts++;
+    try {
+      return await send(...args);
+    } finally {
+      timer = setTimeout(() => { offset = 1000; }, 20);
+    }
+  };
   await assert.rejects(client.connect(), error => error.code === 'timeout' && error.phase === 'connect_health');
   assert.equal(attempts, 1);
   assert.equal(f.calls.length, 1);

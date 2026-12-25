@@ -50,8 +50,16 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(error.problem["retryable"], retryable)
             self.assertEqual(len(self.calls), expected)
         self.calls.clear()
+        def retryable_respond(_call, reply, _handler):
+            reply({"code": "runtime_unavailable", "phase": "queue_timeout", "retryable": True},
+                  503, {"Content-Type": "application/problem+json"})
+            return True
+        self.respond = retryable_respond
         self.error("runtime_unavailable", lambda: self.client(url=self.url, timeouts={"health": 100}).connect())
         self.assertEqual(len(self.calls), 1)
+        self.assertFalse(contains_secret({"content": "safe", "review_token": "rt_opaque_token"}))
+        self.assertTrue(contains_secret({"content": "safe", "review_token": "sk-1234567890abcdef"}))
+        self.assertTrue(contains_secret({"access_token": "rt_opaque_token"}))
 
     def test_recovered_health_and_prewrite_retry_never_replay_writes(self):
         def recovering(_call, reply, _handler):

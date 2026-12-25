@@ -21,6 +21,7 @@ use tokio::sync::Semaphore;
 
 static RECALL_QUEUE: Semaphore = Semaphore::const_new(32);
 static RECALL_BUDGET: Semaphore = Semaphore::const_new(8);
+static RECALL_OWNER_BUDGET: Semaphore = Semaphore::const_new(8);
 
 #[cfg(test)]
 static PAUSE: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> =
@@ -152,8 +153,16 @@ where
     .map_err(|_| transport::unavailable())?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel = CancelOnDrop(Arc::clone(&cancelled));
+    let owner_permit = tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        RECALL_OWNER_BUDGET.acquire(),
+    )
+    .await
+    .map_err(|_| transport::unavailable().with_phase_since("queue_timeout", started))?
+    .map_err(|_| transport::unavailable())?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     let prepared = rest_dispatch::submit_with_wait(scope.clone(), Access::Read, remaining, move |ctx| {
+        let _owner_permit = owner_permit;
         let in_flight = crate::rpc_serve::V1RecallInFlightGuard::try_start()
             .map_err(|_| transport::unavailable())?
             .ok_or_else(transport::unavailable)?;
@@ -220,6 +229,40 @@ where
     })
     .await
     .map_err(|_| transport::unavailable())?
+}
+
+pub(super) async fn submit_recall_query_log(
+    scope: RestScope,
+    run: impl for<'a> FnOnce(&rest_dispatch::LibraryContext<'a>) -> V1Result<Option<String>>
+        + Send
+        + 'static,
+) -> V1Result<Option<String>> {
+    let Ok(owner_permit) = RECALL_OWNER_BUDGET.try_acquire() else {
+        respire_logging::warn(format_args!(
+            "recall query_log skipped: code=runtime_unavailable phase=queue_full"
+        ));
+        return Ok(None);
+    };
+    match rest_dispatch::submit(scope, Access::Read, move |ctx| {
+        let _owner_permit = owner_permit;
+        run(ctx)
+    })
+    .await
+    {
+        Ok(id) => Ok(id),
+        Err(err)
+            if matches!(
+                err.status(),
+                axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::CONFLICT
+            ) =>
+        {
+            Err(err)
+        }
+        Err(err) => {
+            respire_logging::warn(format_args!("recall query_log skipped: code={}", err.code()));
+            Ok(None)
+        }
+    }
 }
 
 fn run_with_pause<T>(run: impl FnOnce() -> T) -> T {

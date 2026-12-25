@@ -1,6 +1,6 @@
 use super::{
     registration::{bind, RouteSpec, Verb},
-    rest_dispatch::{self, Access},
+    rest_dispatch,
     recall_dispatch::RecallContext,
     transport, V1Result,
 };
@@ -99,7 +99,7 @@ async fn handle(
     })
     .await?;
     if respire_app::service::workspace_mode() == "normal" {
-        let request_id = rest_dispatch::submit(scope.clone(), Access::Read, move |ctx| {
+        let request_id = super::recall_dispatch::submit_recall_query_log(scope, move |ctx| {
             if respire_app::service::workspace_mode() != "normal" {
                 return Ok(None);
             }
@@ -111,8 +111,6 @@ async fn handle(
             })
         }).await?;
         hits["request_id"] = json!(request_id);
-    } else {
-        super::owner_control::bounded_blocking(move || transport::with_scope(&scope, || Ok(()))).await?;
     }
     transport::json_response(StatusCode::OK, hits)
 }

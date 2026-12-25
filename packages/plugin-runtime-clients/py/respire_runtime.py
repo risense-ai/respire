@@ -24,6 +24,7 @@ UNSCOPED_POSTS = {
     "/v1/query-log/mark": "write",
 }
 SECRET_KEY = re.compile(r"^(?:[\w-]*(?:pass(?:word|wd)|pwd|api[_ -]?key|access[_ -]?key|token|authorization|secret|private[_ -]?key)|\u5bc6\u7801|\u53e3\u4ee4|\u79c1\u94a5)$", re.I)
+ALLOWED_PROTOCOL_KEYS = frozenset(("review_token",))
 SECRET_TEXT = re.compile(
     r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|"
     r"\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}|"
@@ -39,7 +40,7 @@ def contains_secret(value):
     if isinstance(value, (list, tuple)):
         return any(contains_secret(item) for item in value)
     if isinstance(value, dict):
-        return any((SECRET_KEY.fullmatch(key) and item is not None and item != "")
+        return any((key not in ALLOWED_PROTOCOL_KEYS and SECRET_KEY.fullmatch(key) and item is not None and item != "")
                    or contains_secret(item) for key, item in value.items())
     return False
 

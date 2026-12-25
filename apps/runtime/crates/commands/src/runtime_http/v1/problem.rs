@@ -88,6 +88,14 @@ impl Problem {
         self.bearer_challenge = true;
         self
     }
+
+    pub(in crate::runtime_http) fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    pub(in crate::runtime_http) fn code(&self) -> &'static str {
+        self.code
+    }
 }
 
 impl Problem {
