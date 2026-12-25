@@ -232,7 +232,7 @@
       "properties": {
         "feedback": {"anyOf":[{"$ref":"#/$defs/feedbackSettings"},{"type":"null"}]},
         "route_on": {"type": "boolean", "default": true},
-        "read_heat": {"type": "boolean", "default": true},
+        "read_heat": {"type": "boolean", "default": false},
         "now": {"$ref": "#/$defs/metadataTime", "description": "Optional explicit scoring time under read_heat_contract 1; null is invalid. With evidence_context, the same now is injected when omitted and a mismatch is rejected."},
         "ablate": {"type": "string", "default": ""},
         "cos_min": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
@@ -244,7 +244,7 @@
         "bm25": {"type": "boolean", "default": true},
         "max_fusion": {"type": "boolean", "default": false},
         "normalize_ablation": {"type": "boolean", "default": true},
-        "aux_cap_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": 0.85},
+        "aux_cap_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": 0.25},
         "rrf_cap": {"type": "number", "minimum": 0, "maximum": 1, "default": 0},
         "fusion": {"enum": ["legacy", "attention", "attention_anchor", "auto"], "default": "legacy", "description": "legacy keeps the weighted sum; attention re-ranks admitted candidates with standardized per-head softmax distributions, independent gates, and a semantic residual anchor; attention_anchor keeps the legacy semantic+lexical blend as the anchor and lets only priors attend; auto selects legacy or attention by a fitted pool-size gate."},
         "fusion_alpha": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.2},

@@ -6,6 +6,30 @@ const REQUEST: &str = include_str!("../../../../contracts/core-abi/request.schem
 const RESPONSE: &str = include_str!("../../../../contracts/core-abi/response.schema.json");
 const HEADER: &str = include_str!("../../../../contracts/core-abi/respire_core.h");
 
+#[test]
+fn ffi_schema_parity_aligns_query_settings_defaults_with_rust_defaults() -> Result<()> {
+    let request_schema: Value = serde_json::from_str(REQUEST)?;
+    let properties = request_schema["$defs"]["querySettings"]["properties"]
+        .as_object()
+        .context("querySettings.properties must be an object")?;
+    let defaults = serde_json::to_value(respire_core::query::QuerySettings::default())?;
+
+    for (name, property) in properties {
+        let Some(expected) = property.get("default") else {
+            continue;
+        };
+        let actual = defaults
+            .get(name)
+            .with_context(|| format!("missing Rust default for {name}"))?;
+        let matches = match (expected.as_f64(), actual.as_f64()) {
+            (Some(schema), Some(rust)) => (schema - rust).abs() <= 1e-6,
+            _ => expected == actual,
+        };
+        ensure!(matches, "{name} default: schema={expected}, Rust={actual}");
+    }
+    Ok(())
+}
+
 struct NativeCore(*mut Core);
 
 impl NativeCore {
