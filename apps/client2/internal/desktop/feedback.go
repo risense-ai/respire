@@ -85,7 +85,7 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writeError := func(status int, err error) {
 		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": cleanDisplayText(err.Error())})
 	}
 	switch r.URL.Path {
 	case "/api/feedback-context":
@@ -95,7 +95,7 @@ func (d *desktop) feedbackRoute(w http.ResponseWriter, r *http.Request) bool {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": d.buildFeedbackContext(ctx)})
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": scrubDesktopResult(d.buildFeedbackContext(ctx))})
 		return true
 
 	case "/api/feedback-prompt":

@@ -235,8 +235,11 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			err = errors.New("desktop API request rejected")
 		}
 		if err != nil {
-			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": cleanDisplayText(err.Error())})
 			return
+		}
+		if r.URL.Path != "/api/rpc" {
+			result = scrubDesktopResult(result)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	})

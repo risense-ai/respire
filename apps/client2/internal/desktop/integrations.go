@@ -356,7 +356,7 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writeError := func(status int, err error) {
 		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": cleanDisplayText(err.Error())})
 	}
 	switch r.URL.Path {
 	case "/api/integrations-state":
@@ -366,7 +366,7 @@ func (d *desktop) integrationsRoute(w http.ResponseWriter, r *http.Request) bool
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": d.buildIntegrationsState(ctx)})
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": scrubDesktopResult(d.buildIntegrationsState(ctx))})
 		return true
 
 	case "/api/integrations-toggle":

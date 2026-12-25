@@ -207,7 +207,7 @@ func (d *desktop) buildUIPayload(ctx context.Context) ([]byte, bool) {
 		"statusError":  statusError,
 		"integrations": d.buildIntegrationsState(ctx),
 	}
-	b, err := json.Marshal(payload)
+	b, err := json.Marshal(scrubDesktopResult(payload))
 	if err != nil {
 		return nil, false
 	}
