@@ -124,8 +124,15 @@ func (d *desktop) savePreferences(p host.Preferences) error {
 		}
 	}
 	languageChanged := p.Language != d.m.Preferences().Language
+	prevChannel := d.m.Preferences().ClientChannel
 	if err := d.m.SavePreferences(p); err != nil {
 		return err
+	}
+	if channel := d.m.Preferences().ClientChannel; channel != prevChannel {
+		d.mu.Lock()
+		d.clientVersion, d.clientNotes, d.clientError = "", "", ""
+		d.clientSource = channel
+		d.mu.Unlock()
 	}
 	if !p.TelemetryEnabled {
 		if err := d.telemetry.disableAndPurge(d); err != nil {

@@ -80,6 +80,16 @@ for (const language of ["en", "zh"]) {
     assert.equal(await page.locator("#view [data-pref]").count(), 1);
     assert.equal(await page.locator("[data-update]").count(), 1);
     assert.equal(await page.locator("#view select").count(), 0);
+    const channel = page.locator('[data-pref-group="clientChannel"]');
+    assert.equal(await channel.getAttribute("role"), "radiogroup");
+    assert.deepEqual(await channel.locator('[role="radio"]').allTextContents(), ["Release", "Dev"]);
+    for (const next of ["dev", "stable"]) {
+      await channel.locator(`[data-pref-opt="${next}"]`).click();
+      await page.waitForFunction(value => document.querySelector(`[data-pref-group="clientChannel"] [data-pref-opt="${value}"]`)?.getAttribute("aria-checked") === "true", next);
+      assert.equal(fixture.preferences.clientChannel, next);
+      assert.equal(fixture.preferences.runtimeChannel, next);
+      assert.equal(await channel.locator('[aria-checked="true"]').count(), 1);
+    }
     await page.locator('[data-pref="autoUpdate"]').uncheck();
     await page.waitForFunction(() => !document.querySelector('[data-pref="autoUpdate"]').disabled);
     assert.equal(fixture.preferences.autoUpdate, false);

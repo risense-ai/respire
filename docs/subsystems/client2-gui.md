@@ -227,11 +227,15 @@ an Open Folder action; migration and switching forms are retired. The Settings
 sub-tabs are Settings, Updates and Diagnostics; operation subscriptions remain
 available to their owning workflows.
 
-Updates has one Auto-Update switch for Client2, Runtime and CLI on stable,
-current/latest versions and one Check/Update action (Restart & apply when staged).
+Updates has one Auto-Update switch for Client2, Runtime and CLI, a unified
+Release/Dev Update Channel, current/latest versions and one Check/Update action
+(Restart & apply when staged). Release selects `stable`; Dev selects `dev`.
+Selecting either channel saves both `clientChannel` and `runtimeChannel` together.
 Manual `POST /api/updates/check`, tray checks and background polling share a
-cache with `minUpdateCheckInterval = time.Hour`, including failed checks; repeated
-checks before one hour return the cached snapshot without upstream requests.
+per-channel cache with `minUpdateCheckInterval = time.Hour`, including failed
+checks; repeated checks within one hour on the same channel return its cached
+snapshot without upstream requests. Switching channels selects that channel's
+snapshot rather than reusing the other channel's result.
 Catalog and component metadata responses are also cached for an hour; catalogs
 are revalidated with ETags when available. Retired preference fields remain
 readable and normalize to the single policy. Checks and installation have one
@@ -247,7 +251,17 @@ Settings also exposes a LAN Sharing panel (off by default, `client.json`
 `allow_lan`) backed by `GET /api/state` (`lan` snapshot) and `POST /api/lan-set`,
 `POST /api/lan-token-reset`, and `POST /api/lan-token-revoke`: generated LAN
 tokens are displayed once with Copy/Dismiss actions and never persisted in web
-storage. Live inference telemetry uses `GET /api/live-telemetry` at one-second
+storage. Developer & Agent Integrations places an MCP Server panel above Agent
+Plugins & MCP. It shows the local no-auth HTTP MCP URL and the LAN Bearer-auth
+URL from `GET /api/integrations-state`, plus LAN status and token source. The
+panel provides the same LAN toggle and confirmed token reset/revoke actions as
+Settings. Copy Local MCP Config produces HTTP MCP JSON without authorization;
+Copy LAN MCP Config includes a Bearer header with the one-time visible token or
+`<YOUR_LAN_TOKEN>` when none is visible. The token box offers Copy token, Copy
+LAN MCP Config and Dismiss; dismissal, revocation and leaving the page clear the
+visible token without writing it to localStorage or sessionStorage. See the
+[bilingual MCP E2E](../../apps/client2/scripts/test-integrations-stream-e2e.mjs).
+Live inference telemetry uses `GET /api/live-telemetry` at one-second
 intervals. At 360px width, Quickpanel fits its height to a two-column, three-row
 grid: Local Memories, Cloud Memories, Pending Sync, Index Status, Last Inference
 Time, and Last Sync Time. It has no Sync or Inference & Index detail tables.

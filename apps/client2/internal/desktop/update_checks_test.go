@@ -95,6 +95,89 @@ func TestUnifiedUpdatesHourlyThrottle(t *testing.T) {
 	}
 }
 
+func TestUpdateChecksPerChannelIsolationAndHourlyThrottle(t *testing.T) {
+	d := newTelemetryDesktop(t)
+	d.m.ClientVersion = "2.1.2-dev.2"
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	d.updates.now = func() time.Time { return now }
+	calls := map[string]int{}
+	d.updates.fetch = func(context.Context) updateSnapshot {
+		channel := d.activeUpdateChannel()
+		calls[channel]++
+		return updateSnapshot{Latest: channel, Available: channel == "dev"}
+	}
+	check := func(channel string) {
+		t.Helper()
+		p := d.m.Preferences()
+		p.ClientChannel, p.RuntimeChannel = channel, channel
+		if err := d.m.SavePreferences(p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.checkUpdates(t.Context())
+		if err != nil || got.Latest != channel {
+			t.Fatalf("%s check: %+v / %v", channel, got, err)
+		}
+		if cached := d.updates.current(channel); cached != got {
+			t.Fatalf("%s current: %+v, want %+v", channel, cached, got)
+		}
+	}
+	check("stable")
+	check("dev")
+	now = now.Add(59*time.Minute + 59*time.Second)
+	check("stable")
+	check("dev")
+	if calls["stable"] != 1 || calls["dev"] != 1 {
+		t.Fatalf("59m59s upstream calls: %v, want one per channel", calls)
+	}
+	for _, channel := range []string{"", "unknown"} {
+		got, err := d.updates.check(t.Context(), func(context.Context) updateSnapshot {
+			t.Fatal("default stable cache refetched")
+			return updateSnapshot{}
+		}, channel)
+		if err != nil || got.Latest != "stable" || d.updates.current(channel) != got {
+			t.Fatalf("default %q: %+v / %v", channel, got, err)
+		}
+	}
+	now = now.Add(time.Second)
+	check("dev")
+	if calls["stable"] != 1 || calls["dev"] != 2 {
+		t.Fatalf("60m dev refresh altered stable: %v", calls)
+	}
+	check("stable")
+	if calls["stable"] != 2 || calls["dev"] != 2 {
+		t.Fatalf("60m upstream calls: %v", calls)
+	}
+}
+
+func TestPatchPreferencesUnifiesSingleChannel(t *testing.T) {
+	base := newTelemetryDesktop(t).m.Preferences()
+	for _, body := range []string{`{"clientChannel":"dev"}`, `{"runtimeChannel":"dev"}`} {
+		for _, channel := range []string{"stable", "dev"} {
+			base.ClientChannel, base.RuntimeChannel = "stable", "stable"
+			body := strings.ReplaceAll(body, "dev", channel)
+			got, err := patchPreferences(base, []byte(body))
+			if err != nil || got.ClientChannel != channel || got.RuntimeChannel != channel {
+				t.Fatalf("patch %s: %+v / %v", body, got, err)
+			}
+		}
+	}
+}
+
+func TestSavePreferencesClearsClientUpdateOnChannelChange(t *testing.T) {
+	d := newTelemetryDesktop(t)
+	for _, channel := range []string{"dev", "stable"} {
+		d.clientVersion, d.clientNotes, d.clientError = "old", "old notes", "old error"
+		p := d.m.Preferences()
+		p.ClientChannel = channel
+		if err := d.savePreferences(p); err != nil {
+			t.Fatal(err)
+		}
+		if d.clientVersion != "" || d.clientNotes != "" || d.clientError != "" || d.clientSource != channel {
+			t.Fatalf("%s kept stale client state: %q %q %q %q", channel, d.clientVersion, d.clientNotes, d.clientError, d.clientSource)
+		}
+	}
+}
+
 func TestUnifiedUpdateCanceledFetchPreservesCache(t *testing.T) {
 	previous := updateSnapshot{Latest: "previous"}
 	checked := time.Now().Add(-2 * minUpdateCheckInterval)

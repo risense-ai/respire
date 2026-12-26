@@ -4,6 +4,19 @@ import { translations3 } from "./i18n/translations3.js";
 export const ZH_TO_EN = [...translations1, ...translations2, ...translations3];
 
 export const EN_TO_ZH = new Map([
+  ["Update Client2, Runtime and CLI together on the selected channel.", "按所选频道统一更新 Client2、Runtime 和 CLI。"],
+  ["Update Channel", "更新频道"],
+  ["Choose Release for stable builds or Dev for preview builds.", "选择 Release 获取正式版，或选择 Dev 获取测试预览版。"],
+  ["Release", "Release"],
+  ["Dev", "Dev"],
+  ["MCP Server", "MCP 服务"],
+  ["Local MCP (No Auth)", "本机 MCP（免密直连）"],
+  ["LAN MCP (Bearer Auth)", "局域网 MCP（令牌授权）"],
+  ["Local 127.0.0.1 connects without a token; LAN clients require a Bearer token.", "本机 127.0.0.1 免密直连；局域网客户端需携带 Bearer 令牌访问。"],
+  ["Copy Local MCP Config", "复制本机 MCP 配置"],
+  ["Copy LAN MCP Config", "复制局域网 MCP 配置"],
+  ["MCP configuration copied.", "已复制本机 MCP 配置。"],
+  ["LAN MCP configuration copied.", "已复制局域网 MCP 配置。"],
   ["Save", "保存"],
   ["Sync now", "立即同步"],
   ["Remove account", "移除账户"],
@@ -178,7 +191,6 @@ export const EN_TO_ZH = new Map([
   ["Hide undetected tools", "收起未检测到的工具"],
   ["Show undetected tools", "展开未检测到的工具"],
   ["Applying in background...", "已在后台开始配置..."],
-  ["MCP configuration copied.", "已复制 MCP 配置 JSON。"],
   ["Cleared MCP configurations:", "已清除 MCP 配置："],
   ["Cleaned legacy prompt blocks:", "已清理旧版提示词块："],
   ["Continue", "继续"],

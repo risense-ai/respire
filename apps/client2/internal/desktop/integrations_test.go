@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -376,5 +378,60 @@ func TestIntegrationsReadErrorsAndRoutes(t *testing.T) {
 	}
 	if result := d.buildIntegrationsState(context.Background()); result["genericPrompt"] != genericMCPPrompt {
 		t.Fatal("generic mismatch")
+	}
+}
+
+func TestIntegrationsStateMCPURLs(t *testing.T) {
+	d := newTelemetryDesktop(t)
+	paths := integrationTestPaths(t)
+	t.Setenv("HOME", paths.home)
+	t.Setenv("USERPROFILE", paths.home)
+	for key, value := range paths.env {
+		t.Setenv(key, value)
+	}
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct{ name, endpoint, port string }{
+		{"custom", "http://127.0.0.1:17969", "17969"},
+		{"missing-port", "http://127.0.0.1", "15169"},
+		{"empty", "", "15169"},
+		{"nil-manager", "", "15169"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := &desktop{m: d.m}
+			if tc.name == "nil-manager" {
+				candidate.m = nil
+			} else {
+				candidate.m.Endpoint = tc.endpoint
+			}
+			rec := httptest.NewRecorder()
+			if !candidate.integrationsRoute(rec, httptest.NewRequest(http.MethodGet, "/api/integrations-state", nil)) || rec.Code != http.StatusOK {
+				t.Fatalf("integrations route: %d %s", rec.Code, rec.Body)
+			}
+			var response struct {
+				OK     bool `json:"ok"`
+				Result struct {
+					MCP map[string]string `json:"mcp"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || !response.OK {
+				t.Fatalf("integrations response: %s / %v", rec.Body, err)
+			}
+			mcp := response.Result.MCP
+			if want := "http://127.0.0.1:" + tc.port + "/mcp"; mcp["localUrl"] != want {
+				t.Fatalf("local URL = %q, want %q", mcp["localUrl"], want)
+			}
+			if tc.name == "custom" && mcp["localUrl"] != candidate.m.Endpoint+"/mcp" {
+				t.Fatalf("local URL does not match endpoint: %v", mcp)
+			}
+			// The placeholder is deliberately not a valid URL hostname.
+			lan, err := url.Parse(strings.ReplaceAll(mcp["lanUrl"], "<LAN_IP>", "192.0.2.1"))
+			if err != nil || lan.Scheme != "http" || lan.Port() != tc.port || lan.Path != "/mcp" || lan.RawQuery != "" || lan.Fragment != "" {
+				t.Fatalf("LAN URL = %q / %v", mcp["lanUrl"], err)
+			}
+			ip := net.ParseIP(lan.Hostname())
+			if ip == nil || ip.To4() == nil || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				t.Fatalf("LAN hostname = %q", lan.Hostname())
+			}
+		})
 	}
 }

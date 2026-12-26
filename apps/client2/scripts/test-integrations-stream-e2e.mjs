@@ -31,7 +31,7 @@ async function open(t, language, onboarding = false) {
     scenario: { commands: { session_import_targets: () => ({ envelope: { status: "ok", summary: {}, details: [] } }) } },
   });
   Object.assign(fixture.preferences, { language, onboardingCompleted: !onboarding, onboardingStep: onboarding ? "agents" : "done" });
-  const state = { genericPrompt, targets: [
+  const state = { mcp: { localUrl: "http://127.0.0.1:15169/mcp", lanUrl: "http://192.0.2.10:15169/mcp" }, genericPrompt, targets: [
     ...ids.map(id => ({ id, name: id, capability: "plugin", detected: true, installed: false,
       prompt: `Install the official Respire plugin for ${id} following its README. Preserve existing settings and verify it works.` })),
     { id: "claude-code", name: "Claude Code", capability: "mcp", detected: true, installed: true, prompt: genericPrompt },
@@ -69,7 +69,7 @@ for (const language of ["en", "zh"]) {
     const { state, page, root, calls } = await open(t, language);
     assert.equal(await root.locator("[data-row]").count(), 13);
     assert.equal(await root.locator('[data-row="absent"]').count(), 0);
-    assert.equal(await root.locator('input, [data-fold], [data-agent-toggle], [data-cleanup-legacy], [data-dev-toggle]').count(), 0);
+    assert.equal(await root.locator('[data-agents] input, [data-fold], [data-agent-toggle], [data-cleanup-legacy], [data-dev-toggle]').count(), 0);
     assert.equal(await root.locator("[data-installed]").innerText(), language === "zh" ? "\u5df2\u5b89\u88c5" : "Installed");
     assert.equal(await root.locator('[data-row="claude-code"] button').count(), 0);
     assert.equal(await root.locator('[data-copy-install="codex"]').innerText(), language === "zh" ? "\u590d\u5236\u5b89\u88c5\u63d0\u793a\u8bcd" : "Copy Install Prompt");
@@ -99,6 +99,70 @@ for (const language of ["en", "zh"]) {
     const disposedCount = calls.length;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     assert.equal(calls.length, disposedCount);
+  });
+
+  test(`HTTP MCP configuration and one-time LAN token (${language})`, async t => {
+    const { state, fixture, page, root } = await open(t, language);
+    const mcp = root.locator('[data-mcp-panel="1"]');
+    assert.ok((await mcp.innerText()).includes(state.mcp.localUrl));
+    const copiedConfig = async selector => {
+      const count = await page.evaluate(() => window.__copied.length);
+      await mcp.locator(selector).click();
+      await page.waitForFunction(value => window.__copied.length === value + 1, count);
+      return JSON.parse(await page.evaluate(() => window.__copied.at(-1)));
+    };
+    assert.deepEqual(await copiedConfig('[data-copy-local-mcp]'), {
+      mcpServers: { respire: { type: "http", url: state.mcp.localUrl } },
+    });
+    assert.equal(await page.locator('#notice > span').innerText(), language === "zh"
+      ? "\u5df2\u590d\u5236\u672c\u673a MCP \u914d\u7f6e\u3002" : "MCP configuration copied.");
+    assert.equal(await mcp.locator('[data-lan-toggle]').isChecked(), false);
+    await mcp.locator('[data-lan-toggle]').check();
+    await page.waitForFunction(() => !document.querySelector('[data-lan-toggle]').disabled);
+    assert.deepEqual(fixture.requests.find(request => request.path === "/api/lan-set")?.body, { enabled: true });
+    assert.ok((await mcp.innerText()).includes(state.mcp.lanUrl));
+    assert.deepEqual(await copiedConfig('[data-copy-lan-mcp]'), {
+      mcpServers: { respire: { type: "http", url: state.mcp.lanUrl, headers: { Authorization: "Bearer <YOUR_LAN_TOKEN>" } } },
+    });
+    await mcp.locator('[data-lan-token-reset]').click();
+    await mcp.locator('[data-lan-token-value]').waitFor();
+    const token = await mcp.locator('[data-lan-token-value]').innerText();
+    assert.equal(token, "synthetic-lan-token-1");
+    const lanConfig = { mcpServers: { respire: { type: "http", url: state.mcp.lanUrl, headers: { Authorization: `Bearer ${token}` } } } };
+    assert.deepEqual(await copiedConfig('[data-lan-token-copy-mcp]'), lanConfig);
+    assert.deepEqual(await copiedConfig('[data-copy-lan-mcp]'), lanConfig);
+    await mcp.locator('[data-lan-token-copy]').click();
+    await page.waitForFunction(value => window.__copied.at(-1) === value, token);
+    assert.equal(await page.evaluate(value => [localStorage, sessionStorage].some(storage => Object.values(storage).some(text => text.includes(value))), token), false);
+    await screenshot(page, `mcp-server-${language}.png`);
+    await mcp.locator('[data-lan-token-dismiss]').click();
+    assert.equal(await mcp.locator('[data-lan-token-once]').isVisible(), false);
+    assert.equal((await copiedConfig('[data-copy-lan-mcp]')).mcpServers.respire.headers.Authorization, "Bearer <YOUR_LAN_TOKEN>");
+    await mcp.locator('[data-lan-token-reset]').click();
+    await page.locator('dialog[open] button[type="submit"]').click();
+    await mcp.locator('[data-lan-token-value]').waitFor();
+    assert.equal(await mcp.locator('[data-lan-token-value]').innerText(), "synthetic-lan-token-2");
+    await mcp.locator('[data-lan-token-revoke]').click();
+    await page.locator('dialog[open] button[type="submit"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-lan-token-once]').hidden);
+    assert.equal(await mcp.locator('[data-lan-token-revoke]').isEnabled(), false);
+    await mcp.locator('[data-lan-toggle]').uncheck();
+    await page.waitForFunction(() => !document.querySelector('[data-lan-toggle]').disabled);
+    assert.deepEqual(fixture.requests.filter(request => request.path === "/api/lan-set").at(-1)?.body, { enabled: false });
+    await mcp.locator('[data-lan-token-reset]').click();
+    await mcp.locator('[data-lan-token-value]').waitFor();
+    // Another local client can revoke the token while this view stays mounted.
+    const revoked = await page.request.post(`${fixture.url}api/lan-token-revoke`, { data: {} });
+    assert.equal(revoked.ok(), true);
+    await page.locator('#refresh').click();
+    await page.waitForFunction(() => document.querySelector('[data-lan-token-once]').hidden);
+    assert.equal((await copiedConfig('[data-copy-lan-mcp]')).mcpServers.respire.headers.Authorization, "Bearer <YOUR_LAN_TOKEN>");
+    await mcp.locator('[data-lan-token-reset]').click();
+    await mcp.locator('[data-lan-token-value]').waitFor();
+    await page.locator('nav [data-page="overview"]').click();
+    await page.locator('nav [data-page="injection"]').click();
+    await page.locator('[data-mcp-panel]').waitFor();
+    assert.equal(await page.locator('[data-lan-token-value]').count(), 0);
   });
 
   test(`Onboarding copies English prompts without installing (${language})`, async t => {

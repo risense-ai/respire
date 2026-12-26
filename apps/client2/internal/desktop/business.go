@@ -458,6 +458,14 @@ func patchPreferences(base host.Preferences, body []byte) (host.Preferences, err
 			return base, err
 		}
 	}
+	_, clientPresent := keys["clientChannel"]
+	_, runtimePresent := keys["runtimeChannel"]
+	if clientPresent && !runtimePresent {
+		p.RuntimeChannel = p.ClientChannel
+	}
+	if runtimePresent && !clientPresent {
+		p.ClientChannel = p.RuntimeChannel
+	}
 	mirror, err := host.NormalizeModelMirror(p.ModelMirror)
 	if err != nil {
 		return base, err

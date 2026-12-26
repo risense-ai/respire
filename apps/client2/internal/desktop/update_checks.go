@@ -21,12 +21,20 @@ type updateSnapshot struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// Manual, tray and background checks share one cache, including failed checks.
+type cachedUpdateCheck struct {
+	checked  time.Time
+	snapshot updateSnapshot
+	running  chan struct{}
+}
+
+// Manual, tray and background checks share a cache per channel, including failures.
 // A running check has a single owner; waiters never start a second upstream call.
 type updateChecks struct {
-	mu       sync.Mutex
-	now      func() time.Time
-	fetch    func(context.Context) updateSnapshot
+	mu      sync.Mutex
+	now     func() time.Time
+	fetch   func(context.Context) updateSnapshot
+	entries map[string]cachedUpdateCheck
+	// Keep the stable entry available to the existing installation coordinator.
 	checked  time.Time
 	running  chan struct{}
 	snapshot updateSnapshot
@@ -39,16 +47,44 @@ func (u *updateChecks) clock() time.Time {
 	return time.Now()
 }
 
-func (u *updateChecks) current() updateSnapshot {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.snapshot
+func updateCheckChannel(channel []string) string {
+	if len(channel) > 0 && channel[0] == "dev" {
+		return "dev"
+	}
+	return "stable"
 }
 
-func (u *updateChecks) check(ctx context.Context, fetch func(context.Context) updateSnapshot) (updateSnapshot, error) {
+// cached is called with mu held. The installation coordinator owns stable's
+// live fields, so copy those back before consulting its cached entry.
+func (u *updateChecks) cached(channel string) cachedUpdateCheck {
+	if u.entries == nil {
+		u.entries = make(map[string]cachedUpdateCheck)
+	}
+	if channel == "stable" {
+		u.entries[channel] = cachedUpdateCheck{u.checked, u.snapshot, u.running}
+	}
+	return u.entries[channel]
+}
+
+func (u *updateChecks) store(channel string, entry cachedUpdateCheck) {
+	u.entries[channel] = entry
+	if channel == "stable" {
+		u.checked, u.snapshot, u.running = entry.checked, entry.snapshot, entry.running
+	}
+}
+
+func (u *updateChecks) current(channel ...string) updateSnapshot {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.cached(updateCheckChannel(channel)).snapshot
+}
+
+func (u *updateChecks) check(ctx context.Context, fetch func(context.Context) updateSnapshot, channel ...string) (updateSnapshot, error) {
+	key := updateCheckChannel(channel)
 	for {
 		u.mu.Lock()
-		if pending := u.running; pending != nil {
+		entry := u.cached(key)
+		if pending := entry.running; pending != nil {
 			u.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -57,12 +93,13 @@ func (u *updateChecks) check(ctx context.Context, fetch func(context.Context) up
 				continue
 			}
 		}
-		if u.snapshot.Updating || !u.checked.IsZero() && u.clock().Sub(u.checked) < minUpdateCheckInterval {
-			snapshot := u.snapshot
+		if entry.snapshot.Updating || !entry.checked.IsZero() && u.clock().Sub(entry.checked) < minUpdateCheckInterval {
+			snapshot := entry.snapshot
 			u.mu.Unlock()
 			return snapshot, nil
 		}
-		u.running = make(chan struct{})
+		entry.running = make(chan struct{})
+		u.store(key, entry)
 		u.mu.Unlock()
 		if u.fetch != nil {
 			fetch = u.fetch
@@ -71,17 +108,25 @@ func (u *updateChecks) check(ctx context.Context, fetch func(context.Context) up
 		u.mu.Lock()
 		err := ctx.Err()
 		if err == nil {
-			u.snapshot, u.checked = snapshot, u.clock()
+			entry.snapshot, entry.checked = snapshot, u.clock()
 		}
-		close(u.running)
-		u.running = nil
+		close(entry.running)
+		entry.running = nil
+		u.store(key, entry)
 		u.mu.Unlock()
 		return snapshot, err
 	}
 }
 
 func (d *desktop) checkUpdates(ctx context.Context) (updateSnapshot, error) {
-	return d.updates.check(ctx, d.fetchUpdateSnapshot)
+	return d.updates.check(ctx, d.fetchUpdateSnapshot, d.activeUpdateChannel())
+}
+
+func (d *desktop) activeUpdateChannel() string {
+	if d.m != nil && d.m.Preferences().ClientChannel == "dev" {
+		return "dev"
+	}
+	return "stable"
 }
 
 func (d *desktop) fetchUpdateSnapshot(ctx context.Context) updateSnapshot {
