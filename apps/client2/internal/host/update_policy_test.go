@@ -11,6 +11,42 @@ import (
 	"time"
 )
 
+func TestDevClientVersionSelectsDevChannelInMemoryOnly(t *testing.T) {
+	m, err := newCLIInstaller(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ version, want string }{
+		{"", "stable"},
+		{"2.1.2", "stable"},
+		{"2.1.2-dev.0", "dev"},
+		{"v2.1.2-dev.0", "dev"},
+	} {
+		m.ClientVersion = tc.version
+		p := m.Preferences()
+		if p.RuntimeChannel != tc.want || p.ClientChannel != tc.want {
+			t.Fatalf("version %q: runtime=%q client=%q, want both %q", tc.version, p.RuntimeChannel, p.ClientChannel, tc.want)
+		}
+		if m.prefs.RuntimeChannel != "stable" || m.prefs.ClientChannel != "stable" {
+			t.Fatalf("version %q: Preferences changed stored channels", tc.version)
+		}
+		if err := m.SavePreferences(p); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(m.Root, "preferences.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored map[string]any
+		if err := json.Unmarshal(data, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored["runtimeChannel"] != "stable" || stored["clientChannel"] != "stable" {
+			t.Fatalf("version %q: saved channels runtime=%v client=%v", tc.version, stored["runtimeChannel"], stored["clientChannel"])
+		}
+	}
+}
+
 func TestMigratePreferencesPreservesComponentOptOut(t *testing.T) {
 	for _, key := range []string{"clientAutoUpdate", "runtimeAutoUpdate"} {
 		stored := map[string]json.RawMessage{key: json.RawMessage("false"), "autoUpdate": json.RawMessage("true")}
