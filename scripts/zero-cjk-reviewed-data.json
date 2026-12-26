@@ -8,12 +8,6 @@
       "reason": "Synthetic compatibility fixture"
     },
     {
-      "path": "apps/cli/crates/commands/src/i18n/cli_zh.rs",
-      "lines": 24,
-      "sha256": "55a4cde3a9a8f1a2431927a418ff9a6cbe317b0e0c8ca65f059e6132e74fa6be",
-      "reason": "Translated UI catalog"
-    },
-    {
       "path": "apps/cli/docs/i18n/respire-lite.md",
       "lines": 50,
       "sha256": "73909d94ce6c9dc7582d4643f1ef655609cc815c0ad11705b30b19b28db70a47",
@@ -63,8 +57,8 @@
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages04.js",
-      "lines": 108,
-      "sha256": "4331208dc3210dd7927982dc4679e2ee23c39373fc2b179d2198a82033758153",
+      "lines": 109,
+      "sha256": "ee8fa052a9ff5a6d833e57efcfcf9333d59f746725adcb755de34359d51da755",
       "reason": "Translated UI catalog"
     },
     {
@@ -75,8 +69,8 @@
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/translations2.js",
-      "lines": 360,
-      "sha256": "03b0042d5e142d1e7263db49e01eca67164c6ef4dc3c1e2754d6d52db8a80bdc",
+      "lines": 364,
+      "sha256": "3450dfbad055a962dc34d9f4a77d821f1227aa87a0dddd1ab2f65a51725952ec",
       "reason": "Translated UI catalog"
     },
     {

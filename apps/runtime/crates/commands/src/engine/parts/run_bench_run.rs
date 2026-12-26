@@ -78,10 +78,7 @@ pub fn run_bench_run(
     params.insert("cli_version".into(), env!("CARGO_PKG_VERSION").into());
     params.insert(
         "recall_mode".into(),
-        respire_app::service::read_agent_config()["recall_mode"]
-            .as_str()
-            .unwrap_or("fast")
-            .into(),
+        "fast".into(),
     );
     params.insert("selector_fallbacks".into(), selector_fallbacks.to_string());
     params.insert("index_pending".into(), index_pending.to_string());

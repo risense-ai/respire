@@ -199,7 +199,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
           inventories, inventoryErrors: {},
           operations: scenario.operations ?? [...jobs.values()].filter(job => job.state === "running"),
           profileState: { catalog: { summary: { active } }, progress: { summary: { operation: modelOperation(), switch: { state: "ready" } } } },
-          agentConfig: runCmd("agent_config"), legacyEngine: runCmd("model_engine"), classificationConfig: runCmd("classification_config", { backend: "ds" }),
+          legacyEngine: runCmd("model_engine"),
         });
       }
       case "/api/accounts-vm": {

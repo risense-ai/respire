@@ -33,7 +33,7 @@
     "extract": ["--targets","--all","--id","--dry-run","--since","--limit","--cwd","--model","--session","--kind","--importance","--parent","--include-subagents"],
     "doctor": ["--remote","--check-update","--fix"],
     "keys-export": ["--out"],
-    "recall": ["--mode","--limit","--type","--project","--trace","--titles","--brief","--render-budget-base64","--render-min-score","--no-related","--intent"],
+    "recall": ["--limit","--type","--project","--trace","--titles","--brief","--render-budget-base64","--render-min-score","--no-related","--intent"],
     "resort": ["--go","--spec","--status","--reset","--threshold"],
     "split": ["--go","--spec"],
     "tree-deepen": ["--root","--go","--titles","--auto","--min"],

@@ -234,7 +234,7 @@ fn every_unfinished_phase_fences_requests_and_background_work() -> Result<()> {
     assert!(matches!(result.status, respire_commands::output::Status::Ok));
     assert!(!marker_path(&root).exists() && !root.join("bin").exists() && !root.join("rsrs.db").exists());
     let mut terminal_core = None;
-    for intent in ["read_heat=false", "read_heat=true", "recall_fusion={\"fusion\":\"attention\"}"] {
+    for intent in ["read_heat=false", "read_heat=true"] {
         let saved = crate::autostart::control_agent_config(intent)?;
         assert!(matches!(saved.status, respire_commands::output::Status::Ok));
         assert_eq!(saved.summary["core_application"]["state"], "pending");
@@ -245,7 +245,7 @@ fn every_unfinished_phase_fences_requests_and_background_work() -> Result<()> {
     let terminal_core = terminal_core.context("terminal core receipt missing")?;
     let request_a = format!("desktop-{}", terminal_core.details["operation_id"].as_str().context("operation A missing")?);
     let saved = fs::read(root.join("agent.json"))?;
-    let repeated = crate::autostart::control_core_config_rpc(&request_a, Some("recall_fusion={\"fusion\":\"attention\"}"))?;
+    let repeated = crate::autostart::control_core_config_rpc(&request_a, Some("read_heat=true"))?;
     assert_eq!(serde_json::to_value(&repeated)?, serde_json::to_value(&terminal_core)?);
     assert!(crate::autostart::control_core_config_rpc(&request_a, Some("recall_fusion={\"fusion\":\"legacy\"}")).is_err());
     assert_eq!(fs::read(root.join("agent.json"))?, saved);

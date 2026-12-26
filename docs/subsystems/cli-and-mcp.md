@@ -32,6 +32,10 @@ same policy; calls reach the existing Runtime client path without spawning
 another CLI process. HTTP integrations send JSON bodies. Installation and
 autostart use verified host-control operations, separately from business requests.
 
+## Local recall
+
+The recall command always uses local fast scoring and default legacy fusion; it has no --mode option. Host agent-config and desktop core-config setters reject recall_mode, recall_api_base, recall_model, and recall_fusion with an input error. Startup ignores these historical agent.json fields and passes a null recall_fusion candidate without rewriting the file. Low-level control protocols and frozen fixtures remain unchanged.
+
 ## Failure/compatibility rules
 
 <a id="req-cli-001"></a>

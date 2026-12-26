@@ -10,6 +10,10 @@ use respire_protocol::RpcRequest;
 mod online;
 use online::{AgentConfigJournal, OnlineAgentConfig};
 
+#[cfg(test)]
+#[path = "agent_config_control/tests.rs"]
+mod tests;
+
 fn host_config_preflight(root: &std::path::Path, profile: &std::path::Path) -> anyhow::Result<()> {
     use serde_json::Value;
     let read = |path: std::path::PathBuf| -> anyhow::Result<Option<Value>> {
@@ -52,8 +56,7 @@ fn core_candidate(agent: &serde_json::Value) -> Result<serde_json::Value> {
     if let Some(value) = agent.get("read_heat") {
         anyhow::ensure!(value.is_boolean(), "read_heat must be true or false");
     }
-    if let Some(value) = agent.get("recall_fusion") { crate::recall_fusion::validate(value)?; }
-    Ok(serde_json::json!({"read_heat":agent.get("read_heat"), "recall_fusion":agent.get("recall_fusion")}))
+    Ok(serde_json::json!({"read_heat":agent.get("read_heat"), "recall_fusion":null}))
 }
 
 /// Paused rejects new query execution; these counters cover requests admitted before it.
@@ -435,11 +438,20 @@ fn control_core_setting(record: &mut AgentConfigMaintenance, journal: &mut Agent
 
 include!("agent_config_control/host_config_transaction.rs");
 
+fn reject_retired_recall_setting(key: &str) -> Result<()> {
+    if matches!(key.trim(), "recall_mode" | "recall_api_base" | "recall_model" | "recall_fusion") {
+        return Err(respire_client_host::input_error::InputError(
+            format!("{} is no longer configurable; recall always uses local fast scoring and default legacy fusion", key.trim())).into());
+    }
+    Ok(())
+}
+
 pub(crate) fn control_agent_config(kv: &str) -> Result<ResultEnvelope> {
-    crate::runtime_policy::require_host("agent configuration changes")?;
-    anyhow::ensure!(super::lifecycle::current_boot_token().is_none(), "agent config must own maintenance");
     let (key, raw_value) = kv.split_once('=').ok_or_else(|| respire_client_host::input_error::InputError(
         "format must be key=value (e.g. diary_mode=verbose)".into()))?;
+    reject_retired_recall_setting(key)?;
+    crate::runtime_policy::require_host("agent configuration changes")?;
+    anyhow::ensure!(super::lifecycle::current_boot_token().is_none(), "agent config must own maintenance");
     let intent = AgentConfigIntent { key: key.into(), raw_value: raw_value.into() };
     intent.apply(&serde_json::json!({})).map_err(|message|
         respire_client_host::input_error::InputError(message.into()))?;
@@ -447,6 +459,9 @@ pub(crate) fn control_agent_config(kv: &str) -> Result<ResultEnvelope> {
 }
 
 pub(crate) fn control_core_config_rpc(request_id: &str, setting: Option<&str>) -> Result<ResultEnvelope> {
+    if let Some((key, _)) = setting.and_then(|setting| setting.split_once('=')) {
+        reject_retired_recall_setting(key)?;
+    }
     crate::runtime_policy::require_host("core configuration RPC")?;
     anyhow::ensure!(super::lifecycle::current_boot_token().is_none(), "agent config must own maintenance");
     let operation = request_id.strip_prefix("desktop-").context("core config requires a desktop request UUID")?;
@@ -455,7 +470,7 @@ pub(crate) fn control_core_config_rpc(request_id: &str, setting: Option<&str>) -
         "core config requires a canonical request UUID");
     let intent = setting.map(|setting| -> Result<AgentConfigIntent> {
         let (key, value) = setting.split_once('=').context("core setting requires key=value")?;
-        anyhow::ensure!(matches!(key.trim(), "read_heat" | "recall_fusion"), "not a core configuration setting");
+        anyhow::ensure!(key.trim() == "read_heat", "not a core configuration setting");
         let intent = AgentConfigIntent { key: key.into(), raw_value: value.into() };
         intent.apply(&serde_json::json!({})).map_err(anyhow::Error::msg)?;
         Ok(intent)

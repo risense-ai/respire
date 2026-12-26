@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn quality_inline_snapshots_survive_both_queries_and_fallback() -> Result<()> {
+    fn historical_quality_uses_fast_legacy_without_transport() -> Result<()> {
         struct Selector { fail: bool, calls: usize }
         impl crate::Transport for Selector {
             fn request(&mut self, request: &Value) -> Result<Value> {
@@ -383,18 +383,25 @@ mod tests {
         let input = json!({"model":"m3","lexical_only":true,
             "snapshots":[indexed_snapshot("a",0),indexed_snapshot("b",0)],
             "query":{"text":"shared needle","limit":1},"mode":"quality",
+            "query_settings":{"fusion":"attention","debug_score":true,"now":"2026-11-01T00:00:00.000Z"},
             "provider":{"name":"fixture","model":"fixture-model"}});
         let mut selector = Selector { fail: false, calls: 0 };
         let selected = crate::selection::recall(&state, input.clone(), &mut selector)?;
-        assert_eq!(selector.calls, 1);
-        assert_eq!(selected["items"][0]["entry"]["id"], "b");
+        assert_eq!(selector.calls, 0);
+        assert_eq!(selected["items"][0]["entry"]["id"], "a");
+        assert_eq!(selected["mode"], "fast");
         assert_eq!(selected["warning"], Value::Null);
+        let mut local = input.clone();
+        local["mode"] = json!("fast");
+        local["query_settings"]["fusion"] = json!("legacy");
+        let expected = crate::selection::recall(&state, local, &mut selector)?;
+        assert_eq!(selected, expected);
         selector.fail = true;
         let fallback = crate::selection::recall(&state, input, &mut selector)?;
-        assert_eq!(selector.calls, 2);
+        assert_eq!(selector.calls, 0);
         assert_eq!(fallback["items"][0]["entry"]["id"], "a");
-        assert!(fallback["warning"].as_str().context("fallback warning")?
-            .contains("fixture selector unavailable"));
+        assert_eq!(fallback["warning"], Value::Null);
+        assert_eq!(fallback["mode"], "fast");
         Ok(())
     }
 

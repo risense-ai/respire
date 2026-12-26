@@ -69,6 +69,10 @@ calibrated semantic evidence, preserved lexical coverage, sim_min, and
 recall_min_score determine results. No abstained or abstain_reason fields
 are added to the wire schema.
 
+## Local recall
+
+Recall selection always uses local fast scoring and default legacy fusion. Historical quality requests normalize to fast without invoking an external selection provider. Runtime ignores saved recall_mode, recall_api_base, recall_model, and recall_fusion settings. The low-level wire fields and Core configuration schemas remain compatible; their presence does not enable remote recall reranking.
+
 ## Failure/compatibility rules
 
 <a id="req-model-001"></a>

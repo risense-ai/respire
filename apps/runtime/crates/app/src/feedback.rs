@@ -132,8 +132,8 @@ mod tests {
         assert_eq!(applied.revision, before + 1);
         let context = query_settings(&store, &query, &[])?;
         assert_eq!(context["read_heat"], false);
-        assert_eq!(context["fusion"], "attention");
-        assert_eq!(context["fusion_alpha"], 0.3);
+        assert_eq!(context["fusion"], "legacy");
+        assert_eq!(context["fusion_alpha"], 0.2);
         assert_eq!(crate::core_config::read()?.effective, applied.effective);
         assert!(crate::core_config::apply(candidate, before).is_err());
         assert_eq!(crate::core_config::revision()?, applied.revision);

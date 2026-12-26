@@ -32,6 +32,17 @@ func buildArgsErr(t *testing.T, name string, raw string) error {
 	return err
 }
 
+func TestMemorySearchUsesLocalRecallWithoutMode(t *testing.T) {
+	args := buildArgs(t, "memory_search", `{"query":"needle","titles":true,"limit":20}`)
+	want := []string{"recall", "--limit=20", "--titles", "--", "needle"}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("recall argv = %v, want %v", args, want)
+	}
+	for _, mode := range []string{"fast", "quality"} {
+		buildArgsErr(t, "memory_search", `{"query":"needle","mode":"`+mode+`"}`)
+	}
+}
+
 func TestSessionImportTargetsBuildsDiscoveryArgv(t *testing.T) {
 	args := buildArgs(t, "session_import_targets", `{}`)
 	if want := []string{"extract", "--targets"}; !reflect.DeepEqual(args, want) {

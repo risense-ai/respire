@@ -36,6 +36,10 @@ silently starting polling (`Runtime SSE delivers progress and completion without
 `SSE transport failure is explicit and never starts a hidden poller`). See the
 [operation tests](../../apps/client2/scripts/test-runtime-operations.cjs).
 
+## Local recall
+
+Models retains model management, local index repair through Recompute vectors (index_rebuild), and Recall verification. Verification runs local recall; the benchmark checkbox runs nine local rounds. Retrieval mode, Five-Axis Fusion, and High-Quality Recall Service settings are removed. Organize still uses the shared classification credential service in internal/host/classification_settings.go; that service is independent of recall.
+
 ## Failure/compatibility rules
 
 ### Anonymous usage telemetry

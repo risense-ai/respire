@@ -51,8 +51,8 @@ listener and both `tiny_http` dependencies. `client2-host-prototype` remains an
 empty build feature; the retired private launcher entry points report failure.
 Ordinary CLI startup selects an independent Runtime, never a CLI server shim.
 
-Chinese recall-fusion UI strings were moved verbatim into
-`crates/commands/src/i18n/cli_zh.rs`. The synthetic Unicode path fixture lives
+The unused recall-fusion UI translation catalog was removed with the retired
+settings. The synthetic Unicode path fixture lives
 under `cli/test-cases/fixtures/i18n/`. Two injected instruction documents were
 moved verbatim into `docs/i18n/`; their `include_str!` callers were updated.
 

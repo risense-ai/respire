@@ -1,7 +1,32 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { test } from "node:test";
-import { cjkProjection, scanCjk } from "./check-zero-cjk.mjs";
+import { cjkProjection, scanCjk, tracked } from "./check-zero-cjk.mjs";
+
+test("tracked inventory excludes unstaged deletions without changing the index", () => {
+  mkdirSync(".tmp", { recursive: true });
+  const root = mkdtempSync(join(".tmp", "zero-cjk-deletion-"));
+  const git = (args, input) => {
+    const result = spawnSync("git", args, { cwd: root, input, encoding: "utf8", windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  try {
+    git(["init", "--quiet"]);
+    const hash = git(["hash-object", "-w", "--stdin"], "English");
+    for (const file of ["kept.js", "removed.js"]) {
+      writeFileSync(join(root, file), "English");
+      git(["update-index", "--add", "--cacheinfo", `100644,${hash},${file}`]);
+    }
+    assert.deepEqual(tracked(root), ["kept.js", "removed.js"]);
+    const index = readFileSync(join(root, ".git/index"));
+    unlinkSync(join(root, "removed.js"));
+    assert.deepEqual(tracked(root), ["kept.js"]);
+    assert.deepEqual(readFileSync(join(root, ".git/index")), index);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 const bytes = text => Buffer.from(text);
 const payload = String.fromCodePoint(0x20000);

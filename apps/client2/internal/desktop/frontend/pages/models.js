@@ -1,5 +1,5 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
-import { $, action, api, confirm, execute, h, input, notify, panel, raw, select, summary } from "../ui/core.js";
+import { $, action, api, confirm, execute, h, notify, panel, raw, summary } from "../ui/core.js";
 import { t } from "../ui/i18n.js";
 import { heading } from "./overview.js";
 import { recallChecks } from "./recall.js";
@@ -14,7 +14,6 @@ import { openModelProbeModal } from "./model-probe-modal.js";
 import { liveModelOperation, modelActivityTimeline, modelTaskBusy, modelTaskState, nextSwitchStallState, syncModelCancel } from "./models-view.js";
 import { renderLiveInference, servingModel } from "./models-status.js";
 import { bindModelActions, followRebuild } from "./models-actions.js";
-import { bindModelSettings, FUSION_MODES, FUSION_NUMERIC } from "./models-settings.js";
 
 const activityByContext = new WeakMap();
 
@@ -34,7 +33,6 @@ export function models(root, ctx) {
         Boolean(ctx.desktop?.probedCombos?.includes(`${id}:${variant}:${engine}`));
     },
   };
-  const fusion = { runtime: null, draft: null, checked: false, loadFailed: false, requestId: null };
   let loading = false, loadedScope, disposed = false, selectionTouched = false;
   let profileRefreshing = false, switchTimer, telemetryTimer = null, telemetryBusy = false;
   let switchProgress = { key: "", ticks: 0 };
@@ -59,20 +57,7 @@ export function models(root, ctx) {
         <button type="button" data-model="cancel" hidden>${h(i18nMessages.modelCancelTask)}</button>
       </div><p class="form-error" data-model-task-error hidden></p></div>
       <footer class="model-status-footer" data-recent-activity><h3>${h(i18nMessages.modelRecentActivity)}</h3><div data-activity-entries></div></footer>
-    </section></div>` + catalogMarkup() + panel(
-      i18nMessages.m53ebb8d00517a375,
-      `<form data-recall class="panel-body stack">${select("mode", i18nMessages.m62526c9ea059f75d, [
-        ["fast", i18nMessages.m14391b39f3fb9682], ["quality", i18nMessages.mc7915d37c4e567a3],
-      ], "fast")}${i18nMessages.mf951f4d56310d8a5}`,
-    ) + panel(
-      i18nMessages.me2eeeb0f8c4000a6,
-      `${i18nMessages.m96dcffba614d075b}${select("fusion", i18nMessages.m44de59339437df88, FUSION_MODES, "legacy")}${i18nMessages.m0b574560b24d3c97}${FUSION_NUMERIC.map(
-        ([key, label, value]) => input(key, label, value, { type: "number", step: "any" }),
-      ).join("")}${i18nMessages.mc2aeb76c2f3e85c5}`,
-    ) + panel(
-      i18nMessages.m5446a708c510b87c,
-      `<form data-api class="panel-body stack"><div class="form-grid">${input("base", i18nMessages.md94c3fb876621695, "https://api.deepseek.com/v1", { required: true })}${input("model", i18nMessages.mc98e118e0a43f078, "deepseek-flash", { required: true })}</div>${input("key", i18nMessages.m6f390ff0a6915223, "", { type: "password" })}${i18nMessages.ma276baf02d7ae01d}`,
-    ) + `<div data-result class="section-gap"></div>`;
+    </section></div>` + catalogMarkup() + panel(i18nMessages.m53ebb8d00517a375, `<div class="panel-body actions"><button type="button" data-model="rebuild">${h(i18nMessages.m57644898280f0862)}</button></div>`) + `<div data-result class="section-gap"></div>`;
 
   const live = $("[data-live]", root);
   const cancel = $('[data-model="cancel"]', live);
@@ -222,9 +207,7 @@ export function models(root, ctx) {
         if (id === view.modelID) notify(msg, true);
       }
       if (Array.isArray(vm?.probed) && ctx.desktop) ctx.desktop.probedCombos = vm.probed;
-      const agentResult = vm?.agentError ? { error: Error(vm.agentError) } : { value: vm?.agentConfig };
       const engineResult = vm?.legacyEngineError ? { error: Error(vm.legacyEngineError) } : { value: vm?.legacyEngine };
-      const backendResult = vm?.classificationError ? { error: Error(vm.classificationError) } : { value: vm?.classificationConfig };
       const jobsResult = { value: vm?.operations || [] };
       const state = vm?.profileState || null;
       if (!isCurrent(owner)) return;
@@ -239,21 +222,6 @@ export function models(root, ctx) {
           view.indexInFlight = false;
           update();
         }).catch((error) => notify(error.message, true));
-      }
-      fusion.requestId = jobs.find((job) => job.name === "agent_set" && job.state === "unconfirmed" &&
-        (!job.transaction || job.transaction.kind === "core_config"))?.id || null;
-      const agent = summary(agentResult.value) || {};
-      const backend = summary(backendResult.value) || {};
-      if (agentResult.value) adoptFusion(agent.recall_fusion_runtime);
-      fusion.loadFailed = Boolean(agentResult.error);
-      renderFusion();
-      $("[data-recall] [name=mode]", root).value = agent.recall_mode || "fast";
-      $("[data-api] [name=base]", root).value = agent.recall_api_base || backend.api_base || "https://api.deepseek.com/v1";
-      $("[data-api] [name=model]", root).value = agent.recall_model || backend.model || "deepseek-flash";
-      $("[data-key-state]", root).textContent = backendResult.error ? i18nMessages.m12903930a68716f9 :
-        backend.has_key ? i18nMessages.m9e0f15cc43fbafbb : i18nMessages.mdcf6e6f07cd5a433;
-      for (const result of [agentResult, backendResult, jobsResult]) {
-        if (result.error) notify(result.error.message, true);
       }
       view.legacyEngineState = summary(engineResult.value);
       if (state) acceptProfileState(state, owner, snapshot);
@@ -461,7 +429,6 @@ export function models(root, ctx) {
   });
 
   bindModelActions(view, { root, ctx, refreshProfileState, runIndexedAction });
-  const { adoptFusion, renderFusion } = bindModelSettings({ root, ctx, fusion, load });
   mirror.sync();
   update();
   const disposeRecall = recallChecks(root);

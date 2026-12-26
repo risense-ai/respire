@@ -1,4 +1,4 @@
-//! Explicit user mode and provider configuration; Core returns final recall results.
+//! Local fast recall; historical mode arguments are ignored.
 #[path = "recall_metadata.rs"]
 mod metadata;
 pub use metadata::{brief_layout, recall_metadata, require_metadata};
@@ -8,6 +8,10 @@ use respire_app::memory::engine::RecalledWithContext;
 use respire_app::transport::MemoryTransport;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+#[cfg(test)]
+#[path = "recall_select_tests.rs"]
+mod tests;
 
 #[derive(Deserialize)]
 struct RecallResult {
@@ -69,11 +73,7 @@ pub fn recall<E: respire_app::memory::search::Embedder>(
     render_min_score: Option<f32>,
     intent: Option<&str>,
 ) -> Result<(Vec<RecalledWithContext>, String, Option<String>, respire_app::memory::model::RecallRouting, Value, Option<RenderBudgetReceipt>)> {
-    let mode = respire_app::service::read_agent_config()["recall_mode"]
-        .as_str()
-        .unwrap_or("fast")
-        .to_owned();
-    recall_with_mode(keys, embedder, candidates, query, store, render_budget, render_min_score, intent, &mode)
+    recall_with_mode(keys, embedder, candidates, query, store, render_budget, render_min_score, intent, "fast")
 }
 
 pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
@@ -85,9 +85,9 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
     render_budget: Option<RenderBudget>,
     render_min_score: Option<f32>,
     intent: Option<&str>,
-    mode: &str,
+    _mode: &str,
 ) -> Result<(Vec<RecalledWithContext>, String, Option<String>, respire_app::memory::model::RecallRouting, Value, Option<RenderBudgetReceipt>)> {
-    anyhow::ensure!(matches!(mode, "fast" | "quality"), "unknown recall mode");
+    let mode = "fast";
     let superseded = if render_budget.is_some() {
         let metadata: respire_app::memory::model::RelatedResult = respire_app::core_sdk::execute("related_business", json!({
             "model": embedder.model_name(), "snapshots": respire_app::memory::engine::snapshots(keys, candidates)?,
@@ -110,20 +110,11 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
         }).collect::<Result<Vec<_>>>()?;
         Ok(budget)
     }).transpose()?;
-    let provider = if mode == "quality" {
-        configured_provider()?
-    } else {
-        None
-    };
-    let mut transport = |request: &Value| -> Result<Value> {
-        let backend = provider.as_ref().ok_or_else(|| anyhow::anyhow!("model provider is not configured"))?;
-        crate::classify::call_api(backend, request)
-    };
     let mut payload = json!({
         "model": embedder.model_name(), "snapshots": respire_app::memory::engine::snapshots(keys, candidates)?,
         "query": query, "mode": mode,
         "query_settings": respire_app::feedback::query_settings(store, query, candidates)?,
-        "provider": provider.as_ref().map(|backend| json!({"name":backend.name,"model":backend.model})),
+        "provider": null,
     });
     if let Some(budget) = &render_budget { payload["render_budget"] = json!(budget); }
     if let Some(min_score) = render_min_score { payload["render_min_score"] = json!(min_score); }
@@ -134,10 +125,9 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
         payload["intent"] = json!(intent);
         payload["skill_runs"] = json!(runs);
     }
-    let mut result: RecallResult = respire_app::core_sdk::execute_with_transport(
+    let mut result: RecallResult = respire_app::core_sdk::execute(
         "query_business",
         payload,
-        &mut transport,
     )?;
     if render_min_score.is_some() {
         let filtered = result.filtered_by_score.context("Core omitted required render score receipt")?;
@@ -173,26 +163,4 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
         eprintln!("{}", serde_json::to_string(&result.retrieval)?);
     }
     Ok((result.items, result.mode, result.warning, result.routing, result.retrieval, result.budget))
-}
-
-fn configured_provider() -> Result<Option<crate::classify::Backend>> {
-    respire_app::credential_io::ensure_provider_credentials_available()?;
-    let config = respire_app::service::read_agent_config();
-    let base = config["recall_api_base"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(respire_app::keystore::load_ds_last_base)
-        .unwrap_or_else(|| crate::classify::DEFAULT_DS_BASE.to_owned());
-    let slot = format!("ds@{}", respire_app::keystore::host_of(&base));
-    let Some(key) = respire_app::env::var("RSRS_RECALL_API_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty())
-        .or_else(|| respire_app::keystore::load_classify_key(&slot)) else {
-            return Ok(None);
-        };
-    let model = config["recall_model"]
-        .as_str()
-        .unwrap_or(crate::classify::DEFAULT_DS_MODEL);
-    Ok(Some(crate::classify::Backend { name: "ds", endpoint: crate::classify::ds_endpoint(&base),
-        key, model: model.to_owned(), base_shown: base }))
 }

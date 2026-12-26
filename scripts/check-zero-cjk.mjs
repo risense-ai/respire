@@ -106,18 +106,23 @@ function parseReview(bytes) {
   return reviewed;
 }
 
-function tracked(root) {
+export function tracked(root) {
   const result = spawnSync("git", ["ls-files", "--stage", "-z"], {
     cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 30_000, windowsHide: true,
   });
   assert.ok(!result.error && result.status === 0, "cannot enumerate tracked files for Zero-CJK");
   const raw = utf8.decode(result.stdout);
   assert.ok(raw.endsWith("\0"), "empty or incomplete tracked file list");
+  const deleted = spawnSync("git", ["ls-files", "--deleted", "-z"], {
+    cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 30_000, windowsHide: true,
+  });
+  assert.ok(!deleted.error && deleted.status === 0, "cannot enumerate tracked deletions for Zero-CJK");
+  const removed = new Set(utf8.decode(deleted.stdout).split("\0").filter(Boolean));
   return raw.split("\0").slice(0, -1).map(record => {
     const entry = /^(100644|100755) [0-9a-f]{40} 0\t([\s\S]+)$/.exec(record);
     assert.ok(entry && validName(entry[2]), "Zero-CJK requires regular, merged tracked files");
     return entry[2];
-  });
+  }).filter(file => !removed.has(file));
 }
 
 export function checkZeroCjk(cwd) {
