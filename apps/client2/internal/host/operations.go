@@ -199,7 +199,7 @@ func (m *Manager) Submit(name, id string, raw json.RawMessage, confirmed bool, s
 	if spec.write && !confirmed {
 		return Operation{}, errors.New(i18n.Messagec7e0be86a2792c5e)
 	}
-	if secret != "" && name != "classification_save" && !strings.HasPrefix(spec.method, "auth.") {
+	if secret != "" && !strings.HasPrefix(spec.method, "auth.") {
 		return Operation{}, errors.New(i18n.Message55f4aed7eef1e9e5)
 	}
 	buildRaw := raw
@@ -328,8 +328,6 @@ func (m *Manager) runOperation(spec commandSpec, args []string, secret, id, name
 		envelope, err = m.desktopDeviceConfig(ctx, deviceConfigIntent{DataDir: &args[0]})
 	case spec.method == "desktop.agent-config":
 		envelope, err = m.desktopAgentSettings()
-	case spec.method == "desktop.classification", spec.method == "desktop.classification-save":
-		envelope, err = m.desktopClassificationConfig(ctx, args, secret, spec.method == "desktop.classification-save")
 	case spec.method == "desktop.core-config":
 		envelope, err = m.setDesktopCoreConfig(ctx, id, args[0])
 	case spec.method == "desktop.keys-export":
