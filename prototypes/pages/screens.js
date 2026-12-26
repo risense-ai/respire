@@ -423,10 +423,16 @@ async function setup(view) {
     return draw();
   }
   if (page === "injection") {
-    const draw = ()=>{el("results").textContent = (el("mode").value === "Zed" ? ".rules" : ".github/copilot-instructions.md")+"\n\nRecall related notebook entries before starting a task."; notice("");};
-    bind("mode",draw,"change");
-    bind("action",()=>{el("results").textContent += "\n\nApplied in this synthetic session."; el("action").disabled = true;});
-    el("mode").addEventListener("change",()=>{el("action").disabled = false;});
+    let state;
+    const copy = async prompt=>{await navigator.clipboard.writeText(prompt); notice("Install prompt copied.");};
+    const draw = async()=>{
+      state = await api("/preview/integrations");
+      result(state.targets.filter(item=>item.detected).map(item=>`<p><strong>${html(item.name)}</strong> ${item.installed ? '<span>Installed</span>' : `<button data-copy-install="${html(item.id)}">Copy Install Prompt</button>`}</p>`).join("") || "<p>No detected Agents yet.</p>");
+      notice("");
+    };
+    el("results").addEventListener("click",event=>{const button=event.target.closest("[data-copy-install]"); if(button) copy(state.targets.find(item=>item.id===button.dataset.copyInstall).prompt).catch(error=>notice(error.message));});
+    bind("action",()=>copy(state.genericPrompt));
+    window.addEventListener("focus",()=>draw().catch(error=>notice(error.message)));
     return draw();
   }
   if (page === "settings") {

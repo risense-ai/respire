@@ -11,7 +11,7 @@ const controls = {
   recall:["input","action"],diary:["input","date","action"],
   models:["operation","op-state","cancel"],storage:["export","restore"],
   stats:["metrics","mode","authorize","audit"],accounts:["sync","spaces","space-name","create"],
-  "space-members":["space","role","input","action"],injection:["mode","action"],settings:["mode","action"]
+  "space-members":["space","role","input","action"],injection:["action"],settings:["mode","action"]
 };
 test("13 page inventories, local assets and interaction targets (static, not browser rendering)",async()=>{
   const root = new URL("../pages/",import.meta.url);
@@ -75,12 +75,14 @@ async function open(http,page,protocol = "http:",holdResponse,scenario = "multi-
   const el = id => root.el(id);
   const location = new URL((protocol === "file:" ? "file:///preview" : "http://127.0.0.1:4173")+"/pages/"+page+".html?scenario="+scenario);
   const requests = [];
+  const copied = [];
   const timers = [];
   const events = {addEventListener(event,callback){this[event] = callback;}};
   const document = {...events,hidden:protocol === "file:",body:{dataset:{page}},getElementById:el,
     querySelector:selector=>selector === "main" ? root : el("aside"),querySelectorAll:()=>[]};
   const window = {...events};
   const context = createContext({location,performance,URL,URLSearchParams,Uint8Array,AbortController,confirm:()=>true,document,window,
+    navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
     setInterval:callback=>{window.poll = callback;},
     setTimeout:callback=>timers.push(callback),
     Option:class { constructor(label,value,_,selected) { Object.assign(this,{label,value,selected}); } },
@@ -108,8 +110,28 @@ async function open(http,page,protocol = "http:",holdResponse,scenario = "multi-
     await el("authorize").click();
     assert.equal(el("notice").getAttribute("data-error"),undefined,el("notice").textContent);
   };
-  return {el,api,authorize,requests,refresh,settled,document,window,timers,root:()=>root};
+  return {el,api,authorize,copied,requests,refresh,settled,document,window,timers,root:()=>root};
 }
+
+test("Agent preview only copies host and generic MCP prompts in file and HTTP modes",async()=>{
+  const http = harness();
+  try {
+    for (const protocol of ["file:","http:"]) {
+      const view = await open(http,"injection",protocol);
+      assert.match(view.el("results").innerHTML,/Codex.*Copy Install Prompt/);
+      assert.match(view.el("results").innerHTML,/Claude Code.*Installed/);
+      await view.el("results").click({target:{closest:()=>({dataset:{copyInstall:"codex"}})}});
+      assert.match(view.copied[0],/Install the official Respire plugin for Codex/);
+      await view.el("action").click();
+      assert.match(view.copied[1],/command `rsrs`.*mcp/);
+      assert.equal(view.requests.some(([method])=>method !== "GET"),false);
+      const empty = await open(http,"injection",protocol,undefined,"empty");
+      assert.equal(empty.el("results").innerHTML,"<p>No detected Agents yet.</p>");
+      await empty.el("action").click();
+      assert.match(empty.copied[0],/command `rsrs`.*mcp/);
+    }
+  } finally { http.close(); }
+});
 
 test("file wizard remounts after completing a synthetic login without HTTP",async()=>{
   const wizard = await open(undefined,"wizard","file:",undefined,"empty");

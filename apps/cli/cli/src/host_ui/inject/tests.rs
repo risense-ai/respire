@@ -550,33 +550,10 @@ fn workbuddy_ref_block_roundtrip() -> Result<()> {
         .and_then(|p| p.parent())
         .and_then(|p| p.parent())
         .ok_or_else(|| anyhow::anyhow!("apps/cli/cli -> repo root"))?;
-    for (embedded, client2_rel, runtime_rel) in [
-        (
-            INSTRUCTIONS_MD,
-            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire.md",
-            "apps/runtime/docs/i18n/respire.md",
-        ),
-        (
-            INSTRUCTIONS_LITE_MD,
-            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-lite.md",
-            "apps/runtime/docs/i18n/respire-lite.md",
-        ),
-        (
-            INSTRUCTIONS_READONLY_MD,
-            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-readonly.md",
-            "apps/runtime/docs/respire-readonly.md",
-        ),
-        (
-            INSTRUCTIONS_OFF_MD,
-            "apps/client2/internal/desktop/i18n/zh-CN/inject/respire-off.md",
-            "apps/runtime/docs/respire-off.md",
-        ),
+    for (embedded, runtime_rel) in [
+        (INSTRUCTIONS_MD, "apps/runtime/docs/i18n/respire.md"),
+        (INSTRUCTIONS_LITE_MD, "apps/runtime/docs/i18n/respire-lite.md"),
     ] {
-        assert_eq!(
-            embedded,
-            std::fs::read_to_string(repo_root.join(client2_rel))?,
-            "CLI template diverged from {client2_rel}"
-        );
         assert_eq!(
             embedded,
             std::fs::read_to_string(repo_root.join(runtime_rel))?,

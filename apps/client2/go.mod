@@ -10,7 +10,6 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/oapi-codegen/nullable v1.2.0
 	github.com/oapi-codegen/runtime v1.9.1
-	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/risense-ai/respire/packages/runtime-sdk-go v0.0.0
 	github.com/wailsapp/wails/v3 v3.0.0
 	golang.org/x/crypto v0.58.0

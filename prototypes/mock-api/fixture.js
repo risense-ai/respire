@@ -566,6 +566,7 @@
         return ok({...config});
       }
       // Preview-only controls have no canonical Runtime operation.
+      if (key === "GET /preview/integrations") return ok({genericPrompt:'Configure Respire as an MCP server using command `rsrs` with arguments ["mcp"]. Preserve existing settings and verify the connection.',targets:empty ? [] : [{id:"codex",name:"Codex",detected:true,installed:false,prompt:"Install the official Respire plugin for Codex from https://github.com/risense-ai/respire-codex following its README. Preserve existing settings and verify it works."},{id:"claude-code",name:"Claude Code",detected:true,installed:true}]});
       if (key === "GET /preview/scope") return ok(scope());
       if (key === "GET /preview/library") return ok({installed:installedModels(),operations:[...ops.values()].filter(canAccessOperation).map(op=>({
         ...operationStatus(op),...(["model_download","model_switch"].includes(op.kind) ? {target:op.target} : {})})),

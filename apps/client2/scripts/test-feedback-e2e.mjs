@@ -122,9 +122,8 @@ async function startFeedbackFixture() {
       case "/api/feedback-open-github":
         return reply({ url: "https://github.com/risense-ai/respire/issues/new?template=bug_report.yml" });
       case "/api/operations":
-      case "/api/inject-targets":
-      case "/api/plugins":
         return reply([]);
+      case "/api/integrations-state": return reply({ targets: [], genericPrompt: "Configure Respire using rsrs mcp." });
       default:
         return reply({});
     }

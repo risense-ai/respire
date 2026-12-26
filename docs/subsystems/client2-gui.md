@@ -165,21 +165,24 @@ OS integration remains host work: windows, tray, proxy, keyring, and process
 launch. Runtime is still the authority after logout, profile switching, or restart.
 Never turn a missing or malformed identity into a default active account.
 
-Agent Integrations jobs expose job identity, state, and staged progress. A new
-job for the same target cancels and joins its predecessor before writing files;
-plugin subprocess cancellation terminates the owned process tree. Installed and
-explicitly disabled plugin flags persist atomically under the Client2 root, so a
-cached source folder cannot override an explicit disconnect. MCP targets verify
-the written configuration before reporting completion. DeepSeek's legacy prompt
-remains discoverable for cleanup, while its detection contributes to the single
-`dsh` target. See [integration tests](../../apps/client2/internal/desktop/integrations_test.go).
+Agent Integrations and onboarding only list locally detected tools. The read-only
+catalog covers 12 official plugin hosts and seven MCP clients. Binary/config
+detection establishes host presence; host plugin paths or parsed MCP transport
+entries establish installation. A cached Client2 download does not count. Paths,
+host home overrides and PATH lookup are injectable for isolated tests. Malformed
+or unreadable configuration reports an error and never authorizes a write.
 
-Plugin source synchronization uses bounded Git attempts and one direct-to-mirror
-fallback; npm-managed `dsh` and `pi` skip Git. PATH probes are cached for 30 seconds
-and invalidated when a job finishes. The desktop UI stream requires response
-controller write deadlines and flushing; buffered WebView2 asset responses return
-501 before subscribing. See [plugin tests](../../apps/client2/internal/desktop/plugins_test.go)
-and [UI stream tests](../../apps/client2/internal/desktop/ui_stream_test.go).
+Installed tools show an Installed badge. Other detected tools offer Copy Install
+Prompt, with concise English instructions for that host's official plugin or MCP
+configuration. Copy Generic MCP Prompt is also available for `rsrs mcp`. These
+controls only copy text; Client2 never installs packages, executes host commands,
+edits prompt/config files, cleans legacy blocks, or records an activity preference.
+Detection refreshes when the window regains focus and stops when its view closes.
+See [integration tests](../../apps/client2/internal/desktop/integrations_test.go)
+and [bilingual browser tests](../../apps/client2/scripts/test-integrations-stream-e2e.mjs).
+The desktop UI stream still requires response controller write deadlines and
+flushing; buffered WebView2 responses return 501 before subscribing. See
+[UI stream tests](../../apps/client2/internal/desktop/ui_stream_test.go).
 
 <a id="req-ui-005"></a>
 ### Requirement: [REQ-UI-005] Bilingual preview and Mock Runtime parity

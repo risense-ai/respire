@@ -286,19 +286,13 @@ export async function startModelsFixture({ scenario = {} } = {}) {
         request.on("close", () => clearInterval(keep));
         return;
       }
-      case "/api/inject-targets": return reply(scenario.agents ?? []);
       case "/api/integrations-state": return reply(scenario.integrations ?? {
-        cli: { enabled: true, installed: true, version: "2.0.2", path: "C:/fixture/bin/rsrs.exe", shellPathConfigured: true, busy: false },
-        mcp: { enabled: true, endpoint: "http://127.0.0.1:15169/mcp", configJson: '{"mcpServers":{"respire":{"url":"http://127.0.0.1:15169/mcp"}}}', busy: false },
-        activity: { enabled: true },
-        legacyPrompts: { count: 0, targets: [] },
+        genericPrompt: 'Configure Respire as an MCP server using command `rsrs` with arguments ["mcp"]. Preserve existing settings and verify the connection.',
         targets: [
-          { id: "codex", name: "codex", capability: "plugin", detected: true, enabled: false, busy: false },
-          { id: "claude", name: "claude code", capability: "mcp", detected: true, enabled: true, busy: false },
-          { id: "grok", name: "grok build", capability: "mcp", detected: false, enabled: false, busy: false },
+          { id: "codex", name: "Codex", capability: "plugin", detected: true, installed: false, prompt: "Install the official Respire plugin for Codex from https://github.com/risense-ai/respire-codex following its README. Preserve existing settings and verify it works." },
+          { id: "claude-code", name: "Claude Code", capability: "mcp", detected: true, installed: true },
         ],
       });
-      case "/api/plugins": return reply([]);
       case "/api/stats": return reply(envelope());
       case "/api/telemetry-event": return reply({});
       case "/api/telemetry-preview":

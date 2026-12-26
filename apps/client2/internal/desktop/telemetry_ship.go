@@ -146,10 +146,8 @@ func (h *telemetryHub) observeCatalog(data json.RawMessage, expectedScope ...str
 func (h *telemetryHub) observeAgents(targets []integrationTargetView) {
 	detected, enabled := 0, 0
 	for _, target := range targets {
-		if target.Detected {
-			detected++
-		}
-		if target.Enabled {
+		detected++
+		if target.Installed {
 			enabled++
 		}
 	}
