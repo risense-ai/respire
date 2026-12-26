@@ -43,109 +43,37 @@ func TestMemorySearchUsesLocalRecallWithoutMode(t *testing.T) {
 	}
 }
 
-func TestSessionImportTargetsBuildsDiscoveryArgv(t *testing.T) {
-	args := buildArgs(t, "session_import_targets", `{}`)
-	if want := []string{"extract", "--targets"}; !reflect.DeepEqual(args, want) {
-		t.Fatalf("targets argv = %v, want %v", args, want)
-	}
-	if spec, _ := operationSpec("session_import_targets"); spec.write {
-		t.Fatal("session_import_targets must stay read-only")
+func TestRetiredDesktopToolsAreNotAllowlisted(t *testing.T) {
+	manager := &Manager{}
+	for _, name := range []string{
+		"book_material", "portrait_material", "memory_material",
+		"grant_list", "grant_create", "grant_revoke",
+		"organize_suggestions", "organize_duplicates", "organize_audit",
+		"organize_plan", "organize_classify", "organize_resort_preview", "organize_counter",
+		"session_import_targets", "session_import_preview", "session_import_apply",
+	} {
+		if _, ok := operationSpec(name); ok {
+			t.Errorf("retired desktop operation %q is still allowlisted", name)
+			continue
+		}
+		if _, err := manager.Submit(name, "desktop-11111111-1111-4111-8111-111111111111", json.RawMessage(`{}`), true, ""); err == nil {
+			t.Errorf("retired desktop operation %q was accepted", name)
+		}
 	}
 }
 
-func TestSessionImportPreviewOmitsDefaultsAndPassesFilters(t *testing.T) {
-	args := buildArgs(t, "session_import_preview", `{}`)
-	if want := []string{"extract", "--dry-run"}; !reflect.DeepEqual(args, want) {
-		t.Fatalf("bare preview argv = %v, want %v", args, want)
+func TestMemoryUndoKeepsResortApply(t *testing.T) {
+	specJSON := `{"ops":[{"id":"note-1","parent":"root-1"}]}`
+	payload, err := json.Marshal(map[string]string{"spec": specJSON})
+	if err != nil {
+		t.Fatal(err)
 	}
-	args = buildArgs(t, "session_import_preview",
-		`{"id":"codex","since":"7d","cwd":"risense","model":"gpt","limit":50}`)
-	want := []string{
-		"extract", "--dry-run",
-		"--id=codex", "--since=7d", "--cwd=risense", "--model=gpt", "--limit=50",
-	}
+	args := buildArgs(t, "organize_resort_apply", string(payload))
+	want := []string{"resort", "--go", "--spec=" + specJSON}
 	if !reflect.DeepEqual(args, want) {
-		t.Fatalf("filtered preview argv = %v, want %v", args, want)
+		t.Fatalf("undo argv = %v, want %v", args, want)
 	}
-	// Preview bakes --dry-run into the command words; a caller-supplied flag
-	// cannot add or remove it.
-	args = buildArgs(t, "session_import_preview", `{"id":"codex","limit":200}`)
-	want = []string{"extract", "--dry-run", "--id=codex", "--limit=200"}
-	if !reflect.DeepEqual(args, want) {
-		t.Fatalf("preview argv = %v, want %v", args, want)
-	}
-	if spec, _ := operationSpec("session_import_preview"); spec.write {
-		t.Fatal("session_import_preview must stay read-only")
-	}
-}
-
-func TestSessionImportApplyIsWriteWithoutDryRun(t *testing.T) {
-	args := buildArgs(t, "session_import_apply", `{"id":"claude"}`)
-	if want := []string{"extract", "--id=claude"}; !reflect.DeepEqual(args, want) {
-		t.Fatalf("apply argv = %v, want %v", args, want)
-	}
-	for _, arg := range args {
-		if arg == "--dry-run" {
-			t.Fatal("apply argv must never contain --dry-run")
-		}
-	}
-	if spec, _ := operationSpec("session_import_apply"); !spec.write {
-		t.Fatal("session_import_apply must be marked as a write operation")
-	}
-}
-
-func TestSessionImportPreviewRejectsUnknownAndForbiddenInputs(t *testing.T) {
-	cases := []string{
-		`{"tui":true}`,
-		`{"force":true}`,
-		`{"include_subagents":true}`,
-		`{"parent":"tree-root"}`,
-		`{"kind":"diary"}`,
-		`{"importance":"trivial"}`,
-		`{"session":"abc123"}`,
-		`{"dry_run":true}`,
-		`{"all":true}`,
-		`{"id":123}`,
-		`{"cwd":42}`,
-		`{"since":7}`,
-		`{"limit":"50"}`,
-		`{"limit":2001}`,
-		`{"limit":10.5}`,
-	}
-	for _, raw := range cases {
-		if err := buildArgsErr(t, "session_import_preview", raw); err == nil {
-			t.Errorf("preview accepted %s", raw)
-		}
-	}
-}
-
-func TestSessionImportApplyRejectsUnknownAndForbiddenInputs(t *testing.T) {
-	cases := []string{
-		`{"tui":true}`,
-		`{"force":true}`,
-		`{"include_subagents":true}`,
-		`{"parent":"tree-root"}`,
-		`{"kind":"diary"}`,
-		`{"importance":"trivial"}`,
-		`{"session":"abc123"}`,
-		`{"dry_run":true}`,
-		`{"targets":true}`,
-		`{"id":7}`,
-		`{"model":true}`,
-		`{"limit":5000}`,
-		`{"limit":-1}`,
-	}
-	for _, raw := range cases {
-		if err := buildArgsErr(t, "session_import_apply", raw); err == nil {
-			t.Errorf("apply accepted %s", raw)
-		}
-	}
-}
-
-func TestSessionImportTargetsRejectsAnyArgument(t *testing.T) {
-	for _, raw := range []string{`{"id":"codex"}`, `{"since":"7d"}`, `{"limit":5}`} {
-		if err := buildArgsErr(t, "session_import_targets", raw); err == nil {
-			t.Errorf("targets accepted %s", raw)
-		}
+	if spec, _ := operationSpec("organize_resort_apply"); !spec.write {
+		t.Fatal("memory undo must remain a confirmed write operation")
 	}
 }

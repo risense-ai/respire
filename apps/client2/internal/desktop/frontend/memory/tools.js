@@ -1,17 +1,13 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import {
-  $,
-  raw,
   execute,
   action,
   confirm,
-  showText,
   notify,
   dialog,
   input,
 } from "../ui/core.js";
 import { recordUndo } from "./undo.js";
-import { inspectGrants } from "../pages/grants.js";
 
 export function memoryTools(reader, memory, { changed }) {
   const area = document.createElement("div");
@@ -24,7 +20,6 @@ export function memoryTools(reader, memory, { changed }) {
     if (!button) return;
     action(button, async () => {
       const kind = button.dataset.tool;
-      if (kind === "access") return inspectGrants(memory);
       if (kind === "purge") {
         dialog({
           title: i18nMessages.m34b310fd2a7e66d9,
@@ -56,21 +51,6 @@ export function memoryTools(reader, memory, { changed }) {
         await changed();
         return;
       }
-      const name = {
-        book: "book_material",
-        portrait: "portrait_material",
-        material: "memory_material",
-      }[kind];
-      const result = await execute(
-        name,
-        kind === "portrait" ? { limit: 40 } : { root: memory.id },
-      );
-      showText(
-        { book: i18nMessages.mcce00744cbb2a23a, portrait: i18nMessages.mbca8e1c450e6079c, material: i18nMessages.ma1294dfdaa790f7a }[
-          kind
-        ],
-        raw(result.details || result.summary),
-      );
     });
   };
 }

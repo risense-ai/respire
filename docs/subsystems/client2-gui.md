@@ -36,9 +36,11 @@ silently starting polling (`Runtime SSE delivers progress and completion without
 `SSE transport failure is explicit and never starts a hidden poller`). See the
 [operation tests](../../apps/client2/scripts/test-runtime-operations.cjs).
 
+Organize, session import, access grants, memory dump tools, and the onboarding import step are retired from the desktop UI. Runtime and CLI capabilities remain available through their existing contracts.
+
 ## Local recall
 
-Models retains model management, local index repair through Recompute vectors (index_rebuild), and Recall verification. Verification runs local recall; the benchmark checkbox runs nine local rounds. Retrieval mode, Five-Axis Fusion, and High-Quality Recall Service settings are removed. Organize still uses the shared classification credential service in internal/host/classification_settings.go; that service is independent of recall.
+Models retains model management, local index repair through Recompute vectors (index_rebuild), and Recall verification. Verification runs local recall; the benchmark checkbox runs nine local rounds. Retrieval mode, Five-Axis Fusion, and High-Quality Recall Service settings are removed.
 
 ## Failure/compatibility rules
 
@@ -65,10 +67,10 @@ See [Go telemetry tests](../../apps/client2/internal/desktop/telemetry_test.go)
 and the bilingual [telemetry E2E](../../apps/client2/scripts/test-telemetry-e2e.mjs).
 
 <a id="req-ui-001"></a>
-### Requirement: [REQ-UI-001] Keep all 16 views and asset budgets
+### Requirement: [REQ-UI-001] Keep all 13 views and asset budgets
 
-Preserve `accounts`, `diary`, `grants`, `injection`, `models`, `organize`,
-`overview`, `quickpanel`, `recall`, `session-import`, `settings`, `space-members`,
+Preserve `accounts`, `diary`, `injection`, `models`,
+`overview`, `quickpanel`, `recall`, `settings`, `space-members`,
 `stats`, `storage`, `wizard`, and `workspace`. Update each view's prototype and
 production module together. Keep the shared fluid root scale and existing
 JavaScript, CSS, HTML, and single-file byte budgets.
@@ -76,9 +78,9 @@ JavaScript, CSS, HTML, and single-file byte budgets.
 The [prototype and budget check](../../apps/client2/scripts/test-prototype-and-budget.mjs)
 is part of [frontend CI](../../apps/client2/scripts/run-frontend-ci.mjs)
 (`Client2 frontend assets stay within deterministic size budgets`,
-`all 16 prototype pages match Client2 views, fluid tokens, and zero OpenAPI route gaps`).
+`all 13 prototype pages match Client2 views, fluid tokens, and zero OpenAPI route gaps`).
 View presence and asset size do not prove every workflow works; account/space
-operations, sync, grants, portable JSON import, organize, and model controls retain their own
+operations, sync, portable JSON import, and model controls retain their own
 functional acceptance requirements.
 
 Accounts & Spaces presents one Account & Sync card for identity, browser and
@@ -200,7 +202,7 @@ mock data proves native account or model behavior.
 <a id="req-ui-006"></a>
 ### Requirement: [REQ-UI-006] Warm Paper and Amber behavior
 
-Keep the zero-build frontend: three sidebar groups, amber active indicators,
+Keep the zero-build frontend: two sidebar groups, amber active indicators,
 elevated workspace card, 10px card/12px dialog radii, theme-matched backdrop,
 amber checkboxes/tab underlines, and segmented Theme/Layout/Language settings.
 Overview uses compact four-row recall stats with a full-table modal. Preserve

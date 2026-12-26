@@ -15,8 +15,8 @@ each scenario in process memory and never opens a user profile.
 
 Health is public. Ordinary fixture routes accept
 `Authorization: Bearer synthetic-preview-only`. Owner metadata routes require
-a separate synthetic scoped lease. The owner-session button on Grants or
-Statistics issues a fresh challenge through `POST /preview/owner-challenge`
+a separate synthetic scoped lease. The owner-session button on Statistics
+issues a fresh challenge through `POST /preview/owner-challenge`
 with the preview bearer and an empty JSON object. Prefix the returned
 `challenge` with `synthetic-owner-proof-` and send it once through
 `X-Respire-Handshake-Proof`. Challenges expire after 30 seconds. The handshake
@@ -112,11 +112,11 @@ Offline checks without opening sockets:
 
 ```sh
 node --test prototypes/mock-api/parity.test.mjs prototypes/mock-api/behavior.test.mjs prototypes/mock-api/gallery.test.mjs
-node --test --test-name-pattern="16 exact|all five|HTTP adapter|direct operation" prototypes/mock-api/server.test.mjs
+node --test --test-name-pattern="13 exact|all six|HTTP adapter|direct operation" prototypes/mock-api/server.test.mjs
 node process/scripts/validate-openspec.mjs
 ```
 
-The gallery inventory test checks all 16 filenames, local assets, control IDs,
+The gallery inventory test checks all 13 filenames, local assets, control IDs,
 script syntax, file caps and language policy; it does not claim browser layout
 or accessibility acceptance. The Coordinator runs native TCP and browser
 checks independently:

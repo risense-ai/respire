@@ -8,8 +8,8 @@ The import is **not ready for integration**. See
 preserved safety behavior, migration exceptions, and verification results.
 
 The application retains the source desktop shell, tray, onboarding, quick
-panel, memory views, diary, organize, session import, models, accounts and
-spaces, injection, access grants, settings, updates, operations, and
+panel, memory views, diary, models, accounts and
+spaces, injection, settings, updates, operations, and
 diagnostics. Model management retains GPU/CPU selection and the original
 uninstall workflow. Source preservation is not proof of compatibility with
 the monorepo Runtime.

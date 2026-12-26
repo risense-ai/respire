@@ -93,7 +93,7 @@ migration, model inference, or Windows process behavior.
   updates must not loosen the [LAN red lines](runtime-http-and-lan.md#failurecompatibility-rules).
 - Keep app build manifests independent. There is no root Cargo workspace joining
   Core, Runtime, and CLI. Use each component's manifest for builds and tests.
-- Keep [all 16 views](client2-gui.md#req-ui-001) and the requirements in their
+- Keep [all 13 views](client2-gui.md#req-ui-001) and the requirements in their
   owning subsystem references. Schema tests, component guards,
   UI preview, and real E2E each support only the claims they actually exercise.
 

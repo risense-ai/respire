@@ -4,16 +4,16 @@ import {readFile,readdir,stat} from "node:fs/promises";
 import {createContext,Script} from "node:vm";
 import {harness} from "./http-harness.mjs";
 
-const pages = ["wizard","overview","quickpanel","workspace","recall","diary","organize","models","storage","session-import","stats","accounts","grants","space-members","injection","settings"];
+const pages = ["wizard","overview","quickpanel","workspace","recall","diary","models","storage","stats","accounts","space-members","injection","settings"];
 const controls = {
   wizard:["action"],overview:["metrics","results"],quickpanel:["input","action","search"],
   workspace:["memory","edit","delete","editor","title","content","save","dismiss","first","mode","action"],
-  recall:["input","action"],diary:["input","date","action"],organize:["action","apply","suggest","suggestions"],
-  models:["operation","op-state","cancel"],storage:["export","restore"],"session-import":["action"],
+  recall:["input","action"],diary:["input","date","action"],
+  models:["operation","op-state","cancel"],storage:["export","restore"],
   stats:["metrics","mode","authorize","audit"],accounts:["sync","spaces","space-name","create"],
-  grants:["authorize"],"space-members":["space","role","input","action"],injection:["mode","action"],settings:["mode","action"]
+  "space-members":["space","role","input","action"],injection:["mode","action"],settings:["mode","action"]
 };
-test("16 page inventories, local assets and interaction targets (static, not browser rendering)",async()=>{
+test("13 page inventories, local assets and interaction targets (static, not browser rendering)",async()=>{
   const root = new URL("../pages/",import.meta.url);
   assert.deepEqual((await readdir(root)).filter(f=>f.endsWith(".html")).sort(),pages.map(p=>p+".html").sort());
   for (const page of pages) {
@@ -108,11 +108,7 @@ async function open(http,page,protocol = "http:",holdResponse,scenario = "multi-
     await el("authorize").click();
     assert.equal(el("notice").getAttribute("data-error"),undefined,el("notice").textContent);
   };
-  const revoke = () => {
-    const id = el("results").innerHTML.match(/data-id="([^"]+)">Revoke grant/)[1];
-    return el("results").onclick({target:{closest:()=>({dataset:{id}})}});
-  };
-  return {el,api,authorize,revoke,requests,refresh,settled,document,window,timers,root:()=>root};
+  return {el,api,authorize,requests,refresh,settled,document,window,timers,root:()=>root};
 }
 
 test("file wizard remounts after completing a synthetic login without HTTP",async()=>{
@@ -173,17 +169,10 @@ test("file sync finishes after switching away without updating the detached scre
   assert.equal(status.pending_outbox,0);
 });
 
-test("Grants and Statistics can each authorize and renew in HTTP and file page scripts",async()=>{
+test("Statistics can authorize and renew in HTTP and file page scripts",async()=>{
   const http = harness();
   try {
     for (const protocol of ["http:","file:"]) {
-      const grants = await open(http,"grants",protocol);
-      await grants.authorize();
-      await grants.revoke();
-      assert.match(grants.el("results").innerHTML,/Revoked/);
-      await grants.authorize();
-      assert.match(grants.el("results").innerHTML,/Revoked/);
-
       const stats = await open(http,"stats",protocol);
       await stats.authorize();
       assert.match(stats.el("metrics").innerHTML,/Total records.*500/);
@@ -194,22 +183,7 @@ test("Grants and Statistics can each authorize and renew in HTTP and file page s
       await stats.authorize();
       assert.match(stats.el("audit").innerHTML,/No pending sync conflicts/);
       assert.match(stats.el("results").innerHTML,/Design systems/);
-      if (protocol === "http:") {
-        const switched = await open(http,"grants",protocol);
-        await switched.authorize();
-        assert.match(switched.el("results").innerHTML,/Revoke grant/);
-        await switched.revoke();
-        assert.match(switched.el("results").innerHTML,/Revoked/);
-        await switched.api("/preview/account","POST",{id:"studio"});
-        await grants.refresh();
-        await grants.authorize();
-        assert.match(grants.el("results").innerHTML,/Revoked/);
-        assert.equal(stats.requests.filter(([method,path,status])=>method === "POST" && path === "/v1/auth/handshake" && status === 200).length,2);
-      } else {
-        await grants.api("/v1/spaces/archive","PATCH",{active:true});
-        await grants.authorize();
-        assert.match(grants.el("results").innerHTML,/Revoke grant/);
-      }
+      assert.equal(stats.requests.filter(([method,path,status])=>method === "POST" && path === "/v1/auth/handshake" && status === 200).length,protocol === "http:" ? 2 : 0);
     }
   } finally { http.close(); }
 });

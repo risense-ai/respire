@@ -94,18 +94,6 @@ test("Client2 core flows: overview, memory create/search/delete, spaces, and dia
           created_at: now.toISOString(),
         }] : []);
       },
-      grant_list: () => ok([{
-        id: "grant-1",
-        root_id: "seed-1",
-        label: "Fixture Grant Label",
-        revoked: false,
-      }]),
-      organize_suggestions: () => ok({
-        suggests: [{
-          orphan: { id: "seed-1", title: "Seeded Architecture Note" },
-          target: { id: "root-1", title: "Fixture Parent Node" },
-        }],
-      }),
     },
   };
 
@@ -193,13 +181,6 @@ test("Client2 core flows: overview, memory create/search/delete, spaces, and dia
     document.body.textContent.includes("Main Profile") &&
     document.body.textContent.includes("Work Space"),
   );
-
-  await page.goto(`${fixture.url}#grants`);
-  await page.waitForFunction(() => document.body.textContent.includes("Fixture Grant Label"));
-
-  await page.goto(`${fixture.url}#organize`);
-  await page.locator("[data-analyze=suggestions]").click();
-  await page.waitForFunction(() => document.querySelector("[data-report]")?.textContent.includes("Fixture Parent Node"));
 
   await page.goto(`${fixture.url}#settings`);
   await page.locator('[data-pref-group="closeBehavior"]').waitFor();

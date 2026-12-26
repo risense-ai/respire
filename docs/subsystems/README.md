@@ -11,7 +11,7 @@ The organization follows [Magpie's subsystem reference guide](https://github.com
 | Storage and Vault | [Database authority, migration, encryption, and credential custody](storage-and-vault.md) |
 | Core and models | [In-memory computation, model assets, probes, and shadow switching](core-and-models.md) |
 | CLI and MCP | [Commands, TUI, stdio tools, discovery, and Runtime supervision](cli-and-mcp.md) |
-| Client2 GUI | [Desktop host, 16 views, model progress, and visual behavior](client2-gui.md) |
+| Client2 GUI | [Desktop host, 13 views, model progress, and visual behavior](client2-gui.md) |
 | Contracts and SDKs | [OpenAPI, Core ABI, generated clients, and cross-component verification](contracts-and-sdks.md) |
 
 The owning references connect product requirements to code-level guard tests.

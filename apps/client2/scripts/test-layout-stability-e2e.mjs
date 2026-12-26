@@ -109,10 +109,6 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
         memory_list: () => success([memory]),
         memory_show: () => success({ entry: memory }),
         memory_revision: () => success([], { revision: "fixture" }),
-        organize_suggestions: () => success({ suggests: [{ orphan: memory, target: { title: "Fixture parent" } }] }),
-        session_import_targets: () => success([{ id: "codex", name: "Fixture source", installed: true }]),
-        session_import_preview: () => success({ sessions: [{ id: "session", platform: "Fixture session" }] }, { pending: 1 }),
-        grant_list: () => success([{ id: "grant", root_id: memory.id, label: "Fixture grant" }]),
         doctor: () => success([longText]),
       },
     };
@@ -286,22 +282,9 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       assert.notEqual(await page.locator('input[type="month"]').inputValue(), month);
       await page.locator(".calendar-day").first().click();
     });
-    await navigate("organize", "[data-report]");
-    await page.locator("[data-analyze=suggestions]").click();
-    await contains(page, "[data-report]", "Fixture parent");
-    await assertNoNestedScrollbars(page, "organize", ["[data-report]", "[data-ai]"]);
-    await navigate("session-import", "input[data-source=codex]");
-    await page.locator("[data-preview]").click();
-    await contains(page, "[data-preview-result]", "Fixture session");
-    const limit = page.locator("[data-limit]");
-    await limit.fill("42");
-    await limit.blur();
-    await assertNoNestedScrollbars(page, "session-import", ["[data-sources]", "[data-preview-result]", "[data-apply-result]"]);
     await navigate("injection", "[data-dev-integrations]");
     await page.locator("[data-dev-toggle=mcp]").waitFor();
     await assertNoNestedScrollbars(page, "injection", ["[data-dev-integrations]", "[data-agents]"]);
-    await navigate("grants", "[data-grants] .panel");
-    await contains(page, "[data-grants]", "Fixture grant");
 
     fixture.preferences.onboardingCompleted = false;
     fixture.preferences.onboardingStep = "model";

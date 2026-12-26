@@ -25,7 +25,6 @@ const STEP_ORDER = [
 "confirm",
 "execute",
 "agents",
-"import",
 ];
 
 const STEP_TITLES = {
@@ -38,7 +37,6 @@ device: i18nMessages.m2ba569c9b4c8c68b,
 confirm: i18nMessages.m36f33adaf0942634,
 execute: i18nMessages.mc0b3fbff51ccc40b,
 agents: i18nMessages.m09225fee469e33eb,
-import: i18nMessages.mbc3a954af6871f0e,
 };
 
 
@@ -131,7 +129,6 @@ device: renderDevice,
 confirm: renderConfirm,
 execute: renderExecute,
 agents: renderAgents,
-import: renderImport,
 }[wizard.state.step];
 (render || renderSync)(body);
 }
@@ -207,15 +204,11 @@ curatedModels: modelKit.CURATED_MODELS,
 defaultModel: DEFAULT_ID,
 defaultVariantForModel: modelKit.defaultVariantForModel,
 });
-const { renderAgents, renderImport } = agentSteps(wizard, {
-goto,
+const { renderAgents } = agentSteps(wizard, {
 connected,
 frame,
 root,
 render,
-backButton,
-ctx,
-pause,
 complete,
 });
 async function exitToModels() {
