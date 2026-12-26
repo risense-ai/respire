@@ -131,10 +131,10 @@ try {
     TestProcess -FilePath $installedBinary -Arguments @('--version') -Milliseconds 15000 -Output $versionOutput
     $info = Get-Content -LiteralPath $versionOutput -Raw | ConvertFrom-Json
     if ($info.version -cne $Version -or $info.platform -cne "windows-$Arch") { throw 'Installed product identity differs' }
-    $fontsOutput = Join-Path $Work 'installed-fonts.json'
-    TestProcess -FilePath $installedBinary -Arguments @('--headless', 'fonts') -Milliseconds 15000 -Output $fontsOutput
-    $fonts = Get-Content -LiteralPath $fontsOutput -Raw | ConvertFrom-Json
-    if (!$fonts.ok -or $fonts.result.Count -eq 0) { throw 'Installed product did not enumerate native fonts' }
+    $bootstrapOutput = Join-Path $Work 'installed-bootstrap-status.json'
+    TestProcess -FilePath $installedBinary -Arguments @('--headless', 'bootstrap-status') -Milliseconds 15000 -Output $bootstrapOutput
+    $bootstrap = Get-Content -LiteralPath $bootstrapOutput -Raw | ConvertFrom-Json
+    if (!$bootstrap.ok -or [string]::IsNullOrWhiteSpace($bootstrap.result.target)) { throw 'Installed product did not report native bootstrap target' }
 } finally {
     if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
         TestProcess -FilePath $uninstaller -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Milliseconds 60000

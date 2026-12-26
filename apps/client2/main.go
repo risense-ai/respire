@@ -15,7 +15,7 @@ import (
 	"respire-client2/internal/host"
 )
 
-var version = "2.1.2-dev.0"
+var version = "2.1.2-dev.1"
 
 func main() {
 	updater.HandleHelperMode()
@@ -45,12 +45,26 @@ func main() {
 }
 
 func headless(m *host.Manager) {
-	var result any
-	var err error
 	action := "status"
 	if len(os.Args) > 2 {
 		action = os.Args[2]
 	}
+	result, err := runHeadlessAction(m, action)
+	output := map[string]any{"ok": err == nil, "result": result, "task": m.TaskSnapshot()}
+	if err != nil {
+		output["error"] = err.Error()
+	}
+	if encodeErr := json.NewEncoder(os.Stdout).Encode(output); encodeErr != nil {
+		os.Exit(1)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func runHeadlessAction(m *host.Manager, action string) (any, error) {
+	var result any
+	var err error
 	switch action {
 	case "status":
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -81,14 +95,5 @@ func headless(m *host.Manager) {
 	default:
 		err = errors.New("supported actions: status, start, stop, install-runtime, runtime-release, rpc-status, proxy, bootstrap-status")
 	}
-	output := map[string]any{"ok": err == nil, "result": result, "task": m.TaskSnapshot()}
-	if err != nil {
-		output["error"] = err.Error()
-	}
-	if encodeErr := json.NewEncoder(os.Stdout).Encode(output); encodeErr != nil {
-		os.Exit(1)
-	}
-	if err != nil {
-		os.Exit(1)
-	}
+	return result, err
 }
