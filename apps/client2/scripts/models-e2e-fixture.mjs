@@ -20,6 +20,9 @@ const baseline = { model: "m3", variant: "quantized", engine: "cpu" };
 
 export async function startModelsFixture({ scenario = {} } = {}) {
   const preferences = { onboardingCompleted: true, language: "en", modelMirror: "auto" };
+  const lan = { lanEnabled: false, lanConfigured: false, lanTokenSource: "none", ...scenario.state?.lan };
+  const mcp = { localUrl: "http://127.0.0.1:15169/mcp", lanUrl: "http://192.0.2.10:15169/mcp" };
+  let tokenSequence = 0;
   const health = { instance_id: "fixture", account_id: "account", generation: 1,
     capabilities: ["openapi.v1", "sse.operations.v1"],
     inference: { phase: "idle", foreground: { active: 1, capacity: 2 }, background: { active: 0, capacity: 1 }, queued: 0, worker_pid: 4242 },
@@ -134,7 +137,20 @@ export async function startModelsFixture({ scenario = {} } = {}) {
     const reply = (result) => response.writeHead(200, { "Content-Type": "application/json" })
       .end(JSON.stringify({ ok: true, result }));
     switch (path) {
-      case "/api/state": return reply({ connected: true, version: "fixture", platform: "windows-amd64", health, preferences, task, ...scenario.state });
+      case "/api/state": return reply({ connected: true, version: "fixture", platform: "windows-amd64", health, preferences, task, ...scenario.state, lan });
+      case "/api/lan-set":
+        assert.equal(request.method, "POST");
+        assert.equal(typeof body.enabled, "boolean");
+        lan.lanConfigured = lan.lanEnabled = body.enabled;
+        return reply({ runtimeRunning: true, restarted: true });
+      case "/api/lan-token-reset":
+        assert.equal(request.method, "POST");
+        lan.lanTokenSource = "hash";
+        return reply({ token: `synthetic-lan-token-${++tokenSequence}` });
+      case "/api/lan-token-revoke":
+        assert.equal(request.method, "POST");
+        lan.lanTokenSource = "none";
+        return reply({ revoked: true });
       case "/api/live-telemetry":
         return reply(typeof scenario.liveTelemetry === "function" ? await scenario.liveTelemetry(health) : health);
       case "/api/window-hide":
@@ -285,13 +301,13 @@ export async function startModelsFixture({ scenario = {} } = {}) {
         request.on("close", () => clearInterval(keep));
         return;
       }
-      case "/api/integrations-state": return reply(scenario.integrations ?? {
+      case "/api/integrations-state": return reply({ mcp, ...(scenario.integrations ?? {
         genericPrompt: 'Configure Respire as an MCP server using command `rsrs` with arguments ["mcp"]. Preserve existing settings and verify the connection.',
         targets: [
           { id: "codex", name: "Codex", capability: "plugin", detected: true, installed: false, prompt: "Install the official Respire plugin for Codex from https://github.com/risense-ai/respire-codex following its README. Preserve existing settings and verify it works." },
           { id: "claude-code", name: "Claude Code", capability: "mcp", detected: true, installed: true },
         ],
-      });
+      }) });
       case "/api/stats": return reply(envelope());
       case "/api/telemetry-event": return reply({});
       case "/api/telemetry-preview":

@@ -11,25 +11,18 @@ import (
 	"time"
 )
 
-func TestDevClientVersionSelectsDevChannelInMemoryOnly(t *testing.T) {
+func TestUnifiedUpdateChannelPersistenceAndMigration(t *testing.T) {
 	m, err := newCLIInstaller(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ version, want string }{
-		{"", "stable"},
-		{"2.1.2", "stable"},
-		{"2.1.2-dev.0", "dev"},
-		{"v2.1.2-dev.0", "dev"},
-	} {
-		m.ClientVersion = tc.version
+	m.ClientVersion = "2.1.2-dev.2"
+	if p := m.Preferences(); p.RuntimeChannel != "stable" || p.ClientChannel != "stable" {
+		t.Fatalf("default channels on a dev build: %+v", p)
+	}
+	for _, channel := range []string{"dev", "stable"} {
 		p := m.Preferences()
-		if p.RuntimeChannel != tc.want || p.ClientChannel != tc.want {
-			t.Fatalf("version %q: runtime=%q client=%q, want both %q", tc.version, p.RuntimeChannel, p.ClientChannel, tc.want)
-		}
-		if m.prefs.RuntimeChannel != "stable" || m.prefs.ClientChannel != "stable" {
-			t.Fatalf("version %q: Preferences changed stored channels", tc.version)
-		}
+		p.ClientChannel = channel
 		if err := m.SavePreferences(p); err != nil {
 			t.Fatal(err)
 		}
@@ -41,8 +34,28 @@ func TestDevClientVersionSelectsDevChannelInMemoryOnly(t *testing.T) {
 		if err := json.Unmarshal(data, &stored); err != nil {
 			t.Fatal(err)
 		}
-		if stored["runtimeChannel"] != "stable" || stored["clientChannel"] != "stable" {
-			t.Fatalf("version %q: saved channels runtime=%v client=%v", tc.version, stored["runtimeChannel"], stored["clientChannel"])
+		if stored["runtimeChannel"] != channel || stored["clientChannel"] != channel {
+			t.Fatalf("saved channels runtime=%v client=%v, want %s", stored["runtimeChannel"], stored["clientChannel"], channel)
+		}
+		reloaded, err := newCLIInstaller(m.DataRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloaded.ClientVersion = m.ClientVersion
+		if got := reloaded.Preferences(); got.ClientChannel != channel || got.RuntimeChannel != channel {
+			t.Fatalf("reloaded channels: %+v, want %s", got, channel)
+		}
+	}
+	for _, tc := range []struct{ stored, want string }{
+		{`{"updateChannel":"dev"}`, "dev"},
+		{`{"updateChannel":"dev","clientChannel":"stable"}`, "stable"},
+		{`{"updateChannel":"dev","runtimeChannel":"stable"}`, "stable"},
+		{`{"clientChannel":"invalid","runtimeChannel":"dev"}`, "dev"},
+		{`{"clientChannel":"invalid","runtimeChannel":"invalid"}`, "stable"},
+	} {
+		got, err := loadPreferences([]byte(tc.stored))
+		if err != nil || got.ClientChannel != tc.want || got.RuntimeChannel != tc.want {
+			t.Fatalf("migration %s: %+v / %v, want %s", tc.stored, got, err, tc.want)
 		}
 	}
 }
@@ -110,7 +123,7 @@ func TestDeprecatedPreferencesRemainReadable(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !p.AutoRuntime || p.AutoUpdate || p.ClientAutoUpdate || p.RuntimeAutoUpdate ||
-			p.ClientChannel != "stable" || p.RuntimeChannel != "stable" || p.CloseBehavior != "tray" ||
+			p.ClientChannel != "dev" || p.RuntimeChannel != "dev" || p.CloseBehavior != "tray" ||
 			p.ClientUpdateInterval != "1h" || p.RuntimeUpdateInterval != "1h" {
 			t.Fatalf("retired fields altered the minimal policy: %+v", p)
 		}

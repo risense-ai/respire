@@ -27,8 +27,16 @@ func (d *desktop) refreshClient(parent context.Context) error {
 		return errors.New(i18n.Message65cc0dd41b56ae4e)
 	}
 	defer d.updateMu.Unlock()
+	channel := d.activeUpdateChannel()
 	if d.app.Updater.State() == updater.StateReady {
-		return nil
+		d.mu.Lock()
+		source := d.clientSource
+		pending := d.clientVersion != ""
+		d.mu.Unlock()
+		if source == channel && pending {
+			return nil
+		}
+		return errors.New("staged update belongs to a different channel")
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 	d.mu.Lock()
@@ -41,17 +49,17 @@ func (d *desktop) refreshClient(parent context.Context) error {
 		cancel()
 	}()
 	r, err := d.app.Updater.Check(ctx)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.activeUpdateChannel() != channel || errors.Is(ctx.Err(), context.Canceled) {
+		return context.Canceled
+	}
 	if err == nil && r == nil {
-		d.mu.Lock()
-		d.clientVersion, d.clientNotes, d.clientSource = "", "", d.m.Preferences().ClientChannel
-		d.mu.Unlock()
+		d.clientVersion, d.clientNotes, d.clientSource = "", "", channel
 	}
 	if err == nil && r != nil {
-		d.mu.Lock()
 		d.clientVersion, d.clientNotes, d.clientSource = r.Version, r.Notes, r.Channel
-		d.mu.Unlock()
 	}
-	d.mu.Lock()
 	d.clientError = ""
 	if errors.Is(err, context.Canceled) {
 		err = errors.New(i18n.Messageae5009c1eee90a0b)
@@ -59,7 +67,6 @@ func (d *desktop) refreshClient(parent context.Context) error {
 	if err != nil {
 		d.clientError = err.Error()
 	}
-	d.mu.Unlock()
 	return err
 }
 
@@ -124,8 +131,19 @@ func (d *desktop) savePreferences(p host.Preferences) error {
 		}
 	}
 	languageChanged := p.Language != d.m.Preferences().Language
+	prevChannel := d.m.Preferences().ClientChannel
 	if err := d.m.SavePreferences(p); err != nil {
 		return err
+	}
+	if channel := d.m.Preferences().ClientChannel; channel != prevChannel {
+		d.mu.Lock()
+		cancel := d.updateCancel
+		d.clientVersion, d.clientNotes, d.clientError = "", "", ""
+		d.clientSource = channel
+		d.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
 	}
 	if !p.TelemetryEnabled {
 		if err := d.telemetry.disableAndPurge(d); err != nil {

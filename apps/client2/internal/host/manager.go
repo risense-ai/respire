@@ -16,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/mod/semver"
 )
 
 type Preferences struct {
@@ -124,6 +122,13 @@ func migratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 // MigratePreferences is the exported form used when importing preference
 // backups produced by older builds.
 func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Preferences {
+	if stored != nil && string(stored["updateChannel"]) == `"dev"` {
+		_, clientPresent := stored["clientChannel"]
+		_, runtimePresent := stored["runtimeChannel"]
+		if !clientPresent && !runtimePresent {
+			p.ClientChannel, p.RuntimeChannel = "dev", "dev"
+		}
+	}
 	// Preserve either component's explicit opt-out when merging update controls.
 	if string(stored["clientAutoUpdate"]) == "false" || string(stored["runtimeAutoUpdate"]) == "false" {
 		p.AutoUpdate = false
@@ -178,7 +183,14 @@ func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 // Retired controls remain deserializable, but cannot select another policy.
 func desktopPreferences(p Preferences) Preferences {
 	p.AutoRuntime = true
-	p.RuntimeChannel, p.ClientChannel = "stable", "stable"
+	channel := p.ClientChannel
+	if channel != "stable" && channel != "dev" {
+		channel = p.RuntimeChannel
+	}
+	if channel != "dev" {
+		channel = "stable"
+	}
+	p.ClientChannel, p.RuntimeChannel = channel, channel
 	p.CloseBehavior = "tray"
 	p.ClientUpdateInterval, p.RuntimeUpdateInterval = "1h", "1h"
 	p.ClientAutoUpdate, p.RuntimeAutoUpdate = p.AutoUpdate, p.AutoUpdate
@@ -435,12 +447,7 @@ func writeJSON(path string, value any) error {
 func (m *Manager) Preferences() Preferences {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p := m.prefs
-	if semver.Prerelease("v"+strings.TrimPrefix(m.ClientVersion, "v")) != "" {
-		p.RuntimeChannel = "dev"
-		p.ClientChannel = "dev"
-	}
-	return p
+	return m.prefs
 }
 
 func (m *Manager) SavePreferences(p Preferences) error {

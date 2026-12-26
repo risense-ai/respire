@@ -269,7 +269,7 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
     });
     await navigate("injection", "[data-agents]");
     await page.locator("[data-copy-generic]:enabled").waitFor();
-    await assertNoNestedScrollbars(page, "injection", ["[data-agents]"]);
+    await assertNoNestedScrollbars(page, "injection", ["[data-agents]", "[data-mcp-panel]"]);
 
     fixture.preferences.onboardingCompleted = false;
     fixture.preferences.onboardingStep = "model";
