@@ -162,6 +162,9 @@ impl Core {
         }
         let mut response: Value =
             serde_json::from_slice(&bytes).context("invalid Core response JSON")?;
+        if let Some(completed) = response["last_inference_unix"].as_u64() {
+            worker::inference_completed(completed);
+        }
         if code != 0 {
             bail!("Core error {code}: {}", response["error"]["message"]);
         }
@@ -184,6 +187,9 @@ impl Core {
         }
         let mut response: Value =
             serde_json::from_slice(&bytes).context("invalid Core model response")?;
+        if let Some(completed) = response["last_inference_unix"].as_u64() {
+            worker::inference_completed(completed);
+        }
         anyhow::ensure!(
             code == 0,
             "Core error {code}: {}",
@@ -225,6 +231,9 @@ impl Core {
         }
         let mut response: Value =
             serde_json::from_slice(&bytes).context("invalid model input response")?;
+        if let Some(completed) = response["last_inference_unix"].as_u64() {
+            worker::inference_completed(completed);
+        }
         anyhow::ensure!(
             code == 0,
             "Core error {code}: {}",

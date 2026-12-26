@@ -133,7 +133,7 @@ impl RuntimeLibrary<'_> {
             // Windows requires staged SQLite children to be closed before the
             // native directory move. The serving profile and Vault stay fenced.
             drop(child_lock);
-            child.publish(&serde_json::to_vec(&[nonce, sealed])?, || {
+            let published = child.publish(&serde_json::to_vec(&[nonce, sealed])?, || {
                 if confirm_current() && admit() {
                     Ok(())
                 } else {
@@ -141,7 +141,9 @@ impl RuntimeLibrary<'_> {
                         std::io::ErrorKind::PermissionDenied, DeviceSpaceAuthorityChanged,
                     ))
                 }
-            })?;
+            });
+            crate::transport::local::invalidate_status_snapshot();
+            published?;
             Ok(item(id, name))
         })
     }

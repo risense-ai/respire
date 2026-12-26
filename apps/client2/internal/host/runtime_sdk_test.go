@@ -374,10 +374,10 @@ func TestRuntimeSDKReadHandlers(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/status/light":
 			light = true
-			io.WriteString(w, `{"space_id":"child-space","memory_count":42,"local_total":55,"diary_count":3,"indexed_count":40,"last_updated_at":"2026-12-13T00:00:00Z","retrieval_index":{"state":"failed","running":false,"scheduled":false,"error":"disk full"},"model_operation":{"active":true,"phase":"download","done":3,"total":10}}`)
+			io.WriteString(w, `{"space_id":"child-space","memory_count":42,"local_total":55,"diary_count":3,"indexed_count":40,"last_updated_at":"2026-12-13T00:00:00Z","retrieval_index":{"state":"failed","running":false,"scheduled":false,"error":"disk full"},"model_operation":{"active":true,"phase":"download","done":3,"total":10},"inference":{"last_inference_unix":1700000100}}`)
 		case "/v1/sync/status":
 			syncStatus = true
-			io.WriteString(w, `{"space_id":"child-space","state":"idle","pending_outbox":8,"conflicts":2,"remote_alive":39,"pulled":5,"pushed":3,"error":"last warn","remote_configured":true,"autosync":true,"server_addr":"https://sync.example","sync_scheduler":{"state":"idle","last_success_unix":1700000123}}`)
+			io.WriteString(w, `{"space_id":"child-space","state":"idle","pending_outbox":8,"conflicts":2,"remote_alive":39,"pulled":5,"pushed":3,"error":"last warn","remote_configured":true,"autosync":true,"server_addr":"https://sync.example","sync_scheduler":{"state":"idle","last_success_unix":1700000123},"last_success_at":"2026-12-13T00:00:00Z","last_sync_at":"2026-12-12T00:00:00Z"}`)
 		case "/v1/host/account":
 			account = true
 			io.WriteString(w, `{"signed_in":true,"account_id":"owner","transaction_state":"none"}`)
@@ -414,6 +414,7 @@ func TestRuntimeSDKReadHandlers(t *testing.T) {
 			RetrievalIndex map[string]any `json:"retrieval_index"`
 			ModelOperation map[string]any `json:"model_operation"`
 			SyncScheduler  map[string]any `json:"sync_scheduler"`
+			Inference      map[string]any `json:"inference"`
 			Session        struct {
 				User     string `json:"user"`
 				HasKeys  bool   `json:"has_local_keys"`
@@ -426,6 +427,8 @@ func TestRuntimeSDKReadHandlers(t *testing.T) {
 				Pulled      int    `json:"pulled"`
 				Pushed      int    `json:"pushed"`
 				Error       string `json:"error"`
+				LastSuccess string `json:"last_success_at"`
+				LastSync    string `json:"last_sync_at"`
 			} `json:"sync_live"`
 		} `json:"summary"`
 	}
@@ -439,6 +442,9 @@ func TestRuntimeSDKReadHandlers(t *testing.T) {
 		envelope.Summary.RetrievalIndex["state"] != "failed" || envelope.Summary.RetrievalIndex["error"] != "disk full" ||
 		envelope.Summary.ModelOperation["active"] != true ||
 		envelope.Summary.SyncScheduler["last_success_unix"] != float64(1700000123) ||
+		envelope.Summary.Inference["last_inference_unix"] != float64(1700000100) ||
+		envelope.Summary.Sync.LastSuccess != "2026-12-13T00:00:00Z" ||
+		envelope.Summary.Sync.LastSync != "2026-12-12T00:00:00Z" ||
 		envelope.Summary.Sync.Pending != 8 || envelope.Summary.Sync.Conflicts != 2 || envelope.Summary.Sync.RemoteAlive != 39 ||
 		envelope.Summary.Sync.Pulled != 5 || envelope.Summary.Sync.Pushed != 3 || envelope.Summary.Sync.Error != "last warn" {
 		t.Fatalf("status fields were lost: %s", raw)

@@ -28,6 +28,19 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
+static LAST_INFERENCE_UNIX: AtomicU64 = AtomicU64::new(0);
+
+/// Process-local completion time. Reading this never starts or contacts Core.
+pub fn last_inference_unix() -> Option<u64> {
+    match LAST_INFERENCE_UNIX.load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value),
+    }
+}
+
+pub(crate) fn inference_completed(completed: u64) {
+    LAST_INFERENCE_UNIX.fetch_max(completed, Ordering::Relaxed);
+}
 static PROCESS: Mutex<Option<Arc<Process>>> = Mutex::new(None);
 static ACTIVE_CALLBACKS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "native-fault-tests")]
@@ -42,37 +55,8 @@ struct Pending {
     started: Instant,
 }
 
-#[derive(serde::Serialize)]
-struct RequestFrame<'a> {
-    id: u64,
-    operation: &'a str,
-    payload: &'a Value,
-    index_root: Option<std::path::PathBuf>,
-    transport: bool,
-    selection: Option<crate::profiles::Selection>,
-}
-
-#[derive(serde::Serialize)]
-struct ResponseFrame<'a> {
-    id: u64,
-    #[serde(flatten)]
-    body: ResponseBody<'a>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum ResponseBody<'a> {
-    Result { result: &'a Value },
-    Error { error: String },
-    Callback { callback: &'a Value },
-    CallbackResult { callback_result: &'a Value },
-    CallbackError { callback_error: String },
-}
-
-#[derive(serde::Serialize)]
-struct HeartbeatFrame<'a> {
-    heartbeat: &'a Value,
-}
+mod wire;
+use wire::*;
 
 struct Process {
     child: Mutex<Child>,
@@ -396,6 +380,9 @@ fn start_process(
                 break;
             }
         };
+        if let Some(completed) = frame["last_inference_unix"].as_u64() {
+            inference_completed(completed);
+        }
         if reader.retired.load(Ordering::Acquire) {
             break;
         }
@@ -596,3 +583,5 @@ pub use fixtures::fixture_control;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod inference_binary_tests;

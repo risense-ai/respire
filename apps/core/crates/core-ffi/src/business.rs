@@ -127,6 +127,7 @@ impl External<'_> {
         ensure!(vector.len() == self.profile.dimensions && vector.iter().all(|value| value.is_finite()), "embedding transport dimensions or values are invalid");
         let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
         ensure!(norm.is_finite() && norm > 1e-8, "invalid embedding transport norm");
+        respire_core::inference_activity::completed();
         if self.profile.normalize { for value in &mut vector { *value /= norm; } }
         Ok(vector)
     }

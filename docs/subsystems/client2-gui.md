@@ -248,8 +248,15 @@ Settings also exposes a LAN Sharing panel (off by default, `client.json`
 `POST /api/lan-token-reset`, and `POST /api/lan-token-revoke`: generated LAN
 tokens are displayed once with Copy/Dismiss actions and never persisted in web
 storage. Live inference telemetry uses `GET /api/live-telemetry` at one-second
-intervals. Quickpanel has fixed height and overlay notices, with no notice-induced
-body scrolling. Updates retain compact single-row actions and change Download
+intervals. At 360px width, Quickpanel fits its height to a two-column, three-row
+grid: Local Memories, Cloud Memories, Pending Sync, Index Status, Last Inference
+Time, and Last Sync Time. It has no Sync or Inference & Index detail tables.
+Times wrap without clipping; missing times display localized Never. Inference
+uses the process-local `inference.last_inference_unix` health snapshot; sync uses
+`last_success_at` / `last_sync_at`, with the scheduler's `last_success_unix`
+retained for legacy Runtime replies. Notices overlay the panel without shifting
+its height. `test-quickpanel-e2e.mjs` covers both languages, scaling, times,
+buttons, and zero scrollbars. Updates retain compact single-row actions and change Download
 to Restart & apply when staged. The setup preset remains Granite 311M R2
 (`quint8_avx2`). Host preference and bridge behavior has direct checks
 (`TestPatchPreferencesKeepsUnsentFields`,

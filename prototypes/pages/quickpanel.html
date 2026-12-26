@@ -13,8 +13,12 @@
   <aside aria-label="Navigation"></aside>
   <main>
     <div class="toolbar"><span>Studio / Quick panel</span><label>Scenario <select id="scenario"></select></label></div>
-    <section class="heading"><h1>Quick capture</h1><p>Keep a thought or recall a note without leaving the panel.</p></section>
-    <article><label>Note or search term<textarea id='input' required></textarea></label><div class='actions'><button id='action'>Save note</button><button class='secondary' id='search'>Recall</button></div><div id='results'></div></article>
+    <section class="heading"><h1>Tray quick panel</h1><p>Six status cards in a compact two-column grid.</p></section>
+    <article style="width:360px;max-width:100%;box-sizing:border-box">
+      <div id="metrics" class="cards" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px"></div>
+      <div class="actions"><button id="sync">Sync now</button><button class="secondary" id="open">Open Respire</button></div>
+      <div id="results"></div>
+    </article>
     <p id="notice" role="status" aria-live="polite"></p>
   </main>
 </body>

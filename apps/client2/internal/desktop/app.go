@@ -150,7 +150,7 @@ func Run(m *host.Manager, buildVersion string) {
 	// Tray quick panel: a frameless popup anchored to the tray icon; it hides
 	// itself on focus loss so a tray click toggles it like a flyout.
 	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "quickpanel", Title: "Respire", Width: 360, Height: 640,
+		Name: "quickpanel", Title: "Respire", Width: 360, Height: 320,
 		URL: "/quickpanel.html", Hidden: true, Frameless: true, AlwaysOnTop: true,
 		DisableResize: true, HideOnFocusLost: true, HideOnEscape: true,
 		DefaultContextMenuDisabled: true,

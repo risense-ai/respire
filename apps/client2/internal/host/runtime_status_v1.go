@@ -40,6 +40,7 @@ func (m *Manager) statusSummary(ctx context.Context, client *runtimesdk.Client, 
 		"workspace":      health.WorkspaceMode,
 		"account_id":     health.AccountId,
 		"session":        session,
+		"inference":      health.Inference,
 	}
 	profile, err := m.coreConfigProfile()
 	if err != nil {
@@ -91,6 +92,7 @@ func (m *Manager) statusSummary(ctx context.Context, client *runtimesdk.Client, 
 		LastUpdatedAt  *string        `json:"last_updated_at"`
 		RetrievalIndex map[string]any `json:"retrieval_index"`
 		ModelOperation map[string]any `json:"model_operation"`
+		Inference      map[string]any `json:"inference"`
 	}
 	if err := json.Unmarshal(raw, &light); err != nil ||
 		light.SpaceId == nil || *light.SpaceId == "" ||
@@ -117,6 +119,9 @@ func (m *Manager) statusSummary(ctx context.Context, client *runtimesdk.Client, 
 		Autosync         *bool                              `json:"autosync"`
 		ServerAddr       *string                            `json:"server_addr"`
 		SyncScheduler    map[string]any                     `json:"sync_scheduler"`
+		LastSuccessAt    *string                            `json:"last_success_at"`
+		LastSyncAt       *string                            `json:"last_sync_at"`
+		LastSyncedAt     *string                            `json:"last_synced_at"`
 	}
 	if err := json.Unmarshal(raw, &syncStatus); err != nil ||
 		syncStatus.SpaceId == nil || *syncStatus.SpaceId == "" ||
@@ -157,6 +162,9 @@ func (m *Manager) statusSummary(ctx context.Context, client *runtimesdk.Client, 
 	if light.ModelOperation != nil {
 		summary["model_operation"] = light.ModelOperation
 	}
+	if light.Inference != nil {
+		summary["inference"] = light.Inference
+	}
 	if syncStatus.ServerAddr != nil {
 		summary["server_addr"] = *syncStatus.ServerAddr
 	}
@@ -177,6 +185,15 @@ func (m *Manager) statusSummary(ctx context.Context, client *runtimesdk.Client, 
 	}
 	if syncStatus.Error != nil {
 		syncLive["error"] = *syncStatus.Error
+	}
+	for key, value := range map[string]*string{
+		"last_success_at": syncStatus.LastSuccessAt,
+		"last_sync_at":    syncStatus.LastSyncAt,
+		"last_synced_at":  syncStatus.LastSyncedAt,
+	} {
+		if value != nil {
+			syncLive[key] = *value
+		}
 	}
 	summary["sync_live"] = syncLive
 	return summary, nil

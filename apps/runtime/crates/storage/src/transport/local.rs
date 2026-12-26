@@ -17,6 +17,8 @@ use super::MemoryTransport;
 use crate::memory::model::StoredMemory;
 
 mod catalog;
+mod status_snapshot;
+pub use status_snapshot::{StatusSnapshot, cached_status_snapshot, status_snapshot_epoch, invalidate_status_snapshot};
 pub use catalog::ActiveTreeCatalog;
 mod feedback;
 pub use feedback::{FeedbackCounts, QueryFeedbackInputError};
@@ -152,7 +154,9 @@ impl LocalStore {
                 .with_context(|| format!("failed to create data dir: {}", parent.display()))?;
             respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
         }
-        let store = Self { connection: startup_schema::open(path, initial_model)? };
+        let mut store = Self { connection: startup_schema::open(path, initial_model)? };
+        status_snapshot::observe(&mut store.connection);
+        invalidate_status_snapshot();
         store.maintain_sync_storage()?;
         Ok(store)
     }
@@ -178,7 +182,7 @@ impl LocalStore {
         if budget.is_some() {
             flags |= OpenFlags::SQLITE_OPEN_NOFOLLOW;
         }
-        let connection = Connection::open_with_flags(path, flags)
+        let mut connection = Connection::open_with_flags(path, flags)
         .with_context(|| {
             format!("failed to open initialized local memory db: {}", path.display())
         })?;
@@ -189,6 +193,7 @@ impl LocalStore {
         connection
             .prepare("SELECT seq, op_id, state FROM sync_outbox LIMIT 0")
             .context("runtime library schema is not initialized")?;
+        status_snapshot::observe(&mut connection);
         Ok(Self { connection })
     }
 

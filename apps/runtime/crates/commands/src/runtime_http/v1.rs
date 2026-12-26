@@ -56,6 +56,8 @@ mod private_model_install;
 mod private_model_route;
 mod problem;
 mod reads;
+#[path = "v1/light_snapshot.rs"]
+mod light_snapshot;
 mod recall;
 mod recall_dispatch;
 mod registration;

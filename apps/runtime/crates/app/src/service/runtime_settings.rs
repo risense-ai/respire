@@ -37,8 +37,11 @@ pub fn subtree_members(
 /// a 389MB ONNX (~2s); on Windows each fork also popped a console, stacking into "startup freeze".
 /// status does not need vectors, so this path skips one model load.
 pub fn status_light() -> Result<StatusInfo> {
-    let (root, store) = open_store_with_profile()?;
-    let (local_total, local_alive, max_updated_at) = store.status_summary()?;
+    let root = data_dir();
+    let snapshot = crate::transport::local::cached_status_snapshot(&database_path(&root)?)
+        .context("Runtime status snapshot is not available yet")?;
+    let (local_total, local_alive, max_updated_at) =
+        (snapshot.local_total, snapshot.local_alive, snapshot.max_updated_at);
     Ok(StatusInfo {
         local_total,
         local_alive,

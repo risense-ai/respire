@@ -565,13 +565,14 @@ pub fn handle_parsed_http_rpc_deferred(
     Ok(dispatch_deferred_with_lan(request, &tx, lan_fp, action))
 }
 
-fn inference_health_status() -> Value {
-    if !store_ready() {
-        return json!({"state":"locked","reason":"host_key_required"});
-    }
-    match respire_app::memory::onnx::inference_status() {
+pub(crate) fn inference_health_status() -> Value {
+    let mut status = if !store_ready() {
+        json!({"state":"locked","reason":"host_key_required"})
+    } else { match respire_app::core_sdk::worker::status() {
         Ok(status) => status,
         Err(error) => json!({"state":"error","error":format!("{error:#}")}),
-    }
+    }};
+    status["last_inference_unix"] = json!(respire_app::core_sdk::worker::last_inference_unix());
+    status
 }
 
