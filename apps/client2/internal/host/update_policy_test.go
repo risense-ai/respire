@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+func TestMigratePreferencesPreservesComponentOptOut(t *testing.T) {
+	for _, key := range []string{"clientAutoUpdate", "runtimeAutoUpdate"} {
+		stored := map[string]json.RawMessage{key: json.RawMessage("false"), "autoUpdate": json.RawMessage("true")}
+		got := MigratePreferences(defaultPreferences(), stored)
+		if got.AutoUpdate || got.ClientAutoUpdate || got.RuntimeAutoUpdate {
+			t.Errorf("%s opt-out lost: %+v", key, got)
+		}
+	}
+}
+
 func TestAppLanguageSyncPreservesClientConfiguration(t *testing.T) {
 	root := t.TempDir()
 	m, err := newCLIInstaller(root)

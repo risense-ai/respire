@@ -55,12 +55,18 @@ type clientInstaller interface {
 // stageUpdates returns whether Runtime activation remains pending. A nil install
 // error alone is insufficient: automatic activation can deliberately defer.
 func stageUpdates(ctx context.Context, components componentInstaller, client clientInstaller, target host.InstalledRuntime, clientPending bool) (bool, error) {
-	if err := components.InstallRuntime(true, true); err != nil {
-		return true, err
-	}
 	current, err := components.RuntimeIsCurrent(ctx, target)
 	if err != nil {
 		return true, err
+	}
+	if !current {
+		if err := components.InstallRuntime(true, true); err != nil {
+			return true, err
+		}
+		current, err = components.RuntimeIsCurrent(ctx, target)
+		if err != nil {
+			return true, err
+		}
 	}
 	if err := components.InstallCLI(ctx); err != nil {
 		return true, err

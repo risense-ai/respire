@@ -49,6 +49,14 @@ func (m *fixtureComponentInstaller) RuntimeIsCurrent(context.Context, host.Insta
 	return !m.busy, nil
 }
 
+func TestStageUpdatesSkipsCurrentRuntime(t *testing.T) {
+	components := &fixtureComponentInstaller{}
+	pending, err := stageUpdates(t.Context(), components, nil, host.InstalledRuntime{Version: "3.0.0"}, false)
+	if err != nil || pending || components.runtimeCalls != 0 || components.cliCalls != 1 {
+		t.Fatalf("pending=%v components=%+v err=%v", pending, components, err)
+	}
+}
+
 func TestUnifiedApplyRetriesRealUpdaterDownloadAfterError(t *testing.T) {
 	// Wails stages beside its resolved executable. Redirect that target into
 	// this test's directory without invoking a swap helper or restarting.
@@ -123,7 +131,7 @@ func TestUnifiedApplyKeepsDeferredRuntimePendingWithinHour(t *testing.T) {
 	if err := u.apply(t.Context(), apply); err != nil {
 		t.Fatal(err)
 	}
-	if u.current().Available || components.runtimeCalls != 2 || components.cliCalls != 2 {
+	if u.current().Available || components.runtimeCalls != 1 || components.cliCalls != 2 {
 		t.Fatalf("idle apply=%+v / %+v", u.current(), components)
 	}
 }

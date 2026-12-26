@@ -122,6 +122,10 @@ func migratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 // MigratePreferences is the exported form used when importing preference
 // backups produced by older builds.
 func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Preferences {
+	// Preserve either component's explicit opt-out when merging update controls.
+	if string(stored["clientAutoUpdate"]) == "false" || string(stored["runtimeAutoUpdate"]) == "false" {
+		p.AutoUpdate = false
+	}
 	if _, ok := stored["telemetryEnabled"]; !ok {
 		p.TelemetryEnabled = true
 	}
