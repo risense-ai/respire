@@ -6,7 +6,7 @@
     "downloadModel"
   ],
   "mockInputs": {
-    "downloadModel": "granite-97m-r2"
+    "downloadModel": "m3"
   },
   "steps": [
     {

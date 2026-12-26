@@ -49,7 +49,7 @@ export async function prepareProbeAndDelete(runtime) {
     };
   }
   const activeId = 'granite-311m-r2';
-  const candidateId = 'bge-base-zh-v1.5';
+  const candidateId = 'm3';
   const activeProfile = await stageManaged(activeId, 'model_quint8_avx2.onnx');
   const candidateProfile = await stageManaged(candidateId, 'model_quantized.onnx');
   await writeFile(join(root, 'embedding-profiles-v1.json'), JSON.stringify({
