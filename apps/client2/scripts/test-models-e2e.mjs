@@ -117,8 +117,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         const { page, fixture } = await openModels(t, { scenario: { active } });
         if (language === "zh") {
           await page.locator("#language-dropdown button").click();
+          const reloaded = page.waitForEvent("load");
           await page.locator('#language-dropdown [data-value="zh"]').click();
+          await reloaded;
           await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
+          await page.locator('[data-catalog-model="granite-311m-r2"]').waitFor();
+          await page.locator('[data-model-dock] [data-catalog-action]').first().waitFor();
         }
         assert.deepEqual(await page.locator("[data-catalog-model]").evaluateAll(nodes =>
           nodes.map(node => node.dataset.catalogModel)), [large, "m3"]);

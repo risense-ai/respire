@@ -48,7 +48,9 @@ test("local recall verification, benchmark and vector repair remain available in
   await query.scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(shots, "local-recall-en.png"), fullPage: true });
   await page.locator("#language-dropdown button").click();
+  const reloaded = page.waitForEvent("load");
   await page.locator('#language-dropdown [data-value="zh"]').click();
+  await reloaded;
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.locator('[data-model="rebuild"]').waitFor();
   await query.waitFor();

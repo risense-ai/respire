@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 type Preferences struct {
@@ -430,7 +432,16 @@ func writeJSON(path string, value any) error {
 	return os.Rename(tmp, path)
 }
 
-func (m *Manager) Preferences() Preferences { m.mu.Lock(); defer m.mu.Unlock(); return m.prefs }
+func (m *Manager) Preferences() Preferences {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.prefs
+	if semver.Prerelease("v"+strings.TrimPrefix(m.ClientVersion, "v")) != "" {
+		p.RuntimeChannel = "dev"
+		p.ClientChannel = "dev"
+	}
+	return p
+}
 
 func (m *Manager) SavePreferences(p Preferences) error {
 	p = desktopPreferences(p)
