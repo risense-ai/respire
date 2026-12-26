@@ -101,6 +101,8 @@ func (d *desktop) fetchUpdateSnapshot(ctx context.Context) updateSnapshot {
 			if _, _, healthErr := d.m.Health(ctx); host.IsUnavailable(healthErr) {
 				if installed, instErr := d.m.Installed(); instErr == nil {
 					runtimeAvailable = installed.Version != runtimeTarget.Version || installed.SHA256 != runtimeTarget.SHA256
+				} else {
+					failures = append(failures, instErr.Error())
 				}
 			} else {
 				runtimeAvailable = true
