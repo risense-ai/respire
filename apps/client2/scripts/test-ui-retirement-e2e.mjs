@@ -139,29 +139,29 @@ for (const language of ["en", "zh"]) {
     await shot(page, "agents-discovery-completed", language);
   });
 
-  test(`Issue 335: agent Apply completes while configuration runs in background (${language})`, { timeout: 30000 }, async t => {
+  test(`Issue 335: onboarding agents step stays read-only with copy-prompt actions (${language})`, { timeout: 30000 }, async t => {
     const { fixture, page, context } = await open(t, language, { onboarding: true });
-    const toggles = [];
-    let releaseToggle;
-    const pending = new Promise(resolve => { releaseToggle = resolve; });
-    t.after(() => releaseToggle());
-    await context.route("**/api/integrations-toggle", async route => {
-      toggles.push(route.request().postDataJSON());
-      await pending;
-      await route.fulfill({ json: { ok: true, result: { queued: true } } });
+    let toggleCalls = 0;
+    await context.route("**/api/integrations-state", route => route.fulfill({
+      json: {
+        ok: true,
+        result: {
+          targets: [{ id: "codex", name: "Codex", detected: true, installed: false, prompt: "Install Respire MCP in Codex" }],
+        },
+      },
+    }));
+    await context.route("**/api/integrations-toggle", route => {
+      toggleCalls += 1;
+      return route.fulfill({ json: { ok: true, result: { queued: true } } });
     });
     await page.goto(`${fixture.url}#overview`);
-    await page.locator('#onboarding [data-agent-target="codex"]').waitFor();
-    await page.locator('#onboarding [data-agent-target="claude"]').uncheck();
-    await shot(page, "agents-apply", language);
-    const request = page.waitForRequest("**/api/integrations-toggle");
-    await page.locator("#onboarding [data-agent-apply]").click();
-    await request;
+    await page.locator("#onboarding [data-agent-list] [data-copy-generic]").waitFor();
+    assert.equal(await page.locator("#onboarding [data-agent-apply]").count(), 0);
+    assert.match(await page.locator("#onboarding [data-agent-list]").textContent(), /Codex/i);
+    await shot(page, "agents-readonly", language);
+    await page.locator("#onboarding [data-finish]").click();
     await completed(page, fixture);
-    assert.deepEqual(toggles, [{ kind: "agent", id: "codex", enable: true }]);
-    const response = page.waitForResponse("**/api/integrations-toggle");
-    releaseToggle();
-    await response;
-    await shot(page, "agents-apply-completed", language);
+    assert.equal(toggleCalls, 0);
+    await shot(page, "agents-readonly-completed", language);
   });
 }
