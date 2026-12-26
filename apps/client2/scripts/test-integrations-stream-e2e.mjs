@@ -112,7 +112,6 @@ for (const language of ["en", "zh"]) {
     assert.equal(await page.evaluate(() => window.__copied[1]), genericPrompt);
     await screenshot(page, `onboarding-agents-${language}.png`);
     await root.locator("[data-finish]").click();
-    await root.locator("[data-finish-import]").click();
     await root.waitFor({ state: "hidden" });
     assert.equal(fixture.preferences.onboardingCompleted, true);
   });
