@@ -81,9 +81,10 @@ const binary = (path) => {
   const info = JSON.parse(command(path, ['--version'], {env: checkEnv, timeout: 15000}));
   assert.equal(info.version, version);
   assert.equal(info.platform, target);
-  const fonts = JSON.parse(command(path, ['--headless', 'fonts'], {env: checkEnv, timeout: 15000}));
-  assert.equal(fonts.ok, true);
-  assert(Array.isArray(fonts.result) && fonts.result.length > 0, 'No system fonts returned');
+  const bootstrap = JSON.parse(command(path, ['--headless', 'bootstrap-status'], {env: checkEnv, timeout: 15000}));
+  assert.equal(bootstrap.ok, true);
+  assert.equal(typeof bootstrap.result?.target, 'string');
+  assert(bootstrap.result.target.length > 0, 'Missing native runtime target');
 };
 let mounted = false;
 try {

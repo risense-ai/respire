@@ -1,12 +1,81 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"respire-client2/internal/host"
 )
+
+func TestReleaseSmokeHeadlessActionsRemainSupported(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client2", "preferences.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte(`{"theme":"dark","language":"en"}`)
+	if err := os.WriteFile(path, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkPreferences := func(t *testing.T) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("preferences changed: got %q, want %q", got, want)
+		}
+	}
+	t.Setenv("RSRS_DATA_DIR", dir)
+	m, err := host.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPreferences(t)
+
+	pattern := regexp.MustCompile(`['"]--headless['"]\s*,\s*['"]([^'"]+)['"]`)
+	for _, script := range []string{"check-native-desktop-package.mjs", "check-native-desktop-installer.ps1"} {
+		body, err := os.ReadFile(filepath.Join("scripts", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := pattern.FindAllSubmatch(body, -1)
+		if len(matches) == 0 {
+			t.Errorf("%s contains no headless actions", script)
+		}
+		for _, match := range matches {
+			action := string(match[1])
+			t.Run(script+"/"+action, func(t *testing.T) {
+				defer checkPreferences(t)
+				result, err := runHeadlessAction(m, action)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if action == "bootstrap-status" {
+					var status struct {
+						Target string `json:"target"`
+					}
+					if err := json.Unmarshal(data, &status); err != nil {
+						t.Fatal(err)
+					}
+					if strings.TrimSpace(status.Target) == "" {
+						t.Error("missing native runtime target")
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestClient2DefaultVersionConsistency(t *testing.T) {
 	semver := regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.(0|[1-9][0-9]*))?$`)
