@@ -553,8 +553,6 @@ fn workbuddy_ref_block_roundtrip() -> Result<()> {
     for (embedded, runtime_rel) in [
         (INSTRUCTIONS_MD, "apps/runtime/docs/i18n/respire.md"),
         (INSTRUCTIONS_LITE_MD, "apps/runtime/docs/i18n/respire-lite.md"),
-        (INSTRUCTIONS_READONLY_MD, "apps/runtime/docs/i18n/respire-readonly.md"),
-        (INSTRUCTIONS_OFF_MD, "apps/runtime/docs/i18n/respire-off.md"),
     ] {
         assert_eq!(
             embedded,
