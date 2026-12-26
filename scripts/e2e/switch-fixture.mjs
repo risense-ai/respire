@@ -29,8 +29,7 @@ export function prepareRecall(runtime) {
 
 export async function prepareProbeAndDelete(runtime) {
   const root = await realpath(runtime.env.RSRS_DATA_DIR);
-  async function stageManaged(modelId, variantFile, dirName = modelId) {
-    const dir = join(root, 'models', dirName);
+  async function stageManaged(modelId, variantFile, dir) {
     const weightsPath = join(dir, 'onnx', variantFile);
     const tokenizerPath = join(dir, 'tokenizer.json');
     await mkdir(dirname(weightsPath), {recursive: true, mode: 0o700});
@@ -50,8 +49,9 @@ export async function prepareProbeAndDelete(runtime) {
   }
   const activeId = 'granite-311m-r2';
   const candidateId = 'm3';
-  const activeProfile = await stageManaged(activeId, 'model_quint8_avx2.onnx');
-  const candidateProfile = await stageManaged(candidateId, 'model_quantized.onnx', 'bge-m3');
+  const activeProfile = await stageManaged(activeId, 'model_quint8_avx2.onnx', join(root, 'models', activeId));
+  const candidateDir = runtime.env.RSRS_M3_DIR ? await realpath(runtime.env.RSRS_M3_DIR) : join(root, 'models', 'bge-m3');
+  const candidateProfile = await stageManaged(candidateId, 'model_quantized.onnx', candidateDir);
   await writeFile(join(root, 'embedding-profiles-v1.json'), JSON.stringify({
     models: {[activeId]: activeProfile, [candidateId]: candidateProfile},
     backends: {},

@@ -8,8 +8,8 @@ import {withRuntime} from '../../test-cases/targets.mjs';
 
 const catalogPath = '/ibm-granite/granite-embedding-311m-multilingual-r2/resolve/44399559930365213510b1ee2eb15ded83374f0e/tokenizer.json';
 // The test cancels before completion. No synthetic bytes can pass catalog integrity verification.
-const chunk = Buffer.alloc(16 * 1024, 0x61);
-const limit = 128 * 1024;
+const chunk = Buffer.alloc(128 * 1024, 0x61);
+const limit = 1024 * 1024;
 
 export async function runDownload(binary, scenario) {
   assert(binary, 'missing feature-enabled Runtime');
