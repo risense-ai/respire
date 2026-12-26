@@ -7,9 +7,7 @@ raw,
 api,
 execute,
 action,
-confirm,
 notify,
-number,
 date,
 bytes,
 summary,
@@ -109,14 +107,7 @@ i18nMessages.m156570ebf57f4733,
 "concise",
 )}${i18nMessages.mf34040eb1db0f811}`,
 ) +
-panel(
-i18nMessages.m11e17ed647028b14,
-`${i18nMessages.m2ed94d580e2de2ca}`,
-) +
-panel(
-i18nMessages.m67249ea987b10faf,
-`${i18nMessages.m400dc23342f81b2c}`,
-) +
+panel(t("Local paths"), `<div class="panel-body" data-paths></div>`) +
 panel(
 i18nMessages.m52d25a9e30ba94f1,
 `${i18nMessages.m08170f4034fdb980}`,
@@ -185,52 +176,7 @@ action(button, async () => {
 await api("cli-language", { language: button.dataset.language });
 notify(i18nMessages.ma43ada4536138fb9);
 });
-if (button.dataset.file)
-action(button, async () => {
-const kind = button.dataset.file,
-path = await api("file-dialog", { kind });
-if (!path) return;
-const names = {
-export: "memory_export",
-import: "memory_import",
-backup: "memory_backup",
-"share-import": "memory_share_preview",
-};
-if (
-kind === "import" &&
-!(await confirm(
-i18nMessages.m6313d49468e9ddd2,
-`${i18nMessages.m8f3251cb3f7a35d9}`,
-i18nMessages.m576d81bb0631b165,
-))
-)
-return;
-const result = await execute(names[kind], { path });
-if (kind === "share-import") {
-const choice = await confirm(
-i18nMessages.m8c8630357402f4d1,
-raw(summary(result)),
-i18nMessages.m4a8d6841b4023edf,
-);
-if (choice) await execute("memory_share_import", { path });
-}
-notify(i18nMessages.md86a3270cf8d5075);
-await ctx.refresh();
-});
-if (button.dataset.prefFile)
-action(button, async () => {
-const kind = button.dataset.prefFile,
-path = await api("file-dialog", { kind });
-if (!path) return;
-if (
-kind === "preferences-import" &&
-!(await confirm(i18nMessages.m1a80d4a192698b02, i18nMessages.m4a54f1625b995d75, i18nMessages.m576d81bb0631b165))
-)
-return;
-await api(kind === "preferences-import" ? "preferences-import" : "preferences-export", { path });
-notify(kind === "preferences-import" ? i18nMessages.mec7ffe953ccdc02a : i18nMessages.m022ada6c95af2255);
-await ctx.refresh();
-});
+
 });
 $("[data-runtime]", root).addEventListener("submit", (event) => {
 event.preventDefault();

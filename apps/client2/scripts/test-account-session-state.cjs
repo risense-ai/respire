@@ -52,13 +52,14 @@ let confirmation = async () => true;
 let fileDialog = async () => '/fixture/keys.json';
 const dependencies = {
   ...helpers,
+  t: value => value,
   execute(name, args = {}) {
     calls.push({ name, args });
     return handlers.has(name) ? handlers.get(name)(args) : Promise.resolve({ summary: {}, details: [] });
   },
   api(name, args) {
     apiCalls.push({ name, args });
-    if (name === 'accounts-vm') return Promise.resolve({ accounts: { summary: {}, details: [] }, spaces: { summary: {}, details: [] } });
+    if (name === 'accounts-vm' && !handlers.has(name)) return Promise.resolve({ accounts: { summary: {}, details: [] }, spaces: { summary: {}, details: [] } });
     return name === 'file-dialog' ? fileDialog() : handlers.has(name) ? handlers.get(name)(args) : Promise.resolve({});
   },
   notify() {},
@@ -74,11 +75,11 @@ const dependencies = {
 };
 let imports = 0;
 const moduleBody = src.replace(/^import\s[\s\S]*?from "[^"]+";\r?\n/gm, () => { imports++; return ''; });
-assert.equal(imports, 4, 'Review fixture bindings when production imports change');
+assert.equal(imports, 5, 'Review fixture bindings when production imports change');
 assert.equal((moduleBody.match(/export function accounts\(/g) || []).length, 1);
 const accounts = new Function(...Object.keys(dependencies), moduleBody.replace(/^export /gm, '') + '\nreturn accounts;')(...Object.values(dependencies));
 const kinds = ['login', 'dashboard', 'keygen', 'keys', 'logout'];
-const commandFor = { login: 'login', dashboard: 'open-dashboard', keygen: 'keygen', keys: 'keys_export', logout: 'logout', sync: 'sync', conflicts: 'sync_conflicts', migration: 'migration_list' };
+const commandFor = { login: 'login', dashboard: 'open-dashboard', keygen: 'keygen', keys: 'keys_export', logout: 'logout', sync: 'sync', conflicts: 'sync_conflicts', export: 'memory_export', import: 'memory_import' };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
   let resolve, reject;
@@ -382,7 +383,7 @@ async function test(name, run) {
     gate.resolve({ summary: {} }); await flush();
     const current = mount(ctx); assert.equal(current.button('login').disabled, false); current.leave();
   });
-  for (const kind of ['sync', 'conflicts', 'migration']) {
+  for (const kind of ['sync', 'conflicts', 'export', 'import']) {
     await test(`${kind} also preserves its per-action guard across remount`, async () => {
       const gate = deferred(), ctx = context(); handlers.set(commandFor[kind], () => gate.promise);
       const first = mount(ctx); first.click(kind); await flush(); first.leave();
@@ -403,6 +404,46 @@ async function test(name, run) {
     assert.equal(page.root.querySelector('[name=addr]'), addr); assert.equal(addr.value, 'fixture draft');
     assert.deepEqual([page.root.htmlWrites, session.htmlWrites], writes);
     page.leave();
+  });
+  for (const kind of ['export', 'import']) {
+    await test(kind + ' file cancellation sends no operation', async () => {
+      fileDialog = async () => '';
+      const page = mount(context()); page.click(kind); await flush();
+      assert.equal(callCount(kind), 0); assert.equal(page.button(kind).disabled, false); page.leave();
+    });
+    await test(kind + ' submits the chosen JSON path and surfaces failures', async () => {
+      const ctx = context(); let refreshed = 0; ctx.refresh = async () => { refreshed++; };
+      fileDialog = async () => '/fixture/portable memories.json';
+      const page = mount(ctx); page.click(kind); await flush();
+      assert.deepEqual(calls.at(-1), { name: commandFor[kind], args: { path: '/fixture/portable memories.json' } });
+      assert.equal(refreshed, 1);
+      handlers.set(commandFor[kind], async () => { throw Error('transfer rejected'); });
+      page.click(kind); await flush();
+      assert.equal(notice.textContent, 'transfer rejected'); assert.equal(refreshed, 1);
+      assert.equal(page.button(kind).disabled, false); page.leave();
+    });
+  }
+  await test('JSON import confirmation cancellation never submits', async () => {
+    confirmation = async () => false; const page = mount(context());
+    page.click('import'); await flush(); assert.equal(callCount('import'), 0);
+    assert.equal(page.button('import').disabled, false); page.leave();
+  });
+  await test('saved accounts and spaces retain switching and confirmed removal', async () => {
+    handlers.set('accounts-vm', async () => ({ accounts: { summary: { accounts: [{ name: 'main', current: true }, { name: 'work' }] } },
+      spaces: { summary: { spaces: [{ name: 'main', current: true, is_main: true }, { name: 'research', id: 'research-id' }] } } }));
+    const page = mount(context()); await page.view.refresh();
+    page.root.click(page.root.querySelector('[data-use=work]')); await flush();
+    assert.deepEqual(calls.at(-1), { name: 'account_use', args: { name: 'work' } });
+    page.root.click(page.root.querySelector('[data-account-remove=work]')); await flush();
+    assert.deepEqual(calls.at(-1), { name: 'account_remove', args: { name: 'work' } });
+    page.root.click(page.root.querySelector('[data-space-use="v1:research-id"]')); await flush();
+    assert.deepEqual(calls.at(-1), { name: 'space_use', args: { name: 'v1:research-id' } });
+    page.root.click(page.root.querySelector('[data-space-remove="v1:research-id"]')); await flush();
+    assert.deepEqual(calls.at(-1), { name: 'space_remove', args: { name: 'v1:research-id' } });
+    assert.equal(page.root.querySelectorAll('[data-account-remove=main]').length, 0);
+    confirmation = async () => false; const previous = calls.length;
+    page.root.click(page.root.querySelector('[data-account-remove=work]')); await flush();
+    assert.equal(calls.length, previous); page.leave();
   });
   console.log(JSON.stringify({ passed, originalCases: 13, scope: 'Complete production Accounts module plus exact core helpers; Node DOM/dialog/backend stubs, not real browser, focus, native dialog, or released-GUI validation' }, null, 2));
 })().catch(error => { console.error(error); process.exitCode = 1; });

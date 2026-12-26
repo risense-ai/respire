@@ -91,7 +91,6 @@ export const messages03 = {
   mbdb1553b745a333f: "Granite 311M R2 · 768 维 · 量化",
   mbe0540704b885e28: " 的回执读取失败，结果尚未确认。请到操作记录查询原请求，不要重复提交。",
   mbe10054ab72d8092: "Runtime 工作方式",
-  mbe4d15e061f8d6dc: "<div class=\"panel-body stack\"><p class=\"hint\">密码登录直接连接 Runtime。凭据保存在系统密钥串。</p><div class=\"actions\"><button data-auth=\"login\">密码登录</button><button data-auth=\"register\">注册账户</button><button data-auth=\"recover\">恢复解密材料</button><button data-auth=\"reset\">更换超级密码</button><button data-auth=\"forget\" class=\"danger\">忘记本机身份</button></div></div>",
   mbe8e9dbd7e03294b: "<div class=\"stack\" style=\"flex:1\"><strong>并行下载基础文件 ",
   mbe955f267dff1aed: "初始化离线记忆库",
   mbea4df8bd3d493f7: "把日常，留在日历里。",

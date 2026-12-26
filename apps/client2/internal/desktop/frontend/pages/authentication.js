@@ -4,7 +4,6 @@ import {
   h,
   raw,
   input,
-  panel,
   dialog,
   execute,
   api,
@@ -224,19 +223,12 @@ export async function continueAuthentication(id) {
 }
 
 export function authenticationPanel(root, ctx, refresh) {
-  const section = document.createElement("section");
-  section.className = "section-gap";
-  section.innerHTML = panel(
-    i18nMessages.me56b3b56c487fadc,
-    i18nMessages.mbe4d15e061f8d6dc,
-  );
-  root.insertBefore(section, root.children[1]);
   const done = async (result, label) => {
     await ctx.refresh();
     await refresh();
     if (!recoveryMaterialDialog(result)) notify(label + i18nMessages.mf28461bb49c85647);
   };
-  section.onclick = (event) => {
+  root.addEventListener("click", (event) => {
     const button = event.target.closest("[data-auth]");
     if (!button) return;
     const kind = button.dataset.auth;
@@ -282,23 +274,5 @@ export function authenticationPanel(root, ctx, refresh) {
       });
       return;
     }
-    const fields = [
-      ["addr", i18nMessages.m5fc148ba14963dba], ["user", i18nMessages.m962cbddaf9a4c24a],
-      ["password", i18nMessages.m0256341c20fb23ad, "password"], ["super", i18nMessages.ma351c6a1726c9a2a, "password"],
-      ["secret", i18nMessages.m9a8e8345e54c5c42, "password"], ["kdf_salt", "kdf_salt", "text", true],
-      ["wrapped_urk", "wrapped_urk", "text", true], ["urk_nonce", "urk_nonce", "text", true],
-    ];
-    dialog({
-      title: i18nMessages.m291040f417ab14ce, wide: true,
-      body: i18nMessages.m4d07b3b5167af5cb + fields.map(([n, l, t, r]) => input(n, l, "", { ...(t && t !== "text" ? { type: t } : {}), ...(r ? { required: true } : {}) })).join(""),
-      submit: i18nMessages.me7eb07075f22c45f,
-      onSubmit: async (values) => {
-        const { addr, user, ...credentials } = values;
-        if (!credentials.super && !(credentials.password && credentials.secret)) throw Error(i18nMessages.m06c0a14887e39712);
-        if (!(await confirm(i18nMessages.me1be73b629e5527b, i18nMessages.mbefcf07229bc45b0, i18nMessages.me0534b8a4e46a0cb))) return false;
-        const args = { ...(addr.trim() ? { addr: addr.trim() } : {}), ...(user.trim() ? { user: user.trim() } : {}) };
-        await done(await executeAuthentication("auth_recover", args, { secret: JSON.stringify(credentials) }), i18nMessages.m13951b6a5a5cd4db);
-      },
-    });
-  };
+  });
 }

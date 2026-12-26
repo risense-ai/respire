@@ -435,7 +435,7 @@ func TestTelemetryPrunesToFourteenDays(t *testing.T) {
 }
 
 func TestTelemetryDisablePurgesFileAndIdentity(t *testing.T) {
-	for _, route := range []string{"direct", "save", "import"} {
+	for _, route := range []string{"direct", "save"} {
 		t.Run(route, func(t *testing.T) {
 			d := newTelemetryDesktop(t)
 			d.telemetry.action(d, "model.switch_ok")
@@ -453,20 +453,7 @@ func TestTelemetryDisablePurgesFileAndIdentity(t *testing.T) {
 				d.telemetry.disableAndPurge(d)
 			case "save":
 				telemetryRequest(t, d, "/api/preferences", `{"telemetryEnabled":false}`, 200)
-			case "import":
-				path := filepath.Join(d.m.Root, "import.json")
-				data, err := json.Marshal(prefs)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, data, 0600); err != nil {
-					t.Fatal(err)
-				}
-				body, err := json.Marshal(map[string]string{"path": path})
-				if err != nil {
-					t.Fatal(err)
-				}
-				telemetryRequest(t, d, "/api/preferences-import", string(body), 200)
+
 			}
 			if d.m.Preferences().TelemetryEnabled {
 				t.Fatal("disable did not persist")

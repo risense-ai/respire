@@ -1,7 +1,6 @@
 export const messages02 = {
   m535add146d1e5503: "本地结构修复预览",
   m537352400c495fb8: "可选",
-  m5393e30edb9c0c36: "<div class=\"panel-body stack\"><p class=\"hint\">先检查候选旧库，再明确选择来源 ID 和新账户名称。</p><div class=\"actions\"><button data-account=\"migration\">检查旧账户</button><button data-account=\"migrate\">迁移所选旧账户</button></div><div data-migration></div></div>",
   m53e6d2cfb6087e85: "插件：",
   m53ebb8d00517a375: "检索与后台索引",
   m541961415c3d4b09: "开始下载",
@@ -12,7 +11,6 @@ export const messages02 = {
   m547451cc8c7dbb03: "正在下载模型",
   m549fa993310649f7: "正在检查模型文件…",
   m54b560667bb94d9a: " 中的注入内容。",
-  m54ff0dfc19c24571: "<label class=\"checkbox-label\"><input name=\"autosync\" type=\"checkbox\">自动同步</label><div class=\"actions\"><button type=\"submit\">保存</button><button type=\"button\" data-account=\"sync\">立即同步</button><button type=\"button\" data-account=\"conflicts\">查看同步冲突</button></div></form>",
   m55bfbbeca21e49d6: "</strong><small>未检测到本机存储</small></span></label>",
   m561d90de65290694: "结果已过期，请重新预览。",
   m56410fc65314dfb5: "启动",

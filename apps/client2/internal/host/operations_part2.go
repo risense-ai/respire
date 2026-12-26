@@ -100,7 +100,7 @@ func (m *Manager) Recover(id string) (Operation, error) {
 		envelope, err = m.desktopSpaceMembership(ctx, id, nil, "kick", job.Name, hostCredentialStore{})
 	case job.Name == "space_invite":
 		envelope, err = m.desktopSpaceMembership(ctx, id, nil, "invite", job.Name, nativeRuntimeCredentialStore(ctx))
-	case job.Name == "space_remove":
+	case job.Name == "space_remove", job.Name == "account_remove":
 		envelope, err = m.removeDesktopSpace(ctx, id, "", true)
 	case job.Name == "space_join":
 		envelope, err = m.desktopSpaceMembership(ctx, id, nil, "join", job.Name, nativeRuntimeCredentialStore(ctx))

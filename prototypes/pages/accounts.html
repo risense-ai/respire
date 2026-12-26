@@ -13,8 +13,9 @@
   <aside aria-label="Navigation"></aside>
   <main>
     <div class="toolbar"><span>Studio / Accounts</span><label>Scenario <select id="scenario"></select></label></div>
-    <section class="heading"><h1>Account profiles</h1><p>Inspect the active account and switch synthetic profiles.</p></section>
-    <article><h2>Available profiles</h2><button class="secondary" id="sync">Sync synthetic outbox</button><div id='results'></div></article>
+    <section class="heading"><h1>Accounts &amp; Spaces</h1><p>Manage identity, sync, and portable JSON transfers in one place.</p></section>
+    <article><h2>Account &amp; Sync</h2><p>Current identity and cloud sync belong to the active account and space.</p><button class="secondary" id="sync">Sync synthetic outbox</button><p>Export Memories / Import Memories: export private plaintext JSON, switch account or space, then import it in the desktop app.</p><details><summary>Advanced</summary><p>Custom Server URL, Change Master Password, sync conflicts, and Forget Local Identity are available here in the desktop app.</p></details></article>
+    <article><h2>Saved Accounts</h2><div id='results'></div></article>
     <article><h2>Memory spaces</h2><label>New or replacement name<input id="space-name" placeholder="Research notebook"></label><button id="create">Create space</button><div id="spaces"></div></article>
     <p id="notice" role="status" aria-live="polite"></p>
   </main>

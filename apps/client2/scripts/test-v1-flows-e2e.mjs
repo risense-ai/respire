@@ -14,7 +14,7 @@ after(() => browser?.close());
 
 const ok = (details = [], summary = {}) => ({ envelope: { status: "ok", summary, details } });
 
-test("Client2 V1 flows: grants, organize, session-import, settings files, index rebuild, diary search, and space switch", { timeout: 60000 }, async (t) => {
+test("Client2 V1 flows: grants, organize, session-import, account JSON files, index rebuild, diary search, and space switch", { timeout: 60000 }, async (t) => {
   let activeSpace = "main";
   const calls = [];
   const grantsBySpace = {
@@ -111,17 +111,9 @@ test("Client2 V1 flows: grants, organize, session-import, settings files, index 
         calls.push(["memory_export", path]);
         return ok({ path, count: 2 });
       },
-      memory_backup: ({ path }) => {
-        calls.push(["memory_backup", path]);
-        return ok({ path, count: 2 });
-      },
-      memory_share_preview: ({ path }) => {
-        calls.push(["memory_share_preview", path]);
-        return ok({}, { root: "Shared Root", entries: 3, chars: 120, candidates: [] });
-      },
-      memory_share_import: ({ path }) => {
-        calls.push(["memory_share_import", path]);
-        return ok({}, { imported: 3, skipped: 0, orphaned: 0 });
+      memory_import: ({ path }) => {
+        calls.push(["memory_import", path]);
+        return ok({ imported: 2 });
       },
       index_rebuild: () => {
         calls.push(["index_rebuild"]);
@@ -220,19 +212,16 @@ test("Client2 V1 flows: grants, organize, session-import, settings files, index 
   await dialog.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelector("[data-apply-result]")?.textContent?.length > 0);
 
-  // 4. Settings file ops: export, backup, share preview -> share import
-  await page.goto(`${fixture.url}#settings`);
-  await page.locator('[data-file="export"]').click();
-  await page.waitForFunction(() => !document.querySelector('[data-file="export"]')?.disabled);
-  await page.locator('[data-file="backup"]').click();
-  await page.waitForFunction(() => !document.querySelector('[data-file="backup"]')?.disabled);
-  await page.locator('[data-file="share-import"]').click();
+  // 4. Portable JSON transfers now live with the active account and space.
+  await page.goto(fixture.url + "#accounts");
+  await page.locator('[data-account="export"]').click();
+  await page.waitForFunction(() => !document.querySelector('[data-account="export"]')?.disabled);
+  await page.locator('[data-account="import"]').click();
   dialog = page.locator("dialog[open]");
   await dialog.waitFor();
   await dialog.locator('button[type="submit"]').click();
   await dialog.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => !document.querySelector('[data-file="share-import"]')?.disabled);
-
+  await page.waitForFunction(() => !document.querySelector('[data-account="import"]')?.disabled);
   // 5. Models: index_rebuild
   await page.goto(`${fixture.url}#models`);
   await page.locator('[data-model="rebuild"]').waitFor();
@@ -277,9 +266,7 @@ test("Client2 V1 flows: grants, organize, session-import, settings files, index 
     "session_import_preview",
     "session_import_apply",
     "memory_export",
-    "memory_backup",
-    "memory_share_preview",
-    "memory_share_import",
+    "memory_import",
     "index_rebuild",
     "diary_search",
     "diary_fragment",
