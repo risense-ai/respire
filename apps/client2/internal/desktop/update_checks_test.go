@@ -1,0 +1,142 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestUnifiedUpdatesHourlyThrottle(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		for _, manualRefresh := range []bool{false, true} {
+			t.Run(fmt.Sprintf("failed=%t/manualRefresh=%t", failed, manualRefresh), func(t *testing.T) {
+				now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+				requests := 0
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests++
+					if failed {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					fmt.Fprint(w, "fixture")
+				}))
+				defer upstream.Close()
+				d := &desktop{updates: updateChecks{now: func() time.Time { return now }}}
+				d.updates.fetch = func(ctx context.Context) updateSnapshot {
+					req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					res, err := upstream.Client().Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer res.Body.Close()
+					snapshot := updateSnapshot{Latest: fmt.Sprintf("fixture-%d", requests)}
+					if res.StatusCode != http.StatusOK {
+						snapshot.Error = "unavailable"
+					}
+					return snapshot
+				}
+				handler := d.handler(http.NotFoundHandler())
+				manual := func() updateSnapshot {
+					req := httptest.NewRequest(http.MethodPost, "/api/updates/check", strings.NewReader("{}"))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("X-Respire-Client", "1")
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					var response struct {
+						OK     bool           `json:"ok"`
+						Result updateSnapshot `json:"result"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || !response.OK || w.Code != 200 {
+						t.Fatalf("manual check: %d %s / %v", w.Code, w.Body, err)
+					}
+					return response.Result
+				}
+				first := manual()
+				now = now.Add(59*time.Minute + 59*time.Second)
+				if got := manual(); got != first {
+					t.Fatalf("cache changed: %+v / %+v", got, first)
+				}
+				// This is also the check entry used by each background polling tick.
+				if got, err := d.checkUpdates(context.Background()); err != nil || got != first {
+					t.Fatalf("background cache: %+v / %v", got, err)
+				}
+				if err := d.checkClient(false); err != nil {
+					t.Fatal(err)
+				}
+				if requests != 1 {
+					t.Fatalf("59m59s: upstream calls=%d, want 1", requests)
+				}
+				now = now.Add(time.Second)
+				refresh := d.checkUpdates
+				if manualRefresh {
+					refresh = func(context.Context) (updateSnapshot, error) { return manual(), nil }
+				}
+				second, err := refresh(context.Background())
+				if err != nil || second == first || requests != 2 {
+					t.Fatalf("60m: snapshot=%+v calls=%d err=%v", second, requests, err)
+				}
+				if got := manual(); got != second || requests != 2 {
+					t.Fatalf("manual did not share refreshed cache: %+v / %d", got, requests)
+				}
+				now = now.Add(61 * time.Minute)
+				manual()
+				if requests != 3 {
+					t.Fatalf(">60m: upstream calls=%d, want 3", requests)
+				}
+			})
+		}
+	}
+}
+
+func TestUnifiedUpdateCanceledFetchPreservesCache(t *testing.T) {
+	previous := updateSnapshot{Latest: "previous"}
+	checked := time.Now().Add(-2 * minUpdateCheckInterval)
+	u := updateChecks{snapshot: previous, checked: checked}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := u.check(ctx, func(context.Context) updateSnapshot {
+		cancel()
+		return updateSnapshot{Error: "interrupted"}
+	})
+	if err != context.Canceled || u.snapshot != previous || u.checked != checked || u.running != nil {
+		t.Fatalf("after cancellation: snapshot=%+v checked=%v running=%v err=%v", u.snapshot, u.checked, u.running, err)
+	}
+	got, err := u.check(context.Background(), func(context.Context) updateSnapshot {
+		return updateSnapshot{Latest: "fresh"}
+	})
+	if err != nil || got.Latest != "fresh" {
+		t.Fatalf("immediate retry: %+v / %v", got, err)
+	}
+}
+
+func TestUnifiedUpdateCheckCoalescesAndCancelsWaiter(t *testing.T) {
+	u := &updateChecks{}
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	fetch := func(context.Context) updateSnapshot {
+		close(started)
+		<-release
+		return updateSnapshot{Latest: "one"}
+	}
+	go func() { defer close(done); _, _ = u.check(context.Background(), fetch) }()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := u.check(ctx, fetch); err != context.Canceled {
+		t.Errorf("waiter error=%v", err)
+	}
+	close(release)
+	<-done
+	if got, err := u.check(context.Background(), func(context.Context) updateSnapshot {
+		t.Error("cached owner result refetched upstream")
+		return updateSnapshot{}
+	}); err != nil || got.Latest != "one" {
+		t.Fatalf("cached owner result=%+v / %v", got, err)
+	}
+}

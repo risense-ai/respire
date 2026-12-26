@@ -118,6 +118,7 @@ func (d *desktop) buildStateSnapshot(ctx context.Context) (map[string]any, error
 	state := map[string]any{
 		"lan":             d.m.LanState(ctx, h, healthErr),
 		"probedCombos":    d.modelsHub.list(modelScopeKey(h)),
+		"updates":         d.updates.current(),
 		"version":         version,
 		"platform":        host.Platform(),
 		"endpoint":        d.m.Endpoint,

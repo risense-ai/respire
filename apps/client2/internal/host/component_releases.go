@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/mod/semver"
 	"respire-client2/internal/i18n"
@@ -22,21 +23,29 @@ const (
 )
 
 type cachedCatalogEntry struct {
-	etag string
-	body []byte
+	etag    string
+	body    []byte
+	checked time.Time
+}
+
+var componentCatalogNow = time.Now
+
+type catalogCacheKey struct {
+	client *http.Client
+	url    string
 }
 
 var componentCatalogCache = struct {
 	mu      sync.Mutex
-	entries map[string]cachedCatalogEntry
+	entries map[catalogCacheKey]cachedCatalogEntry
 }{
-	entries: make(map[string]cachedCatalogEntry),
+	entries: make(map[catalogCacheKey]cachedCatalogEntry),
 }
 
 func resetComponentCatalogCache() {
 	componentCatalogCache.mu.Lock()
 	defer componentCatalogCache.mu.Unlock()
-	componentCatalogCache.entries = make(map[string]cachedCatalogEntry)
+	componentCatalogCache.entries = make(map[catalogCacheKey]cachedCatalogEntry)
 }
 
 var componentVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-dev\.(0|[1-9][0-9]*))?$`)
@@ -119,9 +128,13 @@ func fetchOfficialComponentCatalog(ctx context.Context, client *http.Client, url
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "Respire-Client2")
+	cacheKey := catalogCacheKey{client: client, url: url}
 	componentCatalogCache.mu.Lock()
-	cached, hasCached := componentCatalogCache.entries[url]
+	cached, hasCached := componentCatalogCache.entries[cacheKey]
 	componentCatalogCache.mu.Unlock()
+	if hasCached && componentCatalogNow().Sub(cached.checked) < time.Hour {
+		return json.Unmarshal(cached.body, out)
+	}
 	if hasCached && cached.etag != "" {
 		req.Header.Set("If-None-Match", cached.etag)
 	}
@@ -131,6 +144,10 @@ func fetchOfficialComponentCatalog(ctx context.Context, client *http.Client, url
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotModified && hasCached {
+		cached.checked = componentCatalogNow()
+		componentCatalogCache.mu.Lock()
+		componentCatalogCache.entries[cacheKey] = cached
+		componentCatalogCache.mu.Unlock()
 		return json.Unmarshal(cached.body, out)
 	}
 	if response.StatusCode != http.StatusOK {
@@ -149,14 +166,15 @@ func fetchOfficialComponentCatalog(ctx context.Context, client *http.Client, url
 	if err := json.Unmarshal(body, out); err != nil {
 		return err
 	}
-	if etag := strings.TrimSpace(response.Header.Get("ETag")); etag != "" {
+	{
 		componentCatalogCache.mu.Lock()
-		if _, exists := componentCatalogCache.entries[url]; !exists && len(componentCatalogCache.entries) >= maxCachedCatalogEntries {
-			componentCatalogCache.entries = make(map[string]cachedCatalogEntry)
+		if _, exists := componentCatalogCache.entries[cacheKey]; !exists && len(componentCatalogCache.entries) >= maxCachedCatalogEntries {
+			componentCatalogCache.entries = make(map[catalogCacheKey]cachedCatalogEntry)
 		}
-		componentCatalogCache.entries[url] = cachedCatalogEntry{
-			etag: etag,
-			body: append([]byte(nil), body...),
+		componentCatalogCache.entries[cacheKey] = cachedCatalogEntry{
+			etag:    strings.TrimSpace(response.Header.Get("ETag")),
+			body:    append([]byte(nil), body...),
+			checked: componentCatalogNow(),
 		}
 		componentCatalogCache.mu.Unlock()
 	}
@@ -196,8 +214,27 @@ func (m *Manager) latestComponentRelease(ctx context.Context, component, _ strin
 }
 
 func (m *Manager) componentMetadata(ctx context.Context, release ReleaseInfo, url string, raw *json.RawMessage) error {
-	if release.component != "" {
-		return m.fetchJSONOnce(ctx, url, raw)
+	key := catalogCacheKey{client: m.HTTPClient, url: url}
+	componentCatalogCache.mu.Lock()
+	cached, found := componentCatalogCache.entries[key]
+	componentCatalogCache.mu.Unlock()
+	if found && componentCatalogNow().Sub(cached.checked) < time.Hour {
+		*raw = append((*raw)[:0], cached.body...)
+		return nil
 	}
-	return m.fetchJSON(ctx, url, raw)
+	var err error
+	if release.component != "" {
+		err = m.fetchJSONOnce(ctx, url, raw)
+	} else {
+		err = m.fetchJSON(ctx, url, raw)
+	}
+	if err == nil {
+		componentCatalogCache.mu.Lock()
+		if _, exists := componentCatalogCache.entries[key]; !exists && len(componentCatalogCache.entries) >= maxCachedCatalogEntries {
+			componentCatalogCache.entries = make(map[catalogCacheKey]cachedCatalogEntry)
+		}
+		componentCatalogCache.entries[key] = cachedCatalogEntry{body: append([]byte(nil), (*raw)...), checked: componentCatalogNow()}
+		componentCatalogCache.mu.Unlock()
+	}
+	return err
 }

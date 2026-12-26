@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 const componentCatalogTestURL = "https://api.github.com/repos/risense-ai/respire/releases?per_page=100&page=1"
@@ -113,6 +114,10 @@ func TestComponentRuntimeBindsMetadataAndArchiveToSameRelease(t *testing.T) {
 }
 
 func TestComponentCatalogETagCacheReuses304(t *testing.T) {
+	originalClock := componentCatalogNow
+	t.Cleanup(func() { componentCatalogNow = originalClock })
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	componentCatalogNow = func() time.Time { return now }
 	resetComponentCatalogCache()
 	t.Cleanup(resetComponentCatalogCache)
 	target, err := runtimeTarget()
@@ -153,6 +158,7 @@ func TestComponentCatalogETagCacheReuses304(t *testing.T) {
 		}
 	})}
 	for i := range 2 {
+		now = now.Add(time.Hour)
 		release, meta, err := m.LatestRuntime(context.Background())
 		if err != nil || release.Tag != "runtime-v2.0.0" || meta.Tag != "v2.0.0" {
 			t.Fatalf("call %d: selected release mismatch: %v", i+1, err)

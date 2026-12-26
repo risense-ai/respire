@@ -35,8 +35,6 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			w.WriteHeader(http.StatusGone)
 		}
 		result = task
-	case r.Method == "GET" && r.URL.Path == "/api/fonts":
-		result, err = SystemFonts()
 	case r.Method == "GET" && r.URL.Path == "/api/runtime-status":
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()
@@ -267,6 +265,37 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		case "/api/cli-language":
 			err = d.m.SetCLILanguage(input.Language)
 			result = i18n.Messagea04d157f09029173
+		case "/api/open-data-dir":
+			ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+			defer cancel()
+			var status json.RawMessage
+			status, err = d.m.RuntimeStatus(ctx)
+			var state struct {
+				Summary struct {
+					DataDir string `json:"data_dir"`
+				} `json:"summary"`
+			}
+			if err == nil {
+				err = json.Unmarshal(status, &state)
+			}
+			if err != nil {
+				break
+			}
+			if state.Summary.DataDir == "" {
+				err = errors.New("Runtime data directory is unavailable")
+				break
+			}
+			command := "xdg-open"
+			if runtime.GOOS == "windows" {
+				command = "explorer"
+			} else if runtime.GOOS == "darwin" {
+				command = "open"
+			}
+			cmd := exec.Command(command, host.WindowsDOSPath(state.Summary.DataDir))
+			if err = cmd.Start(); err == nil {
+				go func() { _ = cmd.Wait() }()
+			}
+			result = "opened"
 		case "/api/open-model-dir":
 			// Reveal a model file in the OS file manager; only paths inside the
 			// configured models directories are accepted.
@@ -331,7 +360,7 @@ func isBusinessActionRoute(path string) bool {
 		"/api/operation-ack", "/api/recovery-material-ack", "/api/file-dialog",
 		"/api/open-dashboard", "/api/open-main", "/api/window-hide",
 		"/api/window-quit", "/api/panel-size", "/api/open-releases",
-		"/api/cli-language", "/api/open-model-dir",
+		"/api/cli-language", "/api/open-model-dir", "/api/open-data-dir",
 		"/api/diagnostics-export":
 		return true
 	default:

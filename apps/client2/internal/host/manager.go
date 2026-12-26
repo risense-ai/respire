@@ -31,8 +31,8 @@ type Preferences struct {
 	// ProxyMode is "system" (environment variables, then the OS proxy) or
 	// "direct" (never proxy). Empty in older files and migrated to system.
 	ProxyMode string `json:"proxyMode"`
-	// Per-component update settings; AutoUpdate above is the legacy master
-	// switch kept only to migrate older preference files.
+	// Deprecated per-component fields remain readable for older preference files.
+	// AutoUpdate is the only active update switch.
 	ClientUpdateInterval  string `json:"clientUpdateInterval"`
 	RuntimeUpdateInterval string `json:"runtimeUpdateInterval"`
 	ClientAutoUpdate      bool   `json:"clientAutoUpdate"`
@@ -48,15 +48,6 @@ type Preferences struct {
 	OnboardingStep       string `json:"onboardingStep"`
 	OnboardingSyncChoice string `json:"onboardingSyncChoice"`
 	CloseBehavior        string `json:"closeBehavior"`
-}
-
-var closeBehaviorValues = map[string]bool{
-	"ask": true, "tray": true, "quit": true,
-}
-
-// updateIntervalValues are the cadences the updates page offers.
-var updateIntervalValues = map[string]bool{
-	"5m": true, "30m": true, "1h": true, "6h": true, "24h": true,
 }
 
 // onboardingSteps is the wizard's step enum; "done" is the terminal step.
@@ -114,18 +105,16 @@ func defaultPreferences() Preferences {
 		AutoRuntime:      true, AutoUpdate: true, RuntimeChannel: "stable", ClientChannel: "stable", Layout: "sidebar", Theme: "system", Language: "",
 		ProxyMode:            ProxyModeSystem,
 		ModelMirror:          "auto",
-		ClientUpdateInterval: "6h", RuntimeUpdateInterval: "6h", ClientAutoUpdate: true, RuntimeAutoUpdate: true,
+		ClientUpdateInterval: "1h", RuntimeUpdateInterval: "1h", ClientAutoUpdate: true, RuntimeAutoUpdate: true,
 		ClientAutoRestart: true, RuntimeAutoRestart: true,
 		OnboardingVersion:   1,
 		OnboardingCompleted: false,
 		OnboardingStep:      "language",
-		CloseBehavior:       "ask",
+		CloseBehavior:       "tray",
 	}
 }
 
-// migratePreferences fills settings that older preference files predate: the
-// per-component auto-update switches inherit the legacy master switch, and
-// unset intervals take the historical six-hour cadence.
+// migratePreferences fills missing settings and retires obsolete controls.
 func migratePreferences(p Preferences, stored map[string]json.RawMessage) Preferences {
 	return MigratePreferences(p, stored)
 }
@@ -133,20 +122,12 @@ func migratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 // MigratePreferences is the exported form used when importing preference
 // backups produced by older builds.
 func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Preferences {
+	// Preserve either component's explicit opt-out when merging update controls.
+	if string(stored["clientAutoUpdate"]) == "false" || string(stored["runtimeAutoUpdate"]) == "false" {
+		p.AutoUpdate = false
+	}
 	if _, ok := stored["telemetryEnabled"]; !ok {
 		p.TelemetryEnabled = true
-	}
-	if _, ok := stored["clientAutoUpdate"]; !ok {
-		p.ClientAutoUpdate = p.AutoUpdate
-	}
-	if _, ok := stored["clientAutoRestart"]; !ok {
-		p.ClientAutoRestart = true
-	}
-	if _, ok := stored["runtimeAutoUpdate"]; !ok {
-		p.RuntimeAutoUpdate = p.AutoUpdate
-	}
-	if _, ok := stored["runtimeAutoRestart"]; !ok {
-		p.RuntimeAutoRestart = true
 	}
 	// Preference files written before the wizard existed belong to existing
 	// users: they must not be forced through onboarding again. Only files
@@ -172,12 +153,6 @@ func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 	if !onboardingSyncChoices[p.OnboardingSyncChoice] {
 		p.OnboardingSyncChoice = ""
 	}
-	if !updateIntervalValues[p.ClientUpdateInterval] {
-		p.ClientUpdateInterval = "6h"
-	}
-	if !updateIntervalValues[p.RuntimeUpdateInterval] {
-		p.RuntimeUpdateInterval = "6h"
-	}
 	// Preference files written before proxy support keep the previous
 	// behaviour available: an unset mode means "follow the environment and
 	// the system proxy".
@@ -195,9 +170,17 @@ func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 	if p.MemoryIndexWidth < 0 {
 		p.MemoryIndexWidth = 0
 	}
-	if !closeBehaviorValues[p.CloseBehavior] {
-		p.CloseBehavior = "ask"
-	}
+	return desktopPreferences(p)
+}
+
+// Retired controls remain deserializable, but cannot select another policy.
+func desktopPreferences(p Preferences) Preferences {
+	p.AutoRuntime = true
+	p.RuntimeChannel, p.ClientChannel = "stable", "stable"
+	p.CloseBehavior = "tray"
+	p.ClientUpdateInterval, p.RuntimeUpdateInterval = "1h", "1h"
+	p.ClientAutoUpdate, p.RuntimeAutoUpdate = p.AutoUpdate, p.AutoUpdate
+	p.ClientAutoRestart, p.RuntimeAutoRestart = true, true
 	return p
 }
 
@@ -222,9 +205,6 @@ func (p Preferences) validate() error {
 			return errors.New(i18n.Message6ebb4f61190f144d)
 		}
 	}
-	if !updateIntervalValues[p.ClientUpdateInterval] || !updateIntervalValues[p.RuntimeUpdateInterval] {
-		return errors.New(i18n.Messagedfb39286765551ad)
-	}
 	if p.SidebarWidth < 0 {
 		return errors.New(i18n.Message4800fd5dd09114fb)
 	}
@@ -239,9 +219,6 @@ func (p Preferences) validate() error {
 	}
 	if !onboardingSyncChoices[p.OnboardingSyncChoice] {
 		return errors.New(i18n.Messageb4ee4252a554c0a1)
-	}
-	if !closeBehaviorValues[p.CloseBehavior] {
-		return errors.New("closeBehavior must be ask, tray, or quit")
 	}
 	return nil
 }
@@ -456,6 +433,7 @@ func writeJSON(path string, value any) error {
 func (m *Manager) Preferences() Preferences { m.mu.Lock(); defer m.mu.Unlock(); return m.prefs }
 
 func (m *Manager) SavePreferences(p Preferences) error {
+	p = desktopPreferences(p)
 	mirror, err := NormalizeModelMirror(p.ModelMirror)
 	if err != nil {
 		return err

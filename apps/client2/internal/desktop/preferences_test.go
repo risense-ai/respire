@@ -99,6 +99,7 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(http.MethodPost, "/api/preferences", fullPatch, true)
+	want = host.MigratePreferences(want, fields)
 	want.ModelMirror = "https://hf-mirror.com"
 	assertState(want)
 	request(http.MethodPost, "/api/preferences", `{"telemetryEnabled":true}`, true)
@@ -117,7 +118,6 @@ func TestPreferencesHTTPRoundTripAllFields(t *testing.T) {
 	for _, rejected := range []string{
 		`{"telemetryEnabled":"false"}`,
 		`{"unknown":true}`, `{"theme":"light","modelMirror":"ftp://bad"}`, `{"modelMirror":"https://"}`,
-		`{"closeBehavior":"invalid"}`,
 		`{"modelMirror":"https://example.com/path"}`, `{"modelMirror":"https://example.com/?query=1"}`,
 		`{"modelMirror":"http://:8443"}`, `{"modelMirror":"https://exa mple.org"}`,
 		`{"modelMirror":"https://user@example.com"}`, `{"modelMirror":"https://example.com/#fragment"}`,

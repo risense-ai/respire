@@ -184,8 +184,6 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
 
     if (width === 800) {
       await page.evaluate(async text => {
-        const { applyTypography, normalizeTypography } = await import("/ui/typography.js");
-        applyTypography(normalizeTypography({ uiScale: 2 }));
         (await import("/ui/core.js")).notify(text, true);
       }, longText);
       await boundedToast(page);
@@ -196,12 +194,11 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       const doctor = await page.locator("[data-doctor]").boundingBox();
       assert.ok(toast.y >= doctor.y + doctor.height, `Toast starts at ${toast.y} and diagnostics control ends at ${doctor.y + doctor.height}`);
       await page.locator("[data-notice-dismiss]").click();
-      await page.evaluate(async () => (await import("/ui/typography.js")).applyTypography());
       await navigate("settings", "[data-runtime]");
     }
 
     const settingsGeometry = [".view-scroll", "#view > .tabs"];
-    for (const [name, ready] of [["updates", "[data-update]"], ["operations", "[data-jobs] .panel"], ["diagnostics", "[data-connection]"], ["settings", "[data-runtime]"]]) {
+    for (const [name, ready] of [["updates", "[data-update]"], ["diagnostics", "[data-connection]"], ["settings", "[data-runtime]"]]) {
       await stable(page, settingsGeometry, async () => {
         await page.locator("#view > .tabs button").filter({ hasText: new RegExp(`^${name}$`, "i") }).click();
         await page.locator(ready).first().waitFor();
@@ -210,33 +207,21 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
         if (width > 1000) {
           const singleRow = await page.evaluate(() => [...document.querySelectorAll(".upd-actions")].every((row) => {
             const tops = [...row.querySelectorAll("button")].map((btn) => Math.round(btn.getBoundingClientRect().top));
-            return tops.length >= 2 && new Set(tops).size === 1;
+            return tops.length === 1 && new Set(tops).size === 1;
           }));
           assert.equal(singleRow, true, "updates card controls should stay on one compact row at desktop width");
         }
-        assert.equal(await page.locator('[data-update="client-download"]').count(), 1);
-        assert.equal(await page.locator('[data-update="client-restart"]').count(), 0);
+        assert.equal(await page.locator("[data-update]").count(), 1);
+        assert.equal(await page.locator("[data-pref]").count(), 1);
         scenario.state.clientUpdate = { state: "ready" };
-        scenario.state.installed = { version: "9.9.9-ready" };
-        await page.clock.fastForward(30000);
-        await page.locator('[data-update="client-restart"]').waitFor();
-        await page.locator('[data-update="runtime-restart"]').waitFor();
-        assert.equal(await page.locator('[data-update="client-download"]').count(), 0);
-        scenario.state.clientUpdate = { state: "error", error: longText, notes: longText, cancellable: true };
-        scenario.state.installed = { version: scenario.state.version || "" };
-        scenario.state.task = { busy: true, done: 1, total: 5, stage: "Fixture running" };
-        await page.clock.fastForward(30000);
-        await contains(page, "#view .grid + .panel", "Fixture running");
-        await assertNoNestedScrollbars(page, "updates", ["#view .grid > .panel", "#view .grid + .panel", ".upd-actions"]);
-        scenario.state.task = { error: "Fixture failure" };
-        await page.clock.fastForward(3000);
-        await contains(page, "#view .grid + .panel", "Fixture failure");
-      }
-      if (name === "operations") {
-        scenario.operations = Array.from({ length: 30 }, (_, index) => ({ id: `job-${index}`, name: `Fixture operation ${index}`, state: "running" }));
         await page.locator("#refresh").click();
-        await contains(page, "[data-jobs]", "Fixture operation 29");
-        await assertNoNestedScrollbars(page, "operations", ["[data-jobs]", "div[data-receipt]"]);
+        await contains(page, "[data-update]", "Restart & apply");
+        scenario.state.clientUpdate = { state: "error", error: longText };
+        scenario.state.task = { busy: true, error: "Fixture failure" };
+        await page.locator("#refresh").click();
+        await contains(page, "#view .form-error", longText);
+        await assertNoNestedScrollbars(page, "updates", ["#view .panel", ".upd-actions"]);
+        scenario.state.task = {};
       }
     }
 

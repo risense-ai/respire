@@ -16,6 +16,21 @@ func (m *Manager) SetCLILanguage(language string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setCLILanguageLocked(language)
+}
+
+// Read the latest app language under the same lock as the CLI config write,
+// so an older background job cannot overwrite a more recent language choice.
+func (m *Manager) SyncCLILanguage() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.prefs.Language == "" {
+		return nil
+	}
+	return m.setCLILanguageLocked(m.prefs.Language)
+}
+
+func (m *Manager) setCLILanguageLocked(language string) error {
 	path := filepath.Join(filepath.Dir(m.Root), "client.json")
 	settings := map[string]json.RawMessage{}
 	b, err := os.ReadFile(path)

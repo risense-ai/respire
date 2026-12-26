@@ -29,7 +29,7 @@
       "Models"
     ],
     "storage": [
-      "Local storage",
+      "Runtime Data Directory",
       "Storage"
     ],
     "stats": [

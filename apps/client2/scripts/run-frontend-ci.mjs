@@ -57,6 +57,7 @@ try {
   run(process.execPath, ["scripts/test-core-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-v1-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-settings-minimal-e2e.mjs"]);
   run(process.execPath, ["scripts/test-telemetry-e2e.mjs"]);
   run(process.execPath, ["scripts/test-feedback-e2e.mjs"]);
   // Read-only discovery, English prompt copying, focus refresh and onboarding (en/zh).

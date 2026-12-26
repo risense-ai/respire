@@ -271,6 +271,13 @@ func (m *Manager) UpdateInstalledCLI(ctx context.Context) error {
 	return m.installOnlineCLI(ctx)
 }
 
+// CLIIsCurrent verifies the shared binary against the published CLI metadata.
+func (m *Manager) CLIIsCurrent(ctx context.Context, meta CLIMetadata) (bool, error) {
+	m.cliInstallMu.RLock()
+	defer m.cliInstallMu.RUnlock()
+	return m.canReuseFrontendCLI(ctx, meta.Version, meta.BinaryHash)
+}
+
 // InstallCLI installs the shared CLI for external integrations.
 func (m *Manager) InstallCLI(ctx context.Context) error {
 	m.cliInstallMu.Lock()
@@ -337,6 +344,35 @@ func (m *Manager) runtimeMatchesRelease(h HealthInfo, selected InstalledRuntime)
 	return h.Version == selected.Version && h.RuntimeVersion == selected.Version && h.ImageSHA256 == selected.SHA256 &&
 		samePath(h.InstallationRoot, m.DataRoot) &&
 		samePath(h.Exe, filepath.Join(m.runtimeDir(selected.Version), runtimeBinary()))
+}
+
+// RuntimeIsCurrent verifies activation, including a previously deferred update.
+// A verified newer selection is retained rather than downgraded to stable.
+func (m *Manager) RuntimeIsCurrent(ctx context.Context, selected InstalledRuntime) (bool, error) {
+	h, _, err := m.Health(ctx)
+	if IsUnavailable(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if m.runtimeMatchesRelease(h, selected) {
+		return true, nil
+	}
+	if semver.Compare("v"+h.RuntimeVersion, "v"+selected.Version) <= 0 {
+		return false, nil
+	}
+	retained, err := m.Installed()
+	if err != nil {
+		return false, err
+	}
+	if !m.runtimeMatchesRelease(h, retained) {
+		return false, nil
+	}
+	if err := m.verifyInstalled(retained); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *Manager) activateRuntimeRelease(ctx context.Context, selected InstalledRuntime, automatic, restart, alreadySelected bool) error {

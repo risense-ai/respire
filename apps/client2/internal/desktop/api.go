@@ -99,6 +99,15 @@ func (d *desktop) handler(static http.Handler, hooks ...lanTokenHooks) http.Hand
 			}
 			if err == nil {
 				switch r.URL.Path {
+				case "/api/updates/check":
+					result, err = d.checkUpdates(r.Context())
+				case "/api/updates/apply":
+					go func() {
+						if applyErr := d.applyUpdates(context.Background()); applyErr != nil {
+							log.Printf("apply updates: %v", applyErr)
+						}
+					}()
+					result = "updating"
 				case "/api/start":
 					go d.task(i18n.Message4f5556b67eb3a11e, d.m.Start)
 					result = i18n.Messagefe59bcba6d927f96

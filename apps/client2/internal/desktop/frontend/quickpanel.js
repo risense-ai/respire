@@ -12,10 +12,8 @@ panel,
 pairs,
 metric,
 } from "./ui/core.js";
-import { applyTypography } from "./ui/typography.js";
 import { applyTranslations, setLanguage } from "./ui/i18n.js";
 import { telemetryView } from "./ui/telemetry.js";
-applyTypography();
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 
 const phases = {
