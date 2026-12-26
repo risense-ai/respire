@@ -141,6 +141,9 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       case "/api/window-hide":
         windowActions.push("hide");
         return reply("hidden");
+      case "/api/open-main":
+        windowActions.push("open");
+        return reply("opened");
       case "/api/window-quit":
         windowActions.push("quit");
         return reply("quitting");

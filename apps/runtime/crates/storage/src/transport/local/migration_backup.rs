@@ -82,6 +82,7 @@ impl super::LocalStore {
             Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_WRITE | flags)?;
         destination.busy_timeout(std::time::Duration::from_secs(5))?;
         copy_pages_atomic(&source, &mut destination)?;
+        crate::transport::local::invalidate_status_snapshot();
 
         // Phase 2 (post-commit): database pages are already committed on disk; never fail the op.
         let post_commit = (|| -> Result<()> {

@@ -164,6 +164,7 @@ pub fn health_body() -> Value {
         Ok(status) => status,
         Err(_) => return with_lan_status(json!({"server":"respire","v":PROTOCOL_V,"state":"error","error":{"code":"provider_state_unavailable"}}), true),
     };
+    // Only cached worker state and a relaxed atomic read; never issue Core RPCs.
     let inference = inference_health_status();
     let (queue_cancelled, timings) = crate::admission::timings();
     let (queued, executing) = crate::admission::occupancy();

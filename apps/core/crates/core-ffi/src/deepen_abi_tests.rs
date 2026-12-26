@@ -34,8 +34,11 @@ fn assert_error(
     request_id: &str,
     message: &str,
 ) -> Result<()> {
-    let (got, response) = abi_call(core, request)?;
+    let (got, mut response) = abi_call(core, request)?;
     assert_eq!(got, code);
+    if let Some(object) = response.as_object_mut() {
+        object.remove("last_inference_unix");
+    }
     assert_eq!(
         response,
         json!({"schema_version":1,"request_id":request_id,
@@ -78,8 +81,12 @@ fn deepen_plan_v1_golden_valid_threshold_and_cluster() -> Result<()> {
             json!({"id":id,"title":id})
         }).collect::<Vec<_>>()
     });
+    let (got, mut response) = abi_call(&mut core, &request)?;
+    if let Some(object) = response.as_object_mut() {
+        object.remove("last_inference_unix");
+    }
     assert_eq!(
-        abi_call(&mut core, &request)?,
+        (got, response),
         (
             OK,
             json!({"schema_version":1,"request_id":"fixture","result":[root,plan]})

@@ -136,6 +136,7 @@ impl OwnerDispatch {
             refresh(store.is_some(), ownership, &mut self.swept_profiles);
             super::operations::backup_import::reap_stale();
         }
+        super::light_snapshot::refresh(store, ownership);
         match self.receiver.try_recv() {
             Ok(DispatchWork::SoftLogout(work)) => {
                 if work.begin_drain(ownership) { return Some(work); }

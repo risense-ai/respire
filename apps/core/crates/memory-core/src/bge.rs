@@ -411,7 +411,11 @@ impl BgeEmbedder {
             anyhow::ensure!(!reference, "CPU owned ORT backend has no separate reference lane");
             let assets = self.assets.read().map_err(|_| anyhow!("model assets poisoned"))?;
             let group = assets.as_ref().and_then(|assets| assets.cpu_owned.as_ref()).context("CPU model retired; host must reload")?;
-            return group.embed(self.background, ids, mask, types);
+            let result = group.embed(self.background, ids, mask, types);
+            if result.is_ok() {
+                crate::inference_activity::completed();
+            }
+            return result;
         }
         let mut session = self
             .lane_session()?
@@ -423,7 +427,9 @@ impl BgeEmbedder {
         } else {
             session.as_mut().context("model session retired; host must reload model")?
                 .run(&ids, &mask, &types, 1, ids.len())
-        }.context("model run failed")?;
+        };
+        let output = output.context("model run failed")?;
+        crate::inference_activity::completed();
         let (shape, data) = output.tensor()?;
 
         self.spec().pool(shape, data, &mask)

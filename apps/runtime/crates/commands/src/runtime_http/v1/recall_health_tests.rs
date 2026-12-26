@@ -24,7 +24,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     .await?;
     assert!(health["capabilities"]
         .as_array()
-        .is_some_and(|c| c.iter().any(|v| v == "auth.handshake.v1")));
+        .is_some_and(|c| c.iter().any(|v| v == "auth.handshake.v1")), "health: {health}");
     for (method, path, body) in [
         (
             "POST",
@@ -77,7 +77,7 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     drop(reservation);
     stale_scope(app).await?;
-    queue_timeout(app).await?;
+    cached_status_ignores_foreground_queue(app).await?;
     commit_unknown().await
 }
 
@@ -173,14 +173,15 @@ async fn stale_scope(app: &Router) -> Result<()> {
     Ok(())
 }
 
-async fn queue_timeout(app: &Router) -> Result<()> {
+async fn cached_status_ignores_foreground_queue(app: &Router) -> Result<()> {
     let gate = crate::rpc_worker::shared_exclusive();
     let held = gate.acquire(false);
+    let started = Instant::now();
     let reply = request(app, "GET", "/v1/status/light", Some(TOKEN)).await;
     drop(held);
-    let problem = json_response(reply?, StatusCode::SERVICE_UNAVAILABLE).await?;
-    assert_eq!(problem["code"], "runtime_unavailable");
-    assert_eq!(problem["phase"], "queue_timeout");
+    let status = json_response(reply?, StatusCode::OK).await?;
+    assert!(status["snapshot_unix"].is_u64());
+    assert!(started.elapsed() < Duration::from_millis(500));
     Ok(())
 }
 

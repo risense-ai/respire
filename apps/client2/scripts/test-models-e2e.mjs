@@ -370,7 +370,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       localStorage.setItem("respire-appearance", JSON.stringify({ uiScale: 1.25 }));
     });
     await page.goto(`${fixture.url}quickpanel.html`);
-    await page.waitForFunction(() => document.querySelectorAll(".qp-metrics .metric").length === 4);
+    await page.waitForFunction(() => document.querySelectorAll(".qp-metrics .metric").length === 6);
     await page.waitForTimeout(100);
     assert.ok(fixture.panelSizes.length > 0);
     const sizedHeight = fixture.panelSizes.at(-1);

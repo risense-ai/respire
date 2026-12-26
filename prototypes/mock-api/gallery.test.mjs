@@ -6,7 +6,7 @@ import {harness} from "./http-harness.mjs";
 
 const pages = ["wizard","overview","quickpanel","workspace","recall","diary","models","storage","stats","accounts","space-members","injection","settings"];
 const controls = {
-  wizard:["action"],overview:["metrics","results"],quickpanel:["input","action","search"],
+  wizard:["action"],overview:["metrics","results"],quickpanel:["metrics","sync","open"],
   workspace:["memory","edit","delete","editor","title","content","save","dismiss","first","mode","action"],
   recall:["input","action"],diary:["input","date","action"],
   models:["operation","op-state","cancel"],storage:["data-dir","open-folder"],
@@ -139,6 +139,17 @@ test("Storage only displays its directory and previews Open Folder",async()=>{
   await view.el("open-folder").click();
   assert.equal(view.el("notice").textContent,"Preview only: open the Runtime data directory in the desktop app.");
   assert.deepEqual(view.requests,[]);
+});
+
+test("Quick panel renders six status cards and drives sync without a capture form",async()=>{
+  const view = await open(undefined,"quickpanel","file:");
+  assert.equal((view.el("metrics").innerHTML.match(/class="metric"/g) ?? []).length,6);
+  assert.match(view.el("metrics").innerHTML,/Last Inference Time/);
+  assert.match(view.el("metrics").innerHTML,/Never/);
+  await view.el("open").click();
+  assert.equal(view.el("notice").textContent,"Preview only: open the main Respire window in the desktop app.");
+  await view.el("sync").click();
+  assert.equal(view.el("notice").textContent,"Sync requested.");
 });
 
 test("file wizard remounts after completing a synthetic login without HTTP",async()=>{

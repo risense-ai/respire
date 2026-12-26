@@ -15,6 +15,7 @@ pub mod defrag;
 pub mod engine;
 pub mod onnx;
 mod inference_queue;
+pub mod inference_activity;
 pub mod rank;
 pub mod query;
 pub mod search;

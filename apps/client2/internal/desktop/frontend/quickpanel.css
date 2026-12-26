@@ -1,4 +1,7 @@
 /* Tray quick panel — a compact flyout that reuses dashboard.css variables. */
+html {
+  height: calc(100dvh / var(--qp-zoom, 1));
+}
 body.quickpanel {
   position: relative;
   display: grid;
@@ -106,6 +109,8 @@ body.quickpanel .qp-footer {
 }
 .qp-metrics .metric {
   padding: 0.5rem 0.625rem;
+  min-width: 0;
+  align-content: start;
 }
 .qp-metrics .metric > span {
   font-size: 0.75rem;
@@ -116,38 +121,15 @@ body.quickpanel .qp-footer {
   margin: 0.125rem 0;
 }
 .qp-metrics .metric small {
-  font-size: 0.6875rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: none;
 }
-body.quickpanel .panel {
-  margin: 0;
-  border-radius: 10px;
+.qp-metrics .metric > span,
+.qp-metrics .metric strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-body.quickpanel .panel-heading {
-  padding: 0.5rem 0.75rem;
-}
-body.quickpanel .panel-heading h2 {
-  font-size: 0.875rem;
-}
-body.quickpanel .facts > div {
-  padding: 0.22rem 0.75rem;
-  gap: 0.75rem;
-  align-items: baseline;
-}
-body.quickpanel .facts dt {
-  font-size: 0.8125rem;
-  flex-shrink: 0;
-}
-body.quickpanel .facts dd {
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+.qp-metrics .qp-time strong {
+  font: 0.8125rem/1.4 var(--font-sans);
 }
 .qp-footer {
   display: flex;

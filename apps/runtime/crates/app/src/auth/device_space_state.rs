@@ -155,7 +155,9 @@ impl RuntimeLibrary<'_> {
                     ))
                 }
             },
-        )?;
+        );
+        crate::transport::local::invalidate_status_snapshot();
+        let retired = retired?;
         Ok(if retired { DeviceSpaceRetirement::Retired } else { DeviceSpaceRetirement::Missing })
     }
 
@@ -181,7 +183,7 @@ impl RuntimeLibrary<'_> {
         let bytes = serde_json::to_vec(state)?;
         ensure!(bytes.len() <= STATE_LIMIT, "local space state exceeded limits");
         let (nonce, sealed) = crypto::encrypt_bytes(key, &bytes)?;
-        area.replace_state_record(slot, &serde_json::to_vec(&[nonce, sealed])?, || {
+        let published = area.replace_state_record(slot, &serde_json::to_vec(&[nonce, sealed])?, || {
             if admit() {
                 Ok(())
             } else {
@@ -189,7 +191,9 @@ impl RuntimeLibrary<'_> {
                     std::io::ErrorKind::PermissionDenied, DeviceSpaceAuthorityChanged,
                 ))
             }
-        })?;
+        });
+        crate::transport::local::invalidate_status_snapshot();
+        published?;
         Ok(())
     }
 }

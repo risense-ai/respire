@@ -1,4 +1,11 @@
 export const translations3 = [
+  ["本地记忆", "Local Memories"],
+  ["云端记忆", "Cloud Memories"],
+  ["待同步", "Pending Sync"],
+  ["索引状态", "Index Status"],
+  ["上次推理时间", "Last Inference Time"],
+  ["上次同步时间", "Last Sync Time"],
+  ["从未", "Never"],
   ["嵌入模型", "Embedding Models"],
   ["取消当前任务", "Cancel current task"],
   ["服务模型与实时推理", "Active Model & Live Inference Activity"],

@@ -3,16 +3,12 @@ import {
 $,
 h,
 number,
-date,
-bytes,
 api,
 execute,
 notify,
-panel,
-pairs,
 metric,
 } from "./ui/core.js";
-import { applyTranslations, setLanguage } from "./ui/i18n.js";
+import { applyTranslations, setLanguage, currentLanguage } from "./ui/i18n.js";
 import { telemetryView } from "./ui/telemetry.js";
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -62,54 +58,40 @@ appearance();
 render();
 });
 
+function time(value, unix = false) {
+if (!value) return i18nMessages.qpNever;
+const parsed = new Date(unix ? Number(value) * 1000 : value);
+return Number.isNaN(parsed.getTime()) ? i18nMessages.qpNever
+: parsed.toLocaleString(currentLanguage() === "zh" ? "zh-CN" : "en-US", {
+year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+}
+
 function render() {
 const s = state.status?.summary || {},
 sync = s.sync_live || {},
 index = s.retrieval_index || {},
-inference = state.desktop?.health?.inference || {},
-op = s.model_operation || {},
-session = s.session || {};
+inference = s.inference || state.desktop?.health?.inference || {};
 const connected = Boolean(state.desktop?.connected);
 $("#qp-dot").classList.toggle("online", connected);
 $("#qp-connection-label").textContent = connected
 ? `Runtime ${state.desktop.health?.bin || "—"}`
 : i18nMessages.mcef1537a814bdc68;
-$("#qp-body").innerHTML =
-`<div class="qp-metrics">${metric(i18nMessages.m1dcb520e9408dad5, number(s.local_alive), `${i18nMessages.mc665408f30f661f0}${number(s.local_total)}${i18nMessages.m32aca0663f5c881e}`)}${metric(i18nMessages.me25115d1d25e3421, number(sync.remote_alive), s.remote_configured ? i18nMessages.m2616c6d1ebc7614a : i18nMessages.m9183a87f3a6c526e)}${metric(i18nMessages.me09cbaccf1dd8bf8, number(sync.pending), `${number(sync.conflicts)}${i18nMessages.m0cc6b0935f0e15b9}`)}${metric(i18nMessages.m11676e8ace776256, phase(index.state), index.error || "")}</div>` +    panel(
-i18nMessages.mdcfe516d1114e14f,
-pairs([
-[i18nMessages.m6320b4a8722a851f, phase(sync.phase)],
-[i18nMessages.m6e9adb42a28942eb, s.autosync === undefined ? "—" : s.autosync ? i18nMessages.m8a4ef3e48e4e8a5a : i18nMessages.m6744b4c6a9aa0038],
-[i18nMessages.mf2be833267a9befd, `${number(sync.pulled)} / ${number(sync.pushed)}`],
-[
-i18nMessages.m81e60238bae4e54b,
-s.sync_scheduler?.last_success_unix
-? date(s.sync_scheduler.last_success_unix * 1000)
-: i18nMessages.m25280b57b647e36e,
-],
-[i18nMessages.m061246bd31e084a7, session.user || i18nMessages.m54392fa24b359913],
-[i18nMessages.m02739d1bae8bd996, s.server_addr],
-]),
-) +
-panel(
-i18nMessages.m211a95d339f1f408,
-pairs([
-[i18nMessages.m8168e2d3bbb44b32, phase(inference.phase)],
-[i18nMessages.m07ae2c46b85c3d54, number(inference.queued)],
-[
-i18nMessages.md5a7af1c407f935f,
-index.running ? i18nMessages.m0a53c8de45a1ed4a : index.scheduled ? i18nMessages.m4f021f59121c6827 : phase(index.state),
-],
-[i18nMessages.m281dccfa29c6c9fb, op.active ? `${phase(op.phase)} · ${op.item || ""}` : i18nMessages.mac3f9d75f986bef6],
-]) +
-(op.active
-? `<div class="panel-body">${`<div class="progress-label"><span>${h(op.item || op.phase)}</span><span>${h(bytes(op.done))} / ${h(bytes(op.total))}</span></div><progress ${op.total ? `value="${h(op.done)}" max="${h(op.total)}"` : ""}></progress>`}</div>`
-: ""),
-);
+const syncTime = sync.last_success_at || sync.last_sync_at || sync.last_synced_at || s.last_success_at || s.last_sync_at;
+const lastSync = syncTime ? time(syncTime) : time(s.sync_scheduler?.last_success_unix, true);
+const timeMetric = (label, value) => `<div class="metric qp-time"><span>${h(label)}</span><strong>${h(value)}</strong></div>`;
+$("#qp-body").innerHTML = `<div class="qp-metrics">${[
+metric(i18nMessages.qpLocalMemories, number(s.local_alive)),
+metric(i18nMessages.qpCloudMemories, number(sync.remote_alive)),
+metric(i18nMessages.qpPendingSync, number(sync.pending)),
+metric(i18nMessages.qpIndexStatus, phase(index.state)),
+timeMetric(i18nMessages.qpLastInference, time(inference.last_inference_unix, true)),
+timeMetric(i18nMessages.qpLastSync, lastSync),
+].join("")}</div>`;
 $("#qp-sync").disabled = state.syncing || !connected;
 $("#qp-sync").textContent = state.syncing ? i18nMessages.m4e2238b74ec75987 : i18nMessages.m36e7a43a1c674e50;
 applyTranslations();
-for (const node of document.querySelectorAll(".qp-body .facts dd, .qp-metrics .metric small")) {
+for (const node of document.querySelectorAll(".qp-metrics .metric strong")) {
 const text = node.textContent?.trim();
 if (text) node.title = text;
 }
@@ -122,6 +104,7 @@ main = $("#qp-body"),
 footer = $(".qp-footer");
 const zoom =
 parseFloat(document.documentElement.style.zoom || "1") || 1;
+document.documentElement.style.setProperty("--qp-zoom", String(zoom));
 main.style.height = "fit-content";
 const natural = main.scrollHeight;
 main.style.height = "";

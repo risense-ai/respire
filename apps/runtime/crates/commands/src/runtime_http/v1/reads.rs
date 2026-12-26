@@ -184,6 +184,11 @@ async fn handle(
     if !query.is_empty() {
         return Err(invalid());
     }
+    if matches!(call, Call::Light | Call::Sync) {
+        let sync = matches!(call, Call::Sync);
+        let value = super::light_snapshot::read(scope, space, sync).await?;
+        return transport::json_response(StatusCode::OK, value);
+    }
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| call.run(ctx, space)).await?;
     transport::json_response(StatusCode::OK, value)
 }
@@ -428,61 +433,8 @@ impl Call {
                 }
                 super::writes::memory_fields::item(&entry)
             }),
-            Self::Light => {
-                let selected = resolve_memory_space(ctx, requested)?;
-                let id = match &selected {
-                    Some(id) => id.clone(),
-                    None => space_id(ctx)?,
-                };
-                with_memory_store(ctx, selected, |store, _| {
-                    let generation = store.active_generation_key().map_err(|_| unavailable())?;
-                    let (local_total, _) = store.catalog_counts().map_err(|_| unavailable())?;
-                    let (total, diaries, indexed, updated) = store
-                        .light_status_counts(&generation)
-                        .map_err(|_| unavailable())?;
-                    Ok(
-                        json!({"space_id": id, "memory_count": total, "local_total": local_total,
-                        "diary_count": diaries, "indexed_count": indexed, "last_updated_at": updated,
-                        "retrieval_index": crate::rpc_worker::index_status(),
-                        "model_operation": crate::model_progress::status().map_err(|_| unavailable())?}),
-                    )
-                })
-            }
-            Self::Sync => {
-                let selected = resolve_memory_space(ctx, None)?;
-                let id = match &selected {
-                    Some(id) => id.clone(),
-                    None => space_id(ctx)?,
-                };
-                with_memory_store(ctx, selected, |store, device_local| {
-                    let (pending, _, _) = store.sync_counts().map_err(|_| unavailable())?;
-                    let live = crate::sync_flow::sync_live();
-                    let remote_configured = respire_app::sync::remote_configured();
-                    let offline = device_local || !remote_configured;
-                    let state = if offline {
-                        "offline"
-                    } else if crate::rpc_serve::SYNC_RUNNING.load(std::sync::atomic::Ordering::Acquire)
-                    {
-                        "syncing"
-                    } else if live.phase == "err" {
-                        "error"
-                    } else {
-                        "idle"
-                    };
-                    let (conflicts, remote_alive, pulled, pushed, sync_error) = if offline {
-                        (0, 0, 0, 0, "")
-                    } else {
-                        (live.conflicts, live.remote_alive, live.pulled, live.pushed, live.error.as_str())
-                    };
-                    Ok(json!({"space_id":id, "state":state, "pending_outbox":pending,
-                        "conflicts":conflicts, "remote_alive":remote_alive,
-                        "pulled":pulled, "pushed":pushed, "error":sync_error,
-                        "remote_configured":remote_configured,
-                        "autosync":respire_app::service::autosync_enabled(),
-                        "server_addr":respire_app::service::server_addr(),
-                        "sync_scheduler":crate::rpc_serve::sync_scheduler_status()}))
-                })
-            }
+            // These projections must never enter SQLite-dependent REST setup.
+            Self::Light | Self::Sync => Err(unavailable()),
             Self::SpaceMembers(id) => {
                 check_space(ctx, Some(id))?;
                 respire_app::login_transaction::owned_members(

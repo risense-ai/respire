@@ -227,7 +227,7 @@ impl Core {
 }
 
 fn response(request_id: &str, result: Result<Value, Failure>) -> (i32, Vec<u8>) {
-    let (code, body) = match result {
+    let (code, mut body) = match result {
         Ok(result) => (
             OK,
             json!({"schema_version": 1, "request_id": request_id, "result": result}),
@@ -240,6 +240,9 @@ fn response(request_id: &str, result: Result<Value, Failure>) -> (i32, Vec<u8>) 
             }),
         ),
     };
+    if let Some(completed) = respire_core::inference_activity::last_inference_unix() {
+        body["last_inference_unix"] = json!(completed);
+    }
     (code, body.to_string().into_bytes())
 }
 

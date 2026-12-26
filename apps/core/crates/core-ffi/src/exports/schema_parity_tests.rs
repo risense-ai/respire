@@ -89,8 +89,13 @@ fn envelope_matches(schema: &Value, actual: &Value) -> Result<bool> {
             "type" => match rule.as_str() {
                 Some("object") => actual.is_object(),
                 Some("string") => actual.is_string(),
+                Some("integer") => actual.as_i64().is_some() || actual.as_u64().is_some(),
                 _ => anyhow::bail!("unhandled envelope type: {rule}"),
             },
+            "minimum" => {
+                let min = rule.as_f64().context("invalid minimum")?;
+                actual.as_f64().is_some_and(|value| value >= min)
+            }
             "required" => rule
                 .as_array()
                 .context("invalid required list")?
@@ -130,6 +135,7 @@ fn envelope_matches(schema: &Value, actual: &Value) -> Result<bool> {
                     == 1
             }
             "not" => !envelope_matches(rule, actual)?,
+            "description" => true,
             _ => anyhow::bail!("unhandled envelope keyword: {keyword}"),
         };
     }

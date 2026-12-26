@@ -2,6 +2,14 @@ use super::*;
 
 type CallbackMap = Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>;
 
+#[derive(serde::Serialize)]
+struct CompletionFrame<'a> {
+    id: u64,
+    last_inference_unix: Option<u64>,
+    #[serde(flatten)]
+    body: ResponseBody<'a>,
+}
+
 // The host serializes an optional current root on every request. Keep its
 // selection local to this worker frame, including root-less frames.
 fn with_frame_index_root<T>(root: Value, run: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -154,7 +162,7 @@ pub fn run() -> Result<()> {
                         error: format!("{error:#}"),
                     },
                 };
-                let response = ResponseFrame { id, body };
+                let response = CompletionFrame { id, last_inference_unix: last_inference_unix(), body };
                 if let Ok(mut output) = output.lock() {
                     let delivery = if candidate {
                         write_candidate_frame(&mut *output, &response)
@@ -181,6 +189,7 @@ pub fn run() -> Result<()> {
                 let status = core
                     .call("engine_control", json!({"action":"inference_status"}))
                     .and_then(|mut status| {
+                        status["last_inference_unix"] = json!(last_inference_unix());
                         let diagnostics = crate::host::provider_diagnostics()?;
                         if !diagnostics.is_empty() {
                             status["provider_registration_errors"] = json!(diagnostics);
@@ -189,7 +198,8 @@ pub fn run() -> Result<()> {
                     });
                 match (status, heartbeat_output.lock()) {
                     (Ok(status), Ok(mut output)) => {
-                        if write_frame(&mut *output, &HeartbeatFrame { heartbeat: &status })
+                        let frame = json!({"heartbeat":status, "last_inference_unix":last_inference_unix()});
+                        if write_frame(&mut *output, &frame)
                             .is_err()
                         {
                             break;

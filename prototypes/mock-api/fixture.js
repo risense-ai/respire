@@ -300,11 +300,11 @@
         create:input=>request("POST","/v1/memories",{...input,space_id:space},headers),
         update:(id,input)=>request("PATCH","/v1/memories/"+id,{...input,space_id:space},headers)});
       if (extended) return extended;
-      if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(),
+      if (key === "GET /v1/health") return ok({status:"ready", instance_id:"preview", active_space_id:activeSpace(), inference:{last_inference_unix:null},
         capabilities:["openapi.v1","model.catalog.v2","model.active_assets","model.managed_download","sse.operations.v1","host.transactions.v1","backups.v1","auth.handshake.v1",...(extension ? ["grants.v1.create","models.v1.active_probe","index.v1.rebuild","memories.v1.share.import"] : []),"memories.v1.lifecycle","capabilities.v1.read","diagnostics.v1","materials.v1","memories.v1.export","memories.v1.share","models.v1.engine","organize.v1.analysis","organize.v1.classify","organize.v1.plan","organize.v1.resort","sessions.v1.import_apply","sessions.v1.import_preview","sessions.v1.import_targets"]});
       if (key === "GET /v1/status/light") {
         if (!selected) problem(409,"no_active_space","Create a space first.");
-        return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null});
+        return ok({space_id:space, memory_count:items.length, local_total:allItems.length, diary_count:diary.length, indexed_count:items.length, last_updated_at:items.length ? stamp : null, inference:{last_inference_unix:null}});
       }
       if (key === "GET /v1/memories") {
         const offset = integer(url.searchParams.get("cursor") ?? 0, 0, Number.MAX_SAFE_INTEGER, "cursor");

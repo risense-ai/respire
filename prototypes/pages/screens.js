@@ -279,7 +279,25 @@ async function setup(view) {
     bind("mode",draw,"change");
     return draw();
   }
-  if (page === "recall" || page === "quickpanel") {
+  if (page === "quickpanel") {
+    const render = async()=>{
+      const [status,sync] = await Promise.all([scope.activeSpaceId ? light() : null,api("/v1/sync/status")]);
+      const stamp = (value,unix = false) => value ? new Date(unix ? value * 1000 : value).toLocaleString() : "Never";
+      const cards = [
+        ["Local Memories",status?.memory_count ?? "—"],
+        ["Cloud Memories",sync.remote_alive ?? "—"],
+        ["Pending Sync",sync.pending_outbox ?? "—"],
+        ["Index Status",status?.retrieval_index?.state ?? (status ? "Ready" : "Unavailable")],
+        ["Last Inference Time",stamp(status?.inference?.last_inference_unix ?? health.inference?.last_inference_unix,true)],
+        ["Last Sync Time",stamp(sync.last_success_at || sync.last_sync_at || sync.last_synced_at)],
+      ];
+      el("metrics").innerHTML = cards.map(([label,value])=>`<div class="metric" style="min-width:0;overflow-wrap:anywhere"><small>${html(label)}</small><strong style="font-size:14px">${html(value)}</strong></div>`).join("");
+    };
+    bind("sync",async()=>{await api("/v1/sync/trigger","POST"); await render(); notice("Sync requested.");});
+    bind("open",()=>notice("Preview only: open the main Respire window in the desktop app."));
+    return render();
+  }
+  if (page === "recall") {
     const search = async()=>{
       const {hits} = await api("/v1/memories/recall","POST",{query:input()});
       result(notes(hits.map(hit=>hit.memory))); notice(hits.length+" matching memories.");
@@ -287,9 +305,7 @@ async function setup(view) {
     el("input").addEventListener("keydown",event=>{
       if (event.key === "Enter" && (page === "recall" || event.ctrlKey || event.metaKey)) { event.preventDefault(); run(search); }
     });
-    if (page === "recall") { bind("action",search); return search(); }
-    bind("search",search);
-    bind("action",async()=>{const m = await api("/v1/memories","POST",{content:input()}); result(notes([m])); el("input").value = ""; notice("Note saved.");});
+    bind("action",search); return search();
   }
   if (page === "diary") {
     const load = async()=>{

@@ -148,6 +148,7 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
 fn memory_revision_capture_preserves_identity_across_status_reads() -> anyhow::Result<()> {
     with_isolated_profile(false, |root| {
         let _store = respire_app::service::open_store()?;
+        _store.refresh_status_snapshot()?;
         crate::rpc_worker::set_worker_active(true);
         let before = capture_run(vec!["memory-revision".into(), "--json".into()]);
         assert_eq!(before.exit, 0);

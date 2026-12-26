@@ -1,4 +1,11 @@
 export const messages04 = {
+  qpLocalMemories: "本地记忆",
+  qpCloudMemories: "云端记忆",
+  qpPendingSync: "待同步",
+  qpIndexStatus: "索引状态",
+  qpLastInference: "上次推理时间",
+  qpLastSync: "上次同步时间",
+  qpNever: "从未",
   modelCatalog: "嵌入模型",
   modelCancelTask: "取消当前任务",
   modelLiveInference: "服务模型与实时推理",

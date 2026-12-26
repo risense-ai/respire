@@ -162,6 +162,20 @@ operation, not a generic failure (`cancelled_shadow_switch_preserves_operation_s
 
 Read-only status, revision, context, doctor, query-log, and model inspection must
 not call `kick_index` (`readonly_inspection_rpcs_do_not_kick_background_indexing`).
+Health, light status, and sync-status projections use owner-published in-memory
+catalog snapshots, bypassing SQLite-dependent REST setup and Core generation
+resolution. Relevant committed table changes invalidate only the affected
+database counts; query-log and feedback writes leave them cached. Namespace
+publication invalidates even when a late filesystem error makes its outcome
+uncertain. The existing owner loop republishes snapshots; unaffected spaces
+retain their counts when an inactive space is unreadable. Failed refreshes
+retry at most once every five seconds until authority or data changes. Idle
+ticks with a current snapshot and status reads never refresh counts.
+Missing snapshots produce unknown health counts or an unavailable
+light/sync response, never fabricated zeros. `snapshot_unix` identifies the
+count sample. Inference completion is a relaxed atomic, fed only by actual
+native runs or validated embedding replies; worker replies and heartbeats
+carry evidence without initiating inference.
 Routine diary readiness checks use fail-closed SQL/metadata in `diary::index_missing`,
 not repeated on-disk artifact hashing. Incremental rebuilding skips unchanged
 sources and no-op prune transactions.
@@ -186,6 +200,11 @@ Run from the repository root. Real inference requires compatible native librarie
 and provisioned weights; fixture-only results are not hardware acceptance.
 Route parity additionally needs the TypeScript SDK dependencies and Rust build
 prerequisites described in [HTTP verification](runtime-http-and-lan.md#local-verification).
+`apps/runtime/scripts/test-inference-health-e2e.mjs` starts a real locked Runtime
+in a disposable worktree-local profile and checks authenticated health without
+starting Core. With `RSRS_TEST_RUNTIME_BINARY` pointing to the fresh binary,
+run the ignored `real_worker_inference_updates_host_atomic_without_status_rpc`
+Core SDK test to exercise actual ONNX inference across the worker boundary.
 
 ```powershell
 node scripts/check-core-dependencies.mjs

@@ -45,6 +45,7 @@ pub(super) async fn get(
         if !authenticated {
             return Ok(value);
         }
+        value["inference"] = crate::rpc_serve::inference_health_status();
         let configured = respire_app::service::data_dir();
         let profile = match configured.canonicalize() {
             Ok(profile) => profile,
@@ -78,14 +79,8 @@ pub(super) async fn get(
 }
 
 fn local_total(path: &std::path::Path) -> V1Result<serde_json::Value> {
-    let total = respire_app::transport::local::LocalStore::open_read_only_with_timeout(
-        path, std::time::Duration::from_millis(20),
-    ).and_then(|store| store.catalog_counts().map(|counts| counts.0));
-    match total {
-        Ok(total) => Ok(json!(total)),
-        Err(error) if respire_app::transport::local::is_sqlite_busy(&error) => Ok(serde_json::Value::Null),
-        Err(_) => Err(transport::unavailable()),
-    }
+    Ok(respire_app::transport::local::cached_status_snapshot(path)
+        .map(|snapshot| json!(snapshot.local_total)).unwrap_or(serde_json::Value::Null))
 }
 
 #[cfg(test)]
@@ -93,21 +88,16 @@ mod contention_tests {
     use super::*;
 
     #[test]
-    fn only_sqlite_contention_degrades_the_count() -> anyhow::Result<()> {
+    fn missing_snapshot_is_unknown_without_opening_sqlite() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("onememory.db");
-        drop(respire_app::transport::local::LocalStore::open(&path)?);
-        let writer = rusqlite::Connection::open(&path)?;
-        writer.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")?;
         let start = std::time::Instant::now();
         assert_eq!(local_total(&path)?, serde_json::Value::Null);
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
-        writer.execute_batch("ROLLBACK;")?;
-        assert!(local_total(&path)?.is_number());
-        drop(writer);
+        assert!(!path.exists());
         let corrupt = directory.path().join("corrupt.db");
         std::fs::write(&corrupt, b"invalid SQLite database")?;
-        assert_eq!(local_total(&corrupt).expect_err("corruption fails closed").body()["code"], "runtime_unavailable");
+        assert_eq!(local_total(&corrupt)?, serde_json::Value::Null);
         Ok(())
     }
 }

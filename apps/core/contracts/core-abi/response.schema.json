@@ -7,6 +7,7 @@
   "properties": {
     "schema_version": {"const": 1},
     "request_id": {"type": "string"},
+    "last_inference_unix": {"type": "integer", "minimum": 0, "description": "Process-local completion evidence from actual model runs, including CPU lanes and runs before a later error. Absent until the first real run. Inspection carries prior evidence without advancing time."},
     "result": {},
     "error": {
       "type": "object",
