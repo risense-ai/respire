@@ -140,6 +140,7 @@
     #[test]
     fn status_light_and_titles() -> anyhow::Result<()> {
         let _isolate = crate::test_lock::Isolate::new()?;
+        open_store()?.refresh_status_snapshot()?;
         let info = status_light()?;
         assert_eq!(info.local_total, 0);
         assert_eq!(derive_title("\u{3010}\u{7ecf}\u{9a8c}\u{3011}first line\nsecond"), "first line");
