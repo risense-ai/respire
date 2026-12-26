@@ -34,7 +34,7 @@ type updateChecks struct {
 	now     func() time.Time
 	fetch   func(context.Context) updateSnapshot
 	entries map[string]cachedUpdateCheck
-	// Keep the stable entry available to the existing installation coordinator.
+	// Preserve the legacy stable fields for callers that omit the channel.
 	checked  time.Time
 	running  chan struct{}
 	snapshot updateSnapshot
@@ -54,8 +54,7 @@ func updateCheckChannel(channel []string) string {
 	return "stable"
 }
 
-// cached is called with mu held. The installation coordinator owns stable's
-// live fields, so copy those back before consulting its cached entry.
+// cached is called with mu held. Keep stable's legacy fields synchronized.
 func (u *updateChecks) cached(channel string) cachedUpdateCheck {
 	if u.entries == nil {
 		u.entries = make(map[string]cachedUpdateCheck)
@@ -101,9 +100,6 @@ func (u *updateChecks) check(ctx context.Context, fetch func(context.Context) up
 		entry.running = make(chan struct{})
 		u.store(key, entry)
 		u.mu.Unlock()
-		if u.fetch != nil {
-			fetch = u.fetch
-		}
 		snapshot := fetch(ctx)
 		u.mu.Lock()
 		err := ctx.Err()
@@ -119,7 +115,20 @@ func (u *updateChecks) check(ctx context.Context, fetch func(context.Context) up
 }
 
 func (d *desktop) checkUpdates(ctx context.Context) (updateSnapshot, error) {
-	return d.updates.check(ctx, d.fetchUpdateSnapshot, d.activeUpdateChannel())
+	channel := d.activeUpdateChannel()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fetch := d.fetchUpdateSnapshot
+	if d.updates.fetch != nil {
+		fetch = d.updates.fetch
+	}
+	return d.updates.check(ctx, func(ctx context.Context) updateSnapshot {
+		snapshot := fetch(ctx)
+		if d.activeUpdateChannel() != channel {
+			cancel()
+		}
+		return snapshot
+	}, channel)
 }
 
 func (d *desktop) activeUpdateChannel() string {

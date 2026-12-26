@@ -10,10 +10,12 @@ import (
 
 // A complete check finishes before an apply can own the snapshot. Checks during
 // installation return that snapshot, and another apply cannot replace its owner.
-func (u *updateChecks) apply(ctx context.Context, install func(context.Context) (bool, error)) error {
+func (u *updateChecks) apply(ctx context.Context, install func(context.Context) (bool, error), channel ...string) error {
+	key := updateCheckChannel(channel)
 	for {
 		u.mu.Lock()
-		if pending := u.running; pending != nil {
+		entry := u.cached(key)
+		if pending := entry.running; pending != nil {
 			u.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -22,20 +24,22 @@ func (u *updateChecks) apply(ctx context.Context, install func(context.Context) 
 				continue
 			}
 		}
-		if u.snapshot.Updating {
+		if entry.snapshot.Updating {
 			u.mu.Unlock()
 			return errors.New("update already running")
 		}
-		u.snapshot.Updating = true
+		entry.snapshot.Updating = true
+		u.store(key, entry)
 		u.mu.Unlock()
 		pending, err := install(ctx)
 		u.mu.Lock()
-		u.snapshot.Updating = false
-		u.snapshot.Available = pending || err != nil
-		u.snapshot.Error = ""
+		entry.snapshot.Updating = false
+		entry.snapshot.Available = pending || err != nil
+		entry.snapshot.Error = ""
 		if err != nil {
-			u.snapshot.Error = err.Error()
+			entry.snapshot.Error = err.Error()
 		}
+		u.store(key, entry)
 		u.mu.Unlock()
 		return err
 	}
@@ -85,12 +89,18 @@ func stageUpdates(ctx context.Context, components componentInstaller, client cli
 
 func (d *desktop) applyUpdates(ctx context.Context) error {
 	defer d.notifyUIStream()
+	channel := d.activeUpdateChannel()
 	return d.updates.apply(ctx, func(ctx context.Context) (bool, error) {
+		// Channel caches share one Wails updater and its pending release.
+		if !d.updateMu.TryLock() {
+			return true, errors.New("update already running")
+		}
+		defer d.updateMu.Unlock()
 		d.notifyUIStream()
-		snap := d.updates.current()
+		snap := d.updates.current(channel)
 		target := snap.runtime
 		d.mu.Lock()
-		clientPending := d.clientVersion != ""
+		clientPending := d.clientVersion != "" && d.clientSource == channel
 		d.mu.Unlock()
 		if target.Version == "" && !clientPending && !snap.Available {
 			return true, errors.New("check for updates before applying")
@@ -107,9 +117,12 @@ func (d *desktop) applyUpdates(ctx context.Context) error {
 		if err != nil {
 			return true, err
 		}
-		if !runtimePending && d.app.Updater.State() == updater.StateReady && d.canRestartClient() {
+		d.mu.Lock()
+		clientReady := d.app.Updater.State() == updater.StateReady && d.clientSource == channel && d.clientVersion != ""
+		d.mu.Unlock()
+		if !runtimePending && clientReady && d.canRestartClient() {
 			return true, d.restartClient()
 		}
-		return runtimePending || d.app.Updater.State() == updater.StateReady, nil
-	})
+		return runtimePending || clientReady, nil
+	}, channel)
 }

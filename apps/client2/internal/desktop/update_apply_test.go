@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 	"respire-client2/internal/host"
 )
@@ -177,5 +178,62 @@ func TestUnifiedApplyWaitsForCompleteCheckAndPreservesInstallation(t *testing.T)
 	}
 	if got := u.current(); got.Updating || !got.Available || got.Error != "install failure" || got.Latest != "3.0.0" {
 		t.Fatalf("completion=%+v", got)
+	}
+}
+
+func TestRefreshClientRejectsStagedUpdateAfterChannelSwitch(t *testing.T) {
+	d := newTelemetryDesktop(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "fixture-app")
+	if err := os.WriteFile(target, []byte("old synthetic image"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APPDIR", filepath.Dir(executable))
+	t.Setenv("APPIMAGE", target)
+	client := updater.New(fixtureUpdateHost{})
+	provider := &fixtureUpdateProvider{attempts: 1}
+	if err := client.Init(updater.Config{CurrentVersion: "1.0.0", Providers: []updater.Provider{provider}, Window: updater.WindowNone}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DownloadAndInstall(t.Context()); err != nil || client.State() != updater.StateReady {
+		t.Fatalf("staging: state=%s err=%v", client.State(), err)
+	}
+	d.app = &application.App{Updater: client}
+	d.clientVersion, d.clientSource = "3.0.0", "stable"
+	if err := d.refreshClient(t.Context()); err != nil {
+		t.Fatalf("same-channel staged update: %v", err)
+	}
+	p := d.m.Preferences()
+	p.ClientChannel = "dev"
+	if err := d.m.SavePreferences(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.refreshClient(t.Context()); err == nil || err.Error() != "staged update belongs to a different channel" {
+		t.Fatalf("wrong-channel staged update: %v", err)
+	}
+	p.ClientChannel = "stable"
+	if err := d.m.SavePreferences(p); err != nil {
+		t.Fatal(err)
+	}
+	p.ClientChannel = "dev"
+	if err := d.savePreferences(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.refreshClient(t.Context()); err == nil || err.Error() != "staged update belongs to a different channel" {
+		t.Fatalf("cleared metadata relabeled the staged binary: %v", err)
+	}
+	// A stable snapshot and staged client cannot authorize a dev installation.
+	d.updates.snapshot = updateSnapshot{Available: true, Latest: "stable"}
+	if err := d.applyUpdates(t.Context()); err == nil || err.Error() != "check for updates before applying" {
+		t.Fatalf("dev apply used stable state: %v", err)
+	}
+	if d.restarting || client.State() != updater.StateReady || !d.updates.current("stable").Available {
+		t.Fatal("wrong-channel apply restarted the client or changed stable state")
 	}
 }
