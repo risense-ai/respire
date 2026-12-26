@@ -99,7 +99,6 @@ export async function startModelsFixture({ scenario = {} } = {}) {
         job.envelope = envelope({ engine: active.engine, model: active.variant });
         break;
       case "agent_config":
-      case "classification_config":
       case "query_log":
       case "diary_list": break;
       default: throw new Error(`Unexpected command ${name}`);

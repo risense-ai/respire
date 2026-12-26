@@ -136,7 +136,7 @@ function fixture({ model = large, managed = true, installed = false, active = nu
             profileState: { catalog: { summary: { active } }, progress: { summary: {
               operation: ctx.status.summary.model_operation || { active: false }, switch: { state: "ready" }, ...profile,
             } } },
-            agentConfig: { summary: {} }, legacyEngine: { summary: engineState }, classificationConfig: { summary: {} },
+            agentConfig: { summary: {} }, legacyEngine: { summary: engineState },
           };
           break;
         case "/api/model-profile-state": result = { catalog: { summary: { active } }, progress: { summary: {
