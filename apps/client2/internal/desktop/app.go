@@ -350,11 +350,14 @@ func (d *desktop) background() {
 		if d.m.Preferences().AutoUpdate {
 			if snapshot, err := d.checkUpdates(ctx); err != nil {
 				log.Printf("updates: %v", err)
-			} else if snapshot.Error != "" {
-				log.Printf("updates: %s", snapshot.Error)
-			} else if snapshot.Available {
-				if err := d.applyUpdates(ctx); err != nil {
-					log.Printf("apply updates: %v", err)
+			} else {
+				if snapshot.Error != "" {
+					log.Printf("updates: %s", snapshot.Error)
+				}
+				if snapshot.Available {
+					if err := d.applyUpdates(ctx); err != nil {
+						log.Printf("apply updates: %v", err)
+					}
 				}
 			}
 		}
