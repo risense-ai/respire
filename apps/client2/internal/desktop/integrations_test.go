@@ -4,351 +4,377 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"respire-client2/internal/host"
+	"unicode"
 )
 
-func TestIntegrationsStateAndLegacyCleanup(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
-	t.Setenv("RSRS_DATA_DIR", filepath.Join(home, ".rsrs"))
-
-	claudeDir := filepath.Join(home, ".claude")
-	if err := os.MkdirAll(claudeDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	claudeMD := filepath.Join(claudeDir, "CLAUDE.md")
-	legacy := "# User notes\n\n<!-- respire:begin -->\nold injected prompt\n<!-- respire:end -->\n"
-	if err := os.WriteFile(claudeMD, []byte(legacy), 0644); err != nil {
-		t.Fatal(err)
-	}
-	deepseekMD := filepath.Join(home, ".deepseek", "AGENTS.md")
-	if err := os.MkdirAll(filepath.Dir(deepseekMD), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(deepseekMD, []byte(legacy), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	m, err := host.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Endpoint = "http://127.0.0.1:0"
-	m.Root = t.TempDir()
-	d := &desktop{m: m}
-	handler := d.handler(http.NotFoundHandler())
-
-	// GET /api/integrations-state detects legacy prompt block and lists agents.
-	req := httptest.NewRequest(http.MethodGet, "/api/integrations-state", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var stateResp struct {
-		OK     bool `json:"ok"`
-		Result struct {
-			LegacyPrompts struct {
-				Count   int      `json:"count"`
-				Targets []string `json:"targets"`
-			} `json:"legacyPrompts"`
-			Targets []integrationTargetView `json:"targets"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &stateResp); err != nil {
-		t.Fatal(err)
-	}
-	if !stateResp.OK || stateResp.Result.LegacyPrompts.Count != 2 || !slices.Contains(stateResp.Result.LegacyPrompts.Targets, "deepseek") {
-		t.Fatalf("expected Claude and DeepSeek legacy blocks, got %+v", stateResp.Result.LegacyPrompts)
-	}
-	if len(stateResp.Result.Targets) == 0 {
-		t.Fatal("expected non-empty targets list")
-	}
-	dshCount := 0
-	for _, target := range stateResp.Result.Targets {
-		if target.ID == "deepseek" {
-			t.Fatal("DeepSeek must not duplicate dsh")
-		}
-		if target.ID == "dsh" {
-			dshCount++
-			if !target.Detected {
-				t.Fatal("legacy DeepSeek directory must detect dsh")
-			}
-		}
-	}
-	if dshCount != 1 {
-		t.Fatalf("expected one dsh target, got %d", dshCount)
-	}
-
-	// POST /api/integrations-toggle rejects missing client header.
-	req = httptest.NewRequest(http.MethodPost, "/api/integrations-toggle", strings.NewReader(`{"kind":"activity","enable":false}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", rec.Code)
-	}
-
-	// POST /api/integrations-toggle persists activity flag synchronously.
-	req = httptest.NewRequest(http.MethodPost, "/api/integrations-toggle", strings.NewReader(`{"kind":"activity","enable":false}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Respire-Client", "1")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for activity toggle, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if d.loadIntegrationPrefs().RecordActivity {
-		t.Fatal("expected RecordActivity persisted as false")
-	}
-
-	// POST /api/integrations-toggle returns 202 Accepted for agent toggle (never touches CLAUDE.md).
-	req = httptest.NewRequest(http.MethodPost, "/api/integrations-toggle", bytes.NewBufferString(`{"kind":"agent","id":"claude","enable":true}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Respire-Client", "1")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for async agent toggle, got %d: %s", rec.Code, rec.Body.String())
-	}
-	waitIntegrationJob(t, d, "agent", "claude")
-	beforeCleanup, err := os.ReadFile(claudeMD)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(beforeCleanup), "respire:begin") || !strings.Contains(string(beforeCleanup), "# User notes") {
-		t.Fatalf("agent toggle unexpectedly modified CLAUDE.md: %q", string(beforeCleanup))
-	}
-
-	// POST /api/integrations-cleanup-legacy strips legacy markers while keeping user content.
-	req = httptest.NewRequest(http.MethodPost, "/api/integrations-cleanup-legacy", strings.NewReader(`{}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Respire-Client", "1")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("cleanup status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	cleaned, err := os.ReadFile(claudeMD)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(cleaned), "respire:begin") || !strings.Contains(string(cleaned), "# User notes") {
-		t.Fatalf("unexpected cleaned CLAUDE.md: %q", string(cleaned))
-	}
-	cleaned, err = os.ReadFile(deepseekMD)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(cleaned)) != "# User notes" {
-		t.Fatalf("unexpected cleaned DeepSeek AGENTS.md: %q", cleaned)
-	}
-}
-
-func newIntegrationTestDesktop(t *testing.T) (*desktop, string) {
+func integrationTestPaths(t *testing.T) integrationPaths {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
-	t.Setenv("RSRS_DATA_DIR", filepath.Join(home, ".rsrs"))
-	m, err := host.New()
-	if err != nil {
+	return integrationPaths{home: home, env: map[string]string{
+		"CODEX_HOME": filepath.Join(home, ".codex"), "APPDATA": filepath.Join(home, "roaming"), "XDG_CONFIG_HOME": filepath.Join(home, "config"),
+		"KIMI_CODE_HOME": filepath.Join(home, "custom-kimi"), "HERMES_HOME": filepath.Join(home, "custom-hermes"),
+	}, lookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+}
+
+func integrationFixture(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	m.Root = filepath.Join(home, ".rsrs")
-	m.Endpoint = "http://127.0.0.1:0"
-	return &desktop{m: m}, home
-}
-
-func waitIntegrationJob(t *testing.T, d *desktop, kind, id string) integrationJob {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		job, ok := d.integrations.get(kind, id)
-		if ok && job.State != "running" {
-			if job.State != "done" || job.Progress != 100 {
-				t.Fatalf("unexpected final job: %+v", job)
-			}
-			return job
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("integration job did not finish")
-	return integrationJob{}
-}
-
-func integrationTarget(t *testing.T, d *desktop, id string) integrationTargetView {
-	t.Helper()
-	for _, target := range d.buildIntegrationsState(context.Background())["targets"].([]integrationTargetView) {
-		if target.ID == id {
-			return target
-		}
-	}
-	t.Fatalf("target %s not found", id)
-	return integrationTargetView{}
-}
-
-func TestClaudeMCPIntegrationProgressAndState(t *testing.T) {
-	d, home := newIntegrationTestDesktop(t)
-	configPath := filepath.Join(home, ".claude.json")
-	if err := os.WriteFile(configPath, []byte(`{"theme":"dark","mcpServers":{"other":{"command":"other"}}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, enable := range []bool{true, false} {
-		gate := make(chan struct{})
-		job := d.runIntegrationBackground("agent", "claude", "Queued", func(ctx context.Context) (string, error) {
-			select {
-			case <-gate:
-			case <-ctx.Done():
-				return "", ctx.Err()
+}
+
+func integrationSpecByID(t *testing.T, id string) integrationSpec {
+	t.Helper()
+	for _, spec := range integrationCatalog {
+		if spec.id == id {
+			return spec
+		}
+	}
+	t.Fatalf("unknown target %s", id)
+	return integrationSpec{}
+}
+
+func TestIntegrationsCatalogAndBinaryDetection(t *testing.T) {
+	paths := integrationTestPaths(t)
+	if len(integrationCatalog) != 19 {
+		t.Fatalf("catalog count = %d", len(integrationCatalog))
+	}
+	if got := detectIntegrations(paths)["targets"].([]integrationTargetView); len(got) != 0 {
+		t.Fatalf("empty home: %+v", got)
+	}
+	seen := map[string]bool{}
+	for _, spec := range integrationCatalog {
+		if seen[spec.id] {
+			t.Fatalf("duplicate %s", spec.id)
+		}
+		seen[spec.id] = true
+		t.Run(spec.id, func(t *testing.T) {
+			p := paths
+			p.lookPath = func(binary string) (string, error) {
+				if binary == spec.binaries[0] {
+					return filepath.Join(paths.home, binary), nil
+				}
+				return "", os.ErrNotExist
 			}
-			return d.toggleAgentIntegration(ctx, "claude", enable, false)
+			target := detectIntegration(p, spec)
+			if !target.Detected || target.Installed || target.Error != "" {
+				t.Fatalf("binary: %+v", target)
+			}
+			if len(target.Prompt) > 350 || !strings.Contains(target.Prompt, spec.name) {
+				t.Fatalf("prompt: %s", target.Prompt)
+			}
+			for _, r := range target.Prompt {
+				if unicode.Is(unicode.Han, r) {
+					t.Fatal("prompt must be English")
+				}
+			}
 		})
-		running := integrationTarget(t, d, "claude")
-		close(gate)
-		if job.State != "running" || running.JobID != job.ID || running.JobState != "running" || !running.Busy {
-			t.Fatalf("missing running state: job=%+v target=%+v", job, running)
-		}
-		waitIntegrationJob(t, d, "agent", "claude")
-		target := integrationTarget(t, d, "claude")
-		if target.JobState != "done" || target.Progress != 100 || target.Enabled != enable || target.Busy || target.Detail != "~/.claude.json" {
-			t.Fatalf("unexpected completed target: %+v", target)
-		}
-		var cfg struct {
-			Theme   string                     `json:"theme"`
-			Servers map[string]json.RawMessage `json:"mcpServers"`
-		}
-		data, err := os.ReadFile(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			t.Fatal(err)
-		}
-		_, connected := cfg.Servers["respire"]
-		if connected != enable || cfg.Theme != "dark" || cfg.Servers["other"] == nil {
-			t.Fatalf("unexpected MCP configuration: %s", data)
+	}
+}
+
+func TestOfficialPluginInstallDetection(t *testing.T) {
+	cases := []struct{ id, path string }{
+		{"antigravity", "~/.gemini/config/plugins/respire-antigravity/package.json"},
+		{"omp", "~/.omp/node_modules/@rsrsai/omp/package.json"},
+		{"omp", "~/.omp/plugins/respire-omp/package.json"},
+		{"codex", "~/.codex/plugins/respire/plugin.json"},
+		{"codex", "~/.codex/plugins/cache/official/respire/1.0/plugin.json"},
+		{"dsh", "~/.dsh/node_modules/@rsrsai/dsh/package.json"},
+		{"dsh", "$APPDATA/dsh/plugins/respire-memory/package.json"},
+		{"pi", "~/.pi/agent/node_modules/@rsrsai/pi/package.json"},
+		{"magpie", "~/.magpie/node_modules/@rsrsai/magpie/package.json"},
+		{"magpie", "~/.magpie/plugins/respire-magpie/package.json"},
+		{"qoder", "~/.qoder/plugins/respire-qoder/package.json"},
+		{"kimi-code", "$KIMI_CODE_HOME/plugins/managed/respire/plugin.json"},
+		{"dimcode", "~/.dimcode/v2/plugins/respire/plugin.json"},
+		{"dimcode", "~/.dim/v2/plugins/respire/plugin.json"},
+		{"hermes", "$HERMES_HOME/plugins/respire/plugin.yaml"},
+		{"workbuddy", "~/.workbuddy/plugins/respire/plugin.json"},
+		{"workbuddy", "~/.codebuddy/plugins/respire-connector/plugin.json"},
+		{"zcode", "~/.zcode/plugins/respire/plugin.json"},
+		{"zcode", "~/.zcode/plugins/risense-zcode/plugin.json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id+tc.path, func(t *testing.T) {
+			paths := integrationTestPaths(t)
+			spec := integrationSpecByID(t, tc.id)
+			integrationFixture(t, paths.resolve(tc.path), `{}`)
+			if tc.id == "codex" {
+				codexInstallFixture(t, filepath.Dir(paths.resolve(tc.path)))
+			}
+			if tc.id == "workbuddy" {
+				root := filepath.Dir(paths.resolve(tc.path))
+				workBuddyInstallFixture(t, root, filepath.Base(root))
+			}
+			before := snapshotIntegrationFiles(t, paths.home)
+			target := detectIntegration(paths, spec)
+			if !target.Detected || !target.Installed || target.Detail == "" {
+				t.Fatalf("installation: %+v", target)
+			}
+			after := snapshotIntegrationFiles(t, paths.home)
+			if !bytes.Equal(before, after) {
+				t.Fatal("detection modified files")
+			}
+		})
+	}
+}
+
+func TestPluginDeclarationsDoNotProveInstallation(t *testing.T) {
+	for _, id := range []string{"omp", "dsh", "pi", "magpie"} {
+		t.Run(id, func(t *testing.T) {
+			paths := integrationTestPaths(t)
+			spec := integrationSpecByID(t, id)
+			path := filepath.Join(paths.resolve(spec.roots[0]), "settings.json")
+			integrationFixture(t, path, `{"packages":["npm:@rsrsai/`+id+`@1.0.0"]}`)
+			if target := detectIntegration(paths, spec); target.Installed {
+				t.Fatalf("package: %+v", target)
+			}
+			integrationFixture(t, path, `{"description":"@rsrsai/`+id+`"}`)
+			if target := detectIntegration(paths, spec); target.Installed {
+				t.Fatalf("false positive: %+v", target)
+			}
+		})
+	}
+}
+
+func TestMCPClientsReadRealConfigurations(t *testing.T) {
+	for _, id := range []string{"claude-code", "claude-desktop", "cursor", "windsurf", "vscode", "opencode", "zed"} {
+		spec := integrationSpecByID(t, id)
+		for _, config := range spec.configs {
+			t.Run(id+config, func(t *testing.T) {
+				paths := integrationTestPaths(t)
+				path := paths.resolve(config)
+				content := `{"mcpServers":{"respire":{"command":"rsrs","args":["mcp"]}}}`
+				if id == "vscode" {
+					content = `{"servers":{"respire":{"command":"rsrs","args":["mcp"]}}}`
+				}
+				if id == "opencode" {
+					content = `{"mcp":{"respire":{"type":"local","command":["rsrs","mcp"]}}}`
+				}
+				if id == "zed" {
+					content = `{"context_servers":{"respire":{"command":{"path":"rsrs","args":["mcp"]}}}}`
+				}
+				integrationFixture(t, path, content)
+				target := detectIntegration(paths, spec)
+				if !target.Detected || !target.Installed || target.Error != "" {
+					t.Fatalf("MCP: %+v", target)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil || string(got) != content {
+					t.Fatal("config changed")
+				}
+				integrationFixture(t, path, `{"description":"respire","mcpServers":{"other":{"command":"rsrs"}}}`)
+				if detectIntegration(paths, spec).Installed {
+					t.Fatal("unrelated entry marked installed")
+				}
+				integrationFixture(t, path, `{"mcpServers":`)
+				target = detectIntegration(paths, spec)
+				if target.Installed || target.Error == "" {
+					t.Fatalf("malformed config hidden: %+v", target)
+				}
+			})
 		}
 	}
 }
 
-func TestPluginDisablePersistsOverCachedSource(t *testing.T) {
-	d, _ := newIntegrationTestDesktop(t)
-	// An auto-managed source remains cached after disabling the integration.
-	path := d.pluginPath("respire-dsh")
-	if err := os.MkdirAll(filepath.Join(path, ".git"), 0700); err != nil {
+func TestMCPJSONCAndDisabledEntries(t *testing.T) {
+	cases := []struct {
+		input     string
+		installed bool
+		invalid   bool
+	}{
+		{`{// respire is only a comment
+"servers":{"other":{"command":"other"}}}`, false, false},
+		{`{/* comment */"mcp":{"servers":{"respire":{"url":"http://localhost/mcp",},},},}`, true, false},
+		{`{"mcpServers":{"respire":{"command":"rsrs","disabled":true}}}`, false, false},
+		{`{"mcp":{"respire":{"command":["rsrs","mcp"],"enabled":false}}}`, false, false},
+		{`{"mcpServers":{"respire":{}}}`, false, false},
+		{`{/* unfinished`, false, true},
+		{`{} trailing`, false, true},
+	}
+	for _, tc := range cases {
+		value, err := integrationJSON([]byte(tc.input))
+		if (err != nil) != tc.invalid {
+			t.Fatalf("parse %s: %v", tc.input, err)
+		}
+		if err == nil && hasRespireMCP(value) != tc.installed {
+			t.Fatalf("MCP mismatch: %s", tc.input)
+		}
+	}
+	bom := append([]byte{0xef, 0xbb, 0xbf}, []byte(`{"servers":{"respire":{"command":"rsrs"}}}`)...)
+	value, err := integrationJSON(bom)
+	if err != nil || !hasRespireMCP(value) {
+		t.Fatalf("BOM config: %v", err)
+	}
+}
+
+func TestHostPreferencesAreNotPluginInstallations(t *testing.T) {
+	paths := integrationTestPaths(t)
+	integrationFixture(t, filepath.Join(paths.home, ".codex", "respire", "settings.json"), `{}`)
+	if got := detectIntegration(paths, integrationSpecByID(t, "codex")); !got.Detected || got.Installed {
+		t.Fatalf("Codex preferences: %+v", got)
+	}
+	integrationFixture(t, filepath.Join(paths.home, ".gemini", "settings.json"), `{}`)
+	if got := detectIntegration(paths, integrationSpecByID(t, "antigravity")); got.Detected {
+		t.Fatalf("Gemini is not Antigravity: %+v", got)
+	}
+	paths.env["CODEX_HOME"] = filepath.Join(paths.home, "custom-codex")
+	integrationFixture(t, filepath.Join(paths.home, ".codex", "plugins", "respire", "plugin.json"), `{}`)
+	if got := detectIntegration(paths, integrationSpecByID(t, "codex")); got.Detected || got.Installed {
+		t.Fatalf("default profile leaked: %+v", got)
+	}
+	codexInstallFixture(t, filepath.Join(paths.env["CODEX_HOME"], "plugins", "respire"))
+	if got := detectIntegration(paths, integrationSpecByID(t, "codex")); !got.Installed {
+		t.Fatalf("custom profile missed: %+v", got)
+	}
+}
+
+func codexInstallFixture(t *testing.T, root string) {
+	t.Helper()
+	integrationFixture(t, filepath.Join(root, ".codex-plugin", "plugin.json"), `{"name":"respire","hooks":"./hooks/hooks.json"}`)
+	integrationFixture(t, filepath.Join(root, "hooks", "hooks.json"), `{"hooks":{}}`)
+	integrationFixture(t, filepath.Join(root, "lib", "hook.js"), "// Synthetic plugin payload")
+}
+
+func workBuddyInstallFixture(t *testing.T, root, name string) {
+	t.Helper()
+	if name == "respire" {
+		integrationFixture(t, filepath.Join(root, "hooks", "respire.py"), "# Synthetic hook")
+		return
+	}
+	integrationFixture(t, filepath.Join(root, ".codebuddy-plugin", "plugin.json"), `{"name":"respire-connector"}`)
+	for _, file := range []string{"mcp.json", "hooks/connector_auth.py", "hooks/respire_runtime.py"} {
+		integrationFixture(t, filepath.Join(root, filepath.FromSlash(file)), "{}")
+	}
+}
+
+func TestEmptyPluginDirectoriesDoNotProveInstallation(t *testing.T) {
+	for _, tc := range []struct{ id, path string }{
+		{"workbuddy", "~/.workbuddy/plugins/respire"}, {"workbuddy", "~/.workbuddy/respire"},
+		{"workbuddy", "~/.codebuddy/respire-connector"}, {"codex", "~/.codex/hooks/respire.json"},
+		{"codex", "~/.codex/plugins/cache/rsrsai/respire/local"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			paths := integrationTestPaths(t)
+			if err := os.MkdirAll(paths.resolve(tc.path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if got := detectIntegration(paths, integrationSpecByID(t, tc.id)); got.Installed {
+				t.Fatalf("empty path accepted: %+v", got)
+			}
+		})
+	}
+}
+
+func TestWorkBuddyInstalledPluginRegistry(t *testing.T) {
+	for _, root := range []string{"~/.workbuddy", "~/.codebuddy"} {
+		for _, name := range []string{"respire", "respire-connector"} {
+			t.Run(root+name, func(t *testing.T) {
+				paths := integrationTestPaths(t)
+				base := paths.resolve(root)
+				installPath := filepath.Join(base, "plugins", "cache", "risense-workbuddy", name, "1.0.0")
+				registry := map[string]any{"version": 2, "plugins": map[string]any{name + "@risense-workbuddy": []any{map[string]any{"installPath": installPath}}}}
+				data, err := json.Marshal(registry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				integrationFixture(t, filepath.Join(base, "plugins", "installed_plugins.json"), string(data))
+				spec := integrationSpecByID(t, "workbuddy")
+				if target := detectIntegration(paths, spec); target.Installed {
+					t.Fatalf("missing payload accepted: %+v", target)
+				}
+				workBuddyInstallFixture(t, installPath, name)
+				before := snapshotIntegrationFiles(t, paths.home)
+				if target := detectIntegration(paths, spec); !target.Installed || target.Detail != installPath {
+					t.Fatalf("registered payload missed: %+v", target)
+				}
+				if !bytes.Equal(before, snapshotIntegrationFiles(t, paths.home)) {
+					t.Fatal("registry mutated")
+				}
+			})
+		}
+	}
+}
+
+func snapshotIntegrationFiles(t *testing.T, root string) []byte {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	data, err := json.Marshal(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestIntegrationsReadErrorsAndRoutes(t *testing.T) {
+	paths := integrationTestPaths(t)
+	spec := integrationSpecByID(t, "cursor")
+	if err := os.MkdirAll(paths.resolve(spec.configs[0]), 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := detectIntegration(paths, spec)
+	if target.Error == "" || target.Installed {
+		t.Fatalf("unreadable config: %+v", target)
+	}
+	d := &desktop{}
+	for _, path := range []string{"integrations-toggle", "integrations-cleanup-legacy", "integrations-clear-grants"} {
+		if d.integrationsRoute(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/"+path, nil)) {
+			t.Fatal("mutation route still active")
+		}
+	}
+	rec := httptest.NewRecorder()
+	d.integrationsRoute(rec, httptest.NewRequest(http.MethodPost, "/api/integrations-state", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status %d", rec.Code)
+	}
+	// Inject only temporary user paths for the production HTTP entry point.
+	t.Setenv("HOME", paths.home)
+	t.Setenv("USERPROFILE", paths.home)
+	for key, value := range paths.env {
+		t.Setenv(key, value)
 	}
 	t.Setenv("PATH", t.TempDir())
-	if !integrationTarget(t, d, "dsh").Enabled {
-		t.Fatal("expected cached source to enable legacy installation")
+	rec = httptest.NewRecorder()
+	if !d.integrationsRoute(rec, httptest.NewRequest(http.MethodGet, "/api/integrations-state", nil)) || rec.Code != 200 {
+		t.Fatal("read route failed")
 	}
-	d.runIntegrationBackground("agent", "dsh", "Disconnecting", func(ctx context.Context) (string, error) {
-		return d.toggleAgentIntegration(ctx, "dsh", false, false)
-	})
-	waitIntegrationJob(t, d, "agent", "dsh")
-	if !pluginSourceExists(path) {
-		t.Fatal("auto-managed source should remain cached")
+	var response struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			GenericPrompt string `json:"genericPrompt"`
+		} `json:"result"`
 	}
-	// A fresh desktop proves the disabled state survives a restart.
-	restarted := &desktop{m: d.m}
-	prefs := restarted.loadIntegrationPrefs()
-	if !prefs.DisabledPlugins["dsh"] || prefs.InstalledPlugins["dsh"] || integrationTarget(t, restarted, "dsh").Enabled {
-		t.Fatalf("disabled plugin snapped back to enabled: %+v", prefs)
-	}
-	// Without a CLI, dsh can reconnect through its supported MCP configuration.
-	d.runIntegrationBackground("agent", "dsh", "Connecting", func(ctx context.Context) (string, error) {
-		return d.toggleAgentIntegration(ctx, "dsh", true, false)
-	})
-	waitIntegrationJob(t, d, "agent", "dsh")
-	prefs = d.loadIntegrationPrefs()
-	if !prefs.InstalledPlugins["dsh"] || prefs.DisabledPlugins["dsh"] || !integrationTarget(t, d, "dsh").Enabled {
-		t.Fatalf("reconnect did not clear disabled state: %+v", prefs)
-	}
-}
-
-func TestIntegrationReplacementCancelsAndJoinsOldJob(t *testing.T) {
-	d, _ := newIntegrationTestDesktop(t)
-	started, release, canceled := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	old := d.runIntegrationBackground("agent", "claude", "Old", func(ctx context.Context) (string, error) {
-		close(started)
-		<-ctx.Done()
-		close(canceled)
-		<-release
-		if err := d.integrationStep(ctx, "agent", "claude", 90, "Stale"); err == nil {
-			return "", errors.New("canceled job published progress")
-		}
-		return "Old completion", nil
-	})
-	<-started
-	nextStarted := make(chan struct{})
-	newJob := d.runIntegrationBackground("agent", "claude", "New", func(ctx context.Context) (string, error) {
-		close(nextStarted)
-		return "New completion", nil
-	})
-	<-canceled
-	select {
-	case <-nextStarted:
-		t.Error("replacement ran before previous writer exited")
-	default:
-	}
-	close(release)
-	final := waitIntegrationJob(t, d, "agent", "claude")
-	if final.ID != newJob.ID || final.ID == old.ID || final.Message != "New completion" {
-		t.Fatalf("stale job overwrote replacement: %+v", final)
-	}
-}
-
-func TestIntegrationPrefsRejectMalformedUpdates(t *testing.T) {
-	d, _ := newIntegrationTestDesktop(t)
-	if err := os.MkdirAll(d.m.Root, 0700); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	data := []byte(`{"disabledPlugins":{"dsh":true},`)
-	if err := os.WriteFile(d.integrationPrefsPath(), data, 0600); err != nil {
-		t.Fatal(err)
+	if !response.OK || response.Result.GenericPrompt != genericMCPPrompt {
+		t.Fatalf("unexpected response: %+v", response)
 	}
-	if err := d.setPluginInstalled(context.Background(), "pi", true); err == nil {
-		t.Fatal("malformed preferences were overwritten")
-	}
-	got, err := os.ReadFile(d.integrationPrefsPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(data, got) {
-		t.Fatalf("failed update modified preferences: %s", got)
-	}
-}
-
-func TestCLIIntegrationDisablePersists(t *testing.T) {
-	d, _ := newIntegrationTestDesktop(t)
-	msg, err := d.toggleCLIIntegration(context.Background(), false)
-	if err != nil {
-		t.Fatalf("disable cli failed: %v", err)
-	}
-	if msg != "CLI disconnected" {
-		t.Fatalf("unexpected disable msg: %q", msg)
-	}
-	if !d.loadIntegrationPrefs().CLIDisabled {
-		t.Fatal("expected CLIDisabled persisted as true")
-	}
-	state := d.buildIntegrationsState(context.Background())
-	cli, _ := state["cli"].(map[string]any)
-	if enabled, _ := cli["enabled"].(bool); enabled {
-		t.Fatalf("expected cli.enabled=false after disable, got %+v", cli)
+	if result := d.buildIntegrationsState(context.Background()); result["genericPrompt"] != genericMCPPrompt {
+		t.Fatal("generic mismatch")
 	}
 }

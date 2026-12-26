@@ -78,9 +78,8 @@ async function startTelemetryFixture() {
           beacons.emit(`${body.name}:${body.open}`, body);
           return reply({});
         case "/api/operations":
-        case "/api/inject-targets":
-        case "/api/plugins":
           return reply([]);
+        case "/api/integrations-state": return reply({ targets: [], genericPrompt: "Configure Respire using rsrs mcp." });
         case "/api/host-config":
           return reply({ diary_mode: "manual" });
         case "/api/execute":

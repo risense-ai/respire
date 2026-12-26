@@ -282,9 +282,9 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       assert.notEqual(await page.locator('input[type="month"]').inputValue(), month);
       await page.locator(".calendar-day").first().click();
     });
-    await navigate("injection", "[data-dev-integrations]");
-    await page.locator("[data-dev-toggle=mcp]").waitFor();
-    await assertNoNestedScrollbars(page, "injection", ["[data-dev-integrations]", "[data-agents]"]);
+    await navigate("injection", "[data-agents]");
+    await page.locator("[data-copy-generic]:enabled").waitFor();
+    await assertNoNestedScrollbars(page, "injection", ["[data-agents]"]);
 
     fixture.preferences.onboardingCompleted = false;
     fixture.preferences.onboardingStep = "model";

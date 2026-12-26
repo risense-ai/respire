@@ -59,6 +59,7 @@ try {
   run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);
   run(process.execPath, ["scripts/test-telemetry-e2e.mjs"]);
   run(process.execPath, ["scripts/test-feedback-e2e.mjs"]);
+  // Read-only discovery, English prompt copying, focus refresh and onboarding (en/zh).
   run(process.execPath, ["scripts/test-integrations-stream-e2e.mjs"]);
   run(process.execPath, ["scripts/test-layout-stability-e2e.mjs"]);
   run(process.execPath, ["scripts/test-desktop-text-overflow-e2e.mjs"]);

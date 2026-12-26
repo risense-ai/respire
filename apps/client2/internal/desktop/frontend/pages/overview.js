@@ -122,10 +122,10 @@ export function overview(root, ctx) {
     const nowTask = state.task || {};
     if (promptsReady === null && state.connected)
       ctx
-        .api("inject-targets")
+        .api("integrations-state")
         .then((r) => {
           promptsReady = (r.targets || []).some(
-            (t) => t.state === "fresh" || !!t.plugin?.source,
+            (target) => target.detected && target.installed,
           );
           if (root.isConnected) update();
         })

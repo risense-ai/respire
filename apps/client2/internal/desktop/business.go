@@ -56,14 +56,6 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		result = body
 	case r.Method == "GET" && r.URL.Path == "/api/operations":
 		result = d.m.Operations()
-	case r.Method == "GET" && r.URL.Path == "/api/plugins":
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		result = d.PluginStatuses(ctx)
-	case r.Method == "GET" && r.URL.Path == "/api/inject-targets":
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		result, err = d.InjectTargetsView(ctx)
 	case r.Method == "GET" && r.URL.Path == "/api/runtime-release":
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
@@ -275,10 +267,6 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 		case "/api/cli-language":
 			err = d.m.SetCLILanguage(input.Language)
 			result = i18n.Messagea04d157f09029173
-		case "/api/plugin-install":
-			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-			defer cancel()
-			result, err = d.InstallPlugin(ctx, input.Target, input.Mirror)
 		case "/api/open-model-dir":
 			// Reveal a model file in the OS file manager; only paths inside the
 			// configured models directories are accepted.
@@ -303,14 +291,6 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			if err = cmd.Start(); err == nil {
 				result = i18n.Message2ee5cba974e9f728
 			}
-		case "/api/inject-set":
-			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-			defer cancel()
-			result, err = d.InjectSet(ctx, input.ID, input.Enable, input.Mirror, input.Scope)
-		case "/api/inject-mode":
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-			defer cancel()
-			result, err = d.InjectSetMode(ctx, input.Mode)
 		case "/api/diagnostics-export":
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			health, _, healthErr := d.m.Health(ctx)
@@ -351,8 +331,8 @@ func isBusinessActionRoute(path string) bool {
 		"/api/operation-ack", "/api/recovery-material-ack", "/api/file-dialog",
 		"/api/open-dashboard", "/api/open-main", "/api/window-hide",
 		"/api/window-quit", "/api/panel-size", "/api/open-releases",
-		"/api/cli-language", "/api/plugin-install", "/api/open-model-dir",
-		"/api/inject-set", "/api/inject-mode", "/api/diagnostics-export":
+		"/api/cli-language", "/api/open-model-dir",
+		"/api/diagnostics-export":
 		return true
 	default:
 		return false
@@ -379,8 +359,10 @@ func resolveReleaseOpenURL(clientVer, target string) (string, bool) {
 			repo = stripped
 			mirrorPrefix = "https://gh-proxy.com/"
 		}
-		if _, found := pluginByID(repo); found {
-			return mirrorPrefix + "https://github.com/risense-ai/" + repo, true
+		for _, spec := range integrationCatalog {
+			if spec.repo == repo && repo != "" {
+				return mirrorPrefix + "https://github.com/risense-ai/" + repo, true
+			}
 		}
 	}
 	return "", false

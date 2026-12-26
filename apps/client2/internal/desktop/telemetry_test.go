@@ -171,7 +171,7 @@ func TestTelemetryConfigDesensitizesSnapshots(t *testing.T) {
 	h.observeStatus(json.RawMessage(`{"summary":{"autosync":true,"email":"private@example.org"}}`))
 	targets := make([]integrationTargetView, 40)
 	for i := range targets {
-		targets[i] = integrationTargetView{Detected: true, Enabled: i < 2, Path: "private-path", Name: "private-name"}
+		targets[i] = integrationTargetView{Installed: i < 2, Name: "private-name"}
 	}
 	h.observeAgents(targets)
 	h.mu.Lock()
@@ -219,11 +219,9 @@ func TestTelemetryActionsAndErrorClasses(t *testing.T) {
 	}
 	d.telemetry.action(d, "model.switch_ok")
 	d.telemetry.action(d, "model.switch_ok")
-	d.integrationAction("claude", true, nil)
-	d.integrationAction("private/path@example.org", false, context.DeadlineExceeded)
 	d.telemetry.action(d, "private.secret")
 	d.telemetry.action(d, "modelXswitch_ok")
-	want := map[string]int{"wizard.completed": 1, "feedback.open.manual": 1, "wizard.step.model": 1, "model.switch_ok": 2, "integration.claude.install_ok": 1, "integration.unknown.uninstall_fail.timeout": 1}
+	want := map[string]int{"wizard.completed": 1, "feedback.open.manual": 1, "wizard.step.model": 1, "model.switch_ok": 2}
 	store := telemetryStored(t, d)
 	for _, buckets := range []map[string]*telemetryBucket{store.Daily, store.Pending} {
 		if got := buckets[telemetryDay(time.Now())].Actions; !reflect.DeepEqual(got, want) {

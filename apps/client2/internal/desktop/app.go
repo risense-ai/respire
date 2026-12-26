@@ -54,7 +54,6 @@ type desktop struct {
 	native          nativeAppearance
 	resolvedTheme   string
 	openFeedbackURL func(string) error
-	integrations    integrationHub
 	uiHub           uiStreamHub
 	modelsHub       modelProbeHub
 	authHub         authStateHub

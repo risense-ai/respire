@@ -83,6 +83,7 @@ return index < 0 ? STEP_ORDER.length : index;
 // ---------------------------------------------------------------- render
 
 function render() {
+disposeAgents();
 root.hidden = false;
 ctx.updateTelemetryView?.();
 if (telemetryStep !== wizard.state.step) {
@@ -106,7 +107,7 @@ const body = $(".wizard-body", root);
 const exit = $("[data-wizard-exit]", root);
 if (exit)
 exit.addEventListener("click", () => {
-if (!wizard.state || wizard.state.agentBusy) return;
+if (!wizard.state) return;
 // Backing out of a re-run keeps everything already applied and
 // writes nothing; completion markers are untouched.
 destroy();
@@ -117,7 +118,7 @@ body.addEventListener("click", (event) => {
 const back = event.target.closest("[data-back]");
 if (back && !wizard.busy) goto(back.dataset.back);
 const skip = event.target.closest("[data-skip-wizard]");
-if (skip && !wizard.busy && !wizard.state.agentBusy) skipWizard();
+if (skip && !wizard.busy) skipWizard();
 });
 const render = {
 language: renderLanguage,
@@ -204,11 +205,8 @@ curatedModels: modelKit.CURATED_MODELS,
 defaultModel: DEFAULT_ID,
 defaultVariantForModel: modelKit.defaultVariantForModel,
 });
-const { renderAgents } = agentSteps(wizard, {
-connected,
+const { renderAgents, disposeAgents } = agentSteps(wizard, {
 frame,
-root,
-render,
 complete,
 });
 async function exitToModels() {
@@ -238,6 +236,7 @@ complete(true);
 async function complete(skipped = false) {
 telemetryEvent(ctx, "action", skipped ? "wizard.skipped" : "wizard.completed");
 wizard.state.done = true;
+disposeAgents();
 try {
 await ctx.savePreferences({
 onboardingCompleted: true,
@@ -301,11 +300,6 @@ model: DEFAULT_ID,
 device: "cpu",
 variant: modelKit.defaultVariantForModel?.(DEFAULT_ID) || "quint8_avx2",
 stages: {},
-agentScope: "prompt",
-agentTargets: null,
-agentSelected: null,
-agentResults: null,
-agentBusy: false,
 error: "",
 done: false,
 // Re-run (Settings entry or an already-completed install): starts from
@@ -327,6 +321,7 @@ wizard.state.step = "sync";
 }
 
 function destroy() {
+disposeAgents();
 root.hidden = true;
 ctx.updateTelemetryView?.();
 root.innerHTML = "";

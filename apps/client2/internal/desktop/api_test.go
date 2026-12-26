@@ -142,7 +142,7 @@ func TestOpenReleasesRouteAcceptsTarget(t *testing.T) {
 
 func TestResolveReleaseOpenURL(t *testing.T) {
 	const monorepoReleases = "https://github.com/risense-ai/respire/releases"
-	pluginID := pluginSpecs[0].repo
+	pluginID := integrationCatalog[0].repo
 	cases := []struct {
 		name      string
 		clientVer string

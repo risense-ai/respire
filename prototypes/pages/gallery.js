@@ -1,7 +1,7 @@
 "use strict";
 const page = document.body.dataset.page;
 const el = id => document.getElementById(id);
-const pages = [["wizard","Setup wizard"],["overview","Overview"],["quickpanel","Quick panel"],["workspace","Workspace"],["recall","Recall"],["diary","Diary"],["models","Models"],["storage","Storage"],["stats","Statistics"],["accounts","Accounts"],["space-members","Members"],["injection","IDE injection"],["settings","Settings"]];
+const pages = [["wizard","Setup wizard"],["overview","Overview"],["quickpanel","Quick panel"],["workspace","Workspace"],["recall","Recall"],["diary","Diary"],["models","Models"],["storage","Storage"],["stats","Statistics"],["accounts","Accounts"],["space-members","Members"],["injection","Agent Integrations"],["settings","Settings"]];
 const name = new URLSearchParams(location.search).get("scenario") ??
   ({wizard:"empty",accounts:"multi-account",models:"downloading-sse"}[page] ?? "rich-1k");
 const offline = location.protocol === "file:";

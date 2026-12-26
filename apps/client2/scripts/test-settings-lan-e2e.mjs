@@ -72,9 +72,8 @@ async function startLanFixture() {
         lan.lanTokenSource = "none";
         return reply({ revoked: true, lanTokenSource: "none" });
       case "/api/operations":
-      case "/api/inject-targets":
-      case "/api/plugins":
         return reply([]);
+      case "/api/integrations-state": return reply({ targets: [], genericPrompt: "Configure Respire using rsrs mcp." });
       case "/api/host-config":
         return reply({ diary_mode: "manual" });
       default:
