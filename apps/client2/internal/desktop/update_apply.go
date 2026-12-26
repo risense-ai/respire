@@ -98,7 +98,7 @@ func (d *desktop) applyUpdates(ctx context.Context) error {
 		if target.Version != "" {
 			if _, _, healthErr := d.m.Health(ctx); host.IsUnavailable(healthErr) {
 				if installed, instErr := d.m.Installed(); instErr == nil &&
-					installed.Version == target.Version && installed.SHA256 == target.SHA256 {
+					installedRuntimeSatisfies(installed, target) {
 					target = host.InstalledRuntime{}
 				}
 			}

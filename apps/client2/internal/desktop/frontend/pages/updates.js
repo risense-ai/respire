@@ -12,7 +12,7 @@ export function updates(root, ctx) {
     root.innerHTML = panel(t("Updates"),
       `<div class="setting-row"><div><strong>${h(t("Auto-Update"))}</strong><p>${h(t("Update Client2, Runtime and CLI together on the stable channel."))}</p></div><input type="checkbox" data-pref="autoUpdate" aria-label="${h(t("Auto-Update"))}" ${state.preferences?.autoUpdate ? "checked" : ""}></div>` +
       pairs([
-        [t("Current Version"), `Client2 ${state.version || "—"} / Runtime ${state.health?.runtimeVersion || state.installed?.version || "—"}`],
+        [t("Current Version"), `Client2 ${state.version || "—"} / Runtime ${state.health?.runtime_version || state.installed?.version || "—"}`],
         [t("Latest Version"), snapshot.latest || state.clientUpdate?.latest || "—"],
       ]) +
       `<div class="panel-body upd-actions"><button class="primary" data-update ${busy ? "disabled" : ""}>${h(t(label))}</button></div>` +

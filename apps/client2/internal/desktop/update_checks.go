@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/mod/semver"
 	"respire-client2/internal/host"
 )
 
@@ -100,7 +101,7 @@ func (d *desktop) fetchUpdateSnapshot(ctx context.Context) updateSnapshot {
 		if runtimeErr == nil && !runtimeCurrent {
 			if _, _, healthErr := d.m.Health(ctx); host.IsUnavailable(healthErr) {
 				if installed, instErr := d.m.Installed(); instErr == nil {
-					runtimeAvailable = installed.Version != runtimeTarget.Version || installed.SHA256 != runtimeTarget.SHA256
+					runtimeAvailable = !installedRuntimeSatisfies(installed, runtimeTarget)
 				} else {
 					failures = append(failures, instErr.Error())
 				}
@@ -127,6 +128,17 @@ func (d *desktop) fetchUpdateSnapshot(ctx context.Context) updateSnapshot {
 		Available: available,
 		Error:     strings.Join(failures, "; "),
 	}
+}
+
+func installedRuntimeSatisfies(installed, target host.InstalledRuntime) bool {
+	if target.Version == "" {
+		return true
+	}
+	if installed.Version == target.Version && installed.SHA256 == target.SHA256 {
+		return true
+	}
+	return semver.IsValid("v"+installed.Version) && semver.IsValid("v"+target.Version) &&
+		semver.Compare("v"+installed.Version, "v"+target.Version) > 0
 }
 
 func displayVersion(value, fallback string) string {

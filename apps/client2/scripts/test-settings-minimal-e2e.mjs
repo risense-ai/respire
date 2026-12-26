@@ -112,7 +112,8 @@ for (const language of ["en", "zh"]) {
     assert.equal(checks, 1);
     assert.equal(fixture.requests.some(request => request.body?.name === "data_dir_set"), false);
     await page.evaluate(() => { location.hash = "injection"; });
-    await page.locator('[data-dev-toggle="activity"]').waitFor();
+    await page.locator('[data-agents]').waitFor();
+    assert.equal(await page.locator('[data-dev-toggle="activity"]').count(), 0);
     assert.equal(await page.locator('[data-view-activity]').count(), 0);
   });
 }
