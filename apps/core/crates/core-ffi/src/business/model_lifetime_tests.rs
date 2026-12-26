@@ -43,7 +43,7 @@ fn failed_replacement_unloads_retired_state_and_full_reload_recovers() -> Result
 }
 
 #[test]
-fn quality_recall_holds_a_lease_between_both_local_queries() -> Result<()> {
+fn historical_quality_recall_holds_a_local_query_lease() -> Result<()> {
     let Some(root) = std::env::var_os("RSRS_CORE_TEST_MODEL_DIR") else { return Ok(()); };
     let root = std::path::PathBuf::from(root);
     let model = std::fs::read(root.join("onnx/model_quantized.onnx"))?;
@@ -81,6 +81,7 @@ fn quality_recall_holds_a_lease_between_both_local_queries() -> Result<()> {
     crate::resident::release(&json!({"key":key}))?;
     let result = result?;
     assert!(crate::selection::RESET_BETWEEN_QUERIES_BLOCKED.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(result["mode"], "fast");
     assert_eq!(result["warning"], Value::Null);
     assert_eq!(result["items"][0]["entry"]["id"], "quality-id");
     respire_core::onnx::reset_sessions()?;

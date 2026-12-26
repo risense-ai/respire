@@ -61,17 +61,9 @@ pub fn evaluate(
         })
         .collect()
 }
-pub fn policy(mode: &str, query: &str, limit: usize, empty: bool) -> Result<Value> {
+pub fn policy(mode: &str, _query: &str, _limit: usize, _empty: bool) -> Result<Value> {
     anyhow::ensure!(matches!(mode, "fast" | "quality"), "unknown recall mode");
-    if mode != "quality" || query.trim().is_empty() || empty {
-        return Ok(json!({"pool_limit":null,"warning":null}));
-    }
-    if limit > 100 {
-        return Ok(
-            json!({"pool_limit":null,"warning":"requested result count is not supported by quality mode; using local results"}),
-        );
-    }
-    Ok(json!({"pool_limit":100,"warning":null}))
+    Ok(json!({"pool_limit":null,"warning":null}))
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -82,8 +74,7 @@ enum RecallIntent {
     Fact,
 }
 
-/// Local and quality recall share one boundary; request planning and wider
-/// candidate retrieval never return to the caller.
+/// Historical quality requests normalize to local fast selection.
 #[cfg(test)]
 pub(super) fn recall(state: &crate::business::State, input: Value, transport: &mut dyn crate::Transport) -> Result<Value> {
     recall_with_transport(state, input, crate::RequestTransport::new(transport))
@@ -111,23 +102,22 @@ pub(super) fn recall_with_transport(state: &crate::business::State, mut input: V
         Some(RecallIntent::Auto) => !typed && respire_core::query::howto_intent(&query),
         _ => false,
     };
-    let settings: respire_core::query::QuerySettings = match input.get("query_settings") {
+    let mut settings: respire_core::query::QuerySettings = match input.get("query_settings") {
         Some(value) => serde_json::from_value(value.clone())?,
         None => Default::default(),
     };
+    settings.fusion = "legacy".into();
     settings.validate()?;
     let routing = respire_core::search::routing(&query, &settings);
-    // Reject credential and endpoint fields even when local mode would not use the provider.
-    let provider: Option<crate::classify_dispatch::Provider> = serde_json::from_value(input["provider"].clone())?;
     let model = input["model"].as_str().ok_or_else(|| anyhow!("missing string field model"))?.to_owned();
     let view = crate::resident::view(&mut input, &model)?;
     let evidence = crate::metadata::query_context(&input, &view)?;
     crate::business::prepare_render_budget(render_budget.as_mut(), evidence.as_ref())?;
-    // Both passes and their quality callbacks observe one model lease and immutable view.
+    // Both local passes observe one model lease and immutable view.
     let _model_use = state.request_model_lease(&input)?;
     let effective_view = evidence.as_ref().map_or(view.as_ref(), |context| &context.view);
     input["mode"] = json!("contextual");
-    let run_pass = |input: &mut Value, mut transport: crate::RequestTransport<'_>|
+    let run_pass = |input: &mut Value, transport: crate::RequestTransport<'_>|
         -> Result<(Vec<RecalledWithContext>, Value, respire_core::query::RecallDiagnostics)> {
         input["query"]["limit"] = json!(limit);
         let fast: Vec<RecalledWithContext> =
@@ -137,27 +127,7 @@ pub(super) fn recall_with_transport(state: &crate::business::State, mut input: V
             RESET_BETWEEN_QUERIES_BLOCKED.store(respire_core::onnx::reset_sessions().is_err(), std::sync::atomic::Ordering::SeqCst);
         }
         let fast_retrieval = settings.diagnostics.borrow().clone();
-        let planned = policy(&mode, &query, limit, fast.is_empty())?;
-        let Some(pool_limit) = planned["pool_limit"].as_u64() else {
-            return Ok((fast, planned["warning"].clone(), fast_retrieval));
-        };
-        input["query"]["limit"] = json!(pool_limit);
-        let selected = (|| -> Result<Vec<RecalledWithContext>> {
-            let provider = provider.as_ref().ok_or_else(|| {
-                anyhow!("high-quality recall requires an explicitly configured model provider")
-            })?;
-            provider.validate()?;
-            let candidates: Vec<RecalledWithContext> =
-                serde_json::from_value(crate::business::query_view_with_transport(state, input, &settings, effective_view, Some(transport.clone()))?)?;
-            let count = limit.max(1).min(candidates.len());
-            let body = request(&query, &candidates, limit, &provider.model)?;
-            let response = crate::classify_dispatch::call_api(&mut transport, provider, &body, 0, 12)?;
-            evaluate(&response, candidates, count)
-        })();
-        match selected {
-            Ok(items) => Ok((items, Value::Null, settings.diagnostics.borrow().clone())),
-            Err(error) => Ok((fast, json!(format!("high-quality selection failed; using local results: {error}")), fast_retrieval)),
-        }
+        Ok((fast, Value::Null, fast_retrieval))
     };
     let (mut items, warning, retrieval) = run_pass(&mut input, transport.clone())?;
     let mut procedure_pass = 0;
@@ -175,7 +145,7 @@ pub(super) fn recall_with_transport(state: &crate::business::State, mut input: V
         items.retain(|item| item.score >= minimum);
     }
     let filtered_by_score = selected_count - items.len();
-    let mut result = json!({"items":items,"mode":mode,"warning":warning,"routing":routing,"retrieval":retrieval});
+    let mut result = json!({"items":items,"mode":"fast","warning":warning,"routing":routing,"retrieval":retrieval});
     if intent.is_some() {
         result["intent"] = json!(if typed { "typed" } else if howto { "howto" } else { "fact" });
         result["procedure_pass"] = json!(procedure_pass);

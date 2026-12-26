@@ -141,7 +141,6 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
         }
         Command::Recall {
             query,
-            mode,
             limit,
             r#type,
             project,

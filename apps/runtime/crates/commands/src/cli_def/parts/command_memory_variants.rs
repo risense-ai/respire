@@ -76,9 +76,6 @@ define_command_with_host_variants! {
     /// Semantic recall through the private Core
     Recall {
         query: String,
-        /// Override the recall mode for this request without changing saved settings.
-        #[arg(long, value_parser = ["fast", "quality"])]
-        mode: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
         #[arg(long)]

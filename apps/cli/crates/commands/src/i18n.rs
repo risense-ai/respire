@@ -1,7 +1,6 @@
 //! CLI display language. `client.json` key `lang` is `zh` or `en`.
 //! Machine JSON keeps English field names; only human chrome is translated.
 
-pub mod cli_zh;
 
 use std::path::PathBuf;
 

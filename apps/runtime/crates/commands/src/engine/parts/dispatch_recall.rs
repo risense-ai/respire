@@ -50,14 +50,9 @@
             let core_intent = if metadata_aware || render_budget.is_some() {Some(intent.as_str())}else{None};
             // 3. small-to-big: hit body + ancestor bodies (budget is built-in; RSRS_ANCESTOR_BUDGET=0 turns it off)
             let (mut ranked, recall_mode, selection_fallback, routing, retrieval, budget) = if metadata_aware {
-                recall_select::recall_metadata(&review,&source,embedder!(),&q,&store,render_budget,render_min_score,&intent,mode.as_deref())?
+                recall_select::recall_metadata(&review,&source,embedder!(),&q,&store,render_budget,render_min_score,&intent,None)?
             } else {
-                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=match mode {
-                Some(mode) => {
-                    recall_select::recall_with_mode(&session, embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent, &mode)?
-                }
-                None => recall_select::recall(&session, embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent)?,
-                };
+                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(&session, embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent)?;
                 (ranked,recall_mode,selection_fallback,routing,retrieval,budget.map(serde_json::to_value).transpose()?)
             };
             // Procedural-memory routing (P1/P2): a how-to question gets a second,

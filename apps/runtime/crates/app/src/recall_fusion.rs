@@ -1,6 +1,10 @@
-//! Host-owned persistent recall settings. Environment overrides remain per request.
+//! Legacy recall fusion defaults; historical host settings remain inert.
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
+
+#[cfg(test)]
+#[path = "recall_fusion_tests.rs"]
+mod tests;
 
 pub const MODES: &[&str] = &["legacy", "attention", "attention_anchor", "auto"];
 pub const NUMERIC: &[(&str, f64)] = &[
@@ -75,30 +79,14 @@ pub fn configured() -> Result<Value> {
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
     let config: Value = serde_json::from_slice(&bytes).context("invalid agent configuration")?;
-    let object = config
-        .as_object()
-        .context("agent config must be an object")?;
-    let configured = object
-        .get("recall_fusion")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    validate(&configured)?;
-    Ok(configured)
+    anyhow::ensure!(config.is_object(), "agent config must be an object");
+    // Historical recall settings are inert, regardless of their saved shape.
+    Ok(json!({}))
 }
 
-pub fn effective(configured: &Value) -> Result<Map<String, Value>> {
-    validate(configured)?;
+pub fn effective(_configured: &Value) -> Result<Map<String, Value>> {
     let mut settings = crate::core_sdk::query_settings_from_env()?;
-    for (key, default) in defaults() {
-        settings
-            .entry(key.clone())
-            .or_insert_with(|| configured.get(&key).cloned().unwrap_or(default));
-    }
-    let fusion: Map<String, Value> = defaults()
-        .keys()
-        .filter_map(|key| settings.get(key).map(|value| (key.clone(), value.clone())))
-        .collect();
-    validate(&Value::Object(fusion))?;
+    settings.extend(defaults());
     Ok(settings)
 }
 
@@ -114,18 +102,8 @@ pub fn receipt() -> Result<Value> {
         .keys()
         .filter_map(|key| settings.get(key).map(|value| (key.clone(), value.clone())))
         .collect();
-    let overrides: Vec<String> = defaults
-        .keys()
-        .filter(|key| {
-            let name = format!("RSRS_RECALL_{}", key.to_uppercase());
-            crate::env::var_os(&name).is_some()
-                || (key.as_str() == "fusion"
-                    && crate::env::var("RSRS_RECALL_PROFILE").is_ok_and(|v| v == "legacy"))
-        })
-        .cloned()
-        .collect();
     Ok(
         json!({"configured":configured,"effective":effective,"defaults":defaults,
-        "overrides":overrides,"applies":"next_query"}),
+        "overrides":[],"applies":"next_query"}),
     )
 }

@@ -163,8 +163,13 @@ pub fn write_agent_config_key(key: &str, value: &serde_json::Value) -> Result<()
     if key == "workspace_mode" {
         return set_workspace_mode(value.as_str().ok_or_else(|| anyhow!("workspace_mode must be normal, readonly or off"))?);
     }
-    if key == "recall_mode" && !matches!(value.as_str(), Some("fast" | "quality")) {
-        anyhow::bail!("recall_mode must be fast or quality");
+    if matches!(
+        key,
+        "recall_mode" | "recall_api_base" | "recall_model" | "recall_fusion"
+    ) {
+        anyhow::bail!(
+            "{key} is no longer configurable; recall always uses local fast scoring and default legacy fusion"
+        );
     }
     if key.trim().is_empty() {
         anyhow::bail!("key must not be empty");

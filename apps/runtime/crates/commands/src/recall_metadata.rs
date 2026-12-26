@@ -230,7 +230,7 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
     layout: Option<RenderBudget>,
     min_score: Option<f32>,
     intent: &str,
-    mode: Option<&str>,
+    _mode: Option<&str>,
 ) -> Result<(
     Vec<RecalledWithContext>,
     String,
@@ -239,16 +239,8 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
     Value,
     Option<Value>,
 )> {
-    let mode = mode.map(str::to_owned).unwrap_or_else(|| {
-        respire_app::service::read_agent_config()["recall_mode"]
-            .as_str()
-            .unwrap_or("fast")
-            .to_owned()
-    });
-    anyhow::ensure!(
-        matches!(mode.as_str(), "fast" | "quality") && matches!(intent, "auto" | "fact" | "howto"),
-        "unknown recall mode/intent"
-    );
+    let mode = "fast";
+    anyhow::ensure!(matches!(intent, "auto" | "fact" | "howto"), "unknown recall intent");
     let settings = respire_app::feedback::query_settings(store, query, source.memories())?;
     let now = settings["now"]
         .as_str()
@@ -266,17 +258,6 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
         .as_ref()
         .map(|layout| brief_request(layout, source, &evaluations))
         .transpose()?;
-    let provider = if mode == "quality" {
-        super::configured_provider()?
-    } else {
-        None
-    };
-    let mut transport = |request: &Value| -> Result<Value> {
-        let backend = provider
-            .as_ref()
-            .context("model provider is not configured")?;
-        crate::classify::call_api(backend, request)
-    };
     let ids: Vec<String> = source
         .memories()
         .iter()
@@ -290,7 +271,7 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
         .collect();
     let mut payload = json!({"model":embedder.model_name(),"snapshots":source.snapshots(),"query":query,"mode":mode,
         "query_settings":settings,"evidence_context":context,"intent":intent,"skill_runs":runs,
-        "provider":provider.as_ref().map(|backend|json!({"name":backend.name,"model":backend.model}))});
+        "provider":null});
     if let Some(budget) = &budget {
         payload["render_budget"] = budget.clone();
     }
@@ -298,7 +279,7 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
         payload["render_min_score"] = json!(score);
     }
     let mut result: MetadataResult =
-        respire_app::core_sdk::execute_with_transport("query_business", payload, &mut transport)?;
+        respire_app::core_sdk::execute("query_business", payload)?;
     anyhow::ensure!(
         matches!(result.intent.as_str(), "typed" | "fact" | "howto"),
         "invalid Core intent receipt"
