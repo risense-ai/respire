@@ -143,7 +143,7 @@ async function open(page, name, locale, seed, origin = base, failInit = false) {
         link.textContent = catalog[id][1];
       }
     }, {locale, name, catalog: screens[locale]});
-    await expect(page.locator("nav a")).toHaveCount(16);
+    await expect(page.locator("nav a")).toHaveCount(13);
     await expect(page.locator("nav a[aria-current=page]")).toHaveText(screens[locale][name][1]);
     for (const [screen, [, label]] of Object.entries(screens[locale])) {
       await expect(page.locator('nav a[href*="/pages/' + screen + '.html"]')).toHaveText(label);

@@ -4,7 +4,7 @@ This directory holds offline-interactive HTML prototypes, shared fluid `rem` des
 
 - **[tokens/](tokens/README.md)** — Typography, fluid `rem` spacing scale, palette, and dot status tokens.
 - **[mock-api/](mock-api/README.md)** — OpenAPI-aligned Mock Runtime with deterministic multi-state seed datasets.
-- **`pages/`** — Interactive HTML prototypes covering all 16 Client2 views.
+- **`pages/`** — Interactive HTML prototypes covering all 13 Client2 views.
 
 Open [Overview](pages/overview.html) directly for a standalone walkthrough. Each
 file opening starts a fresh scenario. To keep changes when moving between
@@ -21,12 +21,11 @@ Accounts to switch profiles. Each profile remembers its active space. The
 Studio notebook and Personal archive are shared seed spaces that can be
 activated independently of the profile.
 
-Workspace supports editing and soft-deleting selected notes. Organize offers
-on-demand suggestions, confirmed splits and reviewed deepen plans. Accounts
+Workspace supports editing and soft-deleting selected notes. Accounts
 supports space creation, rename, activation and deletion, plus synthetic sync.
 Members selects any fixture space. Storage exports real synthetic archive
-bytes and restores the last export without reading user files. Grants and
-Statistics expose owner metadata only after explicit synthetic authorization.
+bytes and restores the last export without reading user files. Statistics
+exposes owner metadata only after explicit synthetic authorization.
 Recall supports Enter to search; Quick Panel supports Ctrl/Cmd+Enter to recall.
 
 The shared fixture keeps these interactions available on `file:` previews.

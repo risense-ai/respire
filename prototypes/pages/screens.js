@@ -334,47 +334,6 @@ async function setup(view) {
     bind("action",async()=>{await api("/v1/diary","POST",{date:el("date").value,content:input()}); await load(); notice("Entry saved.");});
     return load();
   }
-  if (page === "organize") {
-    let plan;
-    bind("suggest",async()=>{
-      const {suggestions} = await api("/v1/organize/suggestions?top=8");
-      el("suggestions").innerHTML = rows(suggestions.map(s=>'<div><strong>'+html(s.target_id)+'</strong><p>'+html(s.summary)+'</p></div><button data-id="'+html(s.target_id)+'">Split note</button>'),"No suggestions in this scenario.");
-    });
-    el("suggestions").onclick = e=>run(async()=>{
-      const button = e.target.closest("button[data-id]");
-      if (!button || !confirm("Split this synthetic note into two linked parts?")) return;
-      button.disabled = true;
-      try {
-        const op = await api("/v1/organize/split","POST",{memory_id:button.dataset.id});
-        await stream(op.operation_id,s=>notice("Split "+s.state+" / "+s.progress_percent+"%"));
-      } finally { button.disabled = false; }
-    });
-    result("<p>Preview the proposed moves to review their destinations.</p>");
-    bind("action",async()=>{
-      plan = await api("/v1/organize/deepen/plan","POST",{});
-      result(rows(plan.moves.map(m=>html(m.memory_id)+" &rarr; "+html(m.new_parent_id)),"No moves suggested."));
-      el("apply").disabled = !plan.moves.length;
-    });
-    bind("apply",async()=>{
-      el("apply").disabled = true;
-      const op = await api("/v1/organize/deepen/apply","POST",{plan_id:plan.plan_id});
-      await stream(op.operation_id,s=>notice("Organization "+s.state+" / "+s.progress_percent+"%"));
-    });
-  }
-  if (page === "session-import") {
-    const lines = ["Review interview notes","Compare observation methods","Schedule the next field session"];
-    result(lines.map((line,i)=>'<label><span><input type="checkbox" value="'+i+'" checked> '+line+'</span></label>').join(""));
-    bind("action",async()=>{
-      const selected = [...el("results").querySelectorAll("input:checked")];
-      if (!selected.length) throw new Error("Select a session note.");
-      for (const item of selected) {
-        await api("/v1/memories","POST",{title:"Field session",content:lines[item.value]});
-        item.checked = false; item.disabled = true;
-      }
-      el("action").disabled = !el("results").querySelector("input:not(:disabled)");
-      notice(selected.length+" session notes imported.");
-    });
-  }
   if (page === "stats") {
     el("authorize").disabled = !scope.signedIn || !scope.activeSpaceId;
     if (!scope.activeSpaceId) {
@@ -448,17 +407,6 @@ async function setup(view) {
     });
     await drawSpaces();
     return render();
-  }
-  if (page === "grants") {
-    const draw = async()=>result(rows((await ownerApi("/v1/grants")).items.map(g=>'<strong>'+html(g.label)+'</strong>'+(g.revoked ? '<span class="pill">Revoked</span>' : '<button data-id="'+html(g.id)+'">Revoke grant</button>')),"No grants issued."));
-    bind("authorize",async()=>{await authorizeOwner(); await draw();});
-    el("results").onclick = e=>run(async()=>{
-      const button = e.target.closest("button[data-id]");
-      if (button && confirm("Revoke this synthetic grant? Shared memories will be retained.")) {
-        await ownerApi("/v1/grants/"+button.dataset.id,"DELETE"); await draw(); notice("Grant revoked. Shared memories retained.");
-      }
-    });
-    return result("<p>Enable the synthetic owner session to load grant metadata.</p>");
   }
   if (page === "space-members") {
     if (!scope.activeSpaceId) {

@@ -3,8 +3,6 @@ import { $, all, h, api, execute, notify, number, rows, recordClientError, setEr
 import { overview } from "./pages/overview.js";
 import { memoryWorkspace } from "./memory/workspace.js";
 import { diary, localCalendarDay } from "./memory/diary.js";
-import { organize } from "./pages/organize.js";
-import { sessionImport } from "./pages/session-import.js";
 import { models } from "./pages/models.js";
 import { activeModelScope, createModelInventory } from "./pages/model-kit.js";
 import {
@@ -17,7 +15,6 @@ import { accounts } from "./pages/accounts.js";
 import { restorePendingRecoveryMaterials } from "./pages/authentication.js";
 import { injection } from "./pages/injection.js";
 import { applyTypography } from "./ui/typography.js";
-import { grants } from "./pages/grants.js";
 import {
 applyTranslations,
 currentLanguage,
@@ -34,12 +31,9 @@ const definitions = {
 overview: [i18nMessages.mfea405f9b01d1416, overview],
 memories: [i18nMessages.m7a6335b379b9a161, memoryWorkspace],
 diary: [i18nMessages.mfee683550df02f68, diary],
-organize: [i18nMessages.mff0934736802c998, organize],
-"session-import": [i18nMessages.mc565fe326df60aae, sessionImport],
 models: [i18nMessages.mc243416c93c07db7, models],
 accounts: [i18nMessages.m36d905ba1af35450, accounts],
 injection: ["Agent Integrations", injection],
-grants: [i18nMessages.m129727729d8606db, grants],
 settings: [i18nMessages.mdf3d58c7d84b85f2, settings],
 updates: [i18nMessages.m3055a035f0eb7a8b, updates],
 operations: [i18nMessages.mb2db0d03bb7d08ca, operations],
@@ -169,7 +163,6 @@ const scope = activeModelScope(ctx.desktop?.health);
 if (scope !== navCounts.scope) {
 navCounts.scope = scope;
 navCounts.at = 0;
-$("#nav-organize-count").textContent = "";
 $("#nav-diary-count").textContent = "";
 }
 if (!ctx.desktop?.connected || navCounts.running) return;

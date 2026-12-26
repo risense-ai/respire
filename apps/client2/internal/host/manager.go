@@ -63,7 +63,7 @@ var updateIntervalValues = map[string]bool{
 var onboardingSteps = map[string]bool{
 	"language": true, "sync": true, "account": true, "recovery": true,
 	"model": true, "device": true, "confirm": true, "execute": true,
-	"agents": true, "import": true, "done": true,
+	"agents": true, "done": true,
 }
 
 // onboardingSyncChoices records the cloud/offline intent picked in the
@@ -160,6 +160,10 @@ func MigratePreferences(p Preferences, stored map[string]json.RawMessage) Prefer
 		p.OnboardingVersion = 1
 	}
 	if p.OnboardingCompleted {
+		p.OnboardingStep = "done"
+	}
+	if p.OnboardingStep == "import" {
+		p.OnboardingCompleted = true
 		p.OnboardingStep = "done"
 	}
 	if !onboardingSteps[p.OnboardingStep] {

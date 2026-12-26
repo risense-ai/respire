@@ -1,9 +1,8 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { $, all, h, api } from "../ui/core.js";
 import { t } from "../ui/i18n.js";
-import { wizardImportStep } from "../pages/session-import.js";
 
-export function agentSteps(wizard, { goto, connected, frame, root, render, backButton, ctx, pause, complete }) {
+export function agentSteps(wizard, { connected, frame, root, render, complete }) {
   function defaultSelection() {
     const sel = new Set();
     for (const it of wizard.state.agentTargets || []) if (it.detected) sel.add(it.id);
@@ -12,27 +11,32 @@ export function agentSteps(wizard, { goto, connected, frame, root, render, backB
 
   async function renderAgents(body) {
     const nextBtn = `<button type="button" data-finish>${h(t("Continue"))}</button>`;
-    const wireNext = () => $("[data-finish]", body).addEventListener("click", () => goto("import"));
+    const wireNext = () => $("[data-finish]", body).addEventListener("click", () => complete());
     if (!connected()) {
       body.innerHTML = frame(i18nMessages.m5053d66690eedc1a, i18nMessages.m5994bb4654df4b4f, i18nMessages.m5b2c03c868d9d1f7, nextBtn);
       wireNext();
       return;
     }
     if (!wizard.state.agentTargets) {
+      const state = wizard.state;
       body.innerHTML = frame(i18nMessages.m5053d66690eedc1a, i18nMessages.m5994bb4654df4b4f, i18nMessages.m8cefe3932e4191fe, nextBtn);
       wireNext();
       try {
         const res = await api("integrations-state");
+        if (wizard.state !== state || state.done) return;
         wizard.state.agentTargets = (res.targets || []).map((it) => ({ ...it, detected: Boolean(it.detected) }));
       } catch {
+        if (wizard.state !== state || state.done) return;
         try {
           const legacy = await api("inject-targets");
+          if (wizard.state !== state || state.done) return;
           wizard.state.agentTargets = (legacy.targets || []).map((it) => ({ id: it.id, name: it.name, capability: it.plugin ? "plugin" : "mcp", detected: Boolean(it.likelyInstalled), enabled: it.state === "fresh" }));
         } catch {
+          if (wizard.state !== state || state.done) return;
           wizard.state.agentTargets = [];
         }
       }
-      if (root.isConnected && wizard.state.step === "agents") render();
+      if (root.isConnected && !state.done && wizard.state === state && wizard.state?.step === "agents") render();
       return;
     }
     const eligible = (wizard.state.agentTargets || []).filter((it) => it.detected);
@@ -57,24 +61,10 @@ export function agentSteps(wizard, { goto, connected, frame, root, render, backB
       for (const id of wizard.state.agentSelected) {
         api("integrations-toggle", { kind: "agent", id, enable: true }).catch(() => {});
       }
-      goto("import");
+      complete();
     });
     wireNext();
   }
 
-  function renderImport(body) {
-    body.innerHTML = frame(
-      i18nMessages.mbc3a954af6871f0e,
-      i18nMessages.m5b5d3b7bfc6eed6c,
-      '<div data-import-mount></div>',
-      backButton("agents") + `${i18nMessages.mbf8804a669b87b74}`,
-    );
-    wizardImportStep($("[data-import-mount]", body), {
-      ...ctx,
-      get desktop() { return ctx.desktop; },
-      navigate: (page) => { pause(); ctx.navigate(page); },
-    });
-    $("[data-finish-import]", body).addEventListener("click", () => complete());
-  }
-  return { renderAgents, renderImport };
+  return { renderAgents };
 }

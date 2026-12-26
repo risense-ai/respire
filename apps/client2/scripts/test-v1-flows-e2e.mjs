@@ -14,14 +14,9 @@ after(() => browser?.close());
 
 const ok = (details = [], summary = {}) => ({ envelope: { status: "ok", summary, details } });
 
-test("Client2 V1 flows: grants, organize, session-import, account JSON files, index rebuild, diary search, and space switch", { timeout: 60000 }, async (t) => {
+test("Client2 V1 flows: account JSON files, index rebuild, diary search, and space switch", { timeout: 60000 }, async (t) => {
   let activeSpace = "main";
   const calls = [];
-  const grantsBySpace = {
-    main: [{ id: "grant-1", root_id: "seed-1", label: "Main Grant", revoked: false }],
-    work: [{ id: "grant-w1", root_id: "work-1", label: "Work Space Grant", revoked: false }],
-  };
-  let seq = 1;
 
   const scenario = {
     state: {},
@@ -42,7 +37,7 @@ test("Client2 V1 flows: grants, organize, session-import, account JSON files, in
       },
       capabilities: () => ok(),
       status: () => ok([], { local_alive: 2, workspace: "normal", unlocked: true }),
-      memory_revision: () => ok([], { revision: `rev-${activeSpace}-${seq}` }),
+      memory_revision: () => ok([], { revision: `rev-${activeSpace}` }),
       memory_list: () => ok([{
         id: activeSpace === "work" ? "work-mem-1" : "main-mem-1",
         title: activeSpace === "work" ? "Work Space Memory" : "Main Space Memory",
@@ -52,61 +47,6 @@ test("Client2 V1 flows: grants, organize, session-import, account JSON files, in
         tags: [],
         updated_at: "2026-12-01T00:00:00Z",
       }]),
-      grant_list: () => ok(grantsBySpace[activeSpace] ?? []),
-      grant_create: ({ root, label }) => {
-        calls.push(["grant_create", root, label]);
-        const created = { id: `grant-${++seq}`, root_id: root, label, revoked: false };
-        grantsBySpace[activeSpace].push(created);
-        return ok(created, { id: created.id });
-      },
-      grant_revoke: ({ id }) => {
-        calls.push(["grant_revoke", id]);
-        const target = grantsBySpace[activeSpace].find((g) => g.id === id);
-        if (target) target.revoked = true;
-        return ok({ id, revoked: true });
-      },
-      organize_suggestions: () => ok({
-        suggests: [{
-          orphan: { id: "seed-1", title: "Orphan Note" },
-          target: { id: "root-1", title: "Target Root" },
-        }],
-      }),
-      organize_duplicates: () => {
-        calls.push(["organize_duplicates"]);
-        return ok({ groups: [], report: "No duplicate clusters" });
-      },
-      organize_audit: () => {
-        calls.push(["organize_audit"]);
-        return ok({ issues: [], report: "Tree audit clean" });
-      },
-      organize_plan: () => {
-        calls.push(["organize_plan"]);
-        return ok({ ops: [{ id: "seed-1", parent: "root-1" }], report: "Organize plan ready" });
-      },
-      organize_resort_preview: ({ spec }) => {
-        calls.push(["organize_resort_preview", Boolean(spec)]);
-        return ok({ ops: [{ id: "seed-1", parent: "root-1" }], valid: true });
-      },
-      organize_resort_apply: ({ spec }) => {
-        calls.push(["organize_resort_apply", Boolean(spec)]);
-        return ok({ applied: 1 }, { applied: 1 });
-      },
-      organize_classify: ({ auto }) => {
-        calls.push(["organize_classify", Boolean(auto)]);
-        return ok({ mode: auto ? "auto" : "standard", applied: auto ? 1 : 0, items: [], ops: [] }, { applied: auto ? 1 : 0 });
-      },
-      session_import_targets: () => ok([{ id: "codex", name: "Codex", installed: true }]),
-      session_import_preview: () => {
-        calls.push(["session_import_preview"]);
-        return ok(
-          { sessions: [{ id: "sess-1", platform: "codex", cwd: "/fixture/repo", model: "gpt-test" }] },
-          { pending: 1, scanned: 1, skipped_imported: 0, deferred_by_limit: 0, by_platform: [{ id: "codex", count: 1 }] },
-        );
-      },
-      session_import_apply: () => {
-        calls.push(["session_import_apply"]);
-        return ok({ imported: 1, scanned: 1, skipped_imported: 0, deferred_by_limit: 0, no_installed_stores: false, by_platform: [{ id: "codex", count: 1 }] }, { imported: 1 });
-      },
       memory_export: ({ path }) => {
         calls.push(["memory_export", path]);
         return ok({ path, count: 2 });
@@ -155,74 +95,18 @@ test("Client2 V1 flows: grants, organize, session-import, account JSON files, in
     if (msg.type() === "error") errors.push(msg.text());
   });
 
-  // 1. Grants: create + revoke
-  await page.goto(`${fixture.url}#grants`);
-  await page.waitForFunction(() => document.body.textContent.includes("Main Grant"));
-  await page.locator("[data-create]").click();
-  let dialog = page.locator("dialog[open]");
-  await dialog.waitFor();
-  await dialog.locator('input[name="root"]').fill("seed-1");
-  await dialog.locator('input[name="label"]').fill("Created V1 Grant");
-  await dialog.locator('button[type="submit"]').click();
-  await page.locator("dialog.wide[open]").waitFor();
-  await page.keyboard.press("Escape");
-  await page.locator("dialog[open]").waitFor({ state: "hidden" });
-  await page.waitForFunction(() => document.body.textContent.includes("Created V1 Grant"));
-  await page.locator('[data-revoke="grant-1"]').click();
-  dialog = page.locator("dialog[open]");
-  await dialog.waitFor();
-  await dialog.locator('button[type="submit"]').click();
-  await dialog.waitFor({ state: "hidden" });
-
-  // 2. Organize: duplicates, audit, plan, resort preview/apply, classify (standard + auto)
-  await page.goto(`${fixture.url}#organize`);
-  await page.locator('[data-analyze="duplicates"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-report]")?.textContent.includes("No duplicate clusters"));
-  await page.locator('[data-analyze="audit"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-report]")?.textContent.includes("Tree audit clean"));
-  await page.locator('[data-analyze="plan"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-report]")?.textContent.includes("Organize plan ready"));
-  await page.locator('[data-analyze="suggestions"]').click();
-  await page.locator('[data-suggestion="0"]').waitFor();
-  await page.locator('[data-suggestion="0"]').click();
-  await page.waitForFunction(() => !document.querySelector("[data-plan-apply]")?.disabled);
-  await page.locator("[data-plan-apply]").click();
-  dialog = page.locator("dialog[open]");
-  await dialog.waitFor();
-  await dialog.locator('button[type="submit"]').click();
-  await dialog.waitFor({ state: "hidden" });
-  await page.locator('[data-ai] button[type="submit"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-ai-result]")?.textContent.includes("standard"));
-  await page.locator("[data-ai-apply]").click();
-  dialog = page.locator("dialog[open]");
-  await dialog.waitFor();
-  await dialog.locator('button[type="submit"]').click();
-  await dialog.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => document.querySelector("[data-ai-result]")?.textContent.includes("auto"));
-
-  // 3. Session import: preview + apply
-  await page.goto(`${fixture.url}#session-import`);
-  await page.locator("[data-preview]").waitFor();
-  await page.locator("[data-preview]").click();
-  await page.waitForFunction(() => document.body.textContent.includes("/fixture/repo"));
-  await page.locator("[data-apply]").click();
-  dialog = page.locator("dialog[open]");
-  await dialog.waitFor();
-  await dialog.locator('button[type="submit"]').click();
-  await dialog.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => document.querySelector("[data-apply-result]")?.textContent?.length > 0);
-
-  // 4. Portable JSON transfers now live with the active account and space.
+  // Portable JSON transfers now live with the active account and space.
   await page.goto(fixture.url + "#accounts");
   await page.locator('[data-account="export"]').click();
   await page.waitForFunction(() => !document.querySelector('[data-account="export"]')?.disabled);
   await page.locator('[data-account="import"]').click();
-  dialog = page.locator("dialog[open]");
+  let dialog = page.locator("dialog[open]");
   await dialog.waitFor();
   await dialog.locator('button[type="submit"]').click();
   await dialog.waitFor({ state: "hidden" });
   await page.waitForFunction(() => !document.querySelector('[data-account="import"]')?.disabled);
-  // 5. Models: index_rebuild
+
+  // Models: index_rebuild
   await page.goto(`${fixture.url}#models`);
   await page.locator('[data-model="rebuild"]').waitFor();
   await page.locator('[data-model="rebuild"]').click();
@@ -231,7 +115,7 @@ test("Client2 V1 flows: grants, organize, session-import, account JSON files, in
   await dialog.locator('button[type="submit"]').click();
   await dialog.waitFor({ state: "hidden" });
 
-  // 6. Diary: diary_search -> diary_fragment
+  // Diary: diary_search -> diary_fragment
   await page.goto(`${fixture.url}#diary`);
   await page.locator("[data-search]").waitFor();
   await page.locator("[data-search]").evaluate((el) => el.click());
@@ -246,25 +130,20 @@ test("Client2 V1 flows: grants, organize, session-import, account JSON files, in
     await page.keyboard.press("Escape");
   }
 
-  // 7. Accounts: space switch invalidation / fresh reload
+  // Accounts: space switch invalidation / fresh reload through Memories.
+  await page.goto(`${fixture.url}#memories`);
+  await page.locator('[data-select="main-mem-1"]').waitFor();
+  assert.equal(await page.locator('[data-select="work-mem-1"]').count(), 0);
   await page.goto(`${fixture.url}#accounts`);
   await page.locator('[data-space-use="v1:work"]').waitFor();
   await page.locator('[data-space-use="v1:work"]').click();
   await page.locator('[data-space-use="v1:work"]').waitFor({ state: "detached" });
-  await page.goto(`${fixture.url}#grants`);
-  await page.waitForFunction(() => document.body.textContent.includes("Work Space Grant"));
+  await page.goto(`${fixture.url}#memories`);
+  await page.locator('[data-select="work-mem-1"]').waitFor();
+  assert.equal(await page.locator('[data-select="main-mem-1"]').count(), 0);
+  assert.equal(activeSpace, "work");
 
   for (const expected of [
-    "grant_create",
-    "grant_revoke",
-    "organize_duplicates",
-    "organize_audit",
-    "organize_plan",
-    "organize_resort_preview",
-    "organize_resort_apply",
-    "organize_classify",
-    "session_import_preview",
-    "session_import_apply",
     "memory_export",
     "memory_import",
     "index_rebuild",
