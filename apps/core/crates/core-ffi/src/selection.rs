@@ -74,6 +74,15 @@ enum RecallIntent {
     Fact,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InertProvider {
+    #[allow(dead_code)]
+    name: Option<String>,
+    #[allow(dead_code)]
+    model: Option<String>,
+}
+
 /// Historical quality requests normalize to local fast selection.
 #[cfg(test)]
 pub(super) fn recall(state: &crate::business::State, input: Value, transport: &mut dyn crate::Transport) -> Result<Value> {
@@ -81,6 +90,9 @@ pub(super) fn recall(state: &crate::business::State, input: Value, transport: &m
 }
 
 pub(super) fn recall_with_transport(state: &crate::business::State, mut input: Value, transport: crate::RequestTransport<'_>) -> Result<Value> {
+    if let Some(provider) = input.get("provider").filter(|value| !value.is_null()) {
+        serde_json::from_value::<InertProvider>(provider.clone())?;
+    }
     state.bind_model(&mut input)?;
     crate::metadata::align_query_time(&mut input)?;
     let mut render_budget = crate::business::parse_render_budget(&input)?;

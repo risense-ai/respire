@@ -93,8 +93,6 @@ fn metadata_brief_preserves_complete_unicode_source_without_authority() -> Resul
                 "--limit",
                 "1",
                 "--no-related",
-                "--mode",
-                "fast",
                 "--intent",
                 "fact",
             ],
@@ -131,8 +129,6 @@ fn budget_recall(layout: &Value, min_score: Option<&str>) -> Result<crate::outpu
         "--no-related",
         "--intent",
         "fact",
-        "--mode",
-        "fast",
         "--render-budget-base64",
         &encoded,
     ];
@@ -185,8 +181,6 @@ fn metadata_brief_obeys_exact_unicode_budget_and_minimum_score() -> Result<()> {
                 "--titles",
                 "--limit",
                 "1",
-                "--mode",
-                "fast",
                 "--no-related",
             ],
             0,
@@ -297,8 +291,6 @@ fn legacy_titles_stay_compatible_and_explicit_brief_adds_evidence() -> Result<()
                 "--limit",
                 "1",
                 "--no-related",
-                "--mode",
-                "fast",
             ],
             0,
         )?;
@@ -313,8 +305,6 @@ fn legacy_titles_stay_compatible_and_explicit_brief_adds_evidence() -> Result<()
                 "--limit",
                 "1",
                 "--no-related",
-                "--mode",
-                "fast",
             ],
             0,
         )?;
@@ -380,8 +370,6 @@ fn recall_scope_shares_sdk_time_and_stored_human_claim_is_not_authority() -> Res
                 "--limit",
                 "1",
                 "--no-related",
-                "--mode",
-                "fast",
             ],
             0,
         )?;
