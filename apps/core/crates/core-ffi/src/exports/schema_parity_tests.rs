@@ -130,6 +130,7 @@ fn envelope_matches(schema: &Value, actual: &Value) -> Result<bool> {
                     == 1
             }
             "not" => !envelope_matches(rule, actual)?,
+            "description" => true,
             _ => anyhow::bail!("unhandled envelope keyword: {keyword}"),
         };
     }
