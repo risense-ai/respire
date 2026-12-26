@@ -203,7 +203,7 @@ fn check_model_probe() -> Result<()> {
     let native_generation = respire_app::core_sdk::worker::generation();
     let root = service::data_dir();
     let mut input = json!({
-        "model":"granite-311m-r2", "variant":"standard", "engine":"gpu",
+        "model":"granite-311m-r2", "variant":"quint8_avx2", "engine":"gpu",
         "weights_path":root.join("synthetic.onnx"), "tokenizer_path":root.join("fixture-tokenizer.json"),
     });
     let result = run_probe_rpc(input.clone())?;

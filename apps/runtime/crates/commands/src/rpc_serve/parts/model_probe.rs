@@ -332,14 +332,13 @@ mod tests {
             fs::write(root.join("embedding-profiles-v1.json"), b"invalid JSON")?;
             let weights = root.join("candidate.onnx");
             let tokenizer = root.join("candidate-tokenizer.json");
-            let companion = root.join("candidate.data");
-            for path in [&weights, &tokenizer, &companion] {
+            for path in [&weights, &tokenizer] {
                 fs::write(path, b"candidate fixture")?;
             }
             let mut input = json!({
-                "model": "m3", "variant": "fp32", "engine": "cpu",
+                "model": "m3", "variant": "quantized", "engine": "cpu",
                 "weights_path": weights, "tokenizer_path": tokenizer,
-                "companion_paths": [companion],
+                "companion_paths": [],
             });
             let run = |input: &Value| -> Result<Value> {
                 Ok(respond(&request(input)?)
@@ -354,7 +353,7 @@ mod tests {
                 model: "m3".to_owned(),
                 backend: "onnx".to_owned(),
                 engine: Engine::Cpu,
-                variant: Some("fp32".to_owned()),
+                variant: Some("quantized".to_owned()),
                 profile: respire_app::core_sdk::profiles::ModelProfile {
                     id: "m3".to_owned(),
                     embedding: json!({"dimensions": 1024, "max_tokens": 512}),
@@ -365,9 +364,7 @@ mod tests {
                     tokenizer: Some(respire_app::core_sdk::profiles::Resource {
                         path: tokenizer.clone(), size: 1, sha256: String::new(), download: None,
                     }),
-                    companions: vec![respire_app::core_sdk::profiles::Resource {
-                        path: companion.clone(), size: 1, sha256: String::new(), download: None,
-                    }],
+                    companions: vec![],
                     isolate_engines: false,
                 },
                 backend_profile: respire_app::core_sdk::profiles::BackendProfile {
