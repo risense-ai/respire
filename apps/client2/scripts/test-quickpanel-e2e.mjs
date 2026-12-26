@@ -14,8 +14,8 @@ test("six tray cards fit 360px in both languages, including scaled time values a
   const shots = resolve(process.env.RESPIRE_QUICKPANEL_SCREENSHOT_DIR || "artifacts/issue339/screenshots");
   mkdirSync(shots, { recursive: true });
   for (const language of ["en", "zh"]) {
-    for (const scale of [1, 1.25]) {
-      await t.test(`${language} at ${scale}x`, async t => {
+    await t.test(`${language} at 1x (ignoring legacy uiScale)`, async t => {
+      const scale = 1;
         const status = { local_alive: 1234, sync_live: { remote_alive: 4567, pending: 12 },
           inference: { last_inference_unix: null }, retrieval_index: { state: "ready" } };
         const fixture = await startModelsFixture({ scenario: { status, commands: { sync: () => ({}) } } });
@@ -29,15 +29,11 @@ test("six tray cards fit 360px in both languages, including scaled time values a
         });
         const page = await context.newPage();
         page.on("pageerror", error => errors.push(error.message));
-        await page.addInitScript(scale => {
-          localStorage.setItem("respire-appearance", JSON.stringify({ uiScale: scale }));
-        }, scale);
+        await page.addInitScript(() => {
+          localStorage.setItem("respire-appearance", JSON.stringify({ uiScale: 1.25 }));
+        });
         await page.goto(`${fixture.url}quickpanel.html`);
-        await page.evaluate(scale => {
-          document.documentElement.style.zoom = String(scale);
-          window.dispatchEvent(new Event("resize"));
-        }, scale);
-        assert.equal(await page.evaluate(() => Number(getComputedStyle(document.documentElement).zoom)), scale);
+        assert.equal(await page.evaluate(() => Number(getComputedStyle(document.documentElement).zoom)), 1);
         await page.waitForFunction(() => document.querySelectorAll(".qp-metrics .metric").length === 6);
         const labels = await page.locator(".qp-metrics .metric > span").allTextContents();
         if (language === "en") assert.deepEqual(labels, [
@@ -91,6 +87,5 @@ test("six tray cards fit 360px in both languages, including scaled time values a
         await page.locator("#qp-refresh").click();
         await page.waitForFunction(never => [...document.querySelectorAll(".qp-time strong")].every(n => n.textContent === never), never);
       });
-    }
   }
 });
