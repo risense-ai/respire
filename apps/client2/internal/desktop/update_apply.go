@@ -55,17 +55,21 @@ type clientInstaller interface {
 // stageUpdates returns whether Runtime activation remains pending. A nil install
 // error alone is insufficient: automatic activation can deliberately defer.
 func stageUpdates(ctx context.Context, components componentInstaller, client clientInstaller, target host.InstalledRuntime, clientPending bool) (bool, error) {
-	current, err := components.RuntimeIsCurrent(ctx, target)
-	if err != nil {
-		return true, err
-	}
-	if !current {
-		if err := components.InstallRuntime(true, true); err != nil {
-			return true, err
-		}
+	current := true
+	if target.Version != "" {
+		var err error
 		current, err = components.RuntimeIsCurrent(ctx, target)
 		if err != nil {
 			return true, err
+		}
+		if !current {
+			if err := components.InstallRuntime(true, true); err != nil {
+				return true, err
+			}
+			current, err = components.RuntimeIsCurrent(ctx, target)
+			if err != nil {
+				return true, err
+			}
 		}
 	}
 	if err := components.InstallCLI(ctx); err != nil {
@@ -83,13 +87,14 @@ func (d *desktop) applyUpdates(ctx context.Context) error {
 	defer d.notifyUIStream()
 	return d.updates.apply(ctx, func(ctx context.Context) (bool, error) {
 		d.notifyUIStream()
-		target := d.updates.current().runtime
-		if target.Version == "" {
-			return true, errors.New("check for updates before applying")
-		}
+		snap := d.updates.current()
+		target := snap.runtime
 		d.mu.Lock()
 		clientPending := d.clientVersion != ""
 		d.mu.Unlock()
+		if target.Version == "" && !clientPending && !snap.Available {
+			return true, errors.New("check for updates before applying")
+		}
 		runtimePending, err := stageUpdates(ctx, d.m, d.app.Updater, target, clientPending)
 		if err != nil {
 			return true, err

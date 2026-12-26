@@ -93,9 +93,19 @@ func (d *desktop) fetchUpdateSnapshot(ctx context.Context) updateSnapshot {
 	d.mu.Unlock()
 	_, runtime, runtimeErr := d.m.LatestRuntime(ctx)
 	runtimeTarget := host.InstalledRuntime{Version: runtime.RuntimeVersion, SHA256: runtime.BinaryHash}
-	runtimeCurrent := false
+	runtimeAvailable := false
 	if runtimeErr == nil {
-		runtimeCurrent, runtimeErr = d.m.RuntimeIsCurrent(ctx, runtimeTarget)
+		runtimeCurrent, err := d.m.RuntimeIsCurrent(ctx, runtimeTarget)
+		runtimeErr = err
+		if runtimeErr == nil && !runtimeCurrent {
+			if _, _, healthErr := d.m.Health(ctx); host.IsUnavailable(healthErr) {
+				if installed, instErr := d.m.Installed(); instErr == nil {
+					runtimeAvailable = installed.Version != runtimeTarget.Version || installed.SHA256 != runtimeTarget.SHA256
+				}
+			} else {
+				runtimeAvailable = true
+			}
+		}
 	}
 	if runtimeErr != nil {
 		failures = append(failures, runtimeErr.Error())
@@ -108,10 +118,11 @@ func (d *desktop) fetchUpdateSnapshot(ctx context.Context) updateSnapshot {
 	if cliErr != nil {
 		failures = append(failures, cliErr.Error())
 	}
+	available := client != "" || runtimeAvailable || (cliErr == nil && !cliCurrent)
 	return updateSnapshot{
 		runtime:   runtimeTarget,
 		Latest:    fmt.Sprintf("Client2 %s / Runtime %s / CLI %s", displayVersion(client, version), displayVersion(runtime.RuntimeVersion, "—"), displayVersion(cli.Version, "—")),
-		Available: client != "" || runtimeErr == nil && !runtimeCurrent || cliErr == nil && !cliCurrent,
+		Available: available,
 		Error:     strings.Join(failures, "; "),
 	}
 }
