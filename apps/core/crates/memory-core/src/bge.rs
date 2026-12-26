@@ -412,6 +412,9 @@ impl BgeEmbedder {
             let assets = self.assets.read().map_err(|_| anyhow!("model assets poisoned"))?;
             let group = assets.as_ref().and_then(|assets| assets.cpu_owned.as_ref()).context("CPU model retired; host must reload")?;
             let result = group.embed(self.background, ids, mask, types);
+            if result.is_ok() {
+                crate::inference_activity::completed();
+            }
             return result;
         }
         let mut session = self

@@ -540,9 +540,8 @@ fn run_local(session: &mut Session, _label: &str, ids: &[i64], mask: &[i64], typ
             inputs.push((name.clone().into(), TensorRef::from_array_view(([batch, seq], types))?.into()));
         }
     }
-    let output = session.run_with_options(inputs, options);
+    let output = session.run_with_options(inputs, options)?;
     crate::inference_activity::completed();
-    let output = output?;
     let value = match &names.output {
         Some(name) => output.into_iter().find(|(key, _)| key == name).map(|(_, value)| value).context("configured embedding output missing")?,
         None => output.into_iter().next().map(|(_, value)| value).context("model produced no output tensor")?,
