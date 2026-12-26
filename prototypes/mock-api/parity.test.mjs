@@ -14,11 +14,11 @@ const cases = [
   ["POST /v1/organize/deepen/plan",200,{}], ["POST /v1/organize/deepen/apply",202,{plan_id:"plan-studio"}],
   ["POST /v1/organize/split",202,{memory_id:"note-1"}], ["GET /v1/organize/suggestions",200],
   ["GET /v1/models/catalog",200], ["GET /v1/models/active-assets",200],
-  ["POST /v1/models/switch",202,{model_id:"m3"}], ["POST /v1/models/downloads",202,{model_id:"granite-97m-r2"}],
+  ["POST /v1/models/switch",202,{model_id:"m3"}], ["POST /v1/models/downloads",202,{model_id:"m3"}],
   ["POST /v1/models/probe",200,{model_id:"granite-311m-r2",variant:"quint8_avx2",engine:"cpu"}],
   ["POST /v1/models/active/probe",200,{text:"benchmark 0"}],
   ["POST /v1/index/rebuild",202],
-  ["POST /v1/models/delete",200,{model_id:"bge-base-zh-v1.5",variant:"quantized"}],
+  ["POST /v1/models/delete",200,{model_id:"m3",variant:"quantized"}],
   ["GET /v1/operations/{operationId}",200], ["DELETE /v1/operations/{operationId}",202],
   ["GET /v1/operations/{operationId}/events",200], ["GET /v1/spaces",200], ["POST /v1/spaces",201,{name:"New space"}],
   ["GET /v1/spaces/{spaceId}",200], ["PATCH /v1/spaces/{spaceId}",200,{name:"Renamed archive"}],
@@ -110,7 +110,7 @@ for (const [key,expected,input,query] of cases) test(key + " maps success and RF
     if (template.startsWith("/v1/memories/receipts/"))
       assert.equal((await h.call("POST","/v1/memories?scenario=multi-account",{content:"Committed receipt source",operation_id:"op-1"})).status,201);
     else if (template.includes("{operationId}") || template === "/v1/models/progress")
-      assert.equal((await h.call("POST","/v1/models/downloads?scenario=multi-account",{model_id:"granite-97m-r2"})).status,202);
+      assert.equal((await h.call("POST","/v1/models/downloads?scenario=multi-account",{model_id:"m3"})).status,202);
     if (template === "/v1/query-log/mark") assert.equal((await h.call("POST","/v1/memories/recall?scenario=multi-account",{query:"research"})).status,200);
     if (template === "/v1/backups/import") {
       body = (await h.call("GET","/v1/backups/export?scenario=multi-account")).bytes;
@@ -155,10 +155,10 @@ test("typed SSE covers completed, rollback failure, cancellation, and terminal r
     } finally { h.close(); }
   }
 });
-test("in-flight download conflict and completed companion deletion match the contract",async()=>{
+test("in-flight download conflict and completed pinned weight deletion match the contract",async()=>{
   const h = harness();
   const key = "POST /v1/models/delete";
-  const target = {model_id:"m3",variant:"fp32"};
+  const target = {model_id:"m3",variant:"quantized"};
   try {
     const start = await h.call("POST","/v1/models/downloads",{...target,mirror:"https://hf-mirror.net"});
     assert.equal(start.status,202);
@@ -172,7 +172,7 @@ test("in-flight download conflict and completed companion deletion match the con
     const removed = await h.call("POST","/v1/models/delete",target);
     assert.equal(removed.status,200);
     check(key,removed);
-    assert.deepEqual(removed.json(),{...target,freed_bytes:2267427906,deleted_paths:["fixture/m3/onnx/model.onnx","fixture/m3/onnx/model.onnx_data"]});
+    assert.deepEqual(removed.json(),{...target,freed_bytes:569694530,deleted_paths:["fixture/m3/onnx/model_quantized.onnx"]});
   } finally { h.close(); }
 });
 test("media, JSON, missing resources and invalid input use contract ProblemDetails",async()=>{
@@ -191,10 +191,10 @@ test("media, JSON, missing resources and invalid input use contract ProblemDetai
       ["POST /v1/models/downloads","/v1/models/downloads",{model_id:"unknown"},400,local],
       ["PATCH /v1/host/config","/v1/host/config",{model_mirror:"not-a-mirror"},400,local],
       ["POST /v1/models/probe","/v1/models/probe",{model_id:"granite-311m-r2",variant:"missing"},400,local],
-      ["POST /v1/models/probe","/v1/models/probe",{model_id:"granite-97m-r2"},404,local],
-      ["POST /v1/models/switch","/v1/models/switch",{model_id:"bge-base-zh-v1.5",variant:"quantized"},409,local],
+      ["POST /v1/models/probe","/v1/models/probe",{model_id:"granite-97m-r2"},400,local],
+      ["POST /v1/models/switch","/v1/models/switch",{model_id:"m3",variant:"quantized"},409,local],
       ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-311m-r2",variant:"quint8_avx2"},409,local],
-      ["POST /v1/models/delete","/v1/models/delete",{model_id:"granite-97m-r2"},404,local],
+      ["POST /v1/models/delete","/v1/models/delete",{model_id:"bge-base-zh-v1.5"},400,local],
       ["GET /v1/memories/resolve","/v1/memories/resolve?prefix=note-1",undefined,409,local],
       ["GET /v1/memories/resolve","/v1/memories/resolve",undefined,400,local],
       ["GET /v1/memories/receipts/{operationId}","/v1/memories/receipts/missing",undefined,404,local],

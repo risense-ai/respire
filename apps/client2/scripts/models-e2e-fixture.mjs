@@ -9,14 +9,11 @@ const { i18nMessages } = frontendSource;
 const frontend = fileURLToPath(new URL("../internal/desktop/frontend", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 export const granite = {
-  "granite-97m-r2": { name: "quint8_avx2", path: "onnx/model_quint8_avx2.onnx" },
   "granite-311m-r2": { name: "quint8_avx2", path: "onnx/model_quint8_avx2.onnx" },
 };
 const MODEL_VARIANTS = {
-  "granite-311m-r2": [["quint8_avx2", 313421909], ["standard", 1247170481]],
-  "granite-97m-r2": [["quint8_avx2", 98247878], ["standard", 390004608]],
-  m3: [["quantized", 569694530], ["q4f16", 699932840], ["fp16", 1133992936], ["int8", 571000000], ["uint8", 571000000], ["q4", 1248237611], ["bnb4", 1229364419], ["fp32", 607298]],
-  "bge-base-zh-v1.5": [["quantized", 102868746], ["q4f16", 81549931], ["fp16", 203679052], ["int8", 102407793], ["uint8", 102407824], ["q4", 120342974], ["bnb4", 115035086], ["fp32", 406953171]],
+  "granite-311m-r2": [["quint8_avx2", 313421909]],
+  m3: [["quantized", 569694530]],
 };
 const variantPath = (name) => (name === "standard" || name === "fp32" ? "onnx/model.onnx" : `onnx/model_${name}.onnx`);
 const baseline = { model: "m3", variant: "quantized", engine: "cpu" };
@@ -33,7 +30,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
   const switches = [], requests = [], cancellations = [], probes = [], deletions = [], windowActions = [], panelSizes = [];
   const probed = new Set();
   const comboKey = (model, variant, engine) => `${model}:${variant}:${engine}`;
-  let active = baseline, task = {}, rebuild, indexed = 1, sequence = 0, probeFails = false;
+  let active = scenario.active || baseline, task = {}, rebuild, indexed = 1, sequence = 0, probeFails = false;
   const total = 20;
   const indexRunning = () => rebuild?.state === "running";
   const modelOperation = () => indexRunning()
@@ -185,7 +182,7 @@ export async function startModelsFixture({ scenario = {} } = {}) {
       }
       case "/api/models-vm": {
         const runCmd = (name, args = {}) => execute({ name, id: `vm-${++sequence}`, args, confirmed: true }).envelope;
-        const inventories = Object.fromEntries(["granite-311m-r2", "granite-97m-r2", "m3", "bge-base-zh-v1.5"].map(m => {
+        const inventories = Object.fromEntries(["granite-311m-r2", "m3"].map(m => {
           const defs = MODEL_VARIANTS[m] || [["quantized", 102400]];
           const set = installed.get(m);
           return [m, {

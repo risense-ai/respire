@@ -200,9 +200,9 @@ async function test(name, fn) { await fn(); console.log(`PASS ${++count}: ${name
   });
   await test('Overview resolves serving profile models and legacy engine snapshots', () => {
     const cases = [
-      ['granite-311m-r2', 'quantized', 'quint8_avx2', 'Granite 311M R2', 'cpu', 768, 32768],
-      ['granite-97m-r2', 'fp32', 'fp32', 'Granite 97M R2', 'npu', 384, 32768],
-      ['bge-base-zh-v1.5', 'fp16', 'fp16', 'BGE-base-zh-v1.5', 'gpu', 768, 512],
+      ['granite-311m-r2', 'quint8_avx2', 'quint8_avx2', 'Granite 311M R2', 'cpu', 768, 32768],
+      ['granite-97m-r2', 'fp32', 'fp32', 'granite-97m-r2', 'npu', null, null],
+      ['bge-base-zh-v1.5', 'fp16', 'fp16', 'bge-base-zh-v1.5', 'gpu', null, null],
       ['m3', 'quantized', 'quantized', 'BGE-M3', 'cpu', 1024, 512],
     ];
     for (const [model, variant, expectedVariant, title, engine, dims, context] of cases) {
@@ -212,8 +212,14 @@ async function test(name, fn) { await fn(); console.log(`PASS ${++count}: ${name
         const markup = overviewModelStatus({ connected: true, engine: snapshot }, {}, selection, {}).details;
         assert.ok(markup.includes(`${title} \u00b7 ${expectedVariant}`), model);
         assert.ok(markup.includes(`class="badge">${engine.toUpperCase()}</span>`), model);
-        assert.ok(markup.includes(`${dims.toLocaleString()} <span>dims</span>`), model);
-        assert.ok(markup.includes(`${context.toLocaleString()} <span>token context</span>`), model);
+        if (dims !== null) {
+          assert.ok(markup.includes(dims.toLocaleString() + " <span>dims</span>"), model);
+          assert.ok(markup.includes(context.toLocaleString() + " <span>token context</span>"), model);
+        } else {
+          assert.equal(markup.includes("<span>dims</span>"), false);
+          assert.equal(markup.includes("<span>token context</span>"), false);
+          assert.doesNotMatch(markup, /NaN|undefined/);
+        }
         if (model !== 'm3') assert.doesNotMatch(markup, /BGE-M3/);
       }
     }

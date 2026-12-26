@@ -78,9 +78,15 @@ Recall selection always uses local fast scoring and default legacy fusion. Histo
 <a id="req-model-001"></a>
 ### Requirement: [REQ-MODEL-001] Curated catalog and default
 
-The selectable catalog has four families: `granite-311m-r2`, `granite-97m-r2`,
-`m3`, and `bge-base-zh-v1.5`. Their ONNX inventories contain two, two, eight,
-and eight variants. Expose dimensions, context limits, variant IDs, paths,
+The selectable catalog has two families: Granite 311M R2 (quint8_avx2,
+recommended default) and BGE-M3 (quantized). Each has one pinned variant.
+Omitted variants use that pin independently of CPU, GPU, or NPU choice.
+Persisted selections retain their full profiles, including retired families
+and variants; reopening a store never replaces its active selection. Both
+/v1/models/catalog and /v1/models/active-assets continue reporting its ID,
+while the catalog model list stays limited to the two curated families
+(see persisted_retired_selections_reopen_and_report_active_assets).
+Expose dimensions, context limits, variant IDs, paths,
 known sizes, companions, recommendation, and verification/install/active state.
 The initial recommendation is `granite-311m-r2` with `quint8_avx2`.
 

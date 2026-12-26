@@ -255,7 +255,7 @@ mod managed_tests {
         fs::create_dir(&alice)?;
         fs::create_dir(&bob)?;
         let mut catalog = builtin_registry()?;
-        let mut choice = catalog.models.remove("bge-base-zh-v1.5").context("fixture model")?;
+        let mut choice = catalog.models.remove("m3").context("fixture model")?;
         choice.weights.as_mut().context("fixture weights")?.size = 4;
         choice.tokenizer.as_mut().context("fixture tokenizer")?.size = 3;
         let legacy = choice.weights.as_ref().context("fixture weights")?.path.clone();

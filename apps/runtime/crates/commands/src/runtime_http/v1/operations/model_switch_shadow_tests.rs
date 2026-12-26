@@ -282,9 +282,8 @@ fn cancelled_shadow_switch_preserves_operation_stopped() -> Result<()> {
 async fn check_curated_variants(store: &LocalStore, incumbent: &profiles::Selection) -> Result<()> {
     use respire_app::core_sdk::onnx::Engine;
     let choices = [
-        (embedding::DEFAULT_MODEL, "quint8_avx2"), (embedding::DEFAULT_MODEL, "standard"),
-        ("granite-97m-r2", "quint8_avx2"), ("granite-97m-r2", "standard"),
-        ("m3", "q4f16"), ("m3", "fp16"),
+        (embedding::DEFAULT_MODEL, "quint8_avx2"),
+        ("m3", "quantized"),
     ];
     for (model, variant) in choices {
         let mut target = embedding::select_from_registry(embedding::Choice {

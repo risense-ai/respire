@@ -191,7 +191,7 @@ for (const transport of ["direct fixture","HTTP adapter"]) {
       assert.equal(log.items[0].good_count,0); assert.equal(log.stats.bad_total,1);
       assert.equal(log.items[0].adopted_count,0);
       assert.deepEqual(await call("GET","/v1/models/progress"),{active:false});
-      const operation = await call("POST","/v1/models/downloads",{model_id:"granite-97m-r2"},202);
+      const operation = await call("POST","/v1/models/downloads",{model_id:"m3"},202);
       assert.equal((await call("GET","/v1/models/progress")).id,operation.operation_id);
       assert.equal((await call("GET","/v1/operations/"+operation.operation_id)).progress_percent,0);
       await call("DELETE","/v1/operations/"+operation.operation_id,undefined,202);
@@ -485,7 +485,7 @@ test("index rebuild advertises capability, enforces conflict, and rejects invali
   assert.equal(f.request("DELETE","/v1/operations/"+cancelled.data.operation_id).status,202);
   assert.equal(f.tick(cancelled.data.operation_id).state,"cancelled");
   const preempted = f.request("POST","/v1/index/rebuild",{}); assert.equal(preempted.status,202);
-  const dl = f.request("POST","/v1/models/downloads",{model_id:"granite-97m-r2"}); assert.equal(dl.status,202);
+  const dl = f.request("POST","/v1/models/downloads",{model_id:"m3"}); assert.equal(dl.status,202);
   assert.equal(f.request("GET","/v1/operations/"+preempted.data.operation_id).data.state,"cancelled");
   finish(f,dl.data);
   assert.deepEqual(finishRebuild(),{reembedded:500,dims:768});
@@ -511,7 +511,7 @@ test("index rebuild advertises capability, enforces conflict, and rejects invali
   assert.ok(!globalThis.RespireFixture.create("multi-account").request("GET","/v1/health").data.capabilities.includes("index.v1.rebuild"));
   assert.throws(()=>f.request("POST","/v1/index/rebuild?extra=1",{}),failure(400));
   assert.throws(()=>f.request("POST","/v1/index/rebuild",{unknown:true}),failure(400));
-  f.request("POST","/v1/models/downloads",{model_id:"granite-97m-r2"});
+  f.request("POST","/v1/models/downloads",{model_id:"m3"});
   assert.throws(()=>f.request("POST","/v1/index/rebuild",{}),failure(409));
 });
 test("cancelled operations retain data and stale organize targets fail explicitly",()=>{

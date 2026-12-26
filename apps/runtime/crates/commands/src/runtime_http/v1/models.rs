@@ -68,14 +68,8 @@ struct EngineAvailability {
 
 pub(super) fn catalog(store: &LocalStore) -> Result<ModelCatalogResponse> {
     let mut registry = embedding::registry()?;
+    registry.models.retain(|id, _| !embedding::variants(id).is_empty());
     let active_model_id = match store.active_selection()? {
-        Some(selection) if selection.model != "bge-m3-distill-8l" => {
-            registry
-                .models
-                .entry(selection.model.clone())
-                .or_insert(selection.profile);
-            selection.model
-        }
         Some(selection) => selection.model,
         None => store.retrieval_model()?,
     };

@@ -5,14 +5,12 @@ use std::borrow::Cow;
 pub const DEFAULT_MODEL: &str = "granite-311m-r2";
 pub const DEFAULT_VARIANT: &str = "quint8_avx2";
 pub(super) const LEGACY_DISTILL: &str = "bge-m3-distill-8l";
-const IDS: [&str; 4] = [DEFAULT_MODEL, "granite-97m-r2", "m3", "bge-base-zh-v1.5"];
+const IDS: [&str; 2] = [DEFAULT_MODEL, "m3"];
 
 pub fn variants(id: &str) -> Cow<'static, [ModelVariant]> {
     match id {
-        DEFAULT_MODEL => Cow::Borrowed(onnx::GRANITE_311M_VARIANTS),
-        "granite-97m-r2" => Cow::Borrowed(onnx::GRANITE_97M_VARIANTS),
-        "m3" => Cow::Owned([onnx::MODEL_VARIANTS, onnx::M3_PROFILE_VARIANTS].concat()),
-        "bge-base-zh-v1.5" => Cow::Borrowed(onnx::BGE_BASE_ZH_VARIANTS),
+        DEFAULT_MODEL => Cow::Borrowed(&onnx::GRANITE_311M_VARIANTS[..1]),
+        "m3" => Cow::Borrowed(&onnx::MODEL_VARIANTS[..1]),
         _ => Cow::Borrowed(&[]),
     }
 }
@@ -29,7 +27,7 @@ pub fn variant_names() -> BTreeMap<&'static str, Vec<&'static str>> {
 }
 
 pub(super) fn model(id: &str, variant: Option<&str>) -> Result<ModelProfile> {
-    let granite = matches!(id, DEFAULT_MODEL | "granite-97m-r2");
+    let granite = id == DEFAULT_MODEL;
     let (repo, revision, dims, size, hash, pad) = match id {
         DEFAULT_MODEL => (
             "ibm-granite/granite-embedding-311m-multilingual-r2",
@@ -39,28 +37,12 @@ pub(super) fn model(id: &str, variant: Option<&str>) -> Result<ModelProfile> {
             "0087c868b33bad550a78a08d19798cfd7f713cde4f020803b8f51f405503e15f",
             0,
         ),
-        "granite-97m-r2" => (
-            "ibm-granite/granite-embedding-97m-multilingual-r2",
-            "835ad14087e140460703cf0fae09f97d469d65c2",
-            384,
-            25301672,
-            "4f2842d568e2724370aec203652a42ac783c7937f8347a1a2cc7506d71f1582f",
-            179935,
-        ),
         "m3" => (
             "Xenova/bge-m3",
             "4de13258303883538bd53b696b452bf8099f0858",
             1024,
             17082821,
             "6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790",
-            0,
-        ),
-        "bge-base-zh-v1.5" => (
-            "Xenova/bge-base-zh-v1.5",
-            "71e50dc531959f9e04ebf190ea25b00261a0a186",
-            768,
-            439124,
-            "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839",
             0,
         ),
         _ => anyhow::bail!("unknown curated model {id}"),
@@ -81,11 +63,7 @@ pub(super) fn model(id: &str, variant: Option<&str>) -> Result<ModelProfile> {
         .find(|candidate| candidate.name == variant)
         .copied()
         .with_context(|| format!("unknown variant {variant} for {id}"))?;
-    let prefix = if id == "bge-base-zh-v1.5" {
-        "\u{4e3a}\u{8fd9}\u{4e2a}\u{53e5}\u{5b50}\u{751f}\u{6210}\u{8868}\u{793a}\u{4ee5}\u{7528}\u{4e8e}\u{68c0}\u{7d22}\u{76f8}\u{5173}\u{6587}\u{7ae0}\u{ff1a}"
-    } else {
-        ""
-    };
+    let prefix = "";
     let mut onnx = json!({"input_ids":"input_ids","attention_mask":"attention_mask","output":"last_hidden_state"});
     if !granite {
         onnx["token_type_ids"] = json!("token_type_ids");
@@ -151,7 +129,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_families_have_pinned_variants_and_granite_is_default() -> Result<()> {
+    fn two_families_have_single_pinned_variants_and_granite_is_default() -> Result<()> {
         let registry = builtin_registry()?;
         assert_eq!(
             registry
@@ -159,10 +137,16 @@ mod tests {
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["bge-base-zh-v1.5", DEFAULT_MODEL, "granite-97m-r2", "m3"]
+            [DEFAULT_MODEL, "m3"]
         );
-        assert_eq!(variant_names()["m3"].len(), 8);
-        assert_eq!(variant_names()["bge-base-zh-v1.5"].len(), 8);
+        assert_eq!(variant_names()[DEFAULT_MODEL], [DEFAULT_VARIANT]);
+        assert_eq!(variant_names()["m3"], ["quantized"]);
+        for id in ["granite-97m-r2", "bge-base-zh-v1.5", "unknown"] {
+            assert!(variants(id).is_empty());
+            assert!(model(id, None).is_err());
+        }
+        assert!(model(DEFAULT_MODEL, Some("standard")).is_err());
+        assert!(model("m3", Some("fp16")).is_err());
         let default = default_selection()?;
         assert_eq!(default.model, DEFAULT_MODEL);
         assert_eq!(default.variant.as_deref(), Some(DEFAULT_VARIANT));
@@ -188,10 +172,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            model("granite-97m-r2", Some("standard"))?.embedding["pad_token_id"],
-            179935
-        );
         Ok(())
     }
 
@@ -226,9 +206,8 @@ mod tests {
     fn switching_variants_keeps_their_exact_configured_paths() -> Result<()> {
         let mut registry = builtin_registry()?;
         for (id, names) in [
-            (DEFAULT_MODEL, [DEFAULT_VARIANT, "standard"]),
-            ("granite-97m-r2", [DEFAULT_VARIANT, "standard"]),
-            ("m3", ["q4f16", "fp16"]),
+            (DEFAULT_MODEL, [DEFAULT_VARIANT]),
+            ("m3", ["quantized"]),
         ] {
             for name in names {
                 let mut profile = model(id, Some(name))?;
@@ -276,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_m3_registry_uses_its_model_root_for_other_variants() -> Result<()> {
+    fn legacy_m3_registry_preserves_its_configured_paths() -> Result<()> {
         let mut registry = builtin_registry()?;
         let root = tempfile::tempdir()?;
         let m3 = registry.models.get_mut("m3").context("M3 profile")?;
@@ -289,13 +268,13 @@ mod tests {
                 model: "m3".to_owned(),
                 backend: "onnx".to_owned(),
                 engine: Engine::Cpu,
-                variant: Some("fp16".to_owned()),
+                variant: Some("quantized".to_owned()),
             },
             &registry,
         )?;
         assert_eq!(
             target.profile.weights.context("variant weights")?.path,
-            root.path().join("onnx/model_fp16.onnx")
+            root.path().join("custom/current.onnx")
         );
         assert_eq!(
             target.profile.tokenizer.context("variant tokenizer")?.path,

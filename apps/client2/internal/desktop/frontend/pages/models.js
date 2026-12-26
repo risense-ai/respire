@@ -76,7 +76,7 @@ export function models(root, ctx) {
   function selectModel(id) {
     const active = activeSelection();
     view.modelID = id;
-    view.variantID = active?.model === id ? active.variant : defaultVariantForModel(id);
+    view.variantID = defaultVariantForModel(id);
     view.engine = active?.model === id && engineAvailable(ctx.desktop?.platform, active.engine) ? active.engine : "cpu";
   }
 
@@ -411,16 +411,14 @@ export function models(root, ctx) {
   }
 
   root.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-catalog-model], [data-catalog-variant], [data-catalog-engine], [data-catalog-action]");
+    const button = event.target.closest("[data-catalog-model], [data-catalog-engine], [data-catalog-action]");
     if (!button || button.disabled) return;
-    const { catalogModel, catalogVariant, catalogEngine, catalogAction } = button.dataset;
+    const { catalogModel, catalogEngine, catalogAction } = button.dataset;
     if (catalogAction) return action(button, () => dockAction(catalogAction));
     if (catalogModel && curatedModel(catalogModel) && catalogModel !== view.modelID) {
       selectModel(catalogModel);
       localStorage.setItem("respire-model", catalogModel);
       if (!view.inventory && ctx.desktop?.connected) void loadInventory(catalogModel, scope());
-    } else if (catalogVariant && view.inventory?.variants.some(({ name }) => name === catalogVariant)) {
-      view.variantID = catalogVariant;
     } else if (catalogEngine && engineAvailable(ctx.desktop?.platform, catalogEngine)) {
       view.engine = catalogEngine;
     }

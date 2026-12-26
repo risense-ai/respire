@@ -34,27 +34,17 @@ func TestParseEngineArgs(t *testing.T) {
 func TestInstalledVariants(t *testing.T) {
 	dir := t.TempDir()
 	if present := installedVariants(dir); len(present) != 0 {
-		t.Fatalf("empty dir must report no variants, got %v", present)
+		t.Fatalf("empty inventory: %v", present)
 	}
-	onnx := filepath.Join(dir, "onnx")
-	if err := os.MkdirAll(onnx, 0o755); err != nil {
-		t.Fatal(err)
+	seedBaseline(t, dir)
+	if present := installedVariants(dir); len(present) != 0 {
+		t.Fatalf("truncated weights counted as installed: %v", present)
 	}
-	full := modelVariantFiles[1]
-	if err := os.WriteFile(filepath.Join(dir, variantFileName(full.Name)), make([]byte, full.Size), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Wrong size must not count as installed.
-	truncated := modelVariantFiles[2]
-	if err := os.WriteFile(filepath.Join(dir, variantFileName(truncated.Name)), make([]byte, 12), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	seedVariant(t, dir, "quantized")
+	seedVariant(t, dir, "fp16")
 	present := installedVariants(dir)
-	if len(present) != 1 {
-		t.Fatalf("expected only %q installed, got %v", full.Name, present)
-	}
-	if _, ok := present[full.Name]; !ok {
-		t.Fatalf("%q missing from %v", full.Name, present)
+	if len(present) != 1 || present["quantized"] != modelVariantFiles[0].Size {
+		t.Fatalf("inventory must contain only the pinned weight: %v", present)
 	}
 }
 
@@ -150,15 +140,15 @@ func TestDownloadModelSucceedsAfterOriginError(t *testing.T) {
 	defer second.Close()
 	originalMirrors := modelMirrors
 	originalSpec := modelFileSpecs["quantized"]
-	originalTokenizer := modelCatalog[2].Tokenizer
+	originalTokenizer := modelCatalog[1].Tokenizer
 	t.Cleanup(func() {
 		modelMirrors = originalMirrors
 		modelFileSpecs["quantized"] = originalSpec
-		modelCatalog[2].Tokenizer = originalTokenizer
+		modelCatalog[1].Tokenizer = originalTokenizer
 	})
 	modelMirrors = []string{first.URL, second.URL}
 	modelFileSpecs["quantized"] = spec
-	modelCatalog[2].Tokenizer = spec
+	modelCatalog[1].Tokenizer = spec
 	manager := &Manager{DataRoot: t.TempDir(), modelHTTPClient: second.Client()}
 	if err := manager.DownloadModel(context.Background(), "m3", "quantized", "auto"); err != nil {
 		t.Fatalf("download from the second origin: %v", err)

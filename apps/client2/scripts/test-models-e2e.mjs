@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,7 +35,7 @@ export function findChromium(chromium, override = process.env.PLAYWRIGHT_CHROMIU
   ].find(existsSync);
 }
 
-const small = "granite-97m-r2", large = "granite-311m-r2";
+const large = "granite-311m-r2";
 const taskProgress = "[data-model-task-progress]";
 const reopen = '[data-model="reopen-download"]';
 const downloadDialog = 'dialog:has([data-dl="background"])';
@@ -78,11 +78,11 @@ async function confirm(page) {
 }
 async function selectModel(page, model) {
   await page.locator(`[data-catalog-model="${model}"]`).click();
-  await text(page, "[data-variants]", granite[model]?.path.split("/").pop() || "model_quantized.onnx");
+  await text(page, "[data-model-dock]", granite[model]?.name || "quantized");
 }
 async function startDownload(page, model, variant) {
   await selectModel(page, model);
-  await page.locator(`[data-catalog-variant="${variant}"]`).click();
+  await text(page, "[data-model-dock]", variant);
   await page.locator('[data-catalog-action="download"]').click();
   await page.locator(`${downloadDialog}[open] [data-dl=background]`).waitFor();
 }
@@ -100,6 +100,42 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     browser = await chromium.launch({ executablePath, headless: true });
   });
   after(() => browser?.close());
+
+  test("pinned catalog and retired active selections render in both languages", async t => {
+    const shots = resolve(process.env.RESPIRE_MODELS_SCREENSHOT_DIR || ".tmp/issue334/screenshots");
+    mkdirSync(shots, { recursive: true });
+    for (const language of ["en", "zh"]) {
+      for (const [model, variant, legacy] of [
+        [large, "quint8_avx2", false], ["m3", "quantized", false],
+        ["granite-97m-r2", "quint8_avx2", true],
+        ["bge-base-zh-v1.5", "quantized", true],
+        ["bge-small-zh-v1.5", "quantized", true],
+        [large, "standard", true], [large, "quantized", true], ["m3", "fp16", true],
+        ["custom-serving-model", "custom", true], ["m3", null, true],
+      ]) {
+        const active = { model, variant, engine: "cpu" };
+        const { page, fixture } = await openModels(t, { scenario: { active } });
+        if (language === "zh") {
+          await page.locator("#language-dropdown button").click();
+          await page.locator('#language-dropdown [data-value="zh"]').click();
+          await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
+        }
+        assert.deepEqual(await page.locator("[data-catalog-model]").evaluateAll(nodes =>
+          nodes.map(node => node.dataset.catalogModel)), [large, "m3"]);
+        assert.equal(await page.locator("[data-variants], [data-catalog-variant], [data-weights]").count(), 0);
+        assert.equal(await page.locator("[data-legacy-model]").isVisible(), legacy);
+        if (legacy) await text(page, "[data-legacy-model]", variant || model);
+        assert.equal(await page.locator("[data-catalog-engine]").count(), 3);
+        assert.deepEqual(fixture.selection, active);
+        assert.deepEqual(fixture.switches, []);
+        if (model === large) await page.screenshot({
+          path: join(shots, "models-" + (legacy ? "legacy" : "pinned") + "-" + language + ".png"), fullPage: true,
+        });
+        await page.context().close();
+        await fixture.close();
+      }
+    }
+  });
 
   test("curated mirror header persists custom URL and notices clear", async t => {
     const { page } = await openModels(t);
@@ -127,30 +163,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await text(page, "#notice", "Download mirror saved");
   });
 
-  test("4-model matrix keeps 0px vertical jump and dock supports two-step download, enable, probe, and delete", async t => {
+  test("2-model matrix keeps 0px vertical jump and dock supports two-step download, enable, probe, and delete", async t => {
     const { page, fixture } = await openModels(t);
-    assert.equal(await page.locator("[data-catalog-model]").count(), 4);
+    assert.equal(await page.locator("[data-catalog-model]").count(), 2);
     assert.equal(await page.locator("select[name=model], [data-mode-selector]").count(), 0);
     assert.equal(await page.locator('[data-catalog-model="bge-m3-distill-8l"]').count(), 0);
 
     await selectModel(page, large);
-    const twoVariantFits = await page.locator("[data-variants]").evaluate(node =>
-      node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1);
-    assert.equal(twoVariantFits, true);
-    await selectModel(page, "bge-base-zh-v1.5");
-    assert.equal(await page.locator("[data-catalog-variant]").count(), 8);
-    const eightVariantFits = await page.locator("[data-variants]").evaluate(node =>
-      node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1);
-    assert.equal(eightVariantFits, true);
+    assert.equal(await page.locator("[data-variants], [data-catalog-variant]").count(), 0);
+    await selectModel(page, "m3");
+    await selectModel(page, large);
 
     await page.locator("[data-catalog-engine=cpu]").waitFor();
     await page.locator("[data-catalog-engine=gpu]").waitFor();
     await page.locator("[data-catalog-engine=npu]").waitFor();
 
-    await startDownload(page, small, "quint8_avx2");
+    await startDownload(page, large, "quint8_avx2");
     await background(page);
-    await text(page, taskProgress, "tokenizer.json");
-    fixture.progressDownload(small, 100, "completed");
+    await text(page, taskProgress, "40%");
+    fixture.progressDownload(large, 100, "completed");
     await page.locator(`${taskProgress} ${reopen}`).waitFor({ state: "hidden" });
     assert.deepEqual(fixture.switches, []);
     await page.locator('[data-catalog-action="enable"]').waitFor();
@@ -252,7 +283,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await page.reload();
     await page.locator('[data-choice="granite-311m-r2"].active').waitFor();
     await page.locator("[data-next-model]").click();
-    await page.locator('[data-weights] [data-choice="quint8_avx2"].active').waitFor();
+    assert.equal(await page.locator("[data-weights]").count(), 0);
+    await page.locator("[data-device-next]:enabled").waitFor();
     await page.locator('.wizard-engines [data-choice="cpu"].active').waitFor();
   });
 

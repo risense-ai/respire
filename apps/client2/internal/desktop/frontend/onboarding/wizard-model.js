@@ -9,14 +9,13 @@ import {
   isProfileModel,
   pendingDownloadSize,
   validateMirrorURL,
-  variantFilename,
   activeDownloadSession,
   openDownloadModal,
   reopenActiveDownloadModal,
   applyEngineChoice,
 } from "../pages/model-kit.js";
 
-const MODEL_IDS = ["granite-311m-r2", "granite-97m-r2", "m3", "bge-base-zh-v1.5"];
+const MODEL_IDS = ["granite-311m-r2", "m3"];
 const ENGINES = ["cpu", "gpu", "npu"];
 
 const EXECUTE_STAGES = [
@@ -155,8 +154,7 @@ export function modelSteps(wizard, {
           disabled: !available(engine),
           active: wizard.state.device === engine,
         }),
-      ).join("")}</div><h2 class="wizard-weight-title">${h(t(i18nMessages.modelQuantization))}</h2>
-      <div class="wizard-weights" data-weights aria-busy="true"><p class="hint wizard-weight-loading">${h(t(i18nMessages.modelInventoryLoading))}</p></div>
+      ).join("")}</div>
       <p class="hint" data-download-estimate></p>`,
       backButton("model") +
         `${i18nMessages.m8c76acc0c2bd1487}`,
@@ -165,7 +163,6 @@ export function modelSteps(wizard, {
   }
 
   async function loadWeights(body) {
-    const weights = $("[data-weights]", body);
     const next = $("[data-device-next]", body);
     next.disabled = true;
     let inventory;
@@ -177,27 +174,13 @@ export function modelSteps(wizard, {
       inventory = await ensureInventory(wizard.state.model);
     } catch (error) {
       if (body.isConnected) {
-        weights.textContent = "";
-        weights.removeAttribute("aria-busy");
         setError(error.message);
       }
       return;
     }
     if (!body.isConnected || wizard.state?.step !== "device") return;
-    weights.innerHTML = inventory.variants.map((variant) => {
-      const filename = variantFilename(variant);
-      const detail = `${variant.name === "fp32" ? "" : `${filename} · `}${bytes(variant.size)}`;
-      return card(variant.name === "fp32" ? filename : variant.name, detail, variant.name, {
-        badge: variant.installed ? i18nMessages.me2f12da7faa68217 : i18nMessages.mdccec95b65e15ff0,
-        active: variant.name === wizard.state.variant,
-      });
-    }).join("");
-    weights.removeAttribute("aria-busy");
-    bindChoices(weights, (variant) => {
-      wizard.state.variant = variant;
-      next.disabled = false;
-      updateEstimate(body, inventory);
-    });
+    wizard.state.variant = defaultVariantForModel?.(wizard.state.model) ||
+      (wizard.state.model === "granite-311m-r2" ? "quint8_avx2" : "quantized");
     next.disabled = !inventory.variants.some((variant) => variant.name === wizard.state.variant);
     next.addEventListener("click", () => goto("confirm"));
     if (!next.disabled) updateEstimate(body, inventory);

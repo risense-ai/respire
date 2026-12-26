@@ -89,3 +89,62 @@ fn catalog_projects_only_verified_engine_and_public_fields() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn persisted_retired_selections_reopen_and_report_active_assets() -> Result<()> {
+    use anyhow::Context;
+    use respire_app::core_sdk::profiles::ACTIVE_SELECTION_KEY;
+
+    let temp = tempfile::tempdir()?;
+    let weights = temp.path().join("legacy.onnx");
+    let tokenizer = temp.path().join("tokenizer.json");
+    std::fs::write(&weights, b"x")?;
+    std::fs::write(&tokenizer, b"y")?;
+    let registry = embedding::builtin_registry()?;
+    for (id, variant) in [
+        ("granite-97m-r2", Some("quint8_avx2")),
+        ("bge-base-zh-v1.5", Some("quantized")),
+        ("granite-311m-r2", Some("standard")),
+        ("m3", Some("fp16")),
+        ("bge-small-zh-v1.5", None),
+        ("m3", None),
+    ] {
+        let path = temp.path().join(format!("{id}-{}.db", variant.unwrap_or("legacy")));
+        let mut selected = profile(id);
+        selected.weights.as_mut().context("weights")?.path = weights.clone();
+        selected.tokenizer.as_mut().context("tokenizer")?.path = tokenizer.clone();
+        let mut selection = Selection {
+            model: id.to_owned(),
+            backend: "onnx".to_owned(),
+            engine: Engine::Cpu,
+            variant: variant.map(str::to_owned),
+            profile: selected,
+            backend_profile: registry.backends["onnx"].clone(),
+            generation: String::new(),
+        };
+        selection.validate()?;
+        selection.generation = respire_app::core_sdk::profiles::generation_key_for_profile(&selection)?;
+        let saved = serde_json::to_string(&selection)?;
+        let store = LocalStore::open(&path)?;
+        store.meta_set(ACTIVE_SELECTION_KEY, &saved)?;
+        drop(store);
+
+        let store = LocalStore::open_with_model_default(&path, || {
+            anyhow::bail!("existing selection must never be replaced")
+        })?;
+        let loaded = store.active_selection()?.context("persisted selection")?;
+        loaded.validate()?;
+        assert_eq!(serde_json::to_string(&loaded)?, saved);
+        assert_eq!(store.active_generation_key()?, selection.generation);
+        let catalog = serde_json::to_value(catalog(&store)?)?;
+        assert_eq!(catalog["active_model_id"], id);
+        assert_eq!(catalog["models"].as_array().context("catalog models")?
+            .iter().map(|model| model["id"].as_str()).collect::<Vec<_>>(),
+            [Some("granite-311m-r2"), Some("m3")]);
+        let assets = active_assets(&store).map_err(|p| anyhow::anyhow!("{p:?}"))?;
+        assert_eq!(assets["active_model_id"], id);
+        assert_eq!(assets["locked"], true);
+        assert_eq!(assets["active_paths"], json!([weights.canonicalize()?, tokenizer.canonicalize()?]));
+    }
+    Ok(())
+}

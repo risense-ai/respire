@@ -137,7 +137,7 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       await navigate(route, panel);
       if (route === "models") {
         await page.locator("[data-catalog-models] .model-badge.current").waitFor();
-        await page.locator("[data-catalog-variant]").first().waitFor();
+        await page.locator("[data-model-dock] [data-catalog-action]").first().waitFor();
       }
       const selectors = [".topbar", ".view-scroll", "#view", "#view .page-heading", panel, ".statusbar"];
       await settle(page, selectors);
@@ -239,11 +239,11 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
     await assertNoNestedScrollbars(page, "models", [
       "[data-models-live-card]", "[data-models-tasks-card]", ".model-status-body",
       ".model-status-footer", "[data-model-task-content]", "[data-catalog-models]",
-      "[data-variants]", "[data-model-dock]", "[data-fusion]",
+      "[data-model-dock]", "[data-fusion]",
     ]);
-    await page.locator("[data-catalog-model=bge-base-zh-v1\\.5]").click();
-    await contains(page, "[data-variants]", "model_quantized.onnx");
-    await assertNoNestedScrollbars(page, "models-8-variants", ["[data-variants]", "[data-model-dock]"]);
+    await page.locator("[data-catalog-model=m3]").click();
+    await contains(page, "[data-model-dock]", "quantized");
+    await assertNoNestedScrollbars(page, "models-pinned-weights", ["[data-model-dock]"]);
     await page.locator("[data-mirror] [name=mirror]").selectOption("custom");
     await page.locator("[name=mirror-custom]").waitFor();
 
@@ -277,12 +277,12 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
     await page.locator("[data-next-model]").waitFor();
     const wizardSlots = [".wizard-card", ".wizard-steps", ".wizard-step-content", ".wizard-actions"];
     await stable(page, wizardSlots, async () => {
-      await page.locator("[data-choice=granite-97m-r2]").click();
+      await page.locator("[data-choice=m3]").click();
       await page.locator("[data-next-model]").click();
-      await page.locator("[data-weights] [data-choice]").first().waitFor();
+      await page.locator("[data-device-next]:enabled").waitFor();
     });
     await stable(page, wizardSlots, async () => {
-      await page.locator('[data-weights] [data-choice="standard"]').click();
+      await page.locator('.wizard-engines [data-choice="gpu"]').click();
       await page.locator("[data-device-next]").click();
       await page.locator('.wizard-step[aria-current="step"]').filter({ hasText: /confirm/i }).waitFor();
     });
