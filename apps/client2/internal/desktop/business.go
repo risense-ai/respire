@@ -311,27 +311,6 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 			defer cancel()
 			result, err = d.InjectSetMode(ctx, input.Mode)
-		case "/api/preferences-export":
-			err = writeSettingsExport(input.Path, d.m.Preferences())
-			result = i18n.Message811a08bc23a7eebd
-		case "/api/preferences-import":
-			var p host.Preferences
-			data, readErr := os.ReadFile(input.Path)
-			if readErr != nil {
-				err = readErr
-				break
-			}
-			if len(data) > 64<<10 {
-				err = errors.New(i18n.Message990f7d95a8e1fc95)
-				break
-			}
-			var stored map[string]json.RawMessage
-			if err = json.Unmarshal(data, &stored); err == nil {
-				if err = json.Unmarshal(data, &p); err == nil {
-					err = d.savePreferences(host.MigratePreferences(p, stored))
-				}
-			}
-			result = i18n.Messagec4efeafc7a8e98d5
 		case "/api/diagnostics-export":
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			health, _, healthErr := d.m.Health(ctx)
@@ -373,8 +352,7 @@ func isBusinessActionRoute(path string) bool {
 		"/api/open-dashboard", "/api/open-main", "/api/window-hide",
 		"/api/window-quit", "/api/panel-size", "/api/open-releases",
 		"/api/cli-language", "/api/plugin-install", "/api/open-model-dir",
-		"/api/inject-set", "/api/inject-mode", "/api/preferences-export",
-		"/api/preferences-import", "/api/diagnostics-export":
+		"/api/inject-set", "/api/inject-mode", "/api/diagnostics-export":
 		return true
 	default:
 		return false
@@ -475,14 +453,6 @@ func patchPreferences(base host.Preferences, body []byte) (host.Preferences, err
 	}
 	p.ModelMirror = mirror
 	return p, nil
-}
-
-func writeSettingsExport(path string, value host.Preferences) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(data, '\n'), 0600)
 }
 
 func writeJSONFile(path string, value any) error {

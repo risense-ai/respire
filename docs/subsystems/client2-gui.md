@@ -46,7 +46,7 @@ Models retains model management, local index repair through Recompute vectors (i
 
 Client2 enables `telemetryEnabled` on fresh installs and when migrating a
 preference file that lacks the field; an explicit `false` remains disabled.
-Settings exposes the switch and a JSON preview. Saving or importing an opt-out
+Settings exposes the switch and a JSON preview. Saving an opt-out
 cancels an active shipment, clears the anonymous UUID and counters, and removes
 `telemetry-buckets.json` from the Client2 root. Re-enabling creates a new UUID.
 
@@ -78,8 +78,29 @@ is part of [frontend CI](../../apps/client2/scripts/run-frontend-ci.mjs)
 (`Client2 frontend assets stay within deterministic size budgets`,
 `all 16 prototype pages match Client2 views, fluid tokens, and zero OpenAPI route gaps`).
 View presence and asset size do not prove every workflow works; account/space
-operations, sync, grants, import, organize, and model controls retain their own
+operations, sync, grants, portable JSON import, organize, and model controls retain their own
 functional acceptance requirements.
+
+Accounts & Spaces presents one Account & Sync card for identity, browser and
+password login, registration, offline initialization, recovery-key export, cloud
+logout, autosync, and portable JSON memory export/import. JSON transfers use
+`memory_export` / `memory_import` in the active account and space; export before
+switching, then import into the destination. Independent diary source files are
+not part of this JSON format. Files contain plaintext and must be
+kept private. Both native file dialogs accept only `*.json`. Advanced contains
+Custom Server URL, Change Master Password, sync conflicts, and Forget Local
+Identity. Normal login continuation and issued-material save acknowledgement
+remain mandatory.
+
+Saved Accounts retains listing and switching. Removing a non-current, non-main
+account uses the existing Runtime-coordinated local profile removal path,
+including identity checks and result recovery. Spaces retains create, join,
+switch, remove, invitations, and member/role management. Legacy migration, the
+manual decryption-material form, share import, database backup, and preferences
+backup are retired from the desktop UI. Runtime/CLI compatibility remains.
+See [account state tests](../../apps/client2/scripts/test-account-session-state.cjs),
+[JSON dialog tests](../../apps/client2/internal/desktop/files_test.go), and
+[bilingual account E2E](../../apps/client2/scripts/test-accounts-migration-e2e.mjs).
 
 <a id="req-ui-002"></a>
 ### Requirement: [REQ-UI-002] Stable desktop geometry

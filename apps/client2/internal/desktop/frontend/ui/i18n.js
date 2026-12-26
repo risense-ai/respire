@@ -4,6 +4,23 @@ import { translations3 } from "./i18n/translations3.js";
 export const ZH_TO_EN = [...translations1, ...translations2, ...translations3];
 
 export const EN_TO_ZH = new Map([
+  ["Save", "保存"],
+  ["Sync now", "立即同步"],
+  ["Remove account", "移除账户"],
+  ["Remove this saved account and its local library? Export memories first.", "移除此账户及其本机记忆库？请先导出记忆。"],
+  ["Account & Sync","账户与同步"],
+  ["Password login","密码登录"],
+  ["Register account","注册账户"],
+  ["Auto sync","自动同步"],
+  ["Export Memories","导出记忆"],
+  ["Import Memories","导入记忆"],
+  ["Advanced","高级"],
+  ["Custom Server URL","自定义服务器地址"],
+  ["Change Master Password","更换主密码"],
+  ["View sync conflicts","查看同步冲突"],
+  ["Forget Local Identity","忘记本机身份"],
+  ["Local paths","本机路径"],
+  ["Export plaintext JSON from the active account and space. Switch account or space, then import to transfer memories. Diary source files are not included. Keep this file private.","导出当前账户与空间的明文 JSON。切换账户或空间后导入，即可迁移记忆。不包含日记源文件。请妥善保管此文件。"],
   ["Enabled", "已启用"],
   ["Yes", "是"],
   ["No", "否"],

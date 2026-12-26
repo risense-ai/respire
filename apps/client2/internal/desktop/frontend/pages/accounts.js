@@ -2,7 +2,6 @@ import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import {
   $,
   h,
-  raw,
   rows,
   api,
   execute,
@@ -12,9 +11,9 @@ import {
   input,
   dialog,
   confirm,
-  showText,
   resultView,
 } from "../ui/core.js";
+import { t } from "../ui/i18n.js";
 import { heading } from "./overview.js";
 import { invitationDialog, membersDialog } from "./space-members.js";
 import { authenticationPanel, executeAuthentication, recoveryMaterialDialog } from "./authentication.js";
@@ -32,14 +31,6 @@ export function accounts(root, ctx) {
     ) +
     "<div data-session></div>" +
     `<div class="grid section-gap">${panel(i18nMessages.ma7c0e7f91ed1f125, i18nMessages.m0c5e66006bc11e9a)}${panel(i18nMessages.m3347e052c0f17434, i18nMessages.m685c9cfffccca9fe)}</div>` +
-    panel(
-      i18nMessages.mcd8487b1e51593f6,
-      `<form data-server class="panel-body stack">${input("addr", i18nMessages.md3716cc5a2f5a810, "https://api.rsrs.rs", { required: true })}${i18nMessages.m54ff0dfc19c24571}`,
-    ) +
-    panel(
-      i18nMessages.mf2b2be0655ff3504,
-      i18nMessages.m5393e30edb9c0c36,
-    ) +
     '<div data-result class="section-gap"></div>';
   let actionState = accountActionStates.get(ctx);
   if (!actionState) {
@@ -48,7 +39,7 @@ export function accounts(root, ctx) {
   }
   const sessionRoot = $("[data-session]", root);
   sessionRoot.innerHTML = panel(
-    i18nMessages.mfebfae60a4295c23,
+    t("Account & Sync"),
     '<div class="identity-grid">' +
       [
         [i18nMessages.m061246bd31e084a7, "user"],
@@ -62,7 +53,11 @@ export function accounts(root, ctx) {
         )
         .join("") +
       "</div>" +
-      `${i18nMessages.mb9c67a8667d12b22}`,
+      `${i18nMessages.mb9c67a8667d12b22}` +
+      `<div class="panel-body actions"><button data-auth="login">${h(t("Password login"))}</button><button data-auth="register">${h(t("Register account"))}</button></div>` +
+      `<form data-sync class="panel-body actions"><label class="checkbox-label"><input name="autosync" type="checkbox">${h(t("Auto sync"))}</label><button type="submit">${h(t("Save"))}</button><button type="button" data-account="sync">${h(t("Sync now"))}</button></form>` +
+      `<div class="panel-body stack"><p class="hint">${h(t("Export plaintext JSON from the active account and space. Switch account or space, then import to transfer memories. Diary source files are not included. Keep this file private."))}</p><div class="actions"><button data-account="export">${h(t("Export Memories"))}</button><button data-account="import">${h(t("Import Memories"))}</button></div></div>` +
+      `<details class="panel-body"><summary>${h(t("Advanced"))}</summary><form data-server class="stack section-gap">${input("addr", t("Custom Server URL"), "https://api.rsrs.rs", { required: true })}<button type="submit">${h(t("Save"))}</button></form><div class="actions section-gap"><button data-auth="reset">${h(t("Change Master Password"))}</button><button data-account="conflicts">${h(t("View sync conflicts"))}</button><button data-auth="forget" class="danger">${h(t("Forget Local Identity"))}</button></div></details>`,
   );
   function update() {
     const s = ctx.status?.summary || {},
@@ -86,8 +81,8 @@ export function accounts(root, ctx) {
       logout: !hasToken,
       sync: false,
       conflicts: false,
-      migration: false,
-      migrate: false,
+      export: false,
+      import: false,
     };
     for (const [kind, unavailable] of Object.entries(disabled)) {
       const button = $(`[data-account="${kind}"]`, root);
@@ -123,7 +118,7 @@ export function accounts(root, ctx) {
         const profiles = rows(profileResult.value, "accounts");
         $("[data-accounts]", root).className = "";
         $("[data-accounts]", root).innerHTML = profiles.length
-          ? `<ul class="clean">${profiles.map((item) => `<li class="row"><div class="row-copy"><strong>${h(item.name)}</strong><small>${h(item.user || item.dir || "")}</small></div>${item.current ? i18nMessages.m2d52f59d92a3504a : `<button data-use="${h(item.name)}${i18nMessages.m4b4e132078ac38ad}`}</li>`).join("")}</ul>`
+          ? `<ul class="clean">${profiles.map((item) => `<li class="row"><div class="row-copy"><strong>${h(item.name)}</strong><small>${h(item.user || item.dir || "")}</small></div>${item.current ? i18nMessages.m2d52f59d92a3504a : `<button data-use="${h(item.name)}${i18nMessages.m4b4e132078ac38ad}`}${item.current || item.name === "main" ? "" : `<button class="danger" data-account-remove="${h(item.name)}">${h(t("Remove account"))}</button>`}</li>`).join("")}</ul>`
           : i18nMessages.m7a8d8a2984c19381;
       } else
         $("[data-accounts]", root).textContent = profileResult.reason.message;
@@ -148,7 +143,6 @@ export function accounts(root, ctx) {
   const commands = {
     sync: "sync",
     conflicts: "sync_conflicts",
-    migration: "migration_list",
   };
   root.addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -165,6 +159,12 @@ export function accounts(root, ctx) {
           return;
         await execute("account_use", { name: button.dataset.use });
         await ctx.refresh();
+        await load();
+      });
+    if (button.dataset.accountRemove)
+      action(button, async () => {
+        if (!(await confirm(t("Remove account"), t("Remove this saved account and its local library? Export memories first."), t("Remove account")))) return;
+        await execute("account_remove", { name: button.dataset.accountRemove });
         await load();
       });
     if (button.dataset.spaceUse)
@@ -214,9 +214,7 @@ export function accounts(root, ctx) {
         const kind = button.dataset.account;
         if (commands[kind]) {
           const result = await execute(commands[kind]);
-          const target =
-            kind === "migration" ? "[data-migration]" : "[data-result]";
-          $(target, root).innerHTML = resultView(button.textContent, result);
+          if (root.isConnected) $("[data-result]", root).innerHTML = resultView(button.textContent, result);
           if (kind === "sync") await ctx.refresh();
           return;
         }
@@ -276,29 +274,30 @@ export function accounts(root, ctx) {
           await load();
           return;
         }
-        if (kind === "migrate")
-          dialog({
-            title: i18nMessages.m779f5c8d6c7d5780,
-            body:
-              input("source", i18nMessages.mabf331d3213483e0, "", { required: true }) +
-              input("account", i18nMessages.mc8c573bc91b458ea, "", { required: true }),
-            submit: i18nMessages.mc175e224c89a493e,
-            onSubmit: async (values) => {
-              const result = await execute("migration_apply", values);
-              $("[data-migration]", root).innerHTML = resultView(
-                i18nMessages.m40a75b17969e76e1,
-                result,
-              );
-              await load();
-            },
-          });
+        if (kind === "export" || kind === "import") {
+          const path = await api("file-dialog", { kind });
+          if (!path) return;
+          if (kind === "import" && !(await confirm(i18nMessages.m6313d49468e9ddd2, i18nMessages.m8f3251cb3f7a35d9, i18nMessages.m576d81bb0631b165))) return;
+          const result = await execute(kind === "export" ? "memory_export" : "memory_import", { path });
+          if (root.isConnected) $("[data-result]", root).innerHTML = resultView(button.textContent, result);
+          notify(i18nMessages.md86a3270cf8d5075);
+          await ctx.refresh();
+        }
       });
   });
   $("[data-server]", root).addEventListener("submit", (event) => {
     event.preventDefault();
     action($("[type=submit]", event.target), async () => {
       const value = Object.fromEntries(new FormData(event.target));
-      await api("account-server-save", { addr: value.addr.trim(), autosync: Boolean(value.autosync) });
+      await api("account-server-save", { addr: value.addr.trim(), autosync: $("[name=autosync]", root).checked });
+      notify(i18nMessages.m203fe077b567bad5);
+      await ctx.refresh();
+    });
+  });
+  $("[data-sync]", root).addEventListener("submit", (event) => {
+    event.preventDefault();
+    action($("[type=submit]", event.target), async () => {
+      await execute("autosync_set", { enabled: $("[name=autosync]", root).checked });
       notify(i18nMessages.m203fe077b567bad5);
       await ctx.refresh();
     });

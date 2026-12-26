@@ -52,6 +52,7 @@ try {
   env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = executable;
   run(process.execPath, ["scripts/test-models-e2e.mjs"]);
   run(process.execPath, ["scripts/test-local-recall-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-accounts-migration-e2e.mjs"]);
   run(process.execPath, ["scripts/test-core-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-v1-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);

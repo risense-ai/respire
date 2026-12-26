@@ -19,6 +19,7 @@ var settingsCommands = map[string]commandSpec{
 	"agent_config":          {method: "desktop.agent-config"},
 	"agent_set":             {host: true, write: true, args: []argument{pos("setting")}},
 	"account_list":          {method: "desktop.account-list"},
+	"account_remove":        {method: "desktop.space-remove", host: true, write: true, args: []argument{pos("name")}},
 	"account_use":           {method: "desktop.account-use", host: true, write: true, args: []argument{pos("name")}},
 	"migration_list":        {method: "desktop.migration-list"},
 	"migration_apply":       {method: "desktop.migration-apply", host: true, write: true, args: []argument{pos("source"), pos("account")}},

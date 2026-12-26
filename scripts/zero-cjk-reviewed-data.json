@@ -33,26 +33,26 @@
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n.js",
-      "lines": 215,
-      "sha256": "cc266097f385d15a82a50e08f3ee8fcda0cbfac643717903f363596517824e92",
+      "lines": 232,
+      "sha256": "a9133755b2efd039886cff76a195de92d2111054d52c59cdcd0cb0abc3ac4c67",
       "reason": "Translated UI catalog"
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages01.js",
-      "lines": 401,
-      "sha256": "95d20ffb1c95fe48399c55d3f454c3eafdf846cffa4c56cd39433de116af3f29",
+      "lines": 399,
+      "sha256": "c854bbca13e5b448bd25e382a93cae7474e893f62fd26d396820ebdd306de7bd",
       "reason": "Translated UI catalog"
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages02.js",
-      "lines": 400,
-      "sha256": "b1111eb894eac3c41befa86b0c1bf1f3d35afb49210883c1759651eeb90a4266",
+      "lines": 398,
+      "sha256": "6358cf383dcdad9db34a7c9d5c34b16ced0d98f865409bf42c761b1f9dddd1ca",
       "reason": "Translated UI catalog"
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages03.js",
-      "lines": 400,
-      "sha256": "e90e6e95ada8f308bb267476f6bae8c2302710c20bc388956a8939c2ae7b9cac",
+      "lines": 399,
+      "sha256": "14ae28200c07917e5247964b1721b6283609f69777a276b6d9a256dade155751",
       "reason": "Translated UI catalog"
     },
     {
