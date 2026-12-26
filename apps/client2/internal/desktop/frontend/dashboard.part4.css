@@ -240,8 +240,8 @@ html[data-theme="dark"] #notice {
   box-shadow: 0 16px 38px -8px rgba(0, 0, 0, 0.55), 0 3px 10px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .workspace-toast-anchor #notice {
-  --toast-floor: min(var(--toast-offset), calc(53dvh / var(--ui-scale, 1)));
-  --toast-height: min(8.5rem, calc(100dvh / var(--ui-scale, 1) - var(--toast-chrome) - var(--toast-floor) - 2.15rem));
+  --toast-floor: min(var(--toast-offset), calc(53dvh));
+  --toast-height: min(8.5rem, calc(100dvh - var(--toast-chrome) - var(--toast-floor) - 2.15rem));
   position: fixed;
   right: 1.5rem;
   bottom: 2.15rem;

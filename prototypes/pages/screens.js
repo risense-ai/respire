@@ -1,21 +1,7 @@
 "use strict";
-async function storageModels({el,notice,run,api,result}) {
-  async function draw() {
-    const [catalog,library] = await Promise.all([api("/v1/models/catalog"),api("/preview/library")]);
-    result(rows(catalog.models.filter(m=>library.installed.includes(m.id)).map(m=>{
-      const active = m.id === catalog.active_model_id;
-      const actions = active ? "" : '<button class="secondary" data-id="'+html(m.id)+'">Uninstall</button>';
-      return '<div><strong>'+html(m.display_name)+'</strong><p>'+m.engines.map(e=>html(e.engine.toUpperCase()+(e.available ? " ready" : " unavailable"))).join(" / ")+'</p></div><div class="actions"><span class="pill">'+(active ? "Active" : "Installed")+'</span>'+actions+'</div>';
-    })));
-  }
-  el("results").addEventListener("click",event=>run(async()=>{
-    const btn = event.target.closest("button");
-    if (!btn) return;
-    await api("/preview/uninstall","POST",{model_id:btn.dataset.id});
-    notice("Model removed. Runtime remains online.");
-    await draw();
-  }));
-  return draw();
+function storageScreen({el,bind,notice}) {
+  el("data-dir").textContent = "/synthetic/respire";
+  bind("open-folder",()=>notice("Preview only: open the Runtime data directory in the desktop app."));
 }
 
 const modelSummary = catalog => [catalog.active_model_id,catalog.active_variant,catalog.active_engine].filter(Boolean).join(" \u00b7 ");
@@ -230,25 +216,10 @@ async function setup(view) {
   const library = () => api("/preview/library");
   const showMetrics = s => metrics({"Memories":s.memory_count,"Indexed":s.indexed_count,"Diary entries":s.diary_count});
   const input = () => el("input").value;
-  if (page === "models" || page === "storage") {
+  if (page === "storage") return storageScreen(view);
+  if (page === "models") {
     if (!health.capabilities.includes("model.catalog.v2")) throw new Error("Model catalog is unavailable.");
-    if (page === "storage") {
-      let archive;
-      bind("export",async()=>{
-        archive = await api("/v1/backups/export");
-        const url = URL.createObjectURL(new Blob([archive],{type:"application/octet-stream"}));
-        const link = document.createElement("a"); link.href = url; link.download = "synthetic-notebook.fixture";
-        link.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
-        el("restore").disabled = false;
-        notice("Exported "+archive.byteLength+" synthetic bytes. Restore uses this in-memory export only.");
-      });
-      bind("restore",async()=>{
-        if (!confirm("Restore the last synthetic export in this preview session?")) return;
-        const op = await api("/v1/backups/import","POST",archive);
-        await stream(op.operation_id,s=>notice("Synthetic restore "+s.state+" / "+s.progress_percent+"%"));
-      });
-    }
-    return page === "models" ? modelScreen(health,view) : storageModels(view);
+    return modelScreen(health,view);
   }
   if (page === "wizard") {
     const render = async()=>{

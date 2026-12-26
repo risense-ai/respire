@@ -41,6 +41,7 @@ type desktop struct {
 	m               *host.Manager
 	mu              sync.Mutex
 	updateMu        sync.Mutex
+	updates         updateChecks
 	clientVersion   string
 	clientNotes     string
 	clientSource    string
@@ -180,19 +181,8 @@ func Run(m *host.Manager, buildVersion string) {
 		if !d.shouldInterceptClose() {
 			return
 		}
-		switch d.m.Preferences().CloseBehavior {
-		case "quit":
-			e.Cancel()
-			go d.quitApp()
-		case "tray":
-			e.Cancel()
-			d.window.Hide()
-		default:
-			e.Cancel()
-			d.window.Show()
-			d.window.Focus()
-			d.window.ExecJS("window.dispatchEvent(new CustomEvent('respire-close-request'))")
-		}
+		e.Cancel()
+		d.window.Hide()
 	})
 	d.window.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) { d.applyAppearance() })
 	tray := d.app.SystemTray.New()
@@ -318,23 +308,6 @@ func (d *desktop) restartClient() error {
 	return err
 }
 
-// updateInterval resolves the configured check cadence; unknown values fall
-// back to the historical six-hour default.
-func updateInterval(value string) time.Duration {
-	switch value {
-	case "5m":
-		return 5 * time.Minute
-	case "30m":
-		return 30 * time.Minute
-	case "1h":
-		return time.Hour
-	case "24h":
-		return 24 * time.Hour
-	default:
-		return 6 * time.Hour
-	}
-}
-
 func startRuntimeForStartup(ctx context.Context, m interface {
 	InstallRuntime(bool, bool) error
 	PrepareRuntimeForStartup(context.Context) error
@@ -359,61 +332,32 @@ func (d *desktop) background() {
 		case <-ctx.Done():
 		}
 	}()
-	go func() {
-		if err := d.m.UpdateInstalledCLI(ctx); err != nil {
-			log.Printf(i18n.Messagefb97d994bbde850d, err)
-		}
-	}()
+
 	go func() {
 		d.task(i18n.Message204df59e6c37d96a, func() error {
-			prefs := d.m.Preferences()
-			if !prefs.AutoRuntime {
-				return nil
-			}
 			return startRuntimeForStartup(ctx, d.m)
 		})
 	}()
-	// Client and Runtime update on their own cadences (update page); a staged
-	// client update re-checks every minute so it applies once operations end.
-	var lastClient, lastRuntime time.Time
+	// All components share the stable update policy and hourly check gate.
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
-		case <-d.closing:
+		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
-		now := time.Now()
-		prefs := d.m.Preferences()
-		if prefs.ClientAutoUpdate {
-			if d.app.Updater.State() == updater.StateReady {
-				if prefs.ClientAutoRestart && now.Sub(lastClient) >= time.Minute {
-					lastClient = now
-					if d.canRestartClient() {
-						if err := d.restartClient(); err != nil {
-							log.Printf("client update restart: %v", err)
-						}
-					}
-				}
-			} else if lastClient.IsZero() || now.Sub(lastClient) >= updateInterval(prefs.ClientUpdateInterval) {
-				lastClient = now
-				if err := d.checkClient(true); err != nil {
-					log.Printf("client update: %v", err)
+		if d.m.Preferences().AutoUpdate {
+			if snapshot, err := d.checkUpdates(ctx); err != nil {
+				log.Printf("updates: %v", err)
+			} else if snapshot.Error != "" {
+				log.Printf("updates: %s", snapshot.Error)
+			} else if snapshot.Available {
+				if err := d.applyUpdates(ctx); err != nil {
+					log.Printf("apply updates: %v", err)
 				}
 			}
 		}
-		if prefs.RuntimeAutoUpdate &&
-			(lastRuntime.IsZero() || now.Sub(lastRuntime) >= updateInterval(prefs.RuntimeUpdateInterval)) {
-			lastRuntime = now
-			if err := d.m.InstallRuntime(true, prefs.RuntimeAutoRestart); err != nil {
-				log.Printf(i18n.Message7be6a4634aa8e6e0, err)
-			}
-		}
-		delay := 30 * time.Second
-		if d.app.Updater.State() == updater.StateReady {
-			delay = time.Minute
-		}
-		timer.Reset(delay)
+		timer.Reset(30 * time.Second)
 	}
 }

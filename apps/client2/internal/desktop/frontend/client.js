@@ -9,12 +9,10 @@ import {
 settings,
 updates,
 diagnostics,
-operations,
 } from "./pages/settings.js";
 import { accounts } from "./pages/accounts.js";
 import { restorePendingRecoveryMaterials } from "./pages/authentication.js";
 import { injection } from "./pages/injection.js";
-import { applyTypography } from "./ui/typography.js";
 import {
 applyTranslations,
 currentLanguage,
@@ -24,7 +22,6 @@ t,
 import { createWizard } from "./onboarding/wizard.js";
 import { openFeedbackDialog } from "./ui/feedback.js";
 import { telemetryView } from "./ui/telemetry.js";
-applyTypography();
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 
 const definitions = {
@@ -36,10 +33,9 @@ accounts: [i18nMessages.m36d905ba1af35450, accounts],
 injection: ["Agent Integrations", injection],
 settings: [i18nMessages.mdf3d58c7d84b85f2, settings],
 updates: [i18nMessages.m3055a035f0eb7a8b, updates],
-operations: [i18nMessages.mb2db0d03bb7d08ca, operations],
 diagnostics: [i18nMessages.m40ff6300f9817deb, diagnostics],
 };
-const settingsPages = ["settings", "updates", "operations", "diagnostics"];
+const settingsPages = ["settings", "updates", "diagnostics"];
 let current,
 view,
 refreshing = false;
@@ -434,46 +430,6 @@ await refresh();
 clearTimeout(pollTimer);
 if (!uiLive) pollTimer = setTimeout(poll, pollIntervalMs(ctx, document.hidden));
 }
-function openCloseDialog() {
-if (document.querySelector("dialog.close-confirm-dialog[open]")) return;
-const dialog = document.createElement("dialog");
-dialog.className = "dialog close-confirm-dialog";
-dialog.innerHTML =
-`<header class="dialog-heading"><h2>${h(t("Close Respire"))}</h2><button type="button" class="icon-button" data-close-cancel aria-label="${h(t("Close"))}">×</button></header>` +
-`<div class="dialog-body"><p>${h(t("Choose whether to exit the application or keep it running in the system tray."))}</p><label class="close-remember"><input type="checkbox" data-close-remember /><span>${h(t("Remember my choice (changeable in Settings)"))}</span></label></div>` +
-`<footer><button type="button" data-close-cancel>${h(t("Cancel"))}</button><button type="button" data-close-action="tray">${h(t("Minimize to tray"))}</button><button type="button" class="primary" data-close-action="quit">${h(t("Exit process"))}</button></footer>`;
-const close = () => {
-dialog.close?.();
-dialog.remove();
-};
-dialog.addEventListener("click", async (event) => {
-if (event.target === dialog || event.target.closest("[data-close-cancel]")) {
-close();
-return;
-}
-const btn = event.target.closest("[data-close-action]");
-if (!btn) return;
-const choice = btn.dataset.closeAction;
-const remember = Boolean(dialog.querySelector("[data-close-remember]")?.checked);
-close();
-try {
-if (remember && ctx.desktop) {
-await savePreferences({ closeBehavior: choice });
-view?.update?.();
-}
-await api(choice === "quit" ? "window-quit" : "window-hide", {});
-} catch (error) {
-notify(error.message, true);
-}
-});
-dialog.addEventListener("cancel", (event) => {
-event.preventDefault();
-close();
-});
-document.body.append(dialog);
-dialog.showModal?.();
-}
-window.addEventListener("respire-close-request", openCloseDialog);
 $("#feedback-entry")?.addEventListener("click", () => openFeedbackDialog(ctx));
 $(".sidebar")?.addEventListener("click", (e) => {
 const btn = e.target.closest("nav button");

@@ -309,32 +309,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     assert.equal(cardText.includes("77.8 ms"), false);
   });
 
-  test("close confirmation handles cancel, tray, and remembered quit", async t => {
+  test("retired close request cannot open a confirmation dialog", async t => {
     const { page, fixture } = await openModels(t);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("respire-close-request")));
-    await page.locator("dialog.close-confirm-dialog[open] footer [data-close-cancel]").click();
-    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.equal(await page.locator("dialog.close-confirm-dialog").count(), 0);
     assert.deepEqual(fixture.windowActions, []);
-    assert.equal(fixture.preferences.closeBehavior, undefined);
-
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent("respire-close-request")));
-    await Promise.all([
-      page.waitForResponse(res => res.url().endsWith("/api/window-hide") && res.status() === 200),
-      page.locator("[data-close-action=tray]").click(),
-    ]);
-    await page.locator("dialog[open]").waitFor({ state: "hidden" });
-    assert.deepEqual(fixture.windowActions, ["hide"]);
-    assert.equal(fixture.preferences.closeBehavior, undefined);
-
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent("respire-close-request")));
-    await page.locator("[data-close-remember]").check();
-    await Promise.all([
-      page.waitForResponse(res => res.url().endsWith("/api/window-quit") && res.status() === 200),
-      page.locator("[data-close-action=quit]").click(),
-    ]);
-    await page.locator("dialog[open]").waitFor({ state: "hidden" });
-    assert.deepEqual(fixture.windowActions, ["hide", "quit"]);
-    assert.equal(fixture.preferences.closeBehavior, "quit");
   });
 
   test("tray quickpanel expands at 1.25x scale with zero scrollbars and floats error tip", async t => {

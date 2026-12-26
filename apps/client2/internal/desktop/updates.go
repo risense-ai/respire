@@ -5,6 +5,7 @@ import "respire-client2/internal/i18n"
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -21,7 +22,7 @@ func (d *desktop) initUpdater() error {
 	})
 }
 
-func (d *desktop) checkClient(download bool) error {
+func (d *desktop) refreshClient(parent context.Context) error {
 	if !d.updateMu.TryLock() {
 		return errors.New(i18n.Message65cc0dd41b56ae4e)
 	}
@@ -29,7 +30,7 @@ func (d *desktop) checkClient(download bool) error {
 	if d.app.Updater.State() == updater.StateReady {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 	d.mu.Lock()
 	d.updateCancel = cancel
 	d.mu.Unlock()
@@ -49,12 +50,6 @@ func (d *desktop) checkClient(download bool) error {
 		d.mu.Lock()
 		d.clientVersion, d.clientNotes, d.clientSource = r.Version, r.Notes, r.Channel
 		d.mu.Unlock()
-		if download {
-			err = d.app.Updater.DownloadAndInstall(ctx)
-			if err == nil && d.m.Preferences().ClientAutoRestart && d.canRestartClient() {
-				err = d.app.Updater.Restart(ctx)
-			}
-		}
 	}
 	d.mu.Lock()
 	d.clientError = ""
@@ -123,20 +118,12 @@ func dirWritable(dir string) bool {
 }
 
 func (d *desktop) savePreferences(p host.Preferences) error {
-	if p.ClientChannel != d.m.Preferences().ClientChannel {
-		if !d.updateMu.TryLock() {
-			return errors.New(i18n.Messagee405d43f871a6e30)
-		}
-		defer d.updateMu.Unlock()
-		if d.app.Updater.State() == updater.StateReady {
-			return errors.New(i18n.Message21f9ddbb91524a1b)
-		}
-	}
 	if p.TelemetryEnabled && !d.m.Preferences().TelemetryEnabled {
 		if err := d.telemetry.disableAndPurge(d); err != nil {
 			return err
 		}
 	}
+	languageChanged := p.Language != d.m.Preferences().Language
 	if err := d.m.SavePreferences(p); err != nil {
 		return err
 	}
@@ -144,6 +131,13 @@ func (d *desktop) savePreferences(p host.Preferences) error {
 		if err := d.telemetry.disableAndPurge(d); err != nil {
 			return err
 		}
+	}
+	if languageChanged && p.Language != "" {
+		go func() {
+			if err := d.m.SyncCLILanguage(); err != nil {
+				log.Printf("CLI language sync: %v", err)
+			}
+		}()
 	}
 	d.applyAppearance()
 	return nil

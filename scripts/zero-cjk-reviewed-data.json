@@ -33,26 +33,26 @@
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n.js",
-      "lines": 223,
-      "sha256": "6373ed8b7b3120569fb4308914f2d561458160319915dd5edd0274622e335eb5",
+      "lines": 233,
+      "sha256": "ceea853babf954af2b44bb9d761557692bff5222a5bc27aecf1fef12cd7df60a",
       "reason": "Translated UI catalog"
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages01.js",
-      "lines": 354,
-      "sha256": "e4e9c8e690f48a930f8d41cea819e95fd80aefcaa7f6921a157117acd000ab6f",
+      "lines": 352,
+      "sha256": "1d42a3a3a68ed0d8ee92b47f9ac81aabfcd4d4c59588a997aa9ccb586915cc75",
       "reason": "Translated UI catalog"
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages02.js",
-      "lines": 354,
-      "sha256": "a06b12a7bfb08b8577227a6f3cd289877ce1aea62901a8bc0d51e5e33d082640",
+      "lines": 352,
+      "sha256": "85506740da9c65a4be8842ae7664eec9311cc0f8a21e38d324a8c4d15c3086e7",
       "reason": "Translated UI catalog"
     },
     {
       "path": "apps/client2/internal/desktop/frontend/ui/i18n/messages03.js",
-      "lines": 342,
-      "sha256": "ea415b4e349d92b9285bcdd8a4377e5ca10826c70b4fcf41eb60159c05bd21bb",
+      "lines": 337,
+      "sha256": "0aa40d389bba161c60bc9b9515d0c395690f1afc009b4aa36b4eccc168141342",
       "reason": "Translated UI catalog"
     },
     {
@@ -81,8 +81,8 @@
     },
     {
       "path": "apps/client2/internal/i18n/messages_01.go",
-      "lines": 550,
-      "sha256": "190423b5fa3857accd5f3cf3b00191d7308258bd4559d5fdbfc31d9bdab5df65",
+      "lines": 548,
+      "sha256": "6ebefa6004e3a342a9126950fa8138d7bb4c690497fd86b4d78626aa0304b76a",
       "reason": "Translated UI catalog"
     },
     {
@@ -105,14 +105,14 @@
     },
     {
       "path": "apps/client2/scripts/locales/zh-CN/release-notes.sh",
-      "lines": 10,
-      "sha256": "8a933a1eb0b84b0e2aed94e7948e6aee720e8ac832fa77b2a9943cd21abc07f2",
+      "lines": 9,
+      "sha256": "7a53e49cb032941647c2eec8edf94872959f4e4a8ee7d4b5d7a7e7182bef2366",
       "reason": "Localized installer and release data"
     },
     {
       "path": "apps/core/crates/core-ffi/src/i18n/legacy_notation.rs",
-      "lines": 4,
-      "sha256": "e2f00d17d1d5728c5e6a0815d158a6e8f6083d3843ce76f0fb76443d526ad75e",
+      "lines": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "reason": "Core legacy wire and retrieval data"
     },
     {
@@ -129,8 +129,8 @@
     },
     {
       "path": "apps/core/crates/core-ffi/src/i18n/test_data.rs",
-      "lines": 22,
-      "sha256": "8a9c88367bfedc1682508db6f27a7a0c07795bc9b045c919eacb3a738beac945",
+      "lines": 19,
+      "sha256": "831ccb1a5014d562f56cad6bf6a9856fd7ead7bc37c1ca4ece2ff6defa70c33b",
       "reason": "Synthetic compatibility fixture"
     },
     {
@@ -141,8 +141,8 @@
     },
     {
       "path": "apps/core/crates/memory-core/src/i18n/query_terms.rs",
-      "lines": 11,
-      "sha256": "9b67fb9e7d57a9e27447c75984651b1bc47c93fa41a30e8ea7437cbc35aca34e",
+      "lines": 8,
+      "sha256": "4b82b8cff903e88fddd20cb8fcd231096dc895c5bb957a3e45a3a5ea93e8471b",
       "reason": "Core legacy wire and retrieval data"
     },
     {
@@ -165,14 +165,14 @@
     },
     {
       "path": "apps/core/vendor/tokenizers/src/models/bpe/trainer.rs",
-      "lines": 28,
-      "sha256": "be052c26cd1d098ececfc8931d7ddca2e5891f710e114af2cab059ee5e839351",
+      "lines": 16,
+      "sha256": "56bed900c7f426e8c080c6f263e4642728394900339d1d8acc2f12ddd1a09fc6",
       "reason": "Imported tokenizer multilingual test data"
     },
     {
       "path": "apps/core/vendor/tokenizers/src/models/unigram/lattice.rs",
-      "lines": 10,
-      "sha256": "b7a66e8f46c480315ae18c6c94757ec39cbbaf6efde12b9802fe6e5f9f4820a8",
+      "lines": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "reason": "Imported tokenizer multilingual test data"
     },
     {
@@ -207,14 +207,14 @@
     },
     {
       "path": "apps/core/vendor/tokenizers/src/pre_tokenizers/unicode_scripts/pre_tokenizer.rs",
-      "lines": 11,
-      "sha256": "464c66a0bd0fb51f4ed56873aa1f4cef13dabe7eebc0bc56f142d9faf2a470d1",
+      "lines": 8,
+      "sha256": "d039194e8095354ca9c5a0c82540607722fca207192829bc8e7f13f706c859cc",
       "reason": "Imported tokenizer multilingual test data"
     },
     {
       "path": "apps/core/vendor/tokenizers/src/pre_tokenizers/unicode_scripts/scripts.rs",
-      "lines": 5,
-      "sha256": "46956d13bb88ee9b2d6b65adb1736f67cff9ad4eff36c0e9078f117167ad597d",
+      "lines": 2,
+      "sha256": "c7e6e3e4f64c505d44cfc7ec1dd45e6819a5fdf108be4bf5197c70cddf511f19",
       "reason": "Imported tokenizer multilingual test data"
     },
     {
@@ -231,14 +231,14 @@
     },
     {
       "path": "apps/core/vendor/tokenizers/tests/stream.rs",
-      "lines": 8,
-      "sha256": "154d88c221cd828398a1ef7b8c4e8171af3ca36d0abd21df57ffd478eb56c273",
+      "lines": 4,
+      "sha256": "26ec257489a863060ccd2f038a2f836b22137184444a73165f4158ffde7a8b2d",
       "reason": "Imported tokenizer multilingual test data"
     },
     {
       "path": "apps/core/vendor/tokenizers/tests/unigram.rs",
-      "lines": 14,
-      "sha256": "62afa17eb04fff461f5c2a26403d8285f35d4be54c61d49a0b7aea228afe749a",
+      "lines": 5,
+      "sha256": "db9678d35c99a4634114fce52b09d3a4a60ec93b5b607a0e8891ae77f4ac5d3c",
       "reason": "Imported tokenizer multilingual test data"
     },
     {

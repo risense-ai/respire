@@ -52,8 +52,6 @@ func headless(m *host.Manager) {
 		action = os.Args[2]
 	}
 	switch action {
-	case "fonts":
-		result, err = desktop.SystemFonts()
 	case "status":
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -81,7 +79,7 @@ func headless(m *host.Manager) {
 		defer cancel()
 		result = m.BootstrapStatus(ctx)
 	default:
-		err = errors.New("supported actions: status, start, stop, install-runtime, runtime-release, rpc-status, proxy, fonts, bootstrap-status")
+		err = errors.New("supported actions: status, start, stop, install-runtime, runtime-release, rpc-status, proxy, bootstrap-status")
 	}
 	output := map[string]any{"ok": err == nil, "result": result, "task": m.TaskSnapshot()}
 	if err != nil {

@@ -9,7 +9,7 @@ const controls = {
   wizard:["action"],overview:["metrics","results"],quickpanel:["input","action","search"],
   workspace:["memory","edit","delete","editor","title","content","save","dismiss","first","mode","action"],
   recall:["input","action"],diary:["input","date","action"],
-  models:["operation","op-state","cancel"],storage:["export","restore"],
+  models:["operation","op-state","cancel"],storage:["data-dir","open-folder"],
   stats:["metrics","mode","authorize","audit"],accounts:["sync","spaces","space-name","create"],
   "space-members":["space","role","input","action"],injection:["action"],settings:["mode","action"]
 };
@@ -131,6 +131,14 @@ test("Agent preview only copies host and generic MCP prompts in file and HTTP mo
       assert.match(empty.copied[0],/command `rsrs`.*mcp/);
     }
   } finally { http.close(); }
+});
+
+test("Storage only displays its directory and previews Open Folder",async()=>{
+  const view = await open(undefined,"storage","file:");
+  assert.equal(view.el("data-dir").textContent,"/synthetic/respire");
+  await view.el("open-folder").click();
+  assert.equal(view.el("notice").textContent,"Preview only: open the Runtime data directory in the desktop app.");
+  assert.deepEqual(view.requests,[]);
 });
 
 test("file wizard remounts after completing a synthetic login without HTTP",async()=>{

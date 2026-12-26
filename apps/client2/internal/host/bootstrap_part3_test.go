@@ -485,6 +485,8 @@ func TestInstallRuntimeIndependently(t *testing.T) {
 			t.Fatalf("staging changed the selected Runtime: %+v %v", current, err)
 		}
 		for _, failure := range []string{"hash", "size"} {
+			// Each injected metadata response starts with an empty update cache.
+			resetComponentCatalogCache()
 			cliMeta["binary_sha256"] = sha256Hex(t, cliBytes)
 			cliMeta["binary_size"] = len(cliBytes)
 			meta.Compat.MinCLI = "2.0.0-dev.1"

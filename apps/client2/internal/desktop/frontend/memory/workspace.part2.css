@@ -152,8 +152,8 @@
   padding: 4px 8px;
 }
 .reading-content {
-  font: var(--read-size, 1.0625rem)/var(--read-lh, 1.95)
-    var(--user-read-font, var(--font-serif));
+  font: 1.0625rem/1.95
+    var(--font-serif);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding: 1.625rem 1.75rem;
@@ -173,7 +173,7 @@
   padding-bottom: 0;
 }
 .reading-content .content-block h4 {
-  font: 700 0.75rem/1.2 var(--user-ui-font, var(--font-sans));
+  font: 700 0.75rem/1.2 var(--font-sans);
   letter-spacing: 0.1em;
   color: var(--muted);
   margin: 0 0 0.5rem;

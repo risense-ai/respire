@@ -211,8 +211,35 @@ amber checkboxes/tab underlines, and segmented Theme/Layout/Language settings.
 Overview uses compact four-row recall stats with a full-table modal. Preserve
 CPU, GPU, and NPU selection rather than treating styling as a feature reduction.
 
-`closeBehavior` supports `ask`, `tray`, and `quit`; ask can remember the user's
-choice. Settings also expose a LAN Sharing panel (off by default, `client.json`
+Closing the main window always hides it to the tray. The first WindowClosing
+check remains `shouldInterceptClose()` so shutdown, update restarts and OS logoff
+can close windows without being intercepted (L-016). Exit remains in the tray menu.
+Settings uses canonical CSS fluid typography; historical `respire-appearance`
+storage is ignored, and Ctrl+Wheel has no application zoom handler. Runtime
+always connects or starts on launch. The diary uses the concise default; the
+desktop no longer exposes a diary mode selector. App language changes sync the
+CLI language in the host background. Runtime Data Directory is read-only with
+an Open Folder action; migration and switching forms are retired. The Settings
+sub-tabs are Settings, Updates and Diagnostics; operation subscriptions remain
+available to their owning workflows.
+
+Updates has one Auto-Update switch for Client2, Runtime and CLI on stable,
+current/latest versions and one Check/Update action (Restart & apply when staged).
+Manual `POST /api/updates/check`, tray checks and background polling share a
+cache with `minUpdateCheckInterval = time.Hour`, including failed checks; repeated
+checks before one hour return the cached snapshot without upstream requests.
+Catalog and component metadata responses are also cached for an hour; catalogs
+are revalidated with ETags when available. Retired preference fields remain
+readable and normalize to the single policy. Checks and installation have one
+owner; failed Client2 downloads stay retryable and deferred Runtime activation
+stays pending until the serving image is verified. Native restart and
+active-operation safety checks remain in force.
+See [clock boundary tests](../../apps/client2/internal/desktop/update_checks_test.go),
+[host policy tests](../../apps/client2/internal/host/update_policy_test.go),
+[installation lifecycle tests](../../apps/client2/internal/desktop/update_apply_test.go) and
+[bilingual settings E2E](../../apps/client2/scripts/test-settings-minimal-e2e.mjs).
+
+Settings also exposes a LAN Sharing panel (off by default, `client.json`
 `allow_lan`) backed by `GET /api/state` (`lan` snapshot) and `POST /api/lan-set`,
 `POST /api/lan-token-reset`, and `POST /api/lan-token-revoke`: generated LAN
 tokens are displayed once with Copy/Dismiss actions and never persisted in web

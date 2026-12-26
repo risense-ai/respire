@@ -101,7 +101,7 @@ async function assertModeContract(page) {
 for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "light"], [800, 600, "dark"]]) {
   test(`Desktop text stays within bounds at ${width}x${height} (${colorScheme})`, { timeout: 60000 }, async t => {
     const fixture = await startModelsFixture({ scenario: {
-      status: { unlocked: true, retrieval_index: { state: "error", error: longToken } },
+      status: { unlocked: true, data_dir: `C:/${longToken}`, retrieval_index: { state: "error", error: longToken } },
       commands: {
         account_list: () => success(),
         space_list: () => success([{ id: "main", name: "Fixture space", current: true }]),
@@ -181,6 +181,12 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "l
       await navigate(route, ready);
       await assertBounds(page, route);
     }
+    await assertBounds(page, "Runtime Data Directory", [{ text: "[data-data-dir]", card: ".panel" }]);
+    await navigate("updates", "[data-update]");
+    await assertBounds(page, "Unified Updates", [
+      { text: "[data-update]", card: ".panel", elementOnly: true },
+      { text: ".setting-row strong", card: ".panel", inject: true },
+    ]);
 
     fixture.preferences.onboardingCompleted = false;
     fixture.preferences.onboardingStep = "model";

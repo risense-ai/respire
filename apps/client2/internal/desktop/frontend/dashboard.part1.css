@@ -29,9 +29,8 @@
   /* Root font size tracks the window: every rem-based font, control and
      spacing scales with it automatically. ~14.6px at 1280px, ~16px at 1440px
      and up to 18.8px on large displays (rem here resolves against the
-     initial 16px, so the clamp is viewport-driven only). The user's UI scale
-     multiplies on top of this via --ui-scale. */
-  font: clamp(14px, 0.5rem + 0.62vw, 18.8px) / 1.5 var(--user-ui-font, var(--font-sans));
+     initial 16px, so the clamp is viewport-driven only). Only canonical fluid typography tokens apply. */
+  font: clamp(14px, 0.5rem + 0.62vw, 18.8px) / 1.5 var(--font-sans);
   color: var(--text);
   background: var(--bg);
   font-synthesis: none;
@@ -67,7 +66,7 @@ html[data-theme="dark"] {
 }
 html,
 body {
-  height: calc(100dvh / var(--ui-scale, 1));
+  height: calc(100dvh);
   margin: 0;
   overflow: hidden;
 }
@@ -151,7 +150,7 @@ select {
 }
 /* Single-line controls share one explicit height: WebKit gives number
    inputs and selects a taller intrinsic size than text inputs, which made
-   rows like the typography settings visibly uneven. Text inputs compute
+   form rows visibly uneven. Text inputs compute
    exactly this value naturally, so only the other engines change. */
 input:not([type="checkbox"]),
 select {
@@ -185,7 +184,7 @@ p {
 h1,
 h2,
 h3 {
-  font-family: var(--user-ui-font, var(--font-serif));
+  font-family: var(--font-serif);
   font-weight: 400;
 }
 h1 {

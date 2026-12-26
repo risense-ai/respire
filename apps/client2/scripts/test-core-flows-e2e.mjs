@@ -183,5 +183,6 @@ test("Client2 core flows: overview, memory create/search/delete, spaces, and dia
   );
 
   await page.goto(`${fixture.url}#settings`);
-  await page.locator('[data-pref-group="closeBehavior"]').waitFor();
+  await page.locator('[data-data-dir]').waitFor();
+  assert.equal(await page.locator('[data-pref-group="closeBehavior"]').count(), 0);
 });
