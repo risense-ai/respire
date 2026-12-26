@@ -23,20 +23,20 @@ export function agentSteps(wizard, { connected, frame, root, render, complete })
       wireNext();
       try {
         const res = await api("integrations-state");
-        if (wizard.state !== state) return;
+        if (wizard.state !== state || state.done) return;
         wizard.state.agentTargets = (res.targets || []).map((it) => ({ ...it, detected: Boolean(it.detected) }));
       } catch {
-        if (wizard.state !== state) return;
+        if (wizard.state !== state || state.done) return;
         try {
           const legacy = await api("inject-targets");
-          if (wizard.state !== state) return;
+          if (wizard.state !== state || state.done) return;
           wizard.state.agentTargets = (legacy.targets || []).map((it) => ({ id: it.id, name: it.name, capability: it.plugin ? "plugin" : "mcp", detected: Boolean(it.likelyInstalled), enabled: it.state === "fresh" }));
         } catch {
-          if (wizard.state !== state) return;
+          if (wizard.state !== state || state.done) return;
           wizard.state.agentTargets = [];
         }
       }
-      if (root.isConnected && wizard.state?.step === "agents") render();
+      if (root.isConnected && !state.done && wizard.state === state && wizard.state?.step === "agents") render();
       return;
     }
     const eligible = (wizard.state.agentTargets || []).filter((it) => it.detected);
