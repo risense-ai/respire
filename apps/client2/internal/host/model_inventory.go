@@ -17,13 +17,6 @@ type modelVariantFile struct {
 
 var modelVariantFiles = []modelVariantFile{
 	{"quantized", 569694530},
-	{"fp16", 1133992936},
-	{"int8", 568456694},
-	{"uint8", 568456765},
-	{"q4", 1248237611},
-	{"q4f16", 699932840},
-	{"bnb4", 1229364419},
-	{"fp32", 607298},
 }
 
 func variantFileName(name string) string {
@@ -196,9 +189,6 @@ type inferenceSelection struct {
 }
 
 func defaultVariantFor(engine string) string {
-	if engine == "gpu" || engine == "npu" {
-		return "fp16"
-	}
 	return "quantized"
 }
 
@@ -246,6 +236,12 @@ func (m *Manager) EngineSnapshot(installationRoot, exe string) map[string]any {
 		}
 	}
 	_, variantInstalled := installed[variant]
+	// Report explicit legacy selections without offering them in the catalog.
+	if selection.Model != "" {
+		if spec, ok := modelFileSpecs[variant]; ok {
+			variantInstalled = modelWeightsPresent(dir, []modelFileSpec{spec})
+		}
+	}
 	if !variantInstalled && note == "" {
 		note = i18n.Message6dee3c4aa4702705
 	}

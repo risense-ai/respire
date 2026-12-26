@@ -120,8 +120,12 @@ checks. A static screenshot at one width cannot establish these invariants.
 <a id="req-ui-003"></a>
 ### Requirement: [REQ-UI-003] Models selection and operation identity
 
-Render four family cards, wrapping variant cards, mirror selection with an
-inline custom URL, and a unified engine/action dock. Enable remains unavailable
+Render two family cards: Granite 311M R2 (quint8_avx2, recommended default)
+and BGE-M3 (quantized). There is no variant picker on Models or onboarding.
+Keep mirror selection with an inline custom URL and a unified CPU/GPU/NPU
+engine/action dock. Any active family/variant outside those two pins appears
+in a read-only legacy banner and continues serving until explicitly switched.
+The workflow remains Download, Probe, then Enable through shadow indexing. Enable remains unavailable
 until the selected non-active candidate passes its probe. Preserve active/shared
 asset protection independently of the selected engine
 (`active weights stay protected when choosing another engine, and probe can re-test`).
@@ -192,7 +196,7 @@ and OpenAPI contract. Verify `en` and `zh` using dedicated translation files or
 fixtures; source and reference prose remain English. Use
 [parity tests](../../prototypes/mock-api/parity.test.mjs) and
 [gallery tests](../../prototypes/mock-api/gallery.test.mjs) for deterministic states
-(`canonical parity is exactly 46 methods with no missing or extra templates`,
+(`canonical parity is exactly 90 methods with no missing or extra templates`,
 `typed SSE covers completed, rollback failure, cancellation, and terminal replay`).
 
 UI PRs include bilingual screenshots or recordings from the tokenless sandbox.

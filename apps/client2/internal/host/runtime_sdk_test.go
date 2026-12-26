@@ -556,7 +556,7 @@ func TestRuntimeSDKGraniteKeepsRegistrationAndSendsVariant(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
 			}
-			if request.Method != "model.configure" || len(request.Args) != 1 || !strings.Contains(request.Args[0], "granite-97m-r2") {
+			if request.Method != "model.configure" || len(request.Args) != 1 || !strings.Contains(request.Args[0], "granite-311m-r2") {
 				t.Errorf("invalid profile registration: %+v", request)
 			}
 			configured = true
@@ -569,7 +569,7 @@ func TestRuntimeSDKGraniteKeepsRegistrationAndSendsVariant(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
 			}
-			if request["variant"] != "standard" {
+			if request["variant"] != "quint8_avx2" {
 				t.Errorf("Granite switch lost the selected variant: %v", request)
 			}
 			w.WriteHeader(202)
@@ -579,7 +579,7 @@ func TestRuntimeSDKGraniteKeepsRegistrationAndSendsVariant(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	if _, err := manager.StartModelSwitch(context.Background(), "granite-97m-r2", "cpu", "standard"); err != nil {
+	if _, err := manager.StartModelSwitch(context.Background(), "granite-311m-r2", "cpu", "quint8_avx2"); err != nil {
 		t.Fatal(err)
 	}
 }

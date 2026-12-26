@@ -10,13 +10,11 @@
     {engine:"gpu",available:false,reason:"No fixture accelerator"},
     {engine:"npu",available:false,reason:"No fixture NPU driver"}
   ];
-  const graniteVariants = ["quint8_avx2","standard"];
-  const bgeVariants = ["quantized","q4f16","fp16","int8","uint8","q4","bnb4","fp32"];
+  const graniteVariants = ["quint8_avx2"];
+  const bgeVariants = ["quantized"];
   const models = [
-    ["granite-311m-r2","Granite 311M R2",768,32768,graniteVariants,[313421909,1247170481]],
-    ["granite-97m-r2","Granite 97M R2",384,32768,graniteVariants,[98247878,390004608]],
-    ["m3","BGE-M3",1024,512,bgeVariants,[569694530,699932840,1133992936,568456694,568456765,1248237611,1229364419,607298]],
-    ["bge-base-zh-v1.5","BGE-base-zh-v1.5",768,512,bgeVariants,[102868746,81549931,203679052,102407793,102407824,120342974,115035086,406953171]]
+    ["granite-311m-r2","Granite 311M R2",768,32768,graniteVariants,[313421909]],
+    ["m3","BGE-M3",1024,512,bgeVariants,[569694530]],
   ].map(([id, display_name, dimensions, max_tokens, variants, sizes]) => ({
     id, display_name, dimensions, max_tokens, legacy:false, default_variant:variants[0], engines,
     variants:variants.map((variant,index)=>({id:variant, file_name:["standard","fp32"].includes(variant) ? "onnx/model.onnx" : `onnx/model_${variant}.onnx`,
@@ -81,7 +79,7 @@
     const comboKey = (id, variant, engine) => `${id}|${variant}|${engine}`;
     const installedVariants = new Map([
       [active,new Set([activeVariant])], [models[1].id,new Set()],
-      ["m3",new Set(["quantized","q4f16","fp16"])], ["bge-base-zh-v1.5",new Set(["quantized"])]
+      ["m3",new Set(["quantized"])]
     ]);
     const installedModels = () => [...installedVariants].filter(([,variants])=>variants.size).map(([id])=>id);
     const config = {language:"en", model_mirror:"auto", diary_mode:"manual", proxy_url:null};
@@ -147,7 +145,7 @@
     }
     if (scenario === "downloading-sse") start("model_download", {model_id:models[1].id,variant:models[1].default_variant,engine:"cpu",mirror:config.model_mirror});
     if (scenario === "shadow-indexing") {
-      const {operation_id} = start("model_switch", {model_id:"m3",variant:"q4f16",engine:"cpu"});
+      const {operation_id} = start("model_switch", {model_id:"m3",variant:"quantized",engine:"cpu"});
       Object.assign(ops.get(operation_id), {progress_percent:50,phase:"switch-diary",done:3});
     }
     function operationStatus({target, space, syncAccount, ...status}) {

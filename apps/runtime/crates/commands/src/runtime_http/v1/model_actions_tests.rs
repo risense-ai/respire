@@ -54,6 +54,19 @@ fn parse_engine_and_resolve_candidate_enforce_contract() {
 
     assert!(resolve_candidate("unknown-model", Engine::Cpu, None).is_err());
     assert!(resolve_candidate("bge-m3-distill-8l", Engine::Cpu, None).is_err());
+    for (model, variant) in [
+        ("granite-97m-r2", "quint8_avx2"),
+        ("bge-base-zh-v1.5", "quantized"),
+        ("granite-311m-r2", "standard"),
+        ("m3", "fp16"),
+    ] {
+        assert!(resolve_candidate(model, Engine::Cpu, Some(variant.into())).is_err());
+    }
+    for (model, variant) in [("granite-311m-r2", "quint8_avx2"), ("m3", "quantized")] {
+        let (selection, _) = resolve_candidate(model, Engine::Cpu, None)
+            .unwrap_or_else(|_| panic!("expected default candidate {model}"));
+        assert_eq!(selection.variant.as_deref(), Some(variant));
+    }
     assert!(resolve_candidate("granite-311m-r2", Engine::Cpu, Some("bad-variant".into())).is_err());
     let Ok((granite, _managed)) = resolve_candidate("granite-311m-r2", Engine::Cpu, Some("quint8_avx2".into())) else {
         panic!("expected valid granite-311m-r2 candidate");
@@ -241,7 +254,7 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         let (s, b) = post("/v1/models/delete", json!({"model_id":"unknown-model"}))?;
         assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
 
-        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"bad-variant"}))?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"m3","variant":"bad-variant"}))?;
         assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
 
         let (s, b) = post("/v1/models/probe", json!({"model_id":"granite-311m-r2","variant":"quint8_avx2","engine":"cpu"}))?;
@@ -251,14 +264,14 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         assert_eq!((s, b["code"].as_str()), (409, Some("active_model")));
 
         let held = ModelSwitchReservation::reserve("busy-op".into())?.context("hold busy")?;
-        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"m3","variant":"quantized"}))?;
         assert_eq!((s, b["code"].as_str()), (409, Some("operation_in_progress")));
         drop(held);
 
-        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"m3","variant":"quantized"}))?;
         assert_eq!((s, b["code"].as_str()), (404, Some("model_weights_missing")));
 
-        let (sel, _managed_root) = resolve_candidate("bge-base-zh-v1.5", Engine::Cpu, Some("quantized".into()))
+        let (sel, _managed_root) = resolve_candidate("m3", Engine::Cpu, Some("quantized".into()))
             .map_err(|p| anyhow::anyhow!("resolve failed: {}", p.body()))?;
         let w_res = sel.profile.weights.as_ref().context("weights")?;
         let w_path = w_res.path.clone();
@@ -269,14 +282,14 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         std::fs::write(&t_path, b"{}")?;
 
         assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_err());
-        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"m3","variant":"quantized","engine":"cpu"}))?;
         assert_eq!(s, 200);
         assert_eq!(b["ok"], true);
-        assert_eq!(b["model_id"], "bge-base-zh-v1.5");
+        assert_eq!(b["model_id"], "m3");
         assert_eq!(b["variant"], "quantized");
         assert_eq!(b["engine"], "cpu");
         assert_eq!(b["provider"], "deterministic_test");
-        assert_eq!(b["dimensions"], 768);
+        assert_eq!(b["dimensions"], 1024);
         assert_eq!(b["error"], Value::Null);
         assert!(crate::rpc_serve::ensure_switch_probed(None, &sel).is_ok());
 
@@ -285,42 +298,36 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         tuned.embedding["max_tokens"] = json!(128);
         tuned.onnx["custom_probe_flag"] = json!(true);
         std::fs::write(&registry_file, serde_json::to_vec(&json!({
-            "models": { "bge-base-zh-v1.5": tuned },
+            "models": { "m3": tuned },
             "backends": {},
-            "configured_variants": { "bge-base-zh-v1.5": { "quantized": tuned } }
+            "configured_variants": { "m3": { "quantized": tuned } }
         }))?)?;
         let local_reg = embedding::registry()?;
         let local_target = embedding::select_from_registry(
-            Choice { model: "bge-base-zh-v1.5".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: Some("quantized".into()) },
+            Choice { model: "m3".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: Some("quantized".into()) },
             &local_reg,
         )?;
         assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_err());
-        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized","engine":"cpu"}))?;
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"m3","variant":"quantized","engine":"cpu"}))?;
         assert_eq!((s, b["ok"].as_bool()), (200, Some(true)));
         assert!(crate::rpc_serve::ensure_switch_probed(None, &local_target).is_ok());
 
         let mut custom = sel.profile.clone();
         custom.id = "custom-local-probe".into();
         custom.embedding["model_id"] = json!("custom-local-probe");
-        let (q4_sel, _) = resolve_candidate("bge-base-zh-v1.5", Engine::Cpu, Some("q4f16".into()))
-            .map_err(|p| anyhow::anyhow!("resolve q4f16 failed: {}", p.body()))?;
-        let q4_path = q4_sel.profile.weights.as_ref().context("q4 weights")?.path.clone();
-        if let Some(parent) = q4_path.parent() { std::fs::create_dir_all(parent)?; }
-        std::fs::write(&q4_path, b"candidate-q4f16-weights")?;
+        let mut configured = sel.profile.clone();
+        configured.embedding["max_tokens"] = json!(64);
         std::fs::write(&registry_file, serde_json::to_vec(&json!({
-            "models": {
-                "custom-local-probe": custom,
-                "bge-base-zh-v1.5": q4_sel.profile
-            },
+            "models": { "custom-local-probe": custom, "m3": configured },
             "backends": {}
         }))?)?;
         let local_default_reg = embedding::registry()?;
         let local_default_target = embedding::select_from_registry(
-            Choice { model: "bge-base-zh-v1.5".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: None },
+            Choice { model: "m3".into(), backend: "onnx".into(), engine: Engine::Cpu, variant: None },
             &local_default_reg,
         )?;
         assert!(crate::rpc_serve::ensure_switch_probed(None, &local_default_target).is_err());
-        let (s, b) = post("/v1/models/probe", json!({"model_id":"bge-base-zh-v1.5","engine":"cpu"}))?;
+        let (s, b) = post("/v1/models/probe", json!({"model_id":"m3","engine":"cpu"}))?;
         assert_eq!((s, b["ok"].as_bool()), (200, Some(true)));
         assert!(crate::rpc_serve::ensure_switch_probed(None, &local_default_target).is_ok());
 
@@ -328,7 +335,6 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         assert_eq!((s, b["ok"].as_bool(), b["model_id"].as_str()), (200, Some(true), Some("custom-local-probe")));
         let (s, b) = post("/v1/models/delete", json!({"model_id":"custom-local-probe"}))?;
         assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
-        let _ = std::fs::remove_file(&q4_path);
         std::fs::remove_file(&registry_file)?;
 
         let cat_url = format!("http://{addr}/v1/models/catalog");
@@ -341,25 +347,25 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         let mut hijacked = sel.profile.clone();
         if let Some(w) = hijacked.weights.as_mut() { w.path = outside.clone(); }
         std::fs::write(&registry_file, serde_json::to_vec(&json!({
-            "models": { "bge-base-zh-v1.5": hijacked },
+            "models": { "m3": hijacked },
             "backends": {},
-            "configured_variants": { "bge-base-zh-v1.5": { "quantized": hijacked } }
+            "configured_variants": { "m3": { "quantized": hijacked } }
         }))?)?;
-        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"m3","variant":"quantized"}))?;
         assert_eq!((s, b["code"].as_str()), (400, Some("invalid_model")));
         assert!(outside.exists());
         std::fs::remove_file(&registry_file)?;
 
-        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"m3","variant":"quantized"}))?;
         assert_eq!(s, 200);
-        assert_eq!(b["model_id"], "bge-base-zh-v1.5");
+        assert_eq!(b["model_id"], "m3");
         assert_eq!(b["freed_bytes"], 17);
         assert!(!w_path.exists());
         assert!(t_path.exists());
 
         std::fs::write(&w_path, b"protected-by-corrupt-registry")?;
         std::fs::write(&registry_file, b"{invalid")?;
-        let (s, b) = post("/v1/models/delete", json!({"model_id":"bge-base-zh-v1.5","variant":"quantized"}))?;
+        let (s, b) = post("/v1/models/delete", json!({"model_id":"m3","variant":"quantized"}))?;
         assert_eq!((s, b["code"].as_str()), (503, Some("runtime_unavailable")));
         assert!(w_path.exists());
             Ok(())

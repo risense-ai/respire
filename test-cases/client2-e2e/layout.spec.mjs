@@ -254,7 +254,7 @@ test("MOCK RENDER model progress reconciles after SSE cancellation", async ({pag
     const cancel = page.getByRole("button", {name: /cancel/i});
     const state = page.locator("#op-state");
     await expect(state).toHaveText("model download / running / 0%");
-    await expect(page.locator("#op-target")).toHaveText("granite-97m-r2 / quint8_avx2 / cpu");
+    await expect(page.locator("#op-target")).toHaveText("m3 / quantized / cpu");
     await expect(page.locator("#pipeline-steps li")).toHaveText(["Prepare", "Download", "Verify", "Ready"]);
     await expect(page.locator("#pipeline-steps [aria-current=step]")).toHaveText("Prepare");
     await expect(cancel).toBeVisible();

@@ -1,6 +1,6 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { $, bytes, h, number, notify } from "../ui/core.js";
-import { CURATED_MODELS, DEFAULT_MODEL, MIRROR_OPTIONS, engineAvailable, formatModelCombo, marksActiveVariant, variantFilename } from "./model-kit.js";
+import { CURATED_MODELS, DEFAULT_MODEL, MIRROR_OPTIONS, engineAvailable, formatModelCombo, marksActiveVariant, defaultVariantForModel } from "./model-kit.js";
 
 const engines = ["cpu", "gpu", "npu"];
 const backends = {
@@ -30,12 +30,7 @@ export function catalogMarkup() {
       <div data-legacy-model role="status" hidden></div>
       <div data-catalog-models class="model-card-grid"></div>
     </div>
-  </section>
-  <section class="panel model-catalog">
-    <div class="panel-heading"><h2>${h(i18nMessages.modelQuantization)}</h2></div>
-    <div class="panel-body stack">
-      <div data-variants class="model-card-grid model-variant-grid"></div>
-      <div data-model-dock class="model-action-dock"></div>
+    <div class="panel-body"><div data-model-dock class="model-action-dock"></div>
     </div>
   </section>`;
 }
@@ -96,7 +91,8 @@ export function renderCatalog(root, ctx, view, active, busy) {
   const { modelID, variantID, engine, inventory } = view;
   const model = curatedModel(modelID);
   const legacy = $("[data-legacy-model]", root);
-  legacy.hidden = active?.model !== "bge-m3-distill-8l";
+  legacy.hidden = !active?.model || Boolean(curatedModel(active.model) &&
+    active.variant === defaultVariantForModel(active.model));
   if (!legacy.hidden) setMarkup(legacy, `${badge(i18nMessages.modelLegacyActive, true)} <span>${h(formatModelCombo(active, active.model))}</span>`);
 
   setMarkup($("[data-catalog-models]", root), CURATED_MODELS.map((entry) => {
@@ -110,17 +106,6 @@ export function renderCatalog(root, ctx, view, active, busy) {
       <span>${count(entry.variantCount, i18nMessages.modelVariants)} · ${downloaded == null ? "—" : h(number(downloaded))} <span>${h(i18nMessages.modelDownloaded)}</span></span>
     </button>`;
   }).join(""));
-
-  setMarkup($("[data-variants]", root), inventory ? inventory.variants.map((variant) => {
-    const filename = variantFilename(variant);
-    const current = marksActiveVariant(active, modelID, variant.name);
-    const status = current ? i18nMessages.modelActive : downloadedVariant(inventory, variant)
-      ? i18nMessages.modelDownloaded : i18nMessages.modelNotDownloaded;
-    return `<button type="button" class="model-choice model-variant" data-catalog-variant="${h(variant.name)}" ${pressed(variant.name === variantID)}>
-      <strong>${h(variant.name)}</strong>${badge(status, current)}
-      <code title="${h(filename)}">${h(filename)}</code><span>${h(bytes(variant.size))}</span>
-    </button>`;
-  }).join("") : `<p class="hint" role="status">${h(view.inventoryErrors.has(modelID) ? i18nMessages.modelInventoryFailed : i18nMessages.modelInventoryLoading)}</p>`);
 
   const variant = inventory?.variants.find(({ name }) => name === variantID);
   const installed = downloadedVariant(inventory, variant);
@@ -157,7 +142,7 @@ function setMarkup(node, markup) {
   if (renderedMarkup.get(node) === markup) return;
   const focused = document.activeElement;
   const restore = focused && node.contains(focused) &&
-    ["data-catalog-model", "data-catalog-variant", "data-catalog-engine", "data-catalog-action"]
+    ["data-catalog-model", "data-catalog-engine", "data-catalog-action"]
       .find((name) => focused.hasAttribute(name));
   renderedMarkup.set(node, markup);
   node.innerHTML = markup;

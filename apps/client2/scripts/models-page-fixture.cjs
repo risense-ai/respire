@@ -2,9 +2,9 @@ const assert = require("node:assert/strict");
 const { posix } = require("node:path");
 const { i18nMessages, readFrontend } = require("./frontend-source.cjs");
 
-const catalogClick = "[data-catalog-model], [data-catalog-variant], [data-catalog-engine], [data-catalog-action]";
-const small = "granite-97m-r2", large = "granite-311m-r2";
-const variants = { [small]: ["quint8_avx2", "onnx/model_quint8_avx2.onnx"], [large]: ["quint8_avx2", "onnx/model_quint8_avx2.onnx"], m3: ["q4f16", "onnx/model_q4f16.onnx"] };
+const catalogClick = "[data-catalog-model], [data-catalog-engine], [data-catalog-action]";
+const small = "m3", large = "granite-311m-r2";
+const variants = { [large]: ["quint8_avx2", "onnx/model_quint8_avx2.onnx"], m3: ["quantized", "onnx/model_quantized.onnx"] };
 const cancelButton = '[data-model="cancel"]';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -115,8 +115,7 @@ function fixture({ model = large, managed = true, installed = false, active = nu
       requests.push({ path, url, command, method: options?.method });
       let result;
       const buildVariants = (id) => {
-        const names = id.startsWith("granite-") ? ["quint8_avx2", "standard"] :
-          ["quantized", "fp16", "int8", "uint8", "q4", "q4f16", "bnb4", "fp32"];
+        const names = id === large ? ["quint8_avx2"] : ["quantized"];
         return { model: id, tokenizer_installed: id === model && installed,
           variants: names.map(name => ({ name, path: `onnx/${["standard", "fp32"].includes(name) ? "model" : `model_${name}`}.onnx`,
             installed: id === model && installed && name === variant, size: 10240 })) };
@@ -132,7 +131,7 @@ function fixture({ model = large, managed = true, installed = false, active = nu
         case "/api/models-vm":
           result = {
             scope: "fixture/account/1", probed: [],
-            inventories: Object.fromEntries(["granite-311m-r2", "granite-97m-r2", "m3", "bge-base-zh-v1.5"].map(id => [id, buildVariants(id)])),
+            inventories: Object.fromEntries(["granite-311m-r2", "m3"].map(id => [id, buildVariants(id)])),
             inventoryErrors: {}, operations: job ? [job] : [],
             profileState: { catalog: { summary: { active } }, progress: { summary: {
               operation: ctx.status.summary.model_operation || { active: false }, switch: { state: "ready" }, ...profile,

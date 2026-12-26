@@ -6,10 +6,10 @@ import {join} from 'node:path';
 import {runScenario} from '../../test-cases/runner.mjs';
 import {withRuntime} from '../../test-cases/targets.mjs';
 
-const catalogPath = '/Xenova/bge-base-zh-v1.5/resolve/71e50dc531959f9e04ebf190ea25b00261a0a186/tokenizer.json';
+const catalogPath = '/ibm-granite/granite-embedding-311m-multilingual-r2/resolve/44399559930365213510b1ee2eb15ded83374f0e/tokenizer.json';
 // The test cancels before completion. No synthetic bytes can pass catalog integrity verification.
-const chunk = Buffer.alloc(16 * 1024, 0x61);
-const limit = 128 * 1024;
+const chunk = Buffer.alloc(128 * 1024, 0x61);
+const limit = 1024 * 1024;
 
 export async function runDownload(binary, scenario) {
   assert(binary, 'missing feature-enabled Runtime');
@@ -24,7 +24,7 @@ export async function runDownload(binary, scenario) {
     }
     const record = {bytes: 0};
     transfers.push(record);
-    res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': '439124'});
+    res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': '33384821'});
     res.flushHeaders();
     const timer = setInterval(() => {
       if (record.bytes >= limit || res.writableNeedDrain) return;
@@ -51,7 +51,7 @@ export async function runDownload(binary, scenario) {
           operations.push(result.data.operation_id);
         }
         return result;
-      }}, {downloadModel:'bge-base-zh-v1.5'});
+      }}, {downloadModel:'granite-311m-r2'});
       assert.equal(operations.length, 2);
       assert.equal(new Set(operations).size, 2);
       for (const id of operations) {

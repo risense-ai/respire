@@ -58,7 +58,7 @@ async function open(http,page,protocol = "http:",holdResponse,scenario = "multi-
     function el(id) {
       if (!nodes.has(id)) {
         const attributes = new Map();
-        nodes.set(id,{disabled:false,value:page === "workspace" ? "List" : "Topic",innerHTML:"",options:[],focus(){},
+        nodes.set(id,{disabled:false,value:id === "engine" ? "cpu" : page === "workspace" ? "List" : "Topic",innerHTML:"",options:[],focus(){},
           add(option){this.options.push(option); if (option.selected || this.options.length === 1) this.value = option.value;},
           replaceChildren(...options){this.options = []; options.forEach(option=>this.add(option));},
           insertAdjacentHTML(){},
@@ -163,18 +163,40 @@ test("Models opens an older catalog with missing or empty variants and a retired
       models[0] = {id,display_name,engines};
       models[1].variants = [];
       models[1].max_tokens = "unknown";
-      models[2].legacy = true;
+      models.push({id:"retired",display_name:"Retired",engines:[],legacy:true});
       return {...response,json:()=>({models,active_model_id:"retired"})};
     }};
     const view = await open(http,"models");
     assert.equal(view.el("active-model").textContent,"retired");
     assert.equal(view.el("legacy-active").hidden,false);
-    assert.doesNotMatch(view.el("results").innerHTML,/BGE-M3/);
+    assert.doesNotMatch(view.el("results").innerHTML,/Retired/);
     assert.match(view.el("results").innerHTML,/<small>Legacy model<\/small>/);
-    assert.match(view.el("results").innerHTML,/<small>384 dims<\/small>/);
+    assert.match(view.el("results").innerHTML,/<small>1024 dims<\/small>/);
     assert.doesNotMatch(view.el("results").innerHTML,/NaN|undefined|unknown/);
-    assert.match(view.el("variants").innerHTML,/data-id="default".*Installed/);
-    assert.doesNotMatch(view.el("variants").innerHTML,/NaN/);
+    assert.match(view.el("pinned-weights").textContent,/default/);
+    assert.doesNotMatch(view.el("pinned-weights").textContent,/NaN/);
+  } finally { h.close(); }
+});
+
+test("Models keeps retired families and variants active and read-only",async()=>{
+  const h = harness();
+  try {
+    for (const [active_model_id,active_variant,legacy] of [
+      ["granite-311m-r2","quint8_avx2",false], ["m3","quantized",false],
+      ["granite-97m-r2","quint8_avx2",true], ["bge-base-zh-v1.5","quantized",true],
+      ["bge-small-zh-v1.5","quantized",true],
+      ["granite-311m-r2","standard",true], ["m3","fp16",true],
+    ]) {
+      const http = {async call(method,path,body,headers) {
+        const response = await h.call(method,path,body,headers);
+        if (!path.startsWith("/v1/models/catalog?")) return response;
+        return {...response,json:()=>({...response.json(),active_model_id,active_variant,active_engine:"cpu"})};
+      }};
+      const view = await open(http,"models");
+      assert.equal(view.el("active-model").textContent,[active_model_id,active_variant,"cpu"].join(" \u00b7 "));
+      assert.equal(view.el("legacy-active").hidden,!legacy);
+      assert.equal(view.el("engine").value,"cpu");
+    }
   } finally { h.close(); }
 });
 

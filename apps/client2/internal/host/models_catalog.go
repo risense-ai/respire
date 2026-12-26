@@ -38,21 +38,9 @@ var modelCatalog = []modelDefinition{
 		Repo: "ibm-granite/granite-embedding-311m-multilingual-r2", Revision: "44399559930365213510b1ee2eb15ded83374f0e",
 		Dimensions: 768, MaxTokens: 32768, Granite: true,
 		Tokenizer: modelFileSpec{rel: "tokenizer.json", sha256: "0087c868b33bad550a78a08d19798cfd7f713cde4f020803b8f51f405503e15f", size: 33384821},
-		Variants:  []modelVariantFile{{"quint8_avx2", 313421909}, {"standard", 1247170481}},
+		Variants:  []modelVariantFile{{"quint8_avx2", 313421909}},
 		Hashes: map[string]string{
 			"quint8_avx2": "f1fdd44e7e1ac51f12ab7957c7bd092e064d596c288513bf9d326842f669edee",
-			"standard":    "75f9f258bf5013f5fe8a4dad61dd0fd16ac0cbaa7a106e3d3f41c2d04a42d541",
-		},
-	},
-	{
-		ID: "granite-97m-r2", Label: i18n.Message34266d29aed50583,
-		Repo: "ibm-granite/granite-embedding-97m-multilingual-r2", Revision: "835ad14087e140460703cf0fae09f97d469d65c2",
-		Dimensions: 384, MaxTokens: 32768, Granite: true, PadTokenID: 179935,
-		Tokenizer: modelFileSpec{rel: "tokenizer.json", sha256: "4f2842d568e2724370aec203652a42ac783c7937f8347a1a2cc7506d71f1582f", size: 25301672},
-		Variants:  []modelVariantFile{{"quint8_avx2", 98247878}, {"standard", 390004608}},
-		Hashes: map[string]string{
-			"quint8_avx2": "a6022dd8220ea6f6595562a1328ee216f4a94faa55362f2f4747c80f1e78772e",
-			"standard":    "68e592b160673d30250824c1116bc6ab33f70efb22b97c9e1d7ce1e69c1c9d70",
 		},
 	},
 	{
@@ -61,33 +49,6 @@ var modelCatalog = []modelDefinition{
 		Dimensions: 1024, MaxTokens: 512, Legacy: true,
 		Tokenizer: modelFileSpecs["tokenizer"],
 		Variants:  modelVariantFiles,
-	},
-	{
-		ID: "bge-base-zh-v1.5", Label: i18n.Messagedd25263c4916820a,
-		Repo: "Xenova/bge-base-zh-v1.5", Revision: "71e50dc531959f9e04ebf190ea25b00261a0a186",
-		Dimensions: 768, MaxTokens: 512,
-		QueryPrefix: i18n.Message9ce5caa4213d4b09,
-		Tokenizer:   modelFileSpec{rel: "tokenizer.json", sha256: "7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839", size: 439124},
-		Variants: []modelVariantFile{
-			{"quantized", 102868746},
-			{"fp16", 203679052},
-			{"int8", 102407793},
-			{"uint8", 102407824},
-			{"q4", 120342974},
-			{"q4f16", 81549931},
-			{"bnb4", 115035086},
-			{"fp32", 406953171},
-		},
-		Hashes: map[string]string{
-			"quantized": "b665f3bba56c3119bc76ba131ebcc544d720a7408cb11581bdf354aaa0198d43",
-			"fp16":      "9ed3f10ed06aafe0320567019d18fdec255339350525a33ae18f85f4def288f0",
-			"int8":      "c11bdcfad37eaf53e43362885cbe5fad1b44d5b704da753a04f8c0b2f7768064",
-			"uint8":     "5e2f9e9f07472751e0a5a0b21bcfa49cb0ac1eaab094784a3f30425a8bcc1d80",
-			"q4":        "dab1bb68aaf39bbfa4ef7d218091174f01cd25781a07f36c654a2e3037d4376a",
-			"q4f16":     "8278a219a9ae056860dcde7ce8241bee057a6ab0243454c85facf4d6e8325777",
-			"bnb4":      "85bb3a0990c1ebf3e575d7a43938da383ae7233eba27af7e19341553e4583594",
-			"fp32":      "5e5619f7cca7380b824d329c157dba10bee7cc00d0c139e82fdb7906051b8e4f",
-		},
 	},
 }
 
@@ -115,7 +76,7 @@ func (definition modelDefinition) selectedVariant(variant string) string {
 
 // modelFileSpecFor returns the download spec for one variant of a model.
 func (definition modelDefinition) modelFileSpecFor(variant string) (modelFileSpec, error) {
-	if definition.Legacy && variant != "tokenizer" {
+	if definition.Legacy && variant == "quantized" {
 		if spec, ok := modelFileSpecs[variant]; ok {
 			return spec, nil
 		}

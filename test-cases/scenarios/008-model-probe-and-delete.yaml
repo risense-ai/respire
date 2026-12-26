@@ -25,23 +25,23 @@
     },
     {
       "name": "Reject unprobed switch to candidate weights",
-      "request": {"method": "POST", "path": "/v1/models/switch", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized"}},
+      "request": {"method": "POST", "path": "/v1/models/switch", "body": {"model_id": "m3", "variant": "quantized"}},
       "expect": {"status": 409, "equal": {"code": "probe_required"}}
     },
     {
       "name": "Probe installed candidate weights on CPU",
-      "request": {"method": "POST", "path": "/v1/models/probe", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized", "engine": "cpu"}},
-      "expect": {"status": 200, "equal": {"ok": true, "model_id": "bge-base-zh-v1.5"}}
+      "request": {"method": "POST", "path": "/v1/models/probe", "body": {"model_id": "m3", "variant": "quantized", "engine": "cpu"}},
+      "expect": {"status": 200, "equal": {"ok": true, "model_id": "m3"}}
     },
     {
       "name": "Start a switch to probed candidate weights",
-      "request": {"method": "POST", "path": "/v1/models/switch", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized"}},
+      "request": {"method": "POST", "path": "/v1/models/switch", "body": {"model_id": "m3", "variant": "quantized"}},
       "expect": {"status": 202},
       "save": {"switch": "operation_id"}
     },
     {
       "name": "Reject deletion of in-flight candidate weights",
-      "request": {"method": "POST", "path": "/v1/models/delete", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized"}},
+      "request": {"method": "POST", "path": "/v1/models/delete", "body": {"model_id": "m3", "variant": "quantized"}},
       "expect": {"status": 409, "equal": {"code": "operation_in_progress"}}
     },
     {
@@ -60,8 +60,8 @@
     },
     {
       "name": "Delete installed non-active weights",
-      "request": {"method": "POST", "path": "/v1/models/delete", "body": {"model_id": "bge-base-zh-v1.5", "variant": "quantized"}},
-      "expect": {"status": 200, "equal": {"model_id": "bge-base-zh-v1.5"}}
+      "request": {"method": "POST", "path": "/v1/models/delete", "body": {"model_id": "m3", "variant": "quantized"}},
+      "expect": {"status": 200, "equal": {"model_id": "m3"}}
     }
   ]
 }

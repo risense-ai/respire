@@ -16,6 +16,7 @@ func (m *Manager) StartRuntimeModelDownload(ctx context.Context, model, variant,
 	if err != nil {
 		return ModelSwitchReceipt{}, true, err
 	}
+	variant = definition.selectedVariant(variant)
 	if variant != definition.Variants[0].Name {
 		return ModelSwitchReceipt{}, false, nil
 	}

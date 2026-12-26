@@ -93,7 +93,7 @@ test("HTTP adapter routes and SSE framing in process",async()=>{
 });
 test("model deletion protects running switch targets and releases cancelled weights",async()=>{
   const h = harness(60000);
-  const target = {model_id:"m3",variant:"q4f16"};
+  const target = {model_id:"m3",variant:"quantized"};
   const del = body => h.call("POST","/v1/models/delete",body);
   try {
     assert.equal((await h.call("POST","/v1/models/probe",target)).status,200);
@@ -104,7 +104,7 @@ test("model deletion protects running switch targets and releases cancelled weig
       assert.equal(blocked.status,409);
       assert.equal(blocked.json().code,"operation_in_progress");
     }
-    assert.equal((await del({...target,variant:"fp16"})).status,200);
+    assert.equal((await del({...target,variant:"fp16"})).status,400);
     assert.equal((await h.call("DELETE","/v1/operations/"+start.json().operation_id)).json().state,"cancelled");
     assert.equal((await del(target)).status,200);
   } finally { h.close(); }
@@ -239,15 +239,15 @@ test("deterministic loopback walkthroughs",async t=>{
   assert.equal(first.next_cursor,"2");
   assert.equal((await call("/v1/memories?limit=201")).status,400);
   const scenario = "downloading-sse";
-  assert.equal((await call("/v1/models/downloads",scenario,"POST",{model_id:"granite-97m-r2"})).status,409);
+  assert.equal((await call("/v1/models/downloads",scenario,"POST",{model_id:"m3"})).status,409);
   const pending = await call("/v1/operations/op-1/events",scenario);
   const cancelled = await call("/v1/operations/op-1",scenario,"DELETE");
   assert.equal(cancelled.status,202);
   assert.equal((await cancelled.json()).state,"cancelled");
   assert.match(await pending.text(),/event: cancelled/);
   for (const [seed,action,target,expected] of [
-    ["rich-1k","downloads","granite-97m-r2","completed"],
-    ["rich-1k","switch","granite-97m-r2","completed"],
+    ["rich-1k","downloads","m3","completed"],
+    ["rich-1k","switch","m3","completed"],
     ["switch-rollback-error","switch","m3","failed"]
   ]) {
     if (action === "switch") assert.equal((await call("/v1/models/probe",seed,"POST",{model_id:target,engine:"cpu"})).status,200);
@@ -269,8 +269,8 @@ test("deterministic loopback walkthroughs",async t=>{
       assert.equal(states.at(-1).error.status,409);
     } else if (action === "switch") assert.equal(after.active_model_id,target);
   }
-  assert.equal((await call("/preview/uninstall","rich-1k","POST",{model_id:"granite-97m-r2"})).status,409);
-  assert.equal((await call("/preview/uninstall","rich-1k","POST",{model_id:"m3"})).status,200);
+  assert.equal((await call("/preview/uninstall","rich-1k","POST",{model_id:"m3"})).status,409);
+  assert.equal((await call("/preview/uninstall","rich-1k","POST",{model_id:"granite-311m-r2"})).status,200);
   assert.equal((await call("/v1/models/switch","rich-1k","POST",{model_id:"granite-311m-r2",engine:"gpu"})).status,400);
   const invalid = await call("/v1/models/downloads","rich-1k","POST",{});
   assert.equal(invalid.headers.get("content-type"),"application/problem+json");

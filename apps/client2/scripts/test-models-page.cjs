@@ -46,22 +46,36 @@ test("curated catalog uses the Granite default and shows a legacy selection read
   const f = fixture({ model: legacy, active: { model: legacy, variant: "quantized", engine: "cpu" } });
   await f.mount();
   const cards = f.root.querySelector("[data-catalog-models]").innerHTML;
-  const grid = f.root.querySelector("[data-variants]");
   assert.deepEqual([...cards.matchAll(/data-catalog-model="([^"]+)"/g)].map(match => match[1]),
-    [large, small, "m3", "bge-base-zh-v1.5"]);
+    [large, "m3"]);
   assert.match(cards, /data-catalog-model="granite-311m-r2" aria-pressed="true"/);
   assert.equal(f.kit.DEFAULT_MODEL, large);
-  assert.equal(f.kit.defaultVariantForModel(small), "quint8_avx2");
+  assert.equal(f.kit.defaultVariantForModel(small), "quantized");
   assert.equal(f.kit.defaultVariantForModel("m3"), "quantized");
   assert.ok(f.root.querySelector("[data-legacy-model]").innerHTML.includes(legacy));
-  assert.equal((grid.innerHTML.match(/data-catalog-variant/g) || []).length, 2);
   await f.pick({ catalogModel: "m3" });
-  assert.equal((grid.innerHTML.match(/data-catalog-variant/g) || []).length, 8);
-  assert.match(grid.innerHTML, /data-catalog-variant="quantized" aria-pressed="true"/);
+});
+
+test("retired active families and variants stay visible while candidates use pinned weights", async () => {
+  for (const [model, variant] of [
+    ["granite-97m-r2", "quint8_avx2"], ["bge-base-zh-v1.5", "quantized"],
+    ["bge-small-zh-v1.5", "quantized"], [large, "standard"], [large, "quantized"], ["m3", "fp16"],
+    ["custom-serving-model", "custom"], ["m3", null],
+  ]) {
+    const f = fixture({ active: { model, variant, engine: "cpu" } });
+    await f.mount();
+    const banner = f.root.querySelector("[data-legacy-model]");
+    assert.equal(banner.hidden, false, model + ":" + variant);
+    assert.ok(banner.innerHTML.includes(variant || model));
+    await f.pick({ catalogModel: model === "m3" ? "m3" : large });
+    const dock = f.root.querySelector("[data-model-dock]").innerHTML;
+    assert.ok(dock.includes(model === "m3" ? "quantized" : "quint8_avx2"));
+    assert.deepEqual(f.switches, []);
+  }
 });
 
 test("active weights stay protected when choosing another engine, and probe can re-test", async () => {
-  const f = fixture({ installed: true, active: { model: large, variant: "quantized", engine: "cpu" } });
+  const f = fixture({ installed: true, active: { model: large, variant: "quint8_avx2", engine: "cpu" } });
   await f.mount();
   const dock = f.root.querySelector("[data-model-dock]");
   assert.match(dock.innerHTML, /data-catalog-action="enabled" disabled/);
@@ -107,7 +121,7 @@ test("deleting an inactive variant requires confirmation and refreshes its downl
 
 test("twin cards show serving telemetry, shadow progress and a three-entry activity timeline", async () => {
   const f = fixture({ installed: true, active: { model: large, variant: "quint8_avx2", engine: "npu" },
-    profile: { pending_task: { id: "shadow" }, pending_selection: { model: small, variant: "quint8_avx2", engine: "gpu" } } });
+    profile: { pending_task: { id: "shadow" }, pending_selection: { model: small, variant: "quantized", engine: "gpu" } } });
   const inference = { foreground: { active: true, capacity: 32 }, background: { active: false, capacity: 32 }, queued: 3, worker_pid: 263 };
   const index = { state: "ready" };
   Object.assign(f.ctx.desktop.health, { inference, rpc: { recent_timing_micros: [[1000, 2000], [2000, 5000]] } });
@@ -130,18 +144,18 @@ test("twin cards show serving telemetry, shadow progress and a three-entry activ
     await f.ctx.refresh();
   }
   const task = f.live.querySelector(taskContent).innerHTML;
-  assert.match(task, /Granite 97M R2 · quint8_avx2 · GPU/);
+  assert.match(task, /BGE-M3 · quantized · GPU/);
   assert.match(task, /aria-current="step">3\./);
   assert.match(task, /2 \/ 8 \(25%\)/);
   assert.ok(task.includes(i18nMessages.modelIncumbentReady));
   assert.ok(liveCard.innerHTML.includes(`<span>${i18nMessages.modelForegroundActive}</span> (1)</span>`));
   assert.ok(liveCard.innerHTML.includes(`class="model-badge">${i18nMessages.modelBuildingShadow}</span>`));
   assert.match(liveCard.innerHTML, /6 \/ 8 \(75%\)[\s\S]*2 \/ 8 \(25%\)/);
-  assert.match(liveCard.innerHTML, /<progress aria-label="[^"]*Granite 97M R2 · quint8_avx2 · GPU"/);
+  assert.match(liveCard.innerHTML, /<progress aria-label="[^"]*BGE-M3 · quantized · GPU"/);
   assert.equal(f.cancel.textContent, i18nMessages.modelCancelSwitch);
   await f.live.querySelector("[data-copy-snapshot]").emit("click");
   assert.deepEqual(JSON.parse(f.clipboard[0]), { inference, index, model: { ...f.ctx.status.summary.model_operation,
-    targetModel: small, targetVariant: "quint8_avx2", targetEngine: "gpu" } });
+    targetModel: small, targetVariant: "quantized", targetEngine: "gpu" } });
   assert.equal(f.document.querySelector("#notice").children[0].textContent, i18nMessages.modelSnapshotCopied);
 
   index.error = "Background indexing timed out";
@@ -179,7 +193,7 @@ test("twin cards show serving telemetry, shadow progress and a three-entry activ
 test("a running switch ignores target metadata and errors from a previous switch", async () => {
   const stale = { id: "previous", state: "failed", target: small, variant: "old-variant", engine: "gpu", error: "Previous switch failed" };
   const operation = { id: "current", active: true, phase: "switch-index", item: large };
-  const f = fixture({ profile: { switch: stale } });
+  const f = fixture({ active: {model: large, variant: "quint8_avx2", engine: "cpu"}, profile: { switch: stale } });
   const { liveModelOperation } = f.load("pages/models-view.js");
   for (const [switchState, op] of [
     [stale, operation],
@@ -199,8 +213,8 @@ test("a running switch ignores target metadata and errors from a previous switch
   const error = f.live.querySelector("[data-model-task-error]");
   assert.equal(error.hidden, true);
   assert.equal(error.textContent, "");
-  assert.doesNotMatch(f.live.querySelector(taskContent).innerHTML, /Granite 97M R2|old-variant|GPU/);
-  assert.doesNotMatch(f.live.querySelector("[data-inference-status]").innerHTML, /Granite 97M R2|GPU|Previous switch failed/);
+  assert.doesNotMatch(f.live.querySelector(taskContent).innerHTML, /BGE-M3|old-variant|GPU/);
+  assert.doesNotMatch(f.live.querySelector("[data-inference-status]").innerHTML, /BGE-M3|GPU|Previous switch failed/);
 });
 
 for (const receipt of [{ operation_id: "switch", stream: true }, { id: "switch" }]) {
@@ -243,7 +257,7 @@ test("a remounted page follows the next external switch across profile polls", a
   profile.switch = { id: "next", state: "pending", target: small };
   profile.operation = { ...profile.operation, id: "next", done: 5 };
   await poll();
-  assert.match(f.live.querySelector(taskContent).innerHTML, /Granite 97M R2[\s\S]*5 \/ 10/);
+  assert.match(f.live.querySelector(taskContent).innerHTML, /BGE-M3[\s\S]*5 \/ 10/);
   profile.switch.state = "ready";
   profile.operation.active = false;
   await poll();
@@ -258,12 +272,12 @@ test("live inference renders a shadow footer without an index", () => {
 
 test("background indexing keeps Probe, Enable and Delete available in index and verify phases", async () => {
   for (const phase of ["index", "verify"]) {
-    const f = fixture({ installed: true, active: { model: small, variant: "quint8_avx2", engine: "cpu" } });
+    const f = fixture({ installed: true, active: { model: small, variant: "quantized", engine: "cpu" } });
     await f.mount();
     f.ctx.status.summary.model_operation = { id: "background", active: true, background: true, phase };
     await f.ctx.refresh();
     assert.equal(f.cancel.textContent, i18nMessages.modelCancelRebuild);
-    assert.match(f.live.querySelector(taskContent).innerHTML, /Granite 97M R2 · quint8_avx2 · CPU/);
+    assert.match(f.live.querySelector(taskContent).innerHTML, /BGE-M3 · quantized · CPU/);
     await f.pick({ catalogAction: "probe" });
     assert.equal(f.dialogs.at(-1).querySelector("[data-probe-status]").dataset.result, "pass");
     const actions = [...f.root.querySelector("[data-model-dock]").innerHTML.matchAll(/data-catalog-action="([^"]+)"([^>]*)>/g)];
@@ -275,8 +289,8 @@ test("background indexing keeps Probe, Enable and Delete available in index and 
 test("serving card follows the Runtime selection independently of the selected catalog family", async () => {
   for (const [active, title, dims] of [
     [null, "BGE-M3", 1024],
-    [{ model: small, variant: "quint8_avx2", engine: "gpu" }, "Granite 97M R2", 384],
-    [{ model: "bge-base-zh-v1.5", variant: "quantized", engine: "cpu" }, "BGE-base-zh-v1.5", 768],
+    [{ model: small, variant: "quantized", engine: "gpu" }, "BGE-M3", 1024],
+    [{ model: "m3", variant: "quantized", engine: "cpu" }, "BGE-M3", 1024],
   ]) {
     const f = fixture({ active });
     await f.mount();
@@ -289,12 +303,11 @@ test("serving card follows the Runtime selection independently of the selected c
 for (const model of [small, large]) {
   for (const managed of [false, true]) {
     test(`${model} displays task progress via ${managed ? "Runtime SSE" : "host task"}`, async () => {
-      const f = fixture({ model, managed });
+      const f = fixture({ model, managed, active: {model: "retired", variant: "quantized", engine: "cpu"} });
       const [variant, filename] = variants[model];
       await f.mount();
-      assert.ok(f.root.querySelector("[data-variants]").innerHTML.includes(filename.split("/").at(-1)));
-      assert.equal(f.kit.variantFromItem("onnx/model_quantized.onnx", f.ctx.modelInventory.get(model)), "");
-      assert.equal(f.kit.taskMatchesVariant({ busy: true, stage: "model_quantized.onnx" }, { name: variant, path: filename }), false);
+      assert.equal(f.kit.variantFromItem("onnx/model_missing.onnx", f.ctx.modelInventory.get(model)), "");
+      assert.equal(f.kit.taskMatchesVariant({ busy: true, stage: "model_missing.onnx" }, { name: variant, path: filename }), false);
       await f.pick({ catalogAction: "download" });
       const session = f.kit.activeDownloadSession();
       assert.equal(session.variant, variant);

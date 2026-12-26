@@ -163,16 +163,15 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "l
     await assertBounds(page, "Diary stress text", [{ ...diaryCheck, inject: true }]);
 
     const catalog = ":is(.catalog-card, [data-catalog-model])";
-    const variant = ":is([data-variant], [data-catalog-variant])";
-    await navigate("models", variant);
+    const combo = "[data-model-dock] .model-combo";
+    await navigate("models", combo);
     const indexError = "[data-local-index-error]";
     await page.locator(indexError).filter({ hasText: longToken }).waitFor();
     assert.ok(await page.locator("[data-model-task-error]").isHidden(), "Model task error should be hidden");
     await assertModeContract(page);
     await assertBounds(page, "Models", [
       { text: `${catalog} > strong`, card: catalog, inject: true },
-      { text: `${variant} > strong`, card: variant, inject: true },
-      { text: `${variant} > code`, card: variant, inject: true, ellipsis: true },
+      { text: combo, card: "[data-model-dock]", inject: true, ellipsis: true },
       { text: "[data-models-live-card] .model-status-identity strong", card: "[data-models-live-card]", inject: true },
       { text: indexError, card: "[data-models-live-card]" },
     ]);

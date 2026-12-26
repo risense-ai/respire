@@ -19,43 +19,18 @@ export const MIRROR_OPTIONS = [
 ];
 
 export const MODEL_OPTIONS = [
-  ["m3", i18nMessages.m32ff0afa36013d05],
-  ["bge-base-zh-v1.5", i18nMessages.mb25f222e3bd3ef66],
-  ["bge-m3-distill-8l", i18nMessages.m8e77e6012f356980],
   ["granite-311m-r2", i18nMessages.mbdb1553b745a333f],
-  ["granite-97m-r2", i18nMessages.m8dab78f66fc2dec9],
+  ["m3", i18nMessages.m32ff0afa36013d05],
 ];
 
 export const MODEL_HINTS = {
-  m3: i18nMessages.m026d9f185ee9ad4a,
-  "bge-base-zh-v1.5":
-    i18nMessages.mf1244ec89a9292f8,
-  "bge-m3-distill-8l":
-    i18nMessages.mffd16b9de5fa61f3,
   "granite-311m-r2": i18nMessages.m1df80e9abdb662d5,
-  "granite-97m-r2": i18nMessages.m7840829177780380,
+  m3: i18nMessages.m026d9f185ee9ad4a,
 };
 
-// Wizard card copy: positioning only; download sizes come from the live
-// inventory so numbers never go stale.
 export const MODEL_CARDS = [
-  {
-    id: "m3",
-    title: "BGE-M3",
-    detail: i18nMessages.mfc2587ac4b0b7e43,
-  },
-  {
-    id: "bge-base-zh-v1.5",
-    title: "BGE-base-zh-v1.5",
-    detail: i18nMessages.m9317beae11e2c758,
-  },
-  {
-    id: "bge-m3-distill-8l",
-    title: "BGE-M3-Distill-8L",
-    detail: i18nMessages.m894e2b97d07f2591,
-  },
   { id: "granite-311m-r2", title: "Granite 311M R2", detail: i18nMessages.m951a04d65044cc37 },
-  { id: "granite-97m-r2", title: "Granite 97M R2", detail: i18nMessages.m8bf18719af6ce02b },
+  { id: "m3", title: "BGE-M3", detail: i18nMessages.mfc2587ac4b0b7e43 },
 ];
 
 export const DEFAULT_MODEL = "granite-311m-r2";
@@ -63,14 +38,12 @@ export const graniteVariant = (model) => model?.startsWith("granite-") ? "quint8
 export const defaultVariantForModel = (model) => graniteVariant(model) || "quantized";
 
 export const CURATED_MODELS = [
-  { id: DEFAULT_MODEL, repo: "ibm-granite/granite-embedding-311m-multilingual-r2", dims: 768, context: 32768, variantCount: 2, tag: i18nMessages.modelTagMultilingual },
-  { id: "granite-97m-r2", repo: "ibm-granite/granite-embedding-97m-multilingual-r2", dims: 384, context: 32768, variantCount: 2, tag: i18nMessages.modelTagCompact },
-  { id: "m3", repo: "Xenova/bge-m3", dims: 1024, context: 512, variantCount: 8, tag: i18nMessages.modelTagMultilingual },
-  { id: "bge-base-zh-v1.5", repo: "Xenova/bge-base-zh-v1.5", dims: 768, context: 512, variantCount: 8, tag: i18nMessages.modelTagChinese },
+  { id: DEFAULT_MODEL, repo: "ibm-granite/granite-embedding-311m-multilingual-r2", dims: 768, context: 32768, variantCount: 1, tag: i18nMessages.modelTagMultilingual },
+  { id: "m3", repo: "Xenova/bge-m3", dims: 1024, context: 512, variantCount: 1, tag: i18nMessages.modelTagMultilingual },
 ].map((model) => ({ ...MODEL_CARDS.find(({ id }) => id === model.id), ...model }));
 
-// Weight per device: CPU stays quantized; GPU prefers fp16.
-export const DEVICE_VARIANTS = { cpu: "quantized", gpu: "fp16" };
+// Engine choice does not change the pinned weights.
+export const DEVICE_VARIANTS = { cpu: "quantized", gpu: "quantized", npu: "quantized" };
 
 export const DEVICES = [
   {
@@ -237,9 +210,7 @@ export function activeVariantSelection(active, legacy) {
   }
   if (!active?.model) return null;
   const model = canonicalModelID(active.model);
-  const variant = !active.variant || (active.variant === "quantized" && graniteVariant(model))
-    ? defaultVariantForModel(model) : active.variant;
-  return { model, variant, engine: active.engine };
+  return { model, variant: active.variant, engine: active.engine };
 }
 
 export function marksActiveVariant(active, model, variant, engine) {
@@ -333,7 +304,7 @@ export function fallbackMessage(engine, result) {
   return `${engine.toUpperCase()}${i18nMessages.m36536183cc74a8f9}${reason}${i18nMessages.m67d420897c7ab363}${restored}${i18nMessages.m186daccba0b7642b}`;
 }
 
-export async function applyEngineChoice({ model, engine, variant }) {
+export async function applyEngineChoice({ model, engine, variant = defaultVariantForModel(model) }) {
   if (isProfileModel(model)) {
     const receipt = await submitProfileSwitch(model, engine, variant);
     const verdict = receipt?.settled ? { settled: true, failed: false, details: readProfileState(await fetchProfileState()) } : await waitForProfileSwitch({ expectedId: operationID(receipt) });

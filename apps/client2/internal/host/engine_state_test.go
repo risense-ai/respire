@@ -14,10 +14,8 @@ func seedVariant(t *testing.T, dir, variant string) {
 		t.Fatal(err)
 	}
 	size := int64(4)
-	for _, candidate := range modelVariantFiles {
-		if candidate.Name == variant {
-			size = candidate.Size
-		}
+	if spec, ok := modelFileSpecs[variant]; ok {
+		size = spec.size
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -81,16 +79,15 @@ func TestEngineSnapshot(t *testing.T) {
 		t.Fatalf("path must live under %s, got %v", dir, snapshot["path"])
 	}
 
-	// GPU without an explicit variant: fp16 missing, quantized present — the
-	// runtime downgrades to quantized and the snapshot must say so.
+	// GPU without an explicit variant uses the same pinned quantized weights.
 	seedVariant(t, dir, "quantized")
 	writeInferenceJSON(t, root, `{"engine":"gpu"}`)
 	snapshot = m.EngineSnapshot(install, "")
 	if snapshot["engine"] != "gpu" || snapshot["variant"] != "quantized" || snapshot["variant_installed"] != true {
 		t.Fatalf("downgrade snapshot = %v", snapshot)
 	}
-	if snapshot["note"] == "" {
-		t.Fatal("downgrade must carry a note")
+	if snapshot["note"] != "" {
+		t.Fatal("the pinned GPU default must not report a downgrade")
 	}
 
 	// Explicit gpu+fp16 with the file installed: reported as-is.

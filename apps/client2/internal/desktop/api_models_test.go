@@ -17,10 +17,10 @@ import (
 )
 
 func TestDesktopModelActions(t *testing.T) {
-	const model = "granite-97m-r2"
+	const model = "granite-311m-r2"
 	const variant = "quint8_avx2"
-	const probeBody = `{"model":"granite-97m-r2","variant":"quint8_avx2","engine":"npu"}`
-	const deleteBody = `{"model":"granite-97m-r2","variant":"quint8_avx2"}`
+	const probeBody = `{"model":"granite-311m-r2","variant":"quint8_avx2","engine":"npu"}`
+	const deleteBody = `{"model":"granite-311m-r2","variant":"quint8_avx2"}`
 	var probeCalls atomic.Int32
 	var probeFailure, active atomic.Bool
 	root := t.TempDir()
@@ -72,22 +72,22 @@ func TestDesktopModelActions(t *testing.T) {
 				t.Error(err)
 			}
 			if args.Model != model || args.Variant != variant || args.Engine != "npu" || strings.TrimPrefix(args.Weights, `\\?\`) != weights ||
-				strings.TrimPrefix(args.Tokenizer, `\\?\`) != tokenizer || args.Companions == nil || len(args.Companions) != 0 || args.Dimensions != 384 ||
-				args.MaxTokens != 32768 || args.Query == nil || *args.Query != "" || args.PadID != 179935 || !args.Granite {
+				strings.TrimPrefix(args.Tokenizer, `\\?\`) != tokenizer || args.Companions == nil || len(args.Companions) != 0 || args.Dimensions != 768 ||
+				args.MaxTokens != 32768 || args.Query == nil || *args.Query != "" || args.PadID != 0 || !args.Granite {
 				t.Errorf("wrong probe args: %+v", args)
 			}
 			if probeFailure.Load() {
 				io.WriteString(w, `{"ok":true,"envelope":{"status":"ok","summary":{"ok":false,"error_code":"provider_failed","diagnostic_log":"provider unavailable"}}}`)
 			} else {
-				io.WriteString(w, `{"ok":true,"envelope":{"status":"ok","summary":{"ok":true,"dimensions":384,"elapsed_ms":9}}}`)
+				io.WriteString(w, `{"ok":true,"envelope":{"status":"ok","summary":{"ok":true,"dimensions":768,"elapsed_ms":9}}}`)
 			}
 		case "model.progress":
 			io.WriteString(w, `{"ok":true,"envelope":{"summary":{"switch":{},"operation":{"active":false},"pending_selection":null}}}`)
 		case "model.catalog":
 			if active.Load() {
-				io.WriteString(w, `{"ok":true,"envelope":{"summary":{"active":{"model":"granite-97m-r2","variant":"quint8_avx2"}}}}`)
+				io.WriteString(w, `{"ok":true,"envelope":{"summary":{"active":{"model":"granite-311m-r2","variant":"quint8_avx2"}}}}`)
 			} else {
-				io.WriteString(w, `{"ok":true,"envelope":{"summary":{"active":{"model":"granite-97m-r2","variant":"standard"}}}}`)
+				io.WriteString(w, `{"ok":true,"envelope":{"summary":{"active":{"model":"granite-311m-r2","variant":"standard"}}}}`)
 			}
 		default:
 			t.Errorf("candidate operation attempted a mutation: %s", request.Method)
@@ -121,12 +121,13 @@ func TestDesktopModelActions(t *testing.T) {
 	request("/api/model-probe", probeBody, false, http.StatusForbidden)
 	request("/api/model-delete", deleteBody, false, http.StatusForbidden)
 	request("/api/model-probe", strings.Replace(probeBody, "npu", "auto", 1), true, http.StatusBadRequest)
+	request("/api/model-probe", `{"model":"granite-97m-r2","variant":"quint8_avx2","engine":"npu"}`, true, http.StatusBadRequest)
 	request("/api/model-probe", probeBody, true, http.StatusNotFound)
 	request("/api/model-delete", `{"model":"../other","variant":"standard"}`, true, http.StatusBadRequest)
 	if probeCalls.Load() != 0 {
 		t.Fatal("invalid or missing candidate was sent to Runtime")
 	}
-	for path, size := range map[string]int64{weights: 98247878, tokenizer: 25301672} {
+	for path, size := range map[string]int64{weights: 313421909, tokenizer: 33384821} {
 		file, err := os.Create(path)
 		if err != nil {
 			t.Fatal(err)

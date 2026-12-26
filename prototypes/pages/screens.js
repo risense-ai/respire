@@ -37,13 +37,8 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
       return card(model.id,model.display_name,specs || "Legacy model",model.id === modelID);
     }).join(""));
     const variants = selectedModel()?.variants ?? [];
-    el("variants").innerHTML = variants.map(variant=>{
-      const state = variant.active ? "Active" : variant.installed ? "Installed" : "Available";
-      const bytes = variant.total_size_bytes ?? variant.size_bytes;
-      const size = bytes === undefined ? "" : `${(bytes / 1e6).toFixed(1)} MB / `;
-      return card(variant.id,variant.id,`${size}${state}${variant.recommended ? " / Default" : ""}`,variant.id === variantID);
-    }).join("");
     const variant = variants.find(entry=>entry.id === variantID);
+    el("pinned-weights").textContent = variant ? variant.id + " / " + variant.file_name : "";
     const canStream = variant && capable("sse.operations.v1") && !starting && !operation;
     const activeCombo = Boolean(variant?.active && el("engine").value === catalog.active_engine);
     const probeOk = activeCombo || Boolean(variant?.installed && probed.has(comboKey(modelID,variantID,el("engine").value)));
@@ -85,7 +80,8 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
     const latency = library.inference.latency_ms;
     el("inference-latency").textContent = latency ? `Preview latency: p50 ${latency.p50} ms / p95 ${latency.p95} ms` : "Preview latency: No samples";
     el("active-model").textContent = modelSummary(catalog);
-    el("legacy-active").hidden = !!activeFamily || !catalog.active_model_id;
+    el("legacy-active").hidden = !catalog.active_model_id || Boolean(activeFamily &&
+      catalog.active_variant === activeFamily.default_variant);
     el("index-coverage").textContent = indexCoverage(status);
     const error = library.retrieval_index?.error;
     el("local-index-error").hidden = !error;
@@ -135,7 +131,7 @@ async function modelScreen(health,{el,notice,run,api,bind,result,stream,scope}) 
   el("mirror").value = custom ? "custom" : mirror;
   el("mirror-url").value = custom ? mirror : "";
   el("custom-mirror").hidden = !custom;
-  for (const id of ["results","variants"]) el(id).addEventListener("click",event=>{
+  for (const id of ["results"]) el(id).addEventListener("click",event=>{
     const button = event.target.closest("button[data-id]");
     if (!button) return;
     if (id === "results") {
