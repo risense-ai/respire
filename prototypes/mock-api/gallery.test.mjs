@@ -4,16 +4,16 @@ import {readFile,readdir,stat} from "node:fs/promises";
 import {createContext,Script} from "node:vm";
 import {harness} from "./http-harness.mjs";
 
-const pages = ["wizard","overview","quickpanel","workspace","recall","diary","models","storage","stats","accounts","space-members","injection","settings"];
+const pages = ["wizard","overview","quickpanel","workspace","diary","models","storage","stats","accounts","space-members","injection","settings"];
 const controls = {
   wizard:["action"],overview:["metrics","results"],quickpanel:["metrics","sync","open"],
   workspace:["memory","edit","delete","editor","title","content","save","dismiss","first","mode","action"],
-  recall:["input","action"],diary:["input","date","action"],
+  diary:["input","date","action"],
   models:["operation","op-state","cancel"],storage:["data-dir","open-folder"],
   stats:["metrics","mode","authorize","audit"],accounts:["sync","spaces","space-name","create"],
   "space-members":["space","role","input","action"],injection:["action"],settings:["mode","action"]
 };
-test("13 page inventories, local assets and interaction targets (static, not browser rendering)",async()=>{
+test("12 page inventories, local assets and interaction targets (static, not browser rendering)",async()=>{
   const root = new URL("../pages/",import.meta.url);
   assert.deepEqual((await readdir(root)).filter(f=>f.endsWith(".html")).sort(),pages.map(p=>p+".html").sort());
   for (const page of pages) {
