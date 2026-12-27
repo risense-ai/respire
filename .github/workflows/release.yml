@@ -460,21 +460,12 @@ jobs:
         if: matrix.platform != 'windows'
         shell: bash
         working-directory: apps/client2
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash scripts/build.sh "$CANDIDATE_VERSION" "$CLIENT2_ARCH"
           if [[ "$CLIENT2_PLATFORM-$CLIENT2_ARCH" == darwin-arm64 ]]; then
-            channel=stable
-            [[ "$CANDIDATE_VERSION" != *-dev.* ]] || channel=dev
-            if [[ ! -f dist/Respire.app/Contents/Resources/bootstrap/bootstrap.json ]]; then
-              bash scripts/fetch-macos-components.sh --channel "$channel" --target aarch64-apple-darwin --out dist/Respire.app/Contents/Resources/bootstrap
-            fi
-            # Adding resources invalidates the desktop-only archive's signature.
-            source scripts/macos-signing.sh
-            sign_macos_bundle dist/Respire.app
-            if macos_signing_available; then notarize_macos_bundle dist/Respire.app; fi
+            # macOS bootstrap embedding stays disabled until upstream macOS Runtime/CLI
+            # releases are signed with Developer ID and hardened runtime for notarization.
             bash scripts/build-dmg.sh
           fi
       - name: Remove Apple Developer signing credentials
