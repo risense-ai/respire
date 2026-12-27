@@ -10,7 +10,7 @@ const frontend = fileURLToPath(new URL("../internal/desktop/frontend", import.me
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const TOKEN = "rsrs_lan_0123456789abcdef0123456789abcdef";
 
-async function startLanFixture() {
+async function startLanFixture({ live = false } = {}) {
   const preferences = { onboardingCompleted: true, language: "en", modelMirror: "auto", proxyMode: "direct" };
   const lan = { lanEnabled: false, lanConfigured: false, lanTokenSource: "none", runtimeRunning: true, restarted: false };
   const calls = [];
@@ -18,7 +18,8 @@ async function startLanFixture() {
     const url = new URL(req.url, "http://127.0.0.1");
     if (url.pathname === "/api/ui-stream") {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
-      res.write(": keepalive\n\n");
+      // A live stream keeps background polling out of the deferred-response test.
+      res.write(live ? "event: ui-state\ndata: {}\n\n" : ": keepalive\n\n");
       req.on("close", () => res.end());
       return;
     }
@@ -95,6 +96,71 @@ before(async () => {
   browser = await chromium.launch({ executablePath, headless: true });
 });
 after(() => browser?.close());
+
+test("overlapping stale refresh preserves the one-time LAN token until a fresh state arrives", async (t) => {
+  const fixture = await startLanFixture({ live: true });
+  const context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
+  let releaseStale, releaseFresh;
+  const staleGate = new Promise(resolve => { releaseStale = resolve; });
+  const freshGate = new Promise(resolve => { releaseFresh = resolve; });
+  t.after(async () => {
+    releaseStale(); releaseFresh();
+    try { await context.close(); } finally { await fixture.close(); }
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async value => { window.__copied.push(value); } },
+      configurable: true,
+    });
+  });
+  await page.goto(`${fixture.url}#injection`);
+  await page.locator("[data-lan-panel]").waitFor();
+  await page.waitForFunction(() => document.querySelector("#connection-label")?.textContent === "Runtime connected");
+  let states = 0, staleStarted;
+  const started = new Promise(resolve => { staleStarted = resolve; });
+  await page.route("**/api/state", async route => {
+    const pass = ++states;
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    if (pass === 1) {
+      assert.equal(snapshot.result.lan.lanTokenSource, "none");
+      staleStarted();
+      await staleGate;
+    } else if (pass === 2) {
+      assert.equal(snapshot.result.lan.lanTokenSource, "hash");
+      await freshGate;
+    }
+    await route.fulfill({ response, json: snapshot });
+  });
+  await page.locator("#refresh").click();
+  await started;
+  const reset = page.locator("[data-lan-token-reset]");
+  const once = page.locator("[data-lan-token-once]");
+  await reset.click();
+  await once.waitFor({ state: "visible" });
+  const freshRequest = page.waitForRequest(request => new URL(request.url()).pathname === "/api/state");
+  releaseStale();
+  await freshRequest;
+  assert.equal(await once.isVisible(), true, "stale state must not clear the token");
+  assert.equal(await page.locator("[data-lan-token-value]").innerText(), TOKEN);
+  assert.equal(await reset.isDisabled(), true, "mutation refresh must await the fresh state");
+  await page.locator("[data-lan-token-copy]").click();
+  assert.equal(await page.evaluate(() => window.__copied.at(-1)), TOKEN);
+  releaseFresh();
+  await page.waitForFunction(() => !document.querySelector("[data-lan-token-reset]")?.disabled);
+  assert.equal(await once.isVisible(), true);
+  assert.equal(await page.locator("[data-lan-token-value]").innerText(), TOKEN);
+  assert.equal(await page.locator("[data-lan-token-revoke]").isEnabled(), true);
+  await page.locator("[data-lan-token-copy]").click();
+  assert.equal(await page.evaluate(() => window.__copied.at(-1)), TOKEN);
+  assert.equal(states, 2, "overlapping callers must share one fresh pass");
+  assert.deepEqual(errors, []);
+});
 
 test("LAN sharing panel toggles, generates one-time token, copies, translates, dismisses, and revokes", async (t) => {
   const fixture = await startLanFixture();

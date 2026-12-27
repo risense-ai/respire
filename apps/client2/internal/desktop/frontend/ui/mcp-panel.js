@@ -29,6 +29,7 @@ export function lanRows(lan = {}, tr = t) {
 
 export function mcpPanel(root, ctx) {
   let lan = {}, mcpState = {}, visibleOnceToken = "", disposed = false;
+  let tokenResetPending = false;
   const controller = new AbortController();
   const section = document.createElement("section");
   section.className = "section-gap";
@@ -79,7 +80,7 @@ export function mcpPanel(root, ctx) {
   function update(nextLan = ctx.desktop?.lan || {}, mcp = mcpState) {
     if (!alive()) return;
     lan = nextLan || {};
-    if (visibleOnceToken && lan.lanTokenSource !== "hash") clearOnceToken();
+    if (visibleOnceToken && !tokenResetPending && lan.lanTokenSource !== "hash") clearOnceToken();
     mcpState = mcp || {};
     toggle.checked = Boolean(lan.lanConfigured ?? lan.lanEnabled);
     const lanActive = Boolean(lan.lanEnabled || lan.lanConfigured);
@@ -136,8 +137,11 @@ export function mcpPanel(root, ctx) {
           if (!alive()) return;
           const result = await api("lan-token-reset", {});
           if (!alive()) return;
-          if (result?.token) showOnceToken(result.token);
-          await ctx.refresh();
+          tokenResetPending = true;
+          try {
+            if (result?.token) showOnceToken(result.token);
+            await ctx.refresh();
+          } finally { tokenResetPending = false; }
         } else if (btn.hasAttribute("data-lan-token-revoke")) {
           if (source === "env") return notify(t("Managed by environment variable; cannot revoke from settings."), true);
           if (!(await confirm(t("Revoke LAN Token"),

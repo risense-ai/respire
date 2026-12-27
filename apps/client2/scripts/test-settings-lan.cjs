@@ -6,6 +6,69 @@ const { pathToFileURL } = require('node:url');
 const root = path.resolve(__dirname, '..');
 const frontend = path.join(root, 'internal/desktop/frontend');
 
+async function testOverlappingTokenRefresh(mcpPanel) {
+  class Element {
+    nodes = new Map();
+    handlers = new Map();
+    dataset = {};
+    isConnected = true;
+    hidden = true;
+    innerHTML = '';
+    querySelector(selector) {
+      if (!this.nodes.has(selector)) this.nodes.set(selector, new Element());
+      return this.nodes.get(selector);
+    }
+    append(node) { this.child = node; }
+    replaceChildren() { this.innerHTML = ''; }
+    addEventListener(name, handler) { this.handlers.set(name, handler); }
+    removeEventListener(name) { this.handlers.delete(name); }
+  }
+  const previousDocument = global.document, previousFetch = global.fetch;
+  global.document = { createElement: () => new Element(), querySelector: () => null };
+  const token = 'fixture-once-token-for-overlapping-refresh';
+  global.fetch = async (url) => ({ ok: true, json: async () => ({ ok: true,
+    result: url === '/api/lan-token-reset' ? { token } : { mcp: {} },
+  }) });
+  let panel;
+  try {
+    const root = new Element();
+    let release, entered;
+    const pending = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    const ctx = {
+      desktop: { lan: { lanTokenSource: 'none' } },
+      async refresh() {
+        panel.update({ lanTokenSource: 'none' });
+        entered();
+        await pending;
+        ctx.desktop.lan = { lanTokenSource: 'hash' };
+        panel.update();
+      },
+    };
+    panel = mcpPanel(root, ctx);
+    await panel.refresh({});
+    const button = { hasAttribute: name => name === 'data-lan-token-reset', matches: () => false };
+    const clicked = root.child.handlers.get('click')({ target: { closest: () => button } });
+    await started;
+    const once = root.child.querySelector('[data-lan-token-once]');
+    try {
+      assert.equal(once.hidden, false, 'stale refresh must not hide the one-time token');
+      assert.ok(once.innerHTML.includes(`>${token}</pre>`), 'exact token must remain displayed');
+    } finally { release(); await clicked; }
+    assert.equal(once.hidden, false);
+    assert.ok(once.innerHTML.includes(`>${token}</pre>`));
+    assert.equal(root.child.querySelector('[data-lan-token-revoke]').disabled, false);
+    panel.update({ lanTokenSource: 'none' });
+    assert.equal(once.hidden, true, 'later revocation must still clear the token');
+    assert.equal(once.innerHTML, '');
+  } finally {
+    panel?.dispose();
+    global.document = previousDocument;
+    global.fetch = previousFetch;
+  }
+  console.log('settings lan panel: overlapping token refresh passed');
+}
+
 async function main() {
   const lanModule = await import(pathToFileURL(path.join(frontend, 'ui/mcp-panel.js')).href);
   const { EN_TO_ZH } = await import(pathToFileURL(path.join(frontend, 'ui/i18n.js')).href);
@@ -63,6 +126,7 @@ async function main() {
   }
 
   console.log(`settings lan panel: ${cases.length} cases passed`);
+  await testOverlappingTokenRefresh(lanModule.mcpPanel);
 }
 
 main().catch((err) => {
