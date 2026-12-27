@@ -285,8 +285,8 @@
     },
     {
       "path": "test-cases/fixtures/i18n/screens.json",
-      "lines": 26,
-      "sha256": "30ccbe4214821764f5b326004b1b61619bbcd07f019d233ca498d767b2ecb6a8",
+      "lines": 24,
+      "sha256": "8fc1f0edbff87a2d4d8afa0d120848028868b063b2019a199a036fe6f90cc9db",
       "reason": "Synthetic compatibility fixture"
     },
     {

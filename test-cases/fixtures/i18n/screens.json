@@ -16,10 +16,6 @@
       "Memory workspace",
       "Workspace"
     ],
-    "recall": [
-      "Recall memories",
-      "Recall"
-    ],
     "diary": [
       "Daily diary",
       "Diary"
@@ -69,10 +65,6 @@
     "workspace": [
       "记忆工作区",
       "工作区"
-    ],
-    "recall": [
-      "检索记忆",
-      "检索"
     ],
     "diary": [
       "每日日记",
