@@ -42,7 +42,6 @@ class Element {
 function frontend(globals) {
   const cache = new Map(Object.entries({
     "pages/overview.js": { heading: () => "", phase: value => value || "" },
-    "pages/recall.js": { recallChecks: () => () => {} },
     "ui/i18n.js": { t: value => value },
   }));
   function load(file) {

@@ -28,7 +28,7 @@ export function validateCatalogs(en, zh, required = []) {
 }
 
 export function validateScreens() {
-  assert.equal(Object.keys(screens.en).length, 13);
+  assert.equal(Object.keys(screens.en).length, 12);
   assert.deepEqual(Object.keys(screens.zh).sort(), Object.keys(screens.en).sort());
   for (const name of Object.keys(screens.en)) {
     for (const locale of ["en", "zh"]) {

@@ -2,7 +2,6 @@ import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import { $, action, api, confirm, execute, h, notify, panel, raw, summary } from "../ui/core.js";
 import { t } from "../ui/i18n.js";
 import { heading } from "./overview.js";
-import { recallChecks } from "./recall.js";
 import {
   activeDownloadSession, activeModelScope, activeVariantSelection, CURATED_MODELS, DEFAULT_MODEL,
   defaultVariantForModel, engineAvailable, fetchProfileState, marksActiveVariant, openDownloadModal,
@@ -429,7 +428,6 @@ export function models(root, ctx) {
   bindModelActions(view, { root, ctx, refreshProfileState, runIndexedAction });
   mirror.sync();
   update();
-  const disposeRecall = recallChecks(root);
   if (ctx.desktop?.connected) void load();
   function scheduleTelemetry() {
     if (disposed) return;
@@ -472,7 +470,6 @@ export function models(root, ctx) {
       disposed = true;
       if (telemetryTimer) { clearTimeout(telemetryTimer); telemetryTimer = null; }
       syncProfilePolling();
-      disposeRecall();
     },
     update() {
       update();

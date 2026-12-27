@@ -1,7 +1,7 @@
 "use strict";
 const page = document.body.dataset.page;
 const el = id => document.getElementById(id);
-const pages = [["wizard","Setup wizard"],["overview","Overview"],["quickpanel","Quick panel"],["workspace","Workspace"],["recall","Recall"],["diary","Diary"],["models","Models"],["storage","Storage"],["stats","Statistics"],["accounts","Accounts"],["space-members","Members"],["injection","Agent Integrations"],["settings","Settings"]];
+const pages = [["wizard","Setup wizard"],["overview","Overview"],["quickpanel","Quick panel"],["workspace","Workspace"],["diary","Diary"],["models","Models"],["storage","Storage"],["stats","Statistics"],["accounts","Accounts"],["space-members","Members"],["injection","Agent Integrations"],["settings","Settings"]];
 const name = new URLSearchParams(location.search).get("scenario") ??
   ({wizard:"empty",accounts:"multi-account",models:"downloading-sse"}[page] ?? "rich-1k");
 const offline = location.protocol === "file:";
@@ -84,7 +84,7 @@ function notes(items) {
   return items.length ? items.map(m=>'<details><summary>'+html(m.title)+'</summary><p>'+html(m.content)+'</p><small>'+html(m.category)+'</small></details>').join("") : "<p>No matching memories.</p>";
 }
 document.querySelector("aside").innerHTML = '<div class="brand"><span class="mark"></span>Respire</div><nav aria-label="Screens">'+
-  pages.map(([id,label],i)=> (({0:"Start",3:"Notebook",7:"Library",11:"Administration"})[i] ? '<h2>'+({0:"Start",3:"Notebook",7:"Library",11:"Administration"})[i]+'</h2>' : "")+
+  pages.map(([id,label],i)=> (({0:"Start",3:"Notebook",6:"Library",10:"Administration"})[i] ? '<h2>'+({0:"Start",3:"Notebook",6:"Library",10:"Administration"})[i]+'</h2>' : "")+
   '<a href="'+html(scenarioURL(id+".html").href)+'" '+(page === id ? 'aria-current="page"' : "")+'>'+label+'</a>').join("")+'</nav>';
 for (const scenario of RespireFixture.scenarios) el("scenario").add(new Option(scenario,scenario,name === scenario,name === scenario));
 for (const a of document.querySelectorAll("article a")) a.href = scenarioURL(a.href);

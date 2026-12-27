@@ -6,10 +6,10 @@ import test from "node:test";
 import {harness,local} from "./http-harness.mjs";
 import {server} from "./server.mjs";
 
-test("13 exact offline entry filenames",async()=>{
+test("12 exact offline entry filenames",async()=>{
   const files = await readdir(new URL("../pages/",import.meta.url));
   assert.deepEqual(files.filter(p=>p.endsWith(".html")).sort(),[
-    "accounts","diary","injection","models","overview","quickpanel","recall",
+    "accounts","diary","injection","models","overview","quickpanel",
     "settings","space-members","stats","storage","wizard","workspace"
   ].map(p=>p+".html"));
 });
