@@ -15,7 +15,6 @@ const EXPECTED_PROTOTYPE_MAP = Object.freeze({
   models: "pages/models.js",
   overview: "pages/overview.js",
   quickpanel: "quickpanel.js",
-  recall: "pages/recall.js",
   settings: "pages/settings.js",
   "space-members": "pages/space-members.js",
   stats: "pages/stats.js",
@@ -51,7 +50,7 @@ test("Client2 frontend assets stay within deterministic size budgets", () => {
   }
 });
 
-test("all 13 prototype pages match Client2 views, fluid tokens, and zero OpenAPI route gaps", () => {
+test("all 12 prototype pages match Client2 views, fluid tokens, and zero OpenAPI route gaps", () => {
   const pagesDir = path.join(repoRoot, "prototypes/pages");
   const protoPages = fs.readdirSync(pagesDir)
     .filter((name) => name.endsWith(".html"))
