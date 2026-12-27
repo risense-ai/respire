@@ -36,13 +36,13 @@ type cliPlan struct {
 }
 
 type runtimePlan struct {
-	Version     string `json:"version"`
-	Tag         string `json:"tag"`
-	SHA256      string `json:"sha256"`
-	BinaryFile  string `json:"binary_file"`
-	BinaryURL   string `json:"binary_url"`
-	ArchiveFile string `json:"archive_file"`
-	ArchiveHash string `json:"archive_sha256"`
+	Version        string `json:"version"`
+	Tag            string `json:"tag"`
+	SHA256         string `json:"sha256"`
+	BinaryFile     string `json:"binary_file"`
+	BinaryURL      string `json:"binary_url"`
+	ArchiveFile    string `json:"archive_file"`
+	ArchiveHash    string `json:"archive_sha256"`
 	ArchiveURL     string `json:"archive_url"`
 	MetadataURL    string `json:"metadata_url"`
 	MetadataSHA256 string `json:"metadata_sha256"`
