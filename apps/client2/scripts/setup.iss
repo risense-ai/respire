@@ -226,9 +226,11 @@ end;
 procedure AddUserPath;
 var
   Path, NewPath, Entry: String;
+  HadPath: Boolean;
 begin
   Entry := PathEntry();
-  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+  HadPath := RegQueryStringValue(HKCU, 'Environment', 'Path', Path);
+  if not HadPath then
     Path := '';
   if Pos(';' + Lowercase(Entry) + ';', ';' + Lowercase(Trim(Path)) + ';') > 0 then begin
     { Keep any ownership marker from an earlier installation. }
@@ -238,12 +240,16 @@ begin
   NewPath := Trim(Path);
   if NewPath = '' then
     NewPath := Entry
+  else if Copy(NewPath, Length(NewPath), 1) = ';' then
+    NewPath := NewPath + Entry
   else
     NewPath := NewPath + ';' + Entry;
   if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
     RaiseException('Cannot update user PATH');
   if not RegWriteDWordValue(HKCU, 'Software\Respire\Installer', 'PathAdded', 1) then
     RaiseException('Cannot record user PATH ownership');
+  if not HadPath then
+    RegWriteDWordValue(HKCU, 'Software\Respire\Installer', 'PathWasAbsent', 1);
   BroadcastSettingChange;
   Log('added ' + Entry + ' to user PATH');
 end;
@@ -252,16 +258,21 @@ procedure RemoveUserPath;
 var
   Path, Rest, Piece, NewPath, Entry: String;
   P: Integer;
-  Found: Boolean;
+  Found, HadTrailingSemi: Boolean;
+  WasAbsent: Cardinal;
 begin
   if not UninstallPathAdded then
     Exit;
+  WasAbsent := 0;
+  RegQueryDwordValue(HKCU, 'Software\Respire\Installer', 'PathWasAbsent', WasAbsent);
   Entry := Lowercase(PathEntry());
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then begin
     RegDeleteValue(HKCU, 'Software\Respire\Installer', 'PathAdded');
+    RegDeleteValue(HKCU, 'Software\Respire\Installer', 'PathWasAbsent');
     Exit;
   end;
   Found := False;
+  HadTrailingSemi := (Path <> '') and (Copy(Path, Length(Path), 1) = ';');
   NewPath := '';
   Rest := Path;
   while Rest <> '' do begin
@@ -273,25 +284,28 @@ begin
       Piece := Rest;
       Rest := '';
     end;
-    Piece := Trim(Piece);
-    if Piece <> '' then begin
-      if Lowercase(Piece) = Entry then
-        Found := True
-      else begin
-        if NewPath <> '' then
-          NewPath := NewPath + ';';
-        NewPath := NewPath + Piece;
-      end;
+    if Lowercase(Trim(Piece)) = Entry then
+      Found := True
+    else if (Piece <> '') or (Rest <> '') then begin
+      if NewPath <> '' then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Piece;
     end;
   end;
+  if HadTrailingSemi and (NewPath <> '') then
+    NewPath := NewPath + ';';
   if not Found then begin
     RegDeleteValue(HKCU, 'Software\Respire\Installer', 'PathAdded');
+    RegDeleteValue(HKCU, 'Software\Respire\Installer', 'PathWasAbsent');
     Exit;
   end;
-  if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
+  if (NewPath = '') and (WasAbsent = 1) then
+    RegDeleteValue(HKCU, 'Environment', 'Path')
+  else if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
     RaiseException('Cannot update user PATH');
   if not RegDeleteValue(HKCU, 'Software\Respire\Installer', 'PathAdded') then
     RaiseException('Cannot clear user PATH ownership');
+  RegDeleteValue(HKCU, 'Software\Respire\Installer', 'PathWasAbsent');
   BroadcastSettingChange;
   Log('removed ' + PathEntry() + ' from user PATH');
 end;
