@@ -130,12 +130,19 @@ func Run(m *host.Manager, buildVersion string) {
 		},
 		ErrorHandler: func(err error) { log.Printf("desktop: %v", err) },
 	})
-	closeInstance, err := acquireInstanceControl(uniqueID, d.quitApp)
-	if err != nil {
-		log.Printf("instance control: %v", err)
-		return
-	}
-	defer closeInstance()
+	var (
+		closeInstance func()
+		instanceMu    sync.Mutex
+	)
+	defer func() {
+		instanceMu.Lock()
+		fn := closeInstance
+		closeInstance = nil
+		instanceMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}()
 	go func() {
 		d.updateMu.Lock()
 		defer d.updateMu.Unlock()
@@ -233,7 +240,17 @@ func Run(m *host.Manager, buildVersion string) {
 		d.window.Show()
 		d.window.Focus()
 	})
-	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { d.applyAppearance(); go d.background() })
+	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		if fn, err := acquireInstanceControl(uniqueID, d.quitApp); err != nil {
+			log.Printf("instance control: %v", err)
+		} else {
+			instanceMu.Lock()
+			closeInstance = fn
+			instanceMu.Unlock()
+		}
+		d.applyAppearance()
+		go d.background()
+	})
 	d.app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { d.applyAppearance() })
 	if err = d.app.Run(); err != nil {
 		log.Print(err)

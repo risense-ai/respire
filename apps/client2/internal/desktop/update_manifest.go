@@ -171,9 +171,15 @@ func isWindowsInstallerRelease(r *updater.Release) bool {
 func (p releaseProvider) Download(ctx context.Context, r *updater.Release, dst io.Writer, progress func(int64, int64)) error {
 	stored, exists := r.Metadata["respire.component-url"]
 	source, ok := stored.(string)
-	if !exists || !ok || r.Artifact.Filename != host.ClientAsset(r.Artifact.Platform, r.Artifact.Arch) ||
+	expectedFilename := host.ClientAsset(r.Artifact.Platform, r.Artifact.Arch)
+	maxSize := int64(256 << 20)
+	if isWindowsInstallerRelease(r) {
+		expectedFilename = "respire-windows-" + r.Artifact.Arch + "-setup.exe"
+		maxSize = 512 << 20
+	}
+	if !exists || !ok || r.Artifact.Filename != expectedFilename ||
 		r.Verification == nil || r.Verification.DigestAlgo != "sha256" || len(r.Verification.Digest) != sha256.Size ||
-		r.Artifact.Size <= 0 || r.Artifact.Size > 256<<20 ||
+		r.Artifact.Size <= 0 || r.Artifact.Size > maxSize ||
 		source != "https://github.com/risense-ai/respire/releases/download/client2-v"+r.Version+"/"+r.Artifact.Filename {
 		return errors.New("Invalid bound Client2 component download")
 	}
