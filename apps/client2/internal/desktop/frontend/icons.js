@@ -8,7 +8,7 @@ export const hostIcons = {
   "claude-code": { img: "icons/claudecode-color.svg" },
   "claude-desktop": { img: "icons/claude-color.svg" },
   antigravity: { img: "icons/antigravity.svg" },
-  vscode: { img: "icons/vscode.png" },
+  vscode: { img: "icons/vscode-color.svg" },
   codebuddy: { img: "icons/codebuddy-color.svg" },
   workbuddy: { img: "icons/workbuddy-color.svg" },
   deepseek: { img: "icons/deepseek-color.svg" },
