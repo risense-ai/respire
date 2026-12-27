@@ -132,7 +132,12 @@ func (d *desktop) applyWindowsInstaller(parent context.Context, release *updater
 	}()
 	p := newReleaseProvider(d.m.HTTPClient, d.m.Preferences, d.m.GitHubDownloadCandidates)
 	canRestart := func() bool {
-		return !d.m.HasActiveOperations() && !d.m.TaskSnapshot().Busy
+		if d.m.HasActiveOperations() || d.m.TaskSnapshot().Busy {
+			return false
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.clientVersion != "" && d.clientSource == release.Channel && d.clientRelease == release
 	}
 	return installWindowsUpdate(ctx, p, release, dir, hasArg("--tray"), canRestart, launchWindowsInstaller, d.quitApp)
 }

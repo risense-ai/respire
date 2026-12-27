@@ -7,11 +7,27 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
+var procCreateMutexW = windows.NewLazySystemDLL("kernel32.dll").NewProc("CreateMutexW")
+
 const defaultClient2UniqueID = "ai.risense.respire.client2"
+
+func createNamedMutex(name *uint16) (windows.Handle, error) {
+	r1, _, errno := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(name)))
+	handle := windows.Handle(r1)
+	if handle == 0 {
+		return 0, fmt.Errorf("acquire desktop instance: %w", errno)
+	}
+	if errno == windows.ERROR_ALREADY_EXISTS {
+		windows.CloseHandle(handle)
+		return 0, fmt.Errorf("acquire desktop instance: %w", errno)
+	}
+	return handle, nil
+}
 
 func defaultInstancePIDPath() string {
 	root := os.Getenv("LOCALAPPDATA")
@@ -33,12 +49,9 @@ func acquireInstanceControl(uniqueID string, onQuit func()) (func(), error) {
 		return nil, err
 	}
 	// The handle keeps the named object alive; no thread-affine ownership is needed.
-	mutex, err := windows.CreateMutex(nil, false, name)
+	mutex, err := createNamedMutex(name)
 	if err != nil {
-		if mutex != 0 {
-			windows.CloseHandle(mutex)
-		}
-		return nil, fmt.Errorf("acquire desktop instance: %w", err)
+		return nil, err
 	}
 	name, err = windows.UTF16PtrFromString(quitName)
 	if err != nil {

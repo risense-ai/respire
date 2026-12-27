@@ -43,7 +43,7 @@ DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableFinishedPage=yes
 AppMutex=Local\RespireClient2Singleton
-CloseApplications=no
+CloseApplications=yes
 RestartApplications=no
 AllowNoIcons=yes
 Compression=lzma2/max
@@ -329,10 +329,8 @@ begin
     AddUserPath;
     if FreshInstall then
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'respire');
-    if WebView2Failed then begin
-      WizardForm.FinishedLabel.Caption := ExpandConstant('{cm:WebView2ManualNote}');
-      WizardForm.FinishedLabel.Height := ScaleY(60);
-    end;
+    if WebView2Failed and (not WizardSilent) then
+      MsgBox(ExpandConstant('{cm:WebView2ManualNote}'), mbInformation, MB_OK);
   end;
 end;
 

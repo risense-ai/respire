@@ -7,6 +7,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -41,8 +43,9 @@ type runtimePlan struct {
 	BinaryURL   string `json:"binary_url"`
 	ArchiveFile string `json:"archive_file"`
 	ArchiveHash string `json:"archive_sha256"`
-	ArchiveURL  string `json:"archive_url"`
-	MetadataURL string `json:"metadata_url"`
+	ArchiveURL     string `json:"archive_url"`
+	MetadataURL    string `json:"metadata_url"`
+	MetadataSHA256 string `json:"metadata_sha256"`
 }
 
 // readInput accepts https URLs (real release sources) and plain paths
@@ -195,6 +198,7 @@ func main() {
 		fail("CLI %s: %v", cliLatest.Tag, err)
 	}
 
+	runtimeMetaHash := sha256.Sum256(runtimeBuild)
 	plan := fetchPlan{
 		SchemaVersion: 1, Target: *target, Channel: *channel,
 		CLI: cliPlan{
@@ -205,7 +209,7 @@ func main() {
 			Version: meta.RuntimeVersion, Tag: meta.Tag, SHA256: meta.BinaryHash,
 			BinaryFile: meta.Binary, BinaryURL: runtimeBinaryURL,
 			ArchiveFile: meta.ArchiveFile, ArchiveHash: meta.ArchiveHash, ArchiveURL: runtimeArchiveURL,
-			MetadataURL: runtimeBuildURL,
+			MetadataURL: runtimeBuildURL, MetadataSHA256: hex.EncodeToString(runtimeMetaHash[:]),
 		},
 	}
 	enc := json.NewEncoder(os.Stdout)

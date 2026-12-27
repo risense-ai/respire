@@ -68,8 +68,9 @@ func TestNoUnconfiguredExecCommandInDesktop(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// These commands intentionally launch a file browser or an interactive feedback terminal.
-		allowed := relative == "business.go" || relative == "feedback_launch.go"
+		// These commands intentionally launch a file browser, an interactive feedback terminal,
+		// or a verified Windows installer update package.
+		allowed := relative == "business.go" || relative == "feedback_launch.go" || relative == "update_installer_windows.go"
 		ast.Inspect(file, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
 			if !ok {

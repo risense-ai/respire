@@ -123,6 +123,12 @@ func (d *desktop) applyUpdates(ctx context.Context) error {
 			if runtimePending || d.m.HasActiveOperations() || d.m.TaskSnapshot().Busy {
 				return true, nil
 			}
+			d.mu.Lock()
+			stillPending := d.clientVersion != "" && d.clientSource == channel && d.clientRelease == release
+			d.mu.Unlock()
+			if !stillPending {
+				return true, nil
+			}
 			return true, d.applyWindowsInstaller(ctx, release)
 		}
 		d.mu.Lock()

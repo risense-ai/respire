@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -24,6 +25,8 @@ func TestInstanceControlQuitAndRelease(t *testing.T) {
 	if duplicate, err := acquireInstanceControl(id, func() {}); err == nil {
 		duplicate()
 		t.Fatal("second instance acquired the singleton")
+	} else if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		t.Fatalf("expected ERROR_ALREADY_EXISTS, got %v", err)
 	}
 	name, err := windows.UTF16PtrFromString(eventName)
 	if err != nil {
