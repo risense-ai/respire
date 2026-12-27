@@ -240,8 +240,6 @@ begin
   NewPath := Trim(Path);
   if NewPath = '' then
     NewPath := Entry
-  else if Copy(NewPath, Length(NewPath), 1) = ';' then
-    NewPath := NewPath + Entry
   else
     NewPath := NewPath + ';' + Entry;
   if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath) then
