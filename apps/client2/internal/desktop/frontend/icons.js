@@ -5,14 +5,32 @@
 export const hostIcons = {
   dsh: { img: "icons/deepseek-color.svg" },
   codex: { img: "icons/codex-color.svg" },
-  claude: { img: "icons/claudecode-color.svg" },
+  "claude-code": { img: "icons/claudecode-color.svg" },
+  "claude-desktop": { img: "icons/claude-color.svg" },
+  antigravity: { img: "icons/antigravity.svg" },
+  vscode: { img: "icons/vscode-color.svg" },
   codebuddy: { img: "icons/codebuddy-color.svg" },
   workbuddy: { img: "icons/workbuddy-color.svg" },
   deepseek: { img: "icons/deepseek-color.svg" },
   qwen: { img: "icons/qwen-color.svg" },
   doubao: { img: "icons/doubao-color.svg" },
   zcode: { img: "icons/zcode.png" },
-  kimi: { img: "icons/kimi-code-desktop.png" },
+  "kimi-code": { img: "icons/kimi-code-desktop.png" },
+  omp: {
+    svg: `<svg aria-hidden="true" viewBox="0 0 120 90" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M30 18h45v15H60v15H45v30H30V18zm15 15v15h15V33H45zm30 15h15v30H75V48z"/><defs><mask id="omp-plugin-pins"><rect x="71" y="55" width="20" height="16" rx="3" fill="white"/><circle cx="77" cy="63" r="2" fill="black"/><circle cx="85" cy="63" r="2" fill="black"/></mask></defs><rect x="71" y="55" width="20" height="16" rx="3" fill="#f97316" mask="url(#omp-plugin-pins)"/><g fill="#f97316"><circle cx="18" cy="14" r="2"/><circle cx="102" cy="14" r="2"/></g></svg>`,
+  },
+  dimcode: {
+    svg: `<svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M3.12109 11.0078H1.99902V5.49316H3.12109V11.0078ZM3.7041 5.49316C4.91979 5.49316 5.31142 5.57449 5.80762 5.7373C6.50208 5.97365 6.85299 6.40958 6.86133 7.04492V9.45605C6.86125 10.207 6.37767 10.6797 5.41016 10.874C4.95546 10.9633 4.69632 11.0078 3.7041 11.0078V10.6064C4.72131 10.6064 4.95994 10.5507 5.34863 10.4404C5.91072 10.2671 6.19576 9.93907 6.2041 9.45605V7.04492C6.20402 6.4883 5.83211 6.13886 5.08789 5.99707C4.74057 5.93405 4.58897 5.89978 3.7041 5.89453V5.49316ZM9.16797 5.49316V11.0078H8.0459V5.49316H9.16797ZM14 6.79297V11.0078H12.8779V8.0791L13.8877 6.79297H14ZM14 5.49316V5.7373L11.3594 8.97852H10.7852L9.74219 6.94531V6.07812H9.86719L11.0723 8.33203L13.4258 5.49316H14Z"/></svg>`,
+  },
+  cursor: {
+    svg: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z"/></svg>`,
+  },
+  windsurf: {
+    svg: `<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M23.78 5.004h-.228a2.187 2.187 0 00-2.18 2.196v4.912c0 .98-.804 1.775-1.76 1.775a1.818 1.818 0 01-1.472-.773L13.168 5.95a2.197 2.197 0 00-1.81-.95c-1.134 0-2.154.972-2.154 2.173v4.94c0 .98-.797 1.775-1.76 1.775-.57 0-1.136-.289-1.472-.773L.408 5.098C.282 4.918 0 5.007 0 5.228v4.284c0 .216.066.426.188.604l5.475 7.889c.324.466.8.812 1.351.938 1.377.316 2.645-.754 2.645-2.117V11.89c0-.98.787-1.775 1.76-1.775h.002c.586 0 1.135.288 1.472.773l4.972 7.163a2.15 2.15 0 001.81.95c1.158 0 2.151-.973 2.151-2.173v-4.939c0-.98.787-1.775 1.76-1.775h.194c.122 0 .22-.1.22-.222V5.225a.221.221 0 00-.22-.222z"/></svg>`,
+  },
+  zed: {
+    svg: `<svg aria-hidden="true" viewBox="0 0 96 96" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M9 6C7.34315 6 6 7.34315 6 9V75H0V9C0 4.02944 4.02944 0 9 0H89.3787C93.3878 0 95.3955 4.84715 92.5607 7.68198L43.0551 57.1875H57V51H63V58.6875C63 61.1728 60.9853 63.1875 58.5 63.1875H37.0551L26.7426 73.5H73.5V36H79.5V73.5C79.5 76.8137 76.8137 79.5 73.5 79.5H20.7426L10.2426 90H87C88.6569 90 90 88.6569 90 87V21H96V87C96 91.9706 91.9706 96 87 96H6.62132C2.61224 96 0.604504 91.1529 3.43934 88.318L52.7574 39H39V45H33V37.5C33 35.0147 35.0147 33 37.5 33H58.7574L69.2574 22.5H22.5V60H16.5V22.5C16.5 19.1863 19.1863 16.5 22.5 16.5H75.2574L85.7574 6H9Z"/></svg>`,
+  },
   opencode: {
     svg: `<svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"></path></svg>`,
   },

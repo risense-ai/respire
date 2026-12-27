@@ -57,11 +57,12 @@ try {
   run(process.execPath, ["scripts/test-quickpanel-e2e.mjs"]);
   run(process.execPath, ["scripts/test-core-flows-e2e.mjs"]);
   run(process.execPath, ["scripts/test-v1-flows-e2e.mjs"]);
+  // Settings has no LAN controls; Developer & Agent owns the bilingual LAN/token flow.
   run(process.execPath, ["scripts/test-settings-lan-e2e.mjs"]);
   run(process.execPath, ["scripts/test-settings-minimal-e2e.mjs"]);
   run(process.execPath, ["scripts/test-telemetry-e2e.mjs"]);
   run(process.execPath, ["scripts/test-feedback-e2e.mjs"]);
-  // Read-only discovery, English prompt copying, focus refresh and onboarding (en/zh).
+  // All 19 catalog logos, read-only discovery, prompt copying, MCP and onboarding (en/zh).
   run(process.execPath, ["scripts/test-integrations-stream-e2e.mjs"]);
   run(process.execPath, ["scripts/test-layout-stability-e2e.mjs"]);
   run(process.execPath, ["scripts/test-desktop-text-overflow-e2e.mjs"]);

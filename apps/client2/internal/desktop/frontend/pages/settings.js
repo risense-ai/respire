@@ -17,7 +17,6 @@ select,
 import { heading } from "./overview.js";
 import { storagePanel } from "./storage.js";
 import { proxyRows } from "../ui/proxy.js";
-import { lanPanel } from "./settings-lan.js";
 import { telemetryPanel } from "./settings-telemetry.js";
 import { currentLanguage, t } from "../ui/i18n.js";
 
@@ -216,11 +215,9 @@ $("[data-about-version]", root).innerHTML = pairs([
 const proxy = state.proxy || {};
 $("[data-proxy]", root).innerHTML = pairs(proxyRows(proxy));
 storage.update();
-lan.update(state.lan || {});
 telemetry.update();
 }
 const storage = storagePanel(root, ctx);
-const lan = lanPanel(root, ctx);
 const telemetry = telemetryPanel(root, ctx);
 update();
 return {

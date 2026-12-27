@@ -1,6 +1,31 @@
 import { h, api, action, confirm, notify, panel, pairs } from "./core.js";
 import { t } from "./i18n.js";
-import { lanRows } from "../pages/settings-lan.js";
+
+const TOKEN_SOURCE_LABELS = {
+  hash: "Configured (stored hash)",
+  env: "Configured (environment variable)",
+  invalid: "Invalid configuration",
+  none: "Not configured",
+};
+
+export function lanRows(lan = {}, tr = t) {
+  const enabled = Boolean(lan.lanEnabled);
+  const configured = Boolean(lan.lanConfigured);
+  let statusText = enabled
+    ? tr("Enabled (0.0.0.0)")
+    : tr("Disabled (127.0.0.1 only)");
+  if (configured !== enabled) {
+    statusText = configured
+      ? tr("Configured (pending restart)")
+      : tr("Disabled (pending restart)");
+  }
+  const sourceKey = lan.lanTokenSource || "none";
+  const tokenText = tr(TOKEN_SOURCE_LABELS[sourceKey] || TOKEN_SOURCE_LABELS.none);
+  return [
+    [tr("LAN listener"), statusText],
+    [tr("Access token"), tokenText],
+  ];
+}
 
 export function mcpPanel(root, ctx) {
   let lan = {}, mcpState = {}, visibleOnceToken = "", disposed = false;
@@ -8,9 +33,10 @@ export function mcpPanel(root, ctx) {
   const section = document.createElement("section");
   section.className = "section-gap";
   section.dataset.mcpPanel = "1";
-  section.innerHTML = panel(t("MCP Server"),
+  section.dataset.lanPanel = "1";
+  section.innerHTML = panel(t("MCP & LAN Access"),
     `<div data-mcp-status></div>` +
-    `<div class="setting-row"><div><strong>${h(t("Allow LAN access (0.0.0.0)"))}</strong><p>${h(t("Local 127.0.0.1 connects without a token; LAN clients require a Bearer token."))}</p></div><input type="checkbox" data-lan-toggle aria-label="${h(t("Allow LAN access (0.0.0.0)"))}"></div>` +
+    `<div class="setting-row"><div><strong>${h(t("Allow LAN devices & Agents"))}</strong><p>${h(t("Localhost connects without a token; when enabled, other LAN machines or Agents can connect using an access token."))}</p></div><input type="checkbox" data-lan-toggle aria-label="${h(t("Allow LAN devices & Agents"))}"></div>` +
     `<div class="panel-body lan-actions">` +
     `<button type="button" class="primary" data-copy-local-mcp>${h(t("Copy Local MCP Config"))}</button>` +
     `<button type="button" data-copy-lan-mcp>${h(t("Copy LAN MCP Config"))}</button>` +
