@@ -165,6 +165,7 @@ func (d *desktop) buildStateSnapshot(ctx context.Context) (map[string]any, error
 		state["serverAddress"] = address
 	}
 	d.telemetry.observeState(state)
+	d.telemetry.observeRuntimeHealth(d, state)
 	return state, nil
 }
 

@@ -43,16 +43,19 @@ type telemetryStore struct {
 }
 
 type telemetryHub struct {
-	mu         sync.Mutex
-	flushMu    sync.Mutex
-	loaded     bool
-	loadErr    error
-	store      telemetryStore
-	config     telemetryConfig
-	scope      string
-	switches   map[string]bool
-	cancel     context.CancelFunc
-	generation uint64
+	mu              sync.Mutex
+	flushMu         sync.Mutex
+	loaded          bool
+	loadErr         error
+	store           telemetryStore
+	config          telemetryConfig
+	scope           string
+	switches        map[string]bool
+	runtimeInstance string
+	runtimePhases   map[string]int
+	runtimeSeen     map[string]struct{}
+	cancel          context.CancelFunc
+	generation      uint64
 }
 
 func telemetryDay(now time.Time) string { return now.UTC().Format("2006-01-02") }
@@ -237,6 +240,9 @@ func (h *telemetryHub) disableAndPurge(d *desktop) error {
 	h.config = telemetryConfig{}
 	h.scope = ""
 	h.switches = nil
+	h.runtimeInstance = ""
+	h.runtimePhases = nil
+	h.runtimeSeen = nil
 	h.loaded, h.loadErr = false, nil
 	if d.m != nil && d.m.Root != "" {
 		if err := os.Remove(telemetryPath(d)); err != nil && !errors.Is(err, os.ErrNotExist) {

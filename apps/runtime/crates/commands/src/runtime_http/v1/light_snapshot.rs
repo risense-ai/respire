@@ -23,13 +23,22 @@ static UPDATED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// changes the epoch; idle ticks perform no SQLite or Core work.
 pub(super) fn refresh(store: Option<&LocalStore>, ownership: &LibraryLock) {
     let Some(store) = store else { clear(); return };
+    if !crate::rpc_serve::startup_complete() || !crate::rpc_serve::store_ready()
+        || crate::rpc_worker::STOPPING.load(std::sync::atomic::Ordering::Acquire)
+    {
+        clear();
+        return;
+    }
+    let Some(vault_epoch) = respire_app::auth::runtime_session_epoch() else { clear(); return };
+    let generation = crate::rpc_worker::wire_generation();
+    let epoch = local::status_snapshot_epoch();
+    let now = Instant::now();
+    if SNAPSHOT.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|s|
+        s.current(generation, vault_epoch, epoch, now))) {
+        return;
+    }
     let observed = crate::rpc_serve::try_verified_owner_scope(|account, profile, instance, generation, vault_epoch| {
         let epoch = local::status_snapshot_epoch();
-        let current = SNAPSHOT.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|s|
-            s.account == account && s.profile == profile && s.instance == instance &&
-            s.generation == generation && s.vault_epoch == vault_epoch && s.epoch == epoch &&
-            !s.refresh_due(Instant::now())));
-        if current { return; }
         if !ownership.protects(profile).unwrap_or(false) { return; }
         let mut snapshot = Snapshot { account:account.to_owned(), profile:profile.to_owned(), instance, generation, vault_epoch, epoch,
             active:None, spaces:HashMap::new(), retry_at:None, error:None };
@@ -62,9 +71,14 @@ pub(super) fn refresh(store: Option<&LocalStore>, ownership: &LibraryLock) {
     if matches!(observed, Ok(None)) { clear(); }
 }
 
-fn clear() { if let Ok(mut slot) = SNAPSHOT.lock() { *slot = None; } }
+pub(super) fn clear() { if let Ok(mut slot) = SNAPSHOT.lock() { *slot = None; } }
 
 impl Snapshot {
+    fn current(&self, generation: u64, vault_epoch: uuid::Uuid, epoch: u64, now: Instant) -> bool {
+        self.generation == generation && self.vault_epoch == vault_epoch && self.epoch == epoch
+            && !self.refresh_due(now)
+    }
+
     fn refresh_due(&self, now: Instant) -> bool {
         self.retry_at.is_some_and(|retry| now >= retry)
     }

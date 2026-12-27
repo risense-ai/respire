@@ -4,6 +4,25 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PROBLEM_PHASES: [(&str, AtomicU64); 5] = [
+    ("queue_full", AtomicU64::new(0)),
+    ("queue_timeout", AtomicU64::new(0)),
+    ("check_timeout", AtomicU64::new(0)),
+    ("store_not_ready", AtomicU64::new(0)),
+    ("commit_unknown", AtomicU64::new(0)),
+];
+
+pub(in crate::runtime_http) fn diagnostics() -> serde_json::Value {
+    let phases: serde_json::Map<_, _> = PROBLEM_PHASES.iter()
+        .map(|(name, count)| (name.to_string(), json!(count.load(Ordering::Relaxed))))
+        .collect();
+    json!({
+        "problem_phases": phases,
+        "publication": super::rest_dispatch::device_space_publication::publication_diagnostics(),
+    })
+}
 
 #[derive(Debug)]
 pub(in crate::runtime_http) struct Problem {
@@ -131,6 +150,9 @@ impl Problem {
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         if let Some(phase) = self.phase {
+            if let Some((_, count)) = PROBLEM_PHASES.iter().find(|(name, _)| *name == phase) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
             respire_logging::warn(format_args!("code={} phase={} elapsed_ms={}",
                 self.code, phase, self.started.elapsed().as_millis()));
         }

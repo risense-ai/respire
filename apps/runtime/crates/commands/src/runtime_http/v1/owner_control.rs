@@ -137,22 +137,25 @@ impl OwnerDispatch {
             super::operations::backup_import::reap_stale();
         }
         super::light_snapshot::refresh(store, ownership);
-        match self.receiver.try_recv() {
-            Ok(DispatchWork::SoftLogout(work)) => {
-                if work.begin_drain(ownership) { return Some(work); }
+        for _ in 0..WORK_LIMIT {
+            match self.receiver.try_recv() {
+                Ok(DispatchWork::SoftLogout(work)) => {
+                    if work.begin_drain(ownership) { return Some(work); }
+                }
+                Ok(DispatchWork::Scoped(work)) => service_work(work, store, ownership),
+                Ok(DispatchWork::Local(work)) => self.pending_local.push_back(work),
+                Ok(DispatchWork::ModelSwitch(work)) if self.switching.is_none() => {
+                    self.switching = work.launch(store, ownership);
+                }
+                Ok(DispatchWork::ModelSwitch(_)) => {}
+                Err(_) => break,
             }
-            Ok(DispatchWork::Scoped(work)) => service_work(work, store, ownership),
-            Ok(DispatchWork::Local(work)) => self.pending_local.push_back(work),
-            Ok(DispatchWork::ModelSwitch(work)) if self.switching.is_none() => {
-                self.switching = work.launch(store, ownership);
-            }
-            Ok(DispatchWork::ModelSwitch(_)) | Err(_) => {}
         }
-        // Check control work before retrying one local request. The permit
-        // bounds queued plus deferred work, and a retry never waits on the gate.
-        if let Some((work, permit)) = self.pending_local.pop_front() {
+        for _ in 0..self.pending_local.len() {
+            let Some((work, permit)) = self.pending_local.pop_front() else { break };
             if let Some(pending) = super::rest_dispatch::service(work, store, ownership) {
                 self.pending_local.push_front((pending, permit));
+                break;
             }
         }
         if self.switching.as_mut().is_some_and(|switch| switch.tick(store, ownership)) {
@@ -177,6 +180,7 @@ pub(super) fn dispatch_live() -> bool {
 }
 
 pub(crate) fn revoke() {
+    super::light_snapshot::clear();
     if let Ok(mut slot) = ACTIVE.lock() {
         *slot = None;
     }
@@ -346,15 +350,19 @@ pub(super) async fn bounded_on<T: Send + 'static>(
     }
 }
 
+fn send_dispatch(work: DispatchWork) -> V1Result<()> {
+    QUEUE.get().ok_or_else(busy)?.try_send(work).map_err(|_| busy())?;
+    crate::rpc_serve::wake_dispatcher();
+    Ok(())
+}
+
 pub(super) fn enqueue_rest(work: super::rest_dispatch::Work) -> V1Result<()> {
-    let sender = QUEUE.get().ok_or_else(super::transport::unavailable)?;
     let permit = LOCAL_BUDGET.try_acquire().map_err(|_| busy())?;
-    sender.try_send(DispatchWork::Local((work, permit))).map_err(|_| busy())
+    send_dispatch(DispatchWork::Local((work, permit)))
 }
 
 pub(super) fn enqueue_model_switch(work: super::operations::model_switch::PendingSwitch) -> V1Result<()> {
-    let sender = QUEUE.get().ok_or_else(super::transport::unavailable)?;
-    sender.try_send(DispatchWork::ModelSwitch(Box::new(work))).map_err(|_| busy())
+    send_dispatch(DispatchWork::ModelSwitch(Box::new(work)))
 }
 
 pub(super) async fn submit(
@@ -367,17 +375,8 @@ pub(super) async fn submit(
         return Err(busy().with_phase_since("queue_timeout", started));
     }
     let is_create_grant = matches!(call, OwnerCall::CreateGrant { .. });
-    let sender = QUEUE.get().ok_or_else(unavailable)?;
     let (reply, receiver) = oneshot::channel();
-    sender
-        .try_send(DispatchWork::Scoped(Work {
-            call,
-            auth,
-            started,
-            deadline,
-            reply,
-        }))
-        .map_err(|_| busy())?;
+    send_dispatch(DispatchWork::Scoped(Work { call, auth, started, deadline, reply }))?;
     match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), receiver).await {
         Ok(Ok(result)) => result,
         _ if is_create_grant => Err(Problem::new(
@@ -541,9 +540,9 @@ pub(super) async fn host_logout(request: axum::extract::Request, peer: std::net:
             binding: ControlBinding { installation_root: root, profile: live.canonical_profile.clone(),
                 launch_id: live.instance.to_string(), expected_account_id: Some(account_id) },
             identity: identity.clone(), source_identity: identity, operation: HostIdentityWriteOperation::Logout { full: false } };
-        QUEUE.get().ok_or_else(unavailable)?.try_send(DispatchWork::SoftLogout(SoftLogout {
+        send_dispatch(DispatchWork::SoftLogout(SoftLogout {
             owner: live.clone(), id: id.to_string(), key: id.to_string(), params, reply: send,
-        })).map_err(|_| busy())
+        }))
     })).await?;
     tokio::time::timeout(Duration::from_secs(30), receive).await.map_err(|_| busy())?
         .map_err(|_| busy())?.map_err(|_| busy())?;

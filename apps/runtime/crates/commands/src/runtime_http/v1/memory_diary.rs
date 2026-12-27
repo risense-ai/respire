@@ -2,7 +2,7 @@
 use respire_app::{
     memory::Kind,
     service,
-    transport::{local::LocalStore, MemoryTransport},
+    transport::local::LocalStore,
     MemoryEngine, MemoryEntry, SessionKeys, StoredMemory,
 };
 
@@ -40,8 +40,8 @@ pub(super) fn prepare_create_diary(
         let user = crate::util::current_user();
         let (track_id, track_title) = crate::engine::diary_track_identity(&user, &day);
         let marker = crate::engine::diary_track_marker(&day);
-        let all = store.all(false)?;
-        let tracks = crate::engine::select_diary_tracks(&all, &track_id, &track_title, |memory| {
+        let rows = store.active_diary_tracks(&track_id, &track_title)?;
+        let tracks = crate::engine::select_diary_tracks(&rows, &track_id, &track_title, |memory| {
             if memory.id != track_id && memory.local_importance != "trivial" {
                 return Ok(false);
             }
@@ -86,6 +86,7 @@ pub(super) fn prepare_create_diary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use respire_app::transport::MemoryTransport;
     use crate::runtime_http::v1::writes::memory_fields;
     use chrono::TimeZone;
     use respire_app::{memory::bge::BgeEmbedder, MemoryEntry};

@@ -38,6 +38,7 @@ const CHILD: &str = "RSRS_CARD_010_SSE_CHILD";
 pub(super) const TOKEN: &str = "fixture-runtime-bearer";
 const NEXT_TOKEN: &str = "fixture-rotated-bearer";
 const WAIT: Duration = Duration::from_secs(5);
+const PUBLICATION_WAIT: Duration = Duration::from_secs(15);
 pub(super) const BOUND: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 32100);
 
@@ -394,7 +395,7 @@ pub(super) async fn send(
     request
         .extensions_mut()
         .insert(ConnectInfo(crate::network::Peer(BOUND)));
-    Ok(tokio::time::timeout(WAIT, app.clone().oneshot(request)).await??)
+    Ok(tokio::time::timeout(PUBLICATION_WAIT, app.clone().oneshot(request)).await??)
 }
 
 async fn json_response(response: Response, status: StatusCode) -> Result<Value> {

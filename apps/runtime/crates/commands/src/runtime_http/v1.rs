@@ -54,7 +54,7 @@ mod owner_scope;
 mod private_backup_route;
 mod private_model_install;
 mod private_model_route;
-mod problem;
+pub(super) mod problem;
 mod reads;
 #[path = "v1/light_snapshot.rs"]
 mod light_snapshot;

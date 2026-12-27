@@ -160,6 +160,7 @@ fn reserved_background_index_tracks_and_cancels_through_commit_final() -> anyhow
 #[test]
 fn admission_gate_allows_single_admit_only() {
     let admission = crate::runtime_http::v1::rest_dispatch::Admission::default();
+    admission.begin_prepare_for_test();
     assert!(admission.admit());
     assert!(!admission.admit());
 }
@@ -180,6 +181,7 @@ fn busy_slot_returns_operation_in_progress_without_admitting() -> anyhow::Result
         .ok_or_else(|| anyhow::anyhow!("slot should be free"))?;
     for _ in 0..130 {
         let admission = crate::runtime_http::v1::rest_dispatch::Admission::default();
+        admission.begin_prepare_for_test();
         let mut store_prepared = false;
         let err = match super::prepare_rebuild_admission(&scope, true, &admission, || {
             store_prepared = true;
@@ -200,6 +202,7 @@ fn busy_slot_returns_operation_in_progress_without_admitting() -> anyhow::Result
 
     // If store preparation fails after slot/lease reservation, RAII releases both.
     let admission = crate::runtime_http::v1::rest_dispatch::Admission::default();
+    admission.begin_prepare_for_test();
     assert!(super::prepare_rebuild_admission::<()>(&scope, true, &admission, || Err(super::unavailable())).is_err());
     assert!(RebuildLease::try_acquire().is_some());
     assert!(crate::model_progress::Operation::try_reserve_background_index("op-after-fail".into())?.is_some());
@@ -342,6 +345,7 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
             drop(bg_slot);
             let nested = vault.with_device_space_store(&target, || true, |_| {
                 let admission = crate::runtime_http::v1::rest_dispatch::Admission::default();
+                admission.begin_prepare_for_test();
                 let mut touched_store = false;
                 let err = match super::prepare_rebuild_admission(
                     &RestScope::receipt_fixture(),

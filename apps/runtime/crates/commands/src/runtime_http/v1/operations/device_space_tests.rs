@@ -149,7 +149,7 @@ async fn timed_out_preparation_never_publishes(
             let result = ctx.library.create_device_space(
                 ctx.ownership, "expired isolated fixture".to_owned(), || true, || {
                     let _ = staged_tx.send(());
-                    resume_rx.recv_timeout(WAIT).is_ok() && ctx.may_commit() && admission.admit()
+                    resume_rx.recv_timeout(PUBLICATION_WAIT).is_ok() && ctx.may_commit() && admission.admit()
                 },
             );
             let _ = done_tx.send(result.is_err());
@@ -159,7 +159,7 @@ async fn timed_out_preparation_never_publishes(
     tokio::time::timeout(WAIT, staged_rx).await??;
     // The worker has fully staged both SQLite and receipt but cannot yet admit.
     // Do not release it until the receiving request has definitively timed out.
-    let deadline = tokio::time::timeout(WAIT, request).await??;
+    let deadline = tokio::time::timeout(PUBLICATION_WAIT, request).await??;
     assert_eq!(
         deadline.err().context("unadmitted prepare must time out")?.into_response().status(),
         StatusCode::SERVICE_UNAVAILABLE
@@ -485,7 +485,7 @@ async fn expired_delete_cannot_retire(raw: &str) -> Result<()> {
     let request = tokio::spawn(rest_dispatch::submit_device_space_delete(scope, move |ctx, admission| {
         let result = ctx.library.delete_device_space(ctx.ownership, &raw, || {
             let _ = ready.send(());
-            release.recv_timeout(WAIT).is_ok() && ctx.may_commit() && admission.admit()
+            release.recv_timeout(PUBLICATION_WAIT).is_ok() && ctx.may_commit() && admission.admit()
         });
         let _ = done.send(result.is_err());
         match result {
@@ -494,7 +494,7 @@ async fn expired_delete_cannot_retire(raw: &str) -> Result<()> {
         }
     }));
     tokio::time::timeout(WAIT, staged).await??;
-    let response = tokio::time::timeout(WAIT, request).await??;
+    let response = tokio::time::timeout(PUBLICATION_WAIT, request).await??;
     assert_eq!(response.err().context("unadmitted deletion must time out")?.into_response().status(),
         StatusCode::SERVICE_UNAVAILABLE);
     resume.send(())?;

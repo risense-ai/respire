@@ -212,3 +212,41 @@ func TestTelemetryConfigScopeChangesInvalidateCachedSelectionAndSync(t *testing.
 		})
 	}
 }
+
+func TestRuntimeHealthPhaseDeltas(t *testing.T) {
+	d := newTelemetryDesktop(t)
+	h := &d.telemetry
+	observe := func(instance string, queued any, checks int) {
+		phases := map[string]any{"queue_timeout": queued, "check_timeout": checks, "unknown": checks, "queue_full": 1.5}
+		h.observeRuntimeHealth(d, map[string]any{"health": map[string]any{
+			"instance_id": instance, "http_v1": map[string]any{"problem_phases": phases},
+		}})
+	}
+	observe("", 100, 10)
+	observe("first", 42.0, 3)
+	assertTelemetryOperationActions(t, d, map[string]int{})
+	observe("first", 45.0, 5)
+	observe("first", 45, 5)
+	observe("first", 40, 2)
+	observe("first", 46, 6)
+	const queue = "runtime.http_problem.queue_timeout"
+	const check = "runtime.http_problem.check_timeout"
+	assertTelemetryOperationActions(t, d, map[string]int{queue: 4, check: 3})
+	h.observeRuntimeHealth(d, map[string]any{"health": json.RawMessage(`{
+		"instance_id":"second","http_v1":{"problem_phases":{"queue_timeout":2,"check_timeout":1}}
+	}`)})
+	assertTelemetryOperationActions(t, d, map[string]int{queue: 6, check: 4})
+	observe("first", 47, 7)
+	observe("second", 2, 1)
+	assertTelemetryOperationActions(t, d, map[string]int{queue: 6, check: 4})
+	observe("second", 200000, 1)
+	assertTelemetryOperationActions(t, d, map[string]int{queue: 100000, check: 4})
+	if err := h.disableAndPurge(d); err != nil {
+		t.Fatal(err)
+	}
+	if h.runtimeInstance != "" || h.runtimePhases != nil || h.runtimeSeen != nil {
+		t.Fatal("purge retained runtime counters")
+	}
+	observe("second", 200010, 2)
+	assertTelemetryOperationActions(t, d, map[string]int{})
+}

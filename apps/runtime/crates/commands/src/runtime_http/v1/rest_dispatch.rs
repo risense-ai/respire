@@ -103,13 +103,15 @@ where
         cancelled: Arc::clone(&cancelled),
     };
     let worker = Arc::clone(&admission);
-    let receiver = enqueue(scope, Access::Write, deadline, cancelled, move |ctx| {
+    let receiver = enqueue(scope, Access::Write, started, deadline, cancelled, Some(Arc::clone(&admission)), move |ctx| {
         run(ctx, &worker)
     })?;
-    await_publication(&admission, receiver, started, deadline, COMMIT_WAIT, unknown, allow_original).await
+    await_publication(&admission, receiver, started, deadline, PREPARE_WAIT, COMMIT_WAIT, unknown, allow_original).await
 }
 
-const REQUEST_WAIT: Duration = Duration::from_secs(2);
+const QUEUE_WAIT: Duration = Duration::from_secs(2);
+const REQUEST_WAIT: Duration = QUEUE_WAIT;
+const PREPARE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
@@ -144,6 +146,7 @@ pub(super) struct Work {
     started: Instant,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
+    admission: Option<Arc<Admission>>,
     complete: Completion,
 }
 
@@ -185,7 +188,7 @@ where
     let deadline = started + wait;
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel = CancelOnDrop(Arc::clone(&cancelled));
-    let receiver = enqueue(scope, access, deadline, cancelled, run)?;
+    let receiver = enqueue(scope, access, started, deadline, cancelled, None, run)?;
     match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), receiver).await {
         Ok(Ok(value)) => value,
         Ok(Err(_)) => Err(transport::unavailable()),
@@ -202,11 +205,14 @@ where
     T: Send + 'static,
     F: for<'a> FnOnce(&LibraryContext<'a>) -> V1Result<T> + Send + 'static,
 {
+    let started = Instant::now();
     enqueue(
         scope,
         Access::Write,
-        Instant::now() + REQUEST_WAIT,
+        started,
+        started + REQUEST_WAIT,
         Arc::new(AtomicBool::new(false)),
+        None,
         run,
     )?.blocking_recv().map_err(|_| transport::unavailable())?
 }
@@ -227,22 +233,24 @@ pub(super) fn enqueue_write_result<F>(
 where
     F: for<'a> FnOnce(&LibraryContext<'a>) -> V1Result<()> + Send + 'static,
 {
-    enqueue(scope, Access::Write, Instant::now() + REQUEST_WAIT,
-        Arc::new(AtomicBool::new(false)), run)
+    let started = Instant::now();
+    enqueue(scope, Access::Write, started, started + REQUEST_WAIT,
+        Arc::new(AtomicBool::new(false)), None, run)
 }
 
 fn enqueue<T, F>(
     scope: RestScope,
     access: Access,
+    started: Instant,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
+    admission: Option<Arc<Admission>>,
     run: F,
 ) -> V1Result<oneshot::Receiver<V1Result<T>>>
 where
     T: Send + 'static,
     F: for<'a> FnOnce(&LibraryContext<'a>) -> V1Result<T> + Send + 'static,
 {
-    let started = Instant::now();
     let (sender, receiver) = oneshot::channel();
     owner_control::enqueue_rest(Work {
         scope,
@@ -250,6 +258,7 @@ where
         started,
         deadline,
         cancelled,
+        admission,
         complete: Box::new(move |context| {
             let _ = sender.send(context.and_then(|context| run(&context)));
         }),
@@ -264,6 +273,7 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
         started,
         deadline,
         cancelled,
+        admission,
         complete,
     } = work;
     let mut complete = Some(complete);
@@ -296,6 +306,14 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
                     if expired() {
                         return Err(transport::unavailable().with_phase_since("queue_timeout", started));
                     }
+                    let deadline = if let Some(admission) = admission.as_ref() {
+                        let Some(prepare_deadline) = admission.begin_prepare(started, Instant::now(), PREPARE_WAIT) else {
+                            return Err(transport::unavailable().with_phase_since("queue_timeout", started));
+                        };
+                        prepare_deadline
+                    } else {
+                        deadline
+                    };
                     Ok(LibraryContext {
                         store,
                         ownership,
@@ -313,7 +331,7 @@ pub(super) fn service(work: Work, store: Option<&LocalStore>, ownership: &Librar
         if attempt.is_err() && !expired() {
             #[cfg(test)]
             super::writes::create_test_admission::note_deferred();
-            return complete.map(|complete| Work { scope, access, started, deadline, cancelled, complete });
+            return complete.map(|complete| Work { scope, access, started, deadline, cancelled, admission, complete });
         }
     }
     if let Some(done) = complete {

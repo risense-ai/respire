@@ -246,11 +246,7 @@ pub(super) fn verify_review_token(
 }
 
 fn has_active_important_memory(store: &LocalStore) -> anyhow::Result<bool> {
-    use respire_app::transport::MemoryTransport;
-    Ok(store
-        .all(false)?
-        .into_iter()
-        .any(|row| !row.deleted && row.local_importance == "important"))
+    store.has_active_important_memory()
 }
 
 #[allow(clippy::too_many_arguments)]

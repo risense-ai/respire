@@ -226,6 +226,7 @@ pub fn health_body() -> Value {
             "timing_scope": "queue admission to execution start; command execution to reply consumption",
         },
     });
+    body["http_v1"] = crate::runtime_http::http_v1_diagnostics();
     body["startup_complete"] = json!(startup_complete());
     body["runtime_unlock_schemas"] = json!([1, respire_protocol::credentials::RUNTIME_UNLOCK_SCHEMA_V2]);
     body["provider_status"] = json!(provider_status);
@@ -517,7 +518,7 @@ pub fn is_exclusive(args: &[String]) -> bool {
     )
 }
 
-fn wake_dispatcher() {
+pub(crate) fn wake_dispatcher() {
     if let Some(thread) = DISPATCH_THREAD.get() {
         thread.unpark();
     }
