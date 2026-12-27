@@ -105,10 +105,6 @@ async function open(page, name, locale, seed, origin = base, failInit = false) {
     } else if (compiled && !url.pathname.startsWith("/v1/") && !url.pathname.startsWith("/preview/")) {
       await routeBuild(route, url);
     } else {
-      // Recall initializes by searching; provide valid synthetic input before health releases setup.
-      if (!compiled && name === "recall" && url.pathname === "/v1/health") {
-        await page.locator("#input").fill("field");
-      }
       await route.continue();
     }
   });
@@ -143,7 +139,7 @@ async function open(page, name, locale, seed, origin = base, failInit = false) {
         link.textContent = catalog[id][1];
       }
     }, {locale, name, catalog: screens[locale]});
-    await expect(page.locator("nav a")).toHaveCount(13);
+    await expect(page.locator("nav a")).toHaveCount(12);
     await expect(page.locator("nav a[aria-current=page]")).toHaveText(screens[locale][name][1]);
     for (const [screen, [, label]] of Object.entries(screens[locale])) {
       await expect(page.locator('nav a[href*="/pages/' + screen + '.html"]')).toHaveText(label);

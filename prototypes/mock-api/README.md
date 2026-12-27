@@ -112,11 +112,11 @@ Offline checks without opening sockets:
 
 ```sh
 node --test prototypes/mock-api/parity.test.mjs prototypes/mock-api/behavior.test.mjs prototypes/mock-api/gallery.test.mjs
-node --test --test-name-pattern="13 exact|all six|HTTP adapter|direct operation" prototypes/mock-api/server.test.mjs
+node --test --test-name-pattern="12 exact|all six|HTTP adapter|direct operation" prototypes/mock-api/server.test.mjs
 node process/scripts/validate-openspec.mjs
 ```
 
-The gallery inventory test checks all 13 filenames, local assets, control IDs,
+The gallery inventory test checks all 12 filenames, local assets, control IDs,
 script syntax, file caps and language policy; it does not claim browser layout
 or accessibility acceptance. The Coordinator runs native TCP and browser
 checks independently:
