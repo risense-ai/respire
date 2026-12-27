@@ -297,16 +297,6 @@ async function setup(view) {
     bind("open",()=>notice("Preview only: open the main Respire window in the desktop app."));
     return render();
   }
-  if (page === "recall") {
-    const search = async()=>{
-      const {hits} = await api("/v1/memories/recall","POST",{query:input()});
-      result(notes(hits.map(hit=>hit.memory))); notice(hits.length+" matching memories.");
-    };
-    el("input").addEventListener("keydown",event=>{
-      if (event.key === "Enter" && (page === "recall" || event.ctrlKey || event.metaKey)) { event.preventDefault(); run(search); }
-    });
-    bind("action",search); return search();
-  }
   if (page === "diary") {
     const load = async()=>{
       const {entries} = await api("/v1/diary?date="+el("date").value);
