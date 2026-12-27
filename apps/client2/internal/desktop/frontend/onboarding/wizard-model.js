@@ -39,7 +39,6 @@ export function modelSteps(wizard, {
   ctx,
   setError,
   root,
-  session,
   exitToModels,
   curatedModels,
   defaultModel,
@@ -66,9 +65,14 @@ export function modelSteps(wizard, {
     const mirror = ctx.desktop?.preferences?.modelMirror || "auto";
     const preset = MIRROR_OPTIONS.some(([value]) => value !== "custom" && value === mirror);
     body.innerHTML = frame(
-      i18nMessages.m1afed6a81a2512d2,
+      t(i18nMessages.onboardingSetup),
       "",
-      `<div class="wizard-choices wizard-model-grid">${cards.map((model) => {
+      `<section class="wizard-setup" data-setup-summary>
+        <strong data-setup-model>${h(modelLabel(wizard.state.model))}</strong>
+        <span data-setup-device>${h(wizard.state.device.toUpperCase())}</span>
+        <p class="hint" data-download-estimate>${h(t(i18nMessages.onboardingSize))}</p>
+      </section><details class="wizard-customize"><summary>${h(t(i18nMessages.onboardingCustomize))}</summary>
+      <div class="wizard-choices wizard-model-grid">${cards.map((model) => {
         const detail = model.dims ? `${model.dims} ${t(i18nMessages.modelDims)} · ${model.context.toLocaleString()} ${t(i18nMessages.modelContext)} · ${t(model.tag)}` : "";
         return card(model.title, detail, model.id, {
           badge: model.id === defaultModel ? i18nMessages.m844b8cc8dff7c1d8 : "",
@@ -78,14 +82,46 @@ export function modelSteps(wizard, {
         ${select("mirror", i18nMessages.m012f0f4b569f1b90, MIRROR_OPTIONS, preset ? mirror : "custom")}
         <div data-mirror-custom ${preset ? "hidden" : ""}>${input("mirror-custom", i18nMessages.mad70940de1eb29fc, preset ? "" : mirror, { type: "url" })}</div>
         <button type="submit">${h(i18nMessages.ma3030bf8f16dc63c)}</button>
-      </form>`,
+      </form><div class="wizard-choices wizard-engines">${ENGINES.map((engine) =>
+        card(engine.toUpperCase(), "", engine, {
+          disabled: !engineAvailable(ctx.desktop?.platform, engine), active: wizard.state.device === engine,
+        })).join("")}</div><p class="hint" data-setup-variant></p></details>`,
       backButton(wizard.state.syncChoice === "cloud" ? "account" : "sync") +
-        `${i18nMessages.meed1c46e80a4bae6}`,
+        `<button type="button" data-skip-model>${h(t(i18nMessages.onboardingLater))}</button><button type="button" class="primary" data-next-model disabled>${h(t(i18nMessages.onboardingDownload))}</button>`,
     );
+    let inventory;
+    let inventoryRequest = 0;
+    const next = $("[data-next-model]", body);
+    async function loadSelection() {
+      const request = ++inventoryRequest;
+      const model = wizard.state.model;
+      next.disabled = true;
+      inventory = null;
+      $("[data-setup-model]", body).textContent = modelLabel(model);
+      $("[data-setup-variant]", body).textContent = wizard.state.variant;
+      $("[data-download-estimate]", body).textContent = t(i18nMessages.onboardingSize);
+      if (!connected()) return setError(t(i18nMessages.onboardingConnect));
+      try {
+        const loaded = await ensureInventory(model);
+        if (!body.isConnected || wizard.state?.step !== "model" || request !== inventoryRequest) return;
+        inventory = loaded;
+        next.disabled = !inventory.variants.some((item) => item.name === wizard.state.variant);
+        updateEstimate(body, inventory);
+        setError("");
+      } catch (error) {
+        if (body.isConnected && wizard.state?.step === "model" && request === inventoryRequest) setError(error.message);
+      }
+    }
+    bindChoices($(".wizard-engines", body), (engine) => {
+      wizard.state.device = engine;
+      $("[data-setup-device]", body).textContent = engine.toUpperCase();
+      if (inventory) updateEstimate(body, inventory);
+    });
     bindChoices($(".wizard-model-grid", body), (id) => {
       if (wizard.state.model === id) return;
       wizard.state.model = id;
       wizard.state.variant = defaultVariantForModel?.(id) || (id.startsWith("granite-") ? "quint8_avx2" : "quantized");
+      loadSelection();
     });
     const form = $("[data-wizard-mirror]", body);
     const mirrorSelect = $("[name=mirror]", form);
@@ -118,8 +154,10 @@ export function modelSteps(wizard, {
     });
     $("[data-next-model]", body).addEventListener("click", () => {
       if (wizard.busy) return;
-      goto("device");
+      wizard.executeStarted = false;
+      goto("execute");
     });
+    loadSelection();
     $("[data-skip-model]", body).addEventListener("click", async () => {
       if (wizard.busy) return;
       if (
@@ -131,59 +169,6 @@ export function modelSteps(wizard, {
       )
         complete();
     });
-  }
-
-  function renderDevice(body) {
-    if (!connected()) {
-      body.innerHTML = frame(
-        i18nMessages.mbbccf7516f5e53ae,
-        "",
-        i18nMessages.m8465daf7e2405980,
-        backButton("model"),
-      );
-      return;
-    }
-    const platform = ctx.desktop?.platform || "";
-    const available = (engine) => engineAvailable(platform, engine) ||
-      (!curatedModels && /^(windows|darwin|linux)\b/.test(platform));
-    body.innerHTML = frame(
-      i18nMessages.mbbccf7516f5e53ae,
-      "",
-      `<div class="wizard-choices wizard-engines">${ENGINES.map((engine) =>
-        card(engine.toUpperCase(), "", engine, {
-          disabled: !available(engine),
-          active: wizard.state.device === engine,
-        }),
-      ).join("")}</div>
-      <p class="hint" data-download-estimate></p>`,
-      backButton("model") +
-        `${i18nMessages.m8c76acc0c2bd1487}`,
-    );
-    loadWeights(body);
-  }
-
-  async function loadWeights(body) {
-    const next = $("[data-device-next]", body);
-    next.disabled = true;
-    let inventory;
-    bindChoices($(".wizard-engines", body), (engine) => {
-      wizard.state.device = engine;
-      if (inventory) updateEstimate(body, inventory);
-    });
-    try {
-      inventory = await ensureInventory(wizard.state.model);
-    } catch (error) {
-      if (body.isConnected) {
-        setError(error.message);
-      }
-      return;
-    }
-    if (!body.isConnected || wizard.state?.step !== "device") return;
-    wizard.state.variant = defaultVariantForModel?.(wizard.state.model) ||
-      (wizard.state.model === "granite-311m-r2" ? "quint8_avx2" : "quantized");
-    next.disabled = !inventory.variants.some((variant) => variant.name === wizard.state.variant);
-    next.addEventListener("click", () => goto("confirm"));
-    if (!next.disabled) updateEstimate(body, inventory);
   }
 
   function pendingDownloadBytes(inventory) {
@@ -199,52 +184,7 @@ export function modelSteps(wizard, {
     if (!node) return;
     const size = pendingDownloadBytes(inventory);
     const tokenizer = inventory.tokenizer_installed ? "" : t(i18nMessages.mc55d8be2853cb329);
-    node.textContent = `${t(i18nMessages.mb3716b333ab3ad48)}${size ? h(bytes(size)) : t(i18nMessages.m1a30ef5341640ba8)}${tokenizer} · ${t(i18nMessages.m0b7e2876922e4662)} ${h(inventory.model_dir)}`;
-  }
-
-  async function renderConfirm(body) {
-    if (!connected()) {
-      body.innerHTML = frame(
-        i18nMessages.m3550e7790941f374,
-        "",
-        i18nMessages.m3c40e2fca2125078,
-        backButton("device"),
-      );
-      return;
-    }
-    let inventory;
-    try {
-      inventory = await ensureInventory(wizard.state.model);
-    } catch (error) {
-      if (!body.isConnected) return;
-      body.innerHTML = frame(
-        i18nMessages.m3550e7790941f374,
-        "",
-        `<p class="form-error">${h(error.message)}</p>`,
-        backButton("device"),
-      );
-      return;
-    }
-    if (!body.isConnected) return;
-    const cloud =
-      wizard.state.syncChoice === "cloud"
-        ? `${t(i18nMessages.m5f30fb70507cbc2c)}${i18nMessages.mda047c04c9b5e27e}${h(session().user || "")}${i18nMessages.m68f30e86a6eb9b0a}${t(i18nMessages.m6e9adb42a28942eb)}${wizard.state.autoSync ? t(i18nMessages.m8a4ef3e48e4e8a5a) : t(i18nMessages.m3cffa9757b693b52)}`
-        : t(i18nMessages.mdaa2940fee504741);
-    const size = pendingDownloadBytes(inventory);
-    body.innerHTML = frame(
-      i18nMessages.m3550e7790941f374,
-      "",
-      `<dl class="facts"><div><dt>${t(i18nMessages.m45a38d424be78a56)}</dt><dd>${cloud}</dd></div><div><dt>${t(i18nMessages.mc98e118e0a43f078)}</dt><dd>${h(modelLabel(wizard.state.model))}</dd></div><div><dt>${t(i18nMessages.m2ba569c9b4c8c68b)}</dt><dd>${h(wizard.state.device.toUpperCase())}</dd></div><div><dt>${t(i18nMessages.mdb18831a04574887)}</dt><dd>${h(wizard.state.variant)}</dd></div><div><dt>${t(i18nMessages.mb3716b333ab3ad48)}</dt><dd>${size ? h(bytes(size)) : t(i18nMessages.m1a30ef5341640ba8)}</dd></div><div><dt>${t(i18nMessages.m0b7e2876922e4662)}</dt><dd>${h(inventory.model_dir)}</dd></div></dl><p class="hint">${t(i18nMessages.m149de516b461d75b)}</p>`,
-      backButton("device") +
-        `${i18nMessages.m86a3d337cb1e43a6}`,
-    );
-    $("[data-later-download]", body).addEventListener("click", () =>
-      complete(),
-    );
-    $("[data-start-execute]", body).addEventListener("click", () => {
-      wizard.executeStarted = false;
-      goto("execute");
-    });
+    node.textContent = `${t(i18nMessages.mb3716b333ab3ad48)}${size ? bytes(size) : t(i18nMessages.m1a30ef5341640ba8)}${tokenizer} · ${t(i18nMessages.m0b7e2876922e4662)} ${inventory.model_dir}`;
   }
 
   function renderExecute(body) {
@@ -533,5 +473,5 @@ export function modelSteps(wizard, {
     $("[data-next-agents]", body).addEventListener("click", () => goto("agents"));
     $("[data-skip-agents]", body).addEventListener("click", () => complete());
   }
-  return { renderModel, renderDevice, renderConfirm, renderExecute };
+  return { renderModel, renderExecute };
 }

@@ -46,6 +46,7 @@ type desktop struct {
 	clientNotes     string
 	clientSource    string
 	clientError     string
+	clientRelease   *updater.Release
 	updateCancel    context.CancelFunc
 	closing         chan struct{}
 	restarting      bool
@@ -129,23 +130,41 @@ func Run(m *host.Manager, buildVersion string) {
 		},
 		ErrorHandler: func(err error) { log.Printf("desktop: %v", err) },
 	})
+	var (
+		closeInstance func()
+		instanceMu    sync.Mutex
+	)
+	defer func() {
+		instanceMu.Lock()
+		fn := closeInstance
+		closeInstance = nil
+		instanceMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}()
+	go func() {
+		d.updateMu.Lock()
+		defer d.updateMu.Unlock()
+		if err := cleanupInstallerCache(version); err != nil {
+			log.Printf("installer cache cleanup: %v", err)
+		}
+	}()
 	m.OpenBrowser = d.app.Browser.OpenURL
 	if err = d.initUpdater(); err != nil {
 		log.Fatal(err)
 	}
 	// Set the initial canvas through options; WebView2 may not exist in startup events.
-	background := application.NewRGBA(246, 245, 241, 236)
+	background := application.NewRGB(246, 245, 241)
 	theme := m.Preferences().Theme
 	if theme == "dark" || theme == "system" && d.app.Env.IsDarkMode() {
-		background = application.NewRGBA(28, 29, 24, 236)
+		background = application.NewRGB(28, 29, 24)
 	}
-	// Native window frame with OS translucent Mica backdrop on Windows 11.
+	// Native window frame: the OS provides the title bar and its controls.
 	d.window = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "Respire", Width: 1180, Height: 800, MinWidth: 800, MinHeight: 600,
 		URL: "/workspace.html", Hidden: hasArg("--tray"), DefaultContextMenuDisabled: true,
-		BackgroundType:   application.BackgroundTypeTranslucent,
 		BackgroundColour: background,
-		Windows:          application.WindowsWindow{BackdropType: application.Mica},
 	})
 	// Tray quick panel: a frameless popup anchored to the tray icon; it hides
 	// itself on focus loss so a tray click toggles it like a flyout.
@@ -219,7 +238,17 @@ func Run(m *host.Manager, buildVersion string) {
 		d.window.Show()
 		d.window.Focus()
 	})
-	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { d.applyAppearance(); go d.background() })
+	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		if fn, err := acquireInstanceControl(uniqueID, d.quitApp); err != nil {
+			log.Printf("instance control: %v", err)
+		} else {
+			instanceMu.Lock()
+			closeInstance = fn
+			instanceMu.Unlock()
+		}
+		d.applyAppearance()
+		go d.background()
+	})
 	d.app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { d.applyAppearance() })
 	if err = d.app.Run(); err != nil {
 		log.Print(err)

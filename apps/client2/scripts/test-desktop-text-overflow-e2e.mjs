@@ -192,6 +192,13 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [1024, 768, "l
     await page.reload();
     await page.locator("[data-next-model]").waitFor();
     const choice = ":is(.choice-card, .wizard-choice)";
+    assert.equal(await page.locator(".wizard-customize").getAttribute("open"), null);
+    await assertBounds(page, "Onboarding summary", [
+      { text: "[data-setup-summary]", card: ".wizard-card", elementOnly: true },
+      { text: "[data-setup-model]", card: "[data-setup-summary]", inject: true },
+      { text: "[data-download-estimate]", card: "[data-setup-summary]", inject: true },
+    ]);
+    await page.locator(".wizard-customize summary").click();
     await assertBounds(page, "Onboarding Wizard", [
       { text: ".wizard-card h1", card: ".wizard-card", inject: true },
       { text: `${choice} strong`, card: choice, inject: true },

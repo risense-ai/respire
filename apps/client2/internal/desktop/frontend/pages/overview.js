@@ -217,7 +217,16 @@ export function overview(root, ctx) {
         action: { go: "injection", label: i18nMessages.m7bbfa3e2e75a6daf },
       },
     ];
-    onboarding.innerHTML = !steps.every((step) => step.done)
+    const completed = state.preferences?.onboardingCompleted;
+    const firstMemory = completed && state.connected && !ctx.statusError && s.local_alive === 0 &&
+      localStorage.getItem("respire-first-memory-dismissed") !== "true";
+    onboarding.innerHTML = completed
+      ? firstMemory ? `<section class="panel" data-first-memory><div class="panel-body">
+          <strong>${h(t(i18nMessages.firstMemoryTitle))}</strong>
+          <div class="actions section-gap"><button data-go="memories">${h(t(i18nMessages.firstMemoryOpen))}</button>
+          <button data-dismiss-first-memory>${h(t(i18nMessages.firstMemoryDismiss))}</button></div>
+        </div></section>` : ""
+      : !steps.every((step) => step.done)
       ? `${i18nMessages.mfa38e689e6c7e1ca}${steps
           .map(
             (step) =>
@@ -237,6 +246,10 @@ export function overview(root, ctx) {
   root.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    if (button.hasAttribute("data-dismiss-first-memory")) {
+      localStorage.setItem("respire-first-memory-dismissed", "true");
+      update();
+    }
     if (button.dataset.go) ctx.navigate(button.dataset.go);
     if (button.dataset.command)
       action(button, async () => {

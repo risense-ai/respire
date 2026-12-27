@@ -8,8 +8,7 @@ from datetime import datetime, timezone
 
 
 tag, dist, notes, output = sys.argv[1:5]
-# Only the six application update assets enter this manifest. Standalone
-# installers remain release downloads and are included in SHA256SUMS.
+# Keep the six legacy update artifacts and publish Windows installers separately.
 expected = int(sys.argv[5]) if len(sys.argv) > 5 else 6
 if tag.startswith("client2-v"):
     version = tag[len("client2-v"):]
@@ -37,10 +36,12 @@ if expected != 6 or set(checksums) != targets | {
     raise SystemExit("expected exactly six desktop targets, two installers and one DMG")
 
 artifacts = []
+installers = []
 for name, digest in sorted(checksums.items()):
-    if not name.startswith("respire-") or name.endswith(".dmg") or name.endswith("-setup.exe"):
+    if not name.startswith("respire-") or name.endswith(".dmg"):
         continue
-    artifacts.append({
+    destination = installers if name.endswith("-setup.exe") else artifacts
+    destination.append({
         "filename": name,
         "url": f"https://github.com/risense-ai/respire/releases/download/{release_tag}/{name}",
         "size": (folder / name).stat().st_size,
@@ -54,6 +55,7 @@ release = {
     "notes": pathlib.Path(notes).read_text(),
     "publishedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     "artifacts": artifacts,
+    "installers": installers,
 }
 manifest = {"schemaVersion": 1, "stable": release}
 if "-" in version:

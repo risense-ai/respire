@@ -99,9 +99,12 @@ PY
 # assemble <staging-runtime-dir> <cli> <cli-version> <cli-sha> <rt-version> <rt-sha> <min-cli> <max-cli>:
 # copy the verified tree into the payload layout and write bootstrap.json.
 assemble() {
-    local rt_dir="$1" cli="$2" cli_version="$3" cli_sha="$4" version="$5" binary_sha="$6"
+    local rt_dir="$1" cli="$2" cli_version="$3" cli_sha="$4" version="$5" binary_sha="$6" rt_meta="$7" rt_meta_sha="$8"
     rm -rf "$out/runtime"
     cp -R "$rt_dir" "$out/runtime"
+    [[ "$(sha_of "$rt_meta")" == "$rt_meta_sha" ]] || { echo "cached Runtime metadata SHA256 mismatch" >&2; exit 1; }
+    cp "$rt_meta" "$out/runtime-build-$target.json"
+    [[ "$(sha_of "$out/runtime-build-$target.json")" == "$rt_meta_sha" ]] || { echo "payload Runtime metadata SHA256 mismatch" >&2; exit 1; }
     [[ "$(sha_of "$cli")" == "$cli_sha" ]] || { echo "cached CLI binary SHA256 mismatch" >&2; exit 1; }
     cp "$cli" "$out/rsrs"
     [[ "$(sha_of "$out/rsrs")" == "$cli_sha" ]] || { echo "payload CLI binary SHA256 mismatch" >&2; exit 1; }
@@ -130,7 +133,7 @@ PY
 }
 
 plan=$(resolve)
-cache_key=$(printf '%s' "$plan" | python3 -c "import json,sys; p=json.load(sys.stdin); print('rt-{}-{}-cli-{}-{}'.format(p['runtime']['version'], p['runtime']['archive_sha256'][:12], p['cli']['version'], p['cli']['sha256'][:12]))")
+cache_key=$(printf '%s' "$plan" | python3 -c "import json,sys; p=json.load(sys.stdin); print('rt-{}-{}-{}-cli-{}-{}'.format(p['runtime']['version'], p['runtime']['archive_sha256'][:12], p['runtime']['metadata_sha256'][:12], p['cli']['version'], p['cli']['sha256'][:12]))")
 work="$cache/$cache_key"
 
 # Flatten the plan into PLAN_* variables (URLs, hashes, versions).
@@ -146,16 +149,23 @@ print("rt_sha=" + p["runtime"]["sha256"])
 print("rt_url=" + p["runtime"]["binary_url"])
 print("rt_archive=" + p["runtime"]["archive_file"])
 print("rt_archive_sha=" + p["runtime"]["archive_sha256"])
-print("rt_archive_url=" + p["runtime"]["archive_url"])')
+print("rt_archive_url=" + p["runtime"]["archive_url"])
+print("rt_meta_url=" + p["runtime"]["metadata_url"])
+print("rt_meta_sha=" + p["runtime"]["metadata_sha256"])')
 
 if [[ -f "$work/.complete" ]]; then
     echo "cache hit: $work" >&2
+    [[ -f "$work/runtime-build-$target.json" ]] || { echo "cached Runtime metadata missing: $work" >&2; exit 1; }
+    [[ "$(sha_of "$work/runtime-build-$target.json")" == "$PLAN_rt_meta_sha" ]] || { echo "cached Runtime metadata SHA256 mismatch" >&2; exit 1; }
 else
     rm -rf "$work"
     mkdir -p "$work/runtime"
     fetch_artifact "$PLAN_rt_url" "$work/rsrs-runtime-download"
     fetch_artifact "$PLAN_rt_archive_url" "$work/runtime.tar.gz"
     fetch_artifact "$PLAN_cli_url" "$work/rsrs-cli"
+    fetch_artifact "$PLAN_rt_meta_url" "$work/runtime-build-$target.json.tmp"
+    [[ "$(sha_of "$work/runtime-build-$target.json.tmp")" == "$PLAN_rt_meta_sha" ]] || { echo "Runtime metadata SHA256 mismatch" >&2; rm -f "$work/runtime-build-$target.json.tmp"; exit 1; }
+    mv "$work/runtime-build-$target.json.tmp" "$work/runtime-build-$target.json"
     [[ "$(sha_of "$work/rsrs-runtime-download")" == "$PLAN_rt_sha" ]] || { echo "Runtime binary SHA256 mismatch" >&2; exit 1; }
     [[ "$(sha_of "$work/runtime.tar.gz")" == "$PLAN_rt_archive_sha" ]] || { echo "Runtime archive SHA256 mismatch" >&2; exit 1; }
     [[ "$(sha_of "$work/rsrs-cli")" == "$PLAN_cli_sha" ]] || { echo "CLI binary SHA256 mismatch" >&2; exit 1; }
@@ -173,5 +183,5 @@ else
     : > "$work/.complete"
 fi
 
-assemble "$work/runtime" "$work/rsrs" "$PLAN_cli_version" "$PLAN_cli_sha" "$PLAN_rt_version" "$PLAN_rt_sha"
+assemble "$work/runtime" "$work/rsrs" "$PLAN_cli_version" "$PLAN_cli_sha" "$PLAN_rt_version" "$PLAN_rt_sha" "$work/runtime-build-$target.json" "$PLAN_rt_meta_sha"
 echo "payload ready: $out (Runtime $PLAN_rt_version, CLI $PLAN_cli_version, channel $channel)" >&2

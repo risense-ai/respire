@@ -168,6 +168,21 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.wizard-setup {
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+}
+
+.wizard-customize summary {
+  cursor: pointer;
+  padding-block: 0.5rem;
+}
+
 .wizard-model-grid .wizard-choice {
   min-block-size: 4.5rem;
 }
@@ -439,8 +454,8 @@ button.wizard-busy {
 }
 
 [data-download-estimate] {
-  block-size: 2.75rem;
-  overflow: auto;
+  min-block-size: 2.75rem;
+  margin: 0;
 }
 
 .wizard-resume-pill {
