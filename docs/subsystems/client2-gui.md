@@ -247,15 +247,15 @@ See [clock boundary tests](../../apps/client2/internal/desktop/update_checks_tes
 [installation lifecycle tests](../../apps/client2/internal/desktop/update_apply_test.go) and
 [bilingual settings E2E](../../apps/client2/scripts/test-settings-minimal-e2e.mjs).
 
-Settings also exposes a LAN Sharing panel (off by default, `client.json`
+LAN access lives under Developer & Agent -> MCP & LAN Access, above Agent
+Plugins & MCP (off by default, `client.json`
 `allow_lan`) backed by `GET /api/state` (`lan` snapshot) and `POST /api/lan-set`,
 `POST /api/lan-token-reset`, and `POST /api/lan-token-revoke`: generated LAN
 tokens are displayed once with Copy/Dismiss actions and never persisted in web
-storage. Developer & Agent Integrations places an MCP Server panel above Agent
-Plugins & MCP. It shows the local no-auth HTTP MCP URL and the LAN Bearer-auth
-URL from `GET /api/integrations-state`, plus LAN status and token source. The
-panel provides the same LAN toggle and confirmed token reset/revoke actions as
-Settings. Copy Local MCP Config produces HTTP MCP JSON without authorization;
+storage. The panel shows the local no-auth HTTP MCP URL and the LAN Bearer-auth
+URL from `GET /api/integrations-state`, plus LAN listener and access token status.
+It owns the LAN toggle and confirmed token reset/revoke actions; Settings no
+longer displays LAN controls. Copy Local MCP Config produces HTTP MCP JSON without authorization;
 Copy LAN MCP Config includes a Bearer header with the one-time visible token or
 `<YOUR_LAN_TOKEN>` when none is visible. The token box offers Copy token, Copy
 LAN MCP Config and Dismiss; dismissal, revocation and leaving the page clear the

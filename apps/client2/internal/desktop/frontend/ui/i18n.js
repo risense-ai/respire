@@ -4,6 +4,11 @@ import { translations3 } from "./i18n/translations3.js";
 export const ZH_TO_EN = [...translations1, ...translations2, ...translations3];
 
 export const EN_TO_ZH = new Map([
+  ["MCP & LAN Access", "MCP 与局域网接入"],
+  ["Allow LAN devices & Agents", "允许局域网设备与 Agent 接入"],
+  ["Localhost connects without a token; when enabled, other LAN machines or Agents can connect using an access token.", "本机回环免密连接；开启后，局域网其他设备或 Agent 可使用访问令牌接入。"],
+  ["LAN listener", "局域网监听"],
+  ["Access token", "访问令牌"],
   ["Update Client2, Runtime and CLI together on the selected channel.", "按所选频道统一更新 Client2、Runtime 和 CLI。"],
   ["Update Channel", "更新频道"],
   ["Choose Release for stable builds or Dev for preview builds.", "选择 Release 获取正式版，或选择 Dev 获取测试预览版。"],

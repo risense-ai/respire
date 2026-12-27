@@ -11,10 +11,54 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode"
 )
+
+func TestIntegrationCatalogIconsExist(t *testing.T) {
+	data, err := os.ReadFile("frontend/icons.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Parse the literal img/svg entries in the exported hostIcons object.
+	object := strings.SplitN(string(data), "export const hostIcons = {", 2)
+	if len(object) != 2 {
+		t.Fatal("hostIcons export missing")
+	}
+	entries := regexp.MustCompile("(?m)^  (?:\"([^\"]+)\"|([a-z][a-z0-9-]*)): \\{\\s*(img|svg):\\s*(\"[^\"]+\"|`[^`]+`),?\\s*\\},")
+	icons := map[string]bool{}
+	for _, entry := range entries.FindAllStringSubmatch(object[1], -1) {
+		id := entry[1] + entry[2]
+		if icons[id] {
+			t.Fatalf("duplicate icon: %s", id)
+		}
+		icons[id] = true
+		if entry[3] != "img" {
+			continue
+		}
+		var source string
+		if err := json.Unmarshal([]byte(entry[4]), &source); err != nil {
+			t.Fatal(err)
+		}
+		if !filepath.IsLocal(source) {
+			t.Fatalf("icon must be local to frontend: %s", source)
+		}
+		info, err := os.Stat(filepath.Join("frontend", filepath.FromSlash(source)))
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 65536 {
+			t.Fatalf("%s: icon must be a nonempty file <= 64 KiB (size %d)", id, info.Size())
+		}
+	}
+	for _, spec := range integrationCatalog {
+		if !icons[spec.id] {
+			t.Errorf("missing img/svg hostIcons entry for %s", spec.id)
+		}
+	}
+}
 
 func integrationTestPaths(t *testing.T) integrationPaths {
 	t.Helper()

@@ -6,7 +6,8 @@ import { startModelsFixture } from "./models-e2e-fixture.mjs";
 import { findChromium, loadPlaywright } from "./test-models-e2e.mjs";
 
 const screenshots = resolve(process.env.RESPIRE_INTEGRATIONS_SCREENSHOT_DIR || "output/issue338/screenshots");
-const ids = ["antigravity", "omp", "codex", "dsh", "pi", "magpie", "qoder", "kimi-code", "dimcode", "hermes", "workbuddy", "zcode"];
+const ids = ["antigravity", "omp", "codex", "dsh", "pi", "magpie", "qoder", "kimi-code", "dimcode", "hermes", "workbuddy", "zcode",
+  "claude-desktop", "cursor", "windsurf", "vscode", "opencode", "zed"];
 const genericPrompt = 'Configure Respire as an MCP server using command `rsrs` with arguments ["mcp"]. Preserve existing settings and verify the connection.';
 let browser;
 before(async () => {
@@ -61,13 +62,24 @@ async function open(t, language, onboarding = false) {
   await page.goto(`${fixture.url}#${onboarding ? "overview" : "injection"}`);
   const root = page.locator(onboarding ? "#onboarding" : "#view");
   await root.locator('[data-copy-install="codex"]').waitFor();
+  for (const target of state.targets.filter(target => target.detected)) {
+    const icon = root.locator(`[data-row="${target.id}"] .ag-icon`);
+    assert.equal(await icon.locator("img, svg").count(), 1, `${target.id} must render a logo`);
+    assert.equal(await icon.evaluate(node => [...node.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim())), false,
+      `${target.id} must not render a letter fallback`);
+    const img = icon.locator("img");
+    if (await img.count()) {
+      await img.evaluate(node => node.decode());
+      assert.equal(await img.evaluate(node => node.naturalWidth > 0 && node.naturalHeight > 0), true, `${target.id} image must load`);
+    }
+  }
   return { fixture, state, page, root, calls };
 }
 
 for (const language of ["en", "zh"]) {
   test(`Read-only agent prompts, clipboard and focus refresh (${language})`, async t => {
     const { state, page, root, calls } = await open(t, language);
-    assert.equal(await root.locator("[data-row]").count(), 13);
+    assert.equal(await root.locator("[data-row]").count(), 19);
     assert.equal(await root.locator('[data-row="absent"]').count(), 0);
     assert.equal(await root.locator('[data-agents] input, [data-fold], [data-agent-toggle], [data-cleanup-legacy], [data-dev-toggle]').count(), 0);
     assert.equal(await root.locator("[data-installed]").innerText(), language === "zh" ? "\u5df2\u5b89\u88c5" : "Installed");
@@ -79,7 +91,7 @@ for (const language of ["en", "zh"]) {
       assert.equal(await page.evaluate(index => window.__copied[index], i), state.targets[i].prompt);
     }
     await root.locator("[data-copy-generic]").click();
-    await page.waitForFunction(() => window.__copied.length === 13);
+    await page.waitForFunction(count => window.__copied.length === count, ids.length + 1);
     assert.equal(await page.evaluate(() => window.__copied.at(-1)), genericPrompt);
     await screenshot(page, `integrations-${language}.png`);
     const count = calls.length;

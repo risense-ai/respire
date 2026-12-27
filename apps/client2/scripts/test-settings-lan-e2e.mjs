@@ -117,12 +117,17 @@ test("LAN sharing panel toggles, generates one-time token, copies, translates, d
   page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
 
   await page.goto(`${fixture.url}#settings`);
+  await page.locator('[data-pref-group="language"]').waitFor();
+  assert.equal(await page.locator("[data-lan-panel]").count(), 0, "Settings must not contain LAN controls");
+  await page.locator('nav [data-page="injection"]').click();
   const panel = page.locator("[data-lan-panel]");
   await panel.waitFor();
   await panel.scrollIntoViewIfNeeded();
 
   const toggle = page.locator("[data-lan-toggle]");
-  const status = page.locator("[data-lan-status]");
+  assert.equal(await panel.getAttribute("data-mcp-panel"), "1");
+  assert.equal(await panel.locator("h2").innerText(), "MCP & LAN Access");
+  const status = page.locator("[data-mcp-status]");
   const revoke = page.locator("[data-lan-token-revoke]");
   const once = page.locator("[data-lan-token-once]");
 
@@ -131,8 +136,13 @@ test("LAN sharing panel toggles, generates one-time token, copies, translates, d
   assert.match(await status.innerText(), /Not configured/);
   assert.equal(await revoke.isDisabled(), true);
 
+  await panel.locator("[data-copy-local-mcp]").click();
+  assert.deepEqual(JSON.parse(await page.evaluate(() => window.__copied.at(-1))), {
+    mcpServers: { respire: { type: "http", url: "http://127.0.0.1:4091/mcp" } },
+  });
+
   await toggle.click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-status]")?.innerText.includes("Enabled (0.0.0.0)"));
+  await page.waitForFunction(() => document.querySelector("[data-mcp-status]")?.innerText.includes("Enabled (0.0.0.0)"));
 
   await page.locator("[data-lan-token-reset]").click();
   await once.waitFor({ state: "visible" });
@@ -141,7 +151,11 @@ test("LAN sharing panel toggles, generates one-time token, copies, translates, d
   assert.equal(await revoke.isDisabled(), false);
 
   await page.locator("[data-lan-token-copy]").click();
-  assert.deepEqual(await page.evaluate(() => window.__copied), [TOKEN]);
+  assert.equal(await page.evaluate(() => window.__copied.at(-1)), TOKEN);
+  await panel.locator("[data-lan-token-copy-mcp]").click();
+  assert.deepEqual(JSON.parse(await page.evaluate(() => window.__copied.at(-1))), {
+    mcpServers: { respire: { type: "http", url: "http://<LAN_IP>:4091/mcp", headers: { Authorization: `Bearer ${TOKEN}` } } },
+  });
   const leaked = await page.evaluate((tok) =>
     Object.values(localStorage).some((v) => v.includes(tok)) ||
     Object.values(sessionStorage).some((v) => v.includes(tok)), TOKEN);
@@ -153,19 +167,26 @@ test("LAN sharing panel toggles, generates one-time token, copies, translates, d
   await page.locator("[data-lan-token-dismiss]").click();
   await once.waitFor({ state: "hidden" });
   assert.equal(await once.innerHTML(), "");
+  await panel.locator("[data-copy-lan-mcp]").click();
+  assert.equal(JSON.parse(await page.evaluate(() => window.__copied.at(-1))).mcpServers.respire.headers.Authorization, "Bearer <YOUR_LAN_TOKEN>");
 
   await revoke.click();
   await page.locator('dialog[open] button[type="submit"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-status]")?.innerText.includes("Not configured"));
+  await page.waitForFunction(() => document.querySelector("[data-mcp-status]")?.innerText.includes("Not configured"));
   assert.equal(await revoke.isDisabled(), true);
 
   await toggle.click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-status]")?.innerText.includes("Disabled (127.0.0.1 only)"));
+  await page.waitForFunction(() => document.querySelector("[data-mcp-status]")?.innerText.includes("Disabled (127.0.0.1 only)"));
 
+  await page.locator('nav [data-page="settings"]').click();
   await page.locator('[data-pref-group="language"] [data-pref-opt="zh"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-panel] h2")?.textContent.includes("\u5c40\u57df\u7f51\u5171\u4eab"));
+  await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
+  assert.equal(await page.locator("[data-lan-panel]").count(), 0);
+  await page.locator('nav [data-page="injection"]').click();
+  await page.waitForFunction(() => document.querySelector("[data-lan-panel] h2")?.textContent === "MCP \u4e0e\u5c40\u57df\u7f51\u63a5\u5165");
+  assert.equal(await toggle.getAttribute("aria-label"), "\u5141\u8bb8\u5c40\u57df\u7f51\u8bbe\u5907\u4e0e Agent \u63a5\u5165");
   await toggle.click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-status]")?.innerText.includes("\u5df2\u542f\u7528 (0.0.0.0)"));
+  await page.waitForFunction(() => document.querySelector("[data-mcp-status]")?.innerText.includes("\u5df2\u542f\u7528 (0.0.0.0)"));
   await page.locator("[data-lan-token-reset]").click();
   await once.waitFor({ state: "visible" });
   assert.equal((await page.locator("[data-lan-token-value]").innerText()).trim(), TOKEN);
@@ -175,9 +196,9 @@ test("LAN sharing panel toggles, generates one-time token, copies, translates, d
   await once.waitFor({ state: "hidden" });
   await revoke.click();
   await page.locator('dialog[open] button[type="submit"]').click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-status]")?.innerText.includes("\u672a\u914d\u7f6e"));
+  await page.waitForFunction(() => document.querySelector("[data-mcp-status]")?.innerText.includes("\u672a\u914d\u7f6e"));
   await toggle.click();
-  await page.waitForFunction(() => document.querySelector("[data-lan-status]")?.innerText.includes("\u5df2\u5173\u95ed"));
+  await page.waitForFunction(() => document.querySelector("[data-mcp-status]")?.innerText.includes("\u5df2\u5173\u95ed"));
 
   assert.ok(fixture.calls.some((c) => c.path === "/api/lan-set" && c.body.enabled === true));
   assert.ok(fixture.calls.some((c) => c.path === "/api/lan-set" && c.body.enabled === false));
