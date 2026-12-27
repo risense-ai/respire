@@ -291,7 +291,8 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
     });
     await stable(page, wizardSlots, async () => {
       await page.locator("[data-next-model]").click();
-      await page.locator(".wizard-stagelist").waitFor();
+      // Mock model_prepare resolves immediately, so execution may advance straight to agents.
+      await page.locator(".wizard-stagelist, [data-agent-list]").first().waitFor();
     });
   });
 }

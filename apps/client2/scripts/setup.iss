@@ -43,6 +43,7 @@ DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableFinishedPage=yes
 AppMutex=Local\RespireClient2Singleton
+; Keep Restart Manager enabled so pre-PR builds without RespireClient2Singleton close during upgrades.
 CloseApplications=yes
 RestartApplications=no
 AllowNoIcons=yes
