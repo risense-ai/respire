@@ -97,8 +97,9 @@ for (const language of ["en", "zh"]) {
       assert.equal(fixture.preferences.modelMirror, "https://mirror.example.org");
       await shot(page, `setup-customize-${step}`, language);
     }
+    await page.locator("[data-next-model]:enabled").waitFor();
     await page.locator("[data-next-model]").click();
-    await page.locator(".wizard-stagelist").waitFor();
+    await page.locator(".wizard-stagelist, [data-next-agents]").first().waitFor();
     assert.equal(fixture.preferences.onboardingStep, "execute");
     await page.locator("[data-next-agents]").waitFor();
     assert.deepEqual(fixture.probes.at(-1), { model: "m3", variant: "quantized", engine: "gpu" });

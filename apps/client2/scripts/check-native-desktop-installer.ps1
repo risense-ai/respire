@@ -141,9 +141,15 @@ try {
         TestProcess -FilePath $uninstaller -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Milliseconds 60000
     }
 }
-if ((Test-Path -LiteralPath $installedBinary) -or ($uninstallKeys | Where-Object { Test-Path -LiteralPath $_ }) -or
-    (Test-Path -LiteralPath $installerRegistry) -or
-    (FileDigest $preferences) -cne $preferencesHash -or (FileDigest $sentinel) -cne $sentinelHash -or
-    (Get-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path -cne $pathBefore) {
-    throw 'Install/uninstall changed existing data, PATH or installation registration'
+$problems = @()
+if (Test-Path -LiteralPath $installedBinary) { $problems += "installed binary still exists: $installedBinary" }
+$leftUninstall = @($uninstallKeys | Where-Object { Test-Path -LiteralPath $_ })
+if ($leftUninstall) { $problems += "uninstall registry left behind: $($leftUninstall -join ', ')" }
+if (Test-Path -LiteralPath $installerRegistry) { $problems += "installer registry left behind: $installerRegistry" }
+if ((FileDigest $preferences) -cne $preferencesHash) { $problems += 'preferences.json digest changed' }
+if ((FileDigest $sentinel) -cne $sentinelHash) { $problems += 'legacy-data.sentinel digest changed' }
+$pathAfter = (Get-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue).Path
+if ($pathAfter -cne $pathBefore) { $problems += "HKCU Path changed: before=<$pathBefore> after=<$pathAfter>" }
+if ($problems.Count -gt 0) {
+    throw "Install/uninstall changed existing data, PATH or installation registration: $($problems -join '; ')"
 }
