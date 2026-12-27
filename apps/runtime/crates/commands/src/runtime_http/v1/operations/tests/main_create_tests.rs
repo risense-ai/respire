@@ -57,6 +57,7 @@ pub(super) async fn check_main_create_abandonment(app: &axum::Router) -> Result<
     entered??;
     let failed = json_response(response?, StatusCode::SERVICE_UNAVAILABLE).await?;
     assert_eq!(failed["code"], "runtime_unavailable");
+    assert_eq!(failed["phase"], "check_timeout");
 
     // A successful queued read after dispatcher release is ordered after the
     // original closure. This is not a replay of the original POST.
@@ -98,6 +99,7 @@ async fn check_writer_deferral(app: &axum::Router) -> Result<()> {
     let rejected = json_response(tokio::time::timeout(WAIT, expired).await??,
         StatusCode::SERVICE_UNAVAILABLE).await?;
     assert_eq!(rejected["code"], "runtime_unavailable");
+    assert_eq!(rejected["phase"], "queue_timeout");
     drop(held);
 
     let held = gate.acquire(false);

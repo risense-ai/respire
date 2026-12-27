@@ -3,6 +3,21 @@ use anyhow::Result;
 use rusqlite::params;
 
 impl LocalStore {
+    pub fn has_active_important_memory(&self) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE deleted = 0 AND importance = 'important')",
+            [], |row| row.get(0),
+        )?)
+    }
+
+    pub fn active_nontrivial_ids(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM memories WHERE deleted = 0 AND importance <> 'trivial'",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn active_diary_tracks(&self, id: &str, title: &str) -> Result<Vec<crate::memory::model::StoredMemory>> {
         let sql = format!(
             "{} WHERE deleted = 0 AND (id = ?1 OR title = ?2)",
@@ -206,6 +221,25 @@ impl LocalStore {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn active_importance_reads_exclude_tombstones_and_trivial_rows() -> Result<()> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(
+            "CREATE TABLE memories(id TEXT, deleted INTEGER, importance TEXT);
+             INSERT INTO memories VALUES ('gone',1,'important'), ('diary',0,'trivial'),
+                ('regular',0,'normal'), ('removed',1,'normal');",
+        )?;
+        let store = LocalStore { connection };
+        assert!(!store.has_active_important_memory()?);
+        assert_eq!(store.active_nontrivial_ids()?, ["regular"]);
+        store.connection.execute("INSERT INTO memories VALUES ('live',0,'important')", [])?;
+        assert!(store.has_active_important_memory()?);
+        let mut ids = store.active_nontrivial_ids()?;
+        ids.sort();
+        assert_eq!(ids, ["live", "regular"]);
+        Ok(())
+    }
 
     #[test]
     fn bounded_page_and_whole_totals_exclude_private_columns() -> Result<()> {

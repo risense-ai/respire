@@ -15,7 +15,7 @@ pub(super) fn wait() {
     let pause = PAUSE.lock().ok().and_then(|mut slot| slot.take());
     if let Some((entered, resume)) = pause {
         if entered.send(()).is_ok() {
-            let _ = resume.recv_timeout(Duration::from_secs(5));
+            let _ = resume.recv_timeout(Duration::from_secs(15));
         }
     }
 }

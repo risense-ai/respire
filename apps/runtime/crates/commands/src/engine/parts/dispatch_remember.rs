@@ -49,10 +49,10 @@
                     let now_local = chrono::Local::now();
                     let day = now_local.format("%Y-%m-%d").to_string();
                     let line = format!("\u{3010}{}\u{3011}{}", now_local.format("%H:%M"), content.trim());
-                    let all = store.all(false)?;
                     let user = current_user();
                     let (track_id, track_title) = diary_track_identity(&user, &day);
                     let marker = diary_track_marker(&day);
+                    let all = store.active_diary_tracks(&track_id, &track_title)?;
                     let tracks = select_diary_tracks(&all, &track_id, &track_title, |memory| {
                         let author = MemoryEngine::open(&session, memory)?.user;
                         Ok(author == user || profile_owner.as_deref() == Some(author.as_str()))

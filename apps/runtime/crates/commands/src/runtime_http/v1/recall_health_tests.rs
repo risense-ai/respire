@@ -188,6 +188,7 @@ async fn cached_status_ignores_foreground_queue(app: &Router) -> Result<()> {
 async fn commit_unknown() -> Result<()> {
     use axum::response::IntoResponse;
     let admission = rest_dispatch::Admission::default();
+    admission.begin_prepare_for_test();
     assert!(admission.admit());
     let (_sender, receiver) =
         tokio::sync::oneshot::channel::<crate::runtime_http::v1::V1Result<()>>();
@@ -197,6 +198,7 @@ async fn commit_unknown() -> Result<()> {
         receiver,
         started,
         started,
+        Duration::ZERO,
         Duration::ZERO,
         rest_dispatch::memory_write_unknown,
         false,

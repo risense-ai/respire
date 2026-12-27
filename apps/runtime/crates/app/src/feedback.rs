@@ -25,31 +25,41 @@ pub fn query_settings(
     query: &MemoryQuery,
     candidates: &[StoredMemory],
 ) -> Result<Value> {
+    let ids = if enabled()? {
+        candidates.iter().filter(|row| !row.deleted).map(|row| row.id.clone()).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    query_settings_for_ids(store, query, &ids)
+}
+
+pub fn query_settings_for_ids(
+    store: &LocalStore,
+    query: &MemoryQuery,
+    candidate_ids: &[String],
+) -> Result<Value> {
     let mut settings = crate::core_config::query_settings()?;
-    if enabled()? {
-        anyhow::ensure!(crate::core_sdk::FEEDBACK_CONTRACT==1,"enabled feedback requires Core SDK feedback contract 1; install the paired SDK/CLI version");
-        let threshold = match crate::env::var("RSRS_MARK_SIM") {
-            Ok(value) => value
-                .parse::<f64>()
-                .context("RSRS_MARK_SIM must be between 0 and 1")?,
-            Err(std::env::VarError::NotPresent) => 0.5,
-            Err(error) => return Err(error.into()),
-        };
-        let ids = candidates
-            .iter()
-            .filter(|row| !row.deleted)
-            .map(|row| row.id.clone())
-            .collect();
-        let counts = store.feedback_counts(
-            &query.text,
-            query.project.as_deref().unwrap_or(""),
-            "",
-            &ids,
-            threshold,
-            chrono::Utc::now().timestamp(),
-        )?;
-        settings.insert("feedback".into(),serde_json::json!({"enabled":true,"good":counts.good,"bad":counts.bad,"bad_penalty":switch("RSRS_BAD_PENALTY",true)?}));
+    if !enabled()? {
+        return Ok(Value::Object(settings));
     }
+    anyhow::ensure!(crate::core_sdk::FEEDBACK_CONTRACT==1,"enabled feedback requires Core SDK feedback contract 1; install the paired SDK/CLI version");
+    let threshold = match crate::env::var("RSRS_MARK_SIM") {
+        Ok(value) => value
+            .parse::<f64>()
+            .context("RSRS_MARK_SIM must be between 0 and 1")?,
+        Err(std::env::VarError::NotPresent) => 0.5,
+        Err(error) => return Err(error.into()),
+    };
+    let ids = candidate_ids.iter().cloned().collect();
+    let counts = store.feedback_counts(
+        &query.text,
+        query.project.as_deref().unwrap_or(""),
+        "",
+        &ids,
+        threshold,
+        chrono::Utc::now().timestamp(),
+    )?;
+    settings.insert("feedback".into(),serde_json::json!({"enabled":true,"good":counts.good,"bad":counts.bad,"bad_penalty":switch("RSRS_BAD_PENALTY",true)?}));
     Ok(Value::Object(settings))
 }
 

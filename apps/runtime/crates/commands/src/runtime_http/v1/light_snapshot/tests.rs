@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn idle_snapshot_requires_matching_epochs_and_no_due_retry() {
+    let now = Instant::now();
+    let vault = uuid::Uuid::new_v4();
+    let retry = now + Duration::from_secs(5);
+    let snapshot = Snapshot {
+        account: String::new(), profile: Default::default(), instance: uuid::Uuid::nil(),
+        generation: 1, vault_epoch: vault, epoch: 2, active: None,
+        spaces: HashMap::new(), retry_at: Some(retry), error: None,
+    };
+    assert!(snapshot.current(1, vault, 2, now));
+    assert!(!snapshot.current(0, vault, 2, now));
+    assert!(!snapshot.current(1, uuid::Uuid::nil(), 2, now));
+    assert!(!snapshot.current(1, vault, 3, now));
+    assert!(!snapshot.current(1, vault, 2, retry));
+}
+
+#[test]
 fn unhealthy_inactive_space_does_not_hide_healthy_counts() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let store = LocalStore::open(&root.path().join("healthy.db"))?;

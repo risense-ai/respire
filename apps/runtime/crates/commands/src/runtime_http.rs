@@ -17,6 +17,10 @@ pub(crate) use v1::record_show_read_evidence;
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn http_v1_diagnostics() -> serde_json::Value {
+    v1::problem::diagnostics()
+}
+
 use crate::network::{ConnectionPeer, LocalAddr, Peer};
 use axum::{
     extract::{ConnectInfo, Request, State},

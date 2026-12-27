@@ -130,11 +130,12 @@ pub(super) fn current_query_settings_hash(
     store: &respire_app::transport::local::LocalStore,
     content: &str,
 ) -> anyhow::Result<String> {
-    use respire_app::transport::MemoryTransport;
-    let all = store.all(false)?;
-    let eligible = service::eligible_dedup_candidates(&all);
     let query = MemoryQuery::new(content).limit(service::DEFAULT_CANDIDATE_LIMIT);
-    let query_settings = respire_app::feedback::query_settings(store, &query, &eligible)?;
+    let query_settings = if respire_app::feedback::enabled()? {
+        respire_app::feedback::query_settings_for_ids(store, &query, &store.active_nontrivial_ids()?)?
+    } else {
+        respire_app::feedback::query_settings_for_ids(store, &query, &[])?
+    };
     let settings_bytes = serde_json::to_vec(&canonical_query_settings_for_hash(&query_settings))?;
     Ok(sha256_hex(&settings_bytes))
 }
