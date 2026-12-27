@@ -25,14 +25,14 @@ const document = {
 };
 const i18n = new Function('document', 'NodeFilter', 'localStorage', read('ui/i18n.js').replace(/^export /gm, '') + '\nreturn {t, currentLanguage, setLanguage, applyTranslations};')(document, { SHOW_TEXT: 4 }, { setItem() {} });
 const core = new Function(read('ui/core.js').replace(/^export /gm, '') + '\nreturn {number};')();
-let desktop, status, failure, stateFailure, stateWait;
+let desktop, status, failure, stateFailure, stateWait, stateRead;
 const events = [], notices = [];
 const ctx = {};
 const bindings = {
   ctx, i18nMessages, $: selector => elements[selector], ...i18n, ...core,
   async api(name) {
     events.push(name);
-    if (name === 'state') { if (stateFailure) throw Error('state failed'); if (stateWait) await stateWait; return desktop; }
+    if (name === 'state') { if (stateFailure) throw Error('state failed'); if (stateRead) return stateRead(); if (stateWait) await stateWait; return desktop; }
     assert.equal(name, 'runtime-status');
     if (failure) throw Error('status failed'); return status;
   },
@@ -41,7 +41,7 @@ const bindings = {
   refreshNavCounts() { events.push('nav'); },
   notify(...args) { notices.push(args); },
 };
-const { refresh, setRefreshText } = new Function(...Object.keys(bindings), 'let refreshing = false;\n' + section + '\nreturn {refresh, setRefreshText};')(...Object.values(bindings));
+const { refresh, setRefreshText } = new Function(...Object.keys(bindings), 'let refreshPromise = null, refreshQueued = false;\n' + section + '\nreturn {refresh, setRefreshText};')(...Object.values(bindings));
 const fields = Object.values(elements).slice(1);
 const nodes = () => fields.map(e => e.node);
 const writes = () => fields.map(e => e.writes);
@@ -170,11 +170,50 @@ async function test(name, fn) { await fn(); console.log(`PASS ${++count}: ${name
     stateFailure = true; await refresh(); assert.deepEqual(notices.pop(), ['state failed', true]);
     stateFailure = false; events.length = 0; await refresh(); assert.ok(events.includes('view.update'));
   });
-  await test('overlapping refresh still guarded', async () => {
+  await test('overlapping refresh callers await one coalesced fresh pass', async () => {
     let release; stateWait = new Promise(resolve => { release = resolve; }); events.length = 0;
-    const pending = refresh(); await refresh(); assert.deepEqual(events, ['state']);
-    release(); await pending; stateWait = null;
-    assert.deepEqual(events, ['state', 'appearance', 'runtime-status', 'view.update', 'nav']);
+    let settled = 0;
+    const pending = refresh();
+    const overlapping = [refresh(), refresh()].map(promise => promise.then(() => { settled++; }));
+    await Promise.resolve();
+    assert.equal(settled, 0);
+    assert.deepEqual(events, ['state']);
+    release(); await Promise.all([pending, ...overlapping]); stateWait = null;
+    assert.equal(settled, 2);
+    assert.deepEqual(events, ['state', 'appearance', 'runtime-status', 'view.update', 'nav',
+      'state', 'appearance', 'runtime-status', 'view.update', 'nav']);
+  });
+  await test('a mutation during the queued pass waits for a later snapshot', async () => {
+    const deferred = () => { let resolve; const promise = new Promise(ok => { resolve = ok; }); return { promise, resolve }; };
+    const gates = [deferred(), deferred(), deferred()];
+    const started = [deferred(), deferred(), deferred()];
+    let requests = 0, revision = 0, settled = false;
+    stateRead = async () => {
+      const pass = requests++;
+      assert.ok(pass < gates.length, 'refreshes must coalesce');
+      const snapshot = { ...desktop, revision };
+      started[pass].resolve();
+      await gates[pass].promise;
+      return snapshot;
+    };
+    try {
+      const original = refresh();
+      await started[0].promise;
+      revision = 1;
+      const firstMutation = refresh();
+      gates[0].resolve();
+      await started[1].promise;
+      revision = 2;
+      const secondMutation = refresh().then(() => { settled = true; });
+      gates[1].resolve();
+      await started[2].promise;
+      assert.equal(ctx.desktop.revision, 1);
+      assert.equal(settled, false, 'second mutation must not settle on the earlier snapshot');
+      gates[2].resolve();
+      await Promise.all([original, firstMutation, secondMutation]);
+      assert.equal(ctx.desktop.revision, 2);
+      assert.equal(requests, 3);
+    } finally { gates.forEach(gate => gate.resolve()); stateRead = null; }
   });
   const { overviewModelStatus, overviewModelsPanel } = await import('../internal/desktop/frontend/pages/overview-models.js');
   const { readProfileState } = await import('../internal/desktop/frontend/pages/model-kit.js');

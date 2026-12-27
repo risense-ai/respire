@@ -38,7 +38,8 @@ diagnostics: [i18nMessages.m40ff6300f9817deb, diagnostics],
 const settingsPages = ["settings", "updates", "diagnostics"];
 let current,
 view,
-refreshing = false;
+refreshPromise = null,
+refreshQueued = false;
 let themeDropdown = null;
 const ctx = {
 desktop: null,
@@ -205,8 +206,19 @@ setRefreshText($("#sync-summary"), ctx.statusError
 view?.update?.();
 }
 async function refresh() {
-if (refreshing) return;
-refreshing = true;
+if (refreshPromise) {
+refreshQueued = true;
+await refreshPromise;
+}
+do {
+if (!refreshPromise) {
+refreshQueued = false;
+refreshPromise = runRefreshPass().finally(() => { refreshPromise = null; });
+}
+await refreshPromise;
+} while (refreshQueued);
+}
+async function runRefreshPass() {
 try {
 ctx.desktop = await api("state");
 appearance();
@@ -231,8 +243,6 @@ ctx.statusError = ctx.desktop.connectionError || t(i18nMessages.mcef1537a814bdc6
 renderChrome(false);
 } catch (error) {
 notify(error.message, true);
-} finally {
-refreshing = false;
 }
 refreshNavCounts();
 }
