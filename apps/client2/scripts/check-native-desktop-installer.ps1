@@ -120,12 +120,12 @@ $uninstaller = Join-Path $appRoot 'unins000.exe'
 try {
     $installLog = Join-Path $Work 'install.log'
     TestProcess -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
-        '/NOICONS', '/TASKS=""', ('/DIR="{0}"' -f $appRoot), ('/LOG="{0}"' -f $installLog)) -Milliseconds 120000
+        '/NOICONS', ('/DIR="{0}"' -f $appRoot), ('/LOG="{0}"' -f $installLog)) -Milliseconds 120000
     $installLogText = Get-Content -LiteralPath $installLog -Raw
     if ($installLogText -notmatch 'WebView2 Runtime present' -or $installLogText -match 'WebView2.*bootstrapper') {
         throw 'Installer did not use the preinstalled WebView2 runtime'
     }
-    if ((Test-Path -LiteralPath (Join-Path $appRoot 'bootstrap')) -or
+    if (!(Test-Path -LiteralPath (Join-Path $appRoot 'bootstrap\bootstrap.json') -PathType Leaf) -or
         (FileDigest $installedBinary) -cne (FileDigest $setupInput)) { throw 'Installed product bytes differ' }
     $versionOutput = Join-Path $Work 'installed-version.json'
     TestProcess -FilePath $installedBinary -Arguments @('--version') -Milliseconds 15000 -Output $versionOutput
@@ -134,7 +134,8 @@ try {
     $bootstrapOutput = Join-Path $Work 'installed-bootstrap-status.json'
     TestProcess -FilePath $installedBinary -Arguments @('--headless', 'bootstrap-status') -Milliseconds 15000 -Output $bootstrapOutput
     $bootstrap = Get-Content -LiteralPath $bootstrapOutput -Raw | ConvertFrom-Json
-    if (!$bootstrap.ok -or [string]::IsNullOrWhiteSpace($bootstrap.result.target)) { throw 'Installed product did not report native bootstrap target' }
+    if (!$bootstrap.ok -or $bootstrap.result.payload_found -ne $true -or $bootstrap.result.payload_error -or
+        [string]::IsNullOrWhiteSpace($bootstrap.result.target)) { throw 'Installed product did not report a valid embedded bootstrap payload' }
 } finally {
     if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
         TestProcess -FilePath $uninstaller -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Milliseconds 60000

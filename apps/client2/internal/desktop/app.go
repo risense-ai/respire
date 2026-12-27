@@ -46,6 +46,7 @@ type desktop struct {
 	clientNotes     string
 	clientSource    string
 	clientError     string
+	clientRelease   *updater.Release
 	updateCancel    context.CancelFunc
 	closing         chan struct{}
 	restarting      bool
@@ -129,6 +130,19 @@ func Run(m *host.Manager, buildVersion string) {
 		},
 		ErrorHandler: func(err error) { log.Printf("desktop: %v", err) },
 	})
+	closeInstance, err := acquireInstanceControl(uniqueID, d.quitApp)
+	if err != nil {
+		log.Printf("instance control: %v", err)
+		return
+	}
+	defer closeInstance()
+	go func() {
+		d.updateMu.Lock()
+		defer d.updateMu.Unlock()
+		if err := cleanupInstallerCache(version); err != nil {
+			log.Printf("installer cache cleanup: %v", err)
+		}
+	}()
 	m.OpenBrowser = d.app.Browser.OpenURL
 	if err = d.initUpdater(); err != nil {
 		log.Fatal(err)

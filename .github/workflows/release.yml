@@ -443,8 +443,16 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         working-directory: apps/client2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./scripts/build.ps1 -Version $env:CANDIDATE_VERSION -Arch $env:CLIENT2_ARCH
+          $channel = if ($env:CANDIDATE_VERSION.Contains('-dev.')) { 'dev' } else { 'stable' }
+          ./scripts/fetch-cli.ps1 -Arch $env:CLIENT2_ARCH -Channel $channel
+          ./scripts/fetch-runtime.ps1 -Arch $env:CLIENT2_ARCH -Channel $channel
+          $cliVersion = (Get-Content dist/cli/version.txt -Raw).Trim()
+          $runtimeVersion = (Get-Content dist/runtime/version.txt -Raw).Trim()
+          ./scripts/stage-bootstrap.ps1 -Arch $env:CLIENT2_ARCH -Channel $channel -CLIBinary dist/cli/rsrs.exe -CLIVersion $cliVersion -RuntimeDir "dist/runtime/$runtimeVersion" -RuntimeVersion $runtimeVersion -RuntimeMetadataPath dist/runtime/runtime-build.json
           choco install innosetup -y --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/build-installer.ps1 -Version $env:CANDIDATE_VERSION -Arch $env:CLIENT2_ARCH
@@ -452,10 +460,21 @@ jobs:
         if: matrix.platform != 'windows'
         shell: bash
         working-directory: apps/client2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash scripts/build.sh "$CANDIDATE_VERSION" "$CLIENT2_ARCH"
           if [[ "$CLIENT2_PLATFORM-$CLIENT2_ARCH" == darwin-arm64 ]]; then
+            channel=stable
+            [[ "$CANDIDATE_VERSION" != *-dev.* ]] || channel=dev
+            if [[ ! -f dist/Respire.app/Contents/Resources/bootstrap/bootstrap.json ]]; then
+              bash scripts/fetch-macos-components.sh --channel "$channel" --target aarch64-apple-darwin --out dist/Respire.app/Contents/Resources/bootstrap
+            fi
+            # Adding resources invalidates the desktop-only archive's signature.
+            source scripts/macos-signing.sh
+            sign_macos_bundle dist/Respire.app
+            if macos_signing_available; then notarize_macos_bundle dist/Respire.app; fi
             bash scripts/build-dmg.sh
           fi
       - name: Remove Apple Developer signing credentials

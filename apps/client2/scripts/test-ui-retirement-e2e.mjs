@@ -17,11 +17,11 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function open(t, language, { onboarding = false, commands = {} } = {}) {
+async function open(t, language, { onboarding = false, step = "agents", status = {}, commands = {} } = {}) {
   const memory = { id: "retirement-memory", title: "Retained memory tools", content: "Issue 335 fixture body",
     kind: "context", importance: "important", tags: [], updated_at: "2026-12-01T00:00:00Z" };
   const fixture = await startModelsFixture({ scenario: {
-    status: { unlocked: true }, operations: [], commands: {
+    status: { unlocked: true, ...status }, operations: [], commands: {
       account_list: () => ok([]),
       space_list: () => ok([{ id: "main", name: "Fixture space", current: true }]),
       capabilities: () => ok(),
@@ -31,7 +31,7 @@ async function open(t, language, { onboarding = false, commands = {} } = {}) {
       ...commands,
     },
   } });
-  Object.assign(fixture.preferences, { language, onboardingCompleted: !onboarding, onboardingStep: onboarding ? "agents" : "done" });
+  Object.assign(fixture.preferences, { language, onboardingCompleted: !onboarding, onboardingStep: onboarding ? step : "done" });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
   const errors = [];
   const page = await context.newPage();
@@ -67,6 +67,69 @@ async function completed(page, fixture) {
 }
 
 for (const language of ["en", "zh"]) {
+  test(`Phase 4: legacy steps resume consolidated setup with customization (${language})`, async t => {
+    const { fixture, page } = await open(t, language, {
+      onboarding: true, step: "device", commands: { model_prepare: () => ok() },
+    });
+    for (const step of ["device", "confirm"]) {
+      fixture.preferences.onboardingStep = step;
+      await page.goto(`${fixture.url}#overview`);
+      if (step === "confirm") await page.reload();
+      await page.locator("[data-next-model]:enabled").waitFor();
+      assert.equal(await page.locator(".wizard-step").count(), 4);
+      assert.equal(await page.locator(".wizard-customize").getAttribute("open"), null);
+      assert.match(await page.locator("[data-setup-summary]").textContent(), /Granite.*CPU.*MiB/s);
+      const heading = (await page.locator(".wizard-card h1").textContent()).trim();
+      if (language === "en") assert.equal(heading, "Recommended Setup");
+      else assert.ok(heading.length > 0 && heading !== "Recommended Setup", `Expected localized heading, got: ${heading}`);
+      await shot(page, `setup-summary-${step}`, language);
+      await page.locator(".wizard-customize summary").click();
+      assert.equal(await page.locator(".wizard-engines [data-choice]").count(), 3);
+      await page.locator('[data-choice="m3"]').click();
+      await page.locator("[data-next-model]:enabled").waitFor();
+      await page.locator('.wizard-engines [data-choice="gpu"]').click();
+      assert.equal(await page.locator("[data-setup-device]").textContent(), "GPU");
+      assert.equal(await page.locator("[data-setup-variant]").textContent(), "quantized");
+      await page.locator('[name="mirror"]').selectOption("custom");
+      await page.locator('[name="mirror-custom"]').fill("https://mirror.example.org");
+      await page.locator("[data-wizard-mirror] [type=submit]").click();
+      await page.waitForFunction(() => !document.querySelector("[data-wizard-mirror] button").disabled);
+      assert.equal(fixture.preferences.modelMirror, "https://mirror.example.org");
+      await shot(page, `setup-customize-${step}`, language);
+    }
+    await page.locator("[data-next-model]").click();
+    await page.locator(".wizard-stagelist").waitFor();
+    assert.equal(fixture.preferences.onboardingStep, "execute");
+    await page.locator("[data-next-agents]").waitFor();
+    assert.deepEqual(fixture.probes.at(-1), { model: "m3", variant: "quantized", engine: "gpu" });
+    await page.locator("[data-next-agents]").click();
+    await page.locator("#onboarding [data-finish]").click();
+    await completed(page, fixture);
+  });
+
+  test(`Phase 4: first memory card navigates and dismissal survives reload (${language})`, async t => {
+    const { fixture, page, context } = await open(t, language, { status: { local_alive: 0 } });
+    await page.goto(`${fixture.url}#overview`);
+    await page.locator("[data-first-memory]").waitFor();
+    await shot(page, "first-memory", language);
+    await page.locator('[data-first-memory] [data-go="memories"]').click();
+    await page.waitForURL("**/#memories");
+    await page.locator('nav [data-page="overview"]').click();
+    await page.locator("[data-dismiss-first-memory]").click();
+    await page.reload();
+    await page.locator("[data-overview-summary]").waitFor();
+    assert.equal(await page.locator("[data-first-memory]").count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("respire-first-memory-dismissed")), "true");
+    await page.evaluate(() => localStorage.removeItem("respire-first-memory-dismissed"));
+    await context.route("**/api/runtime-status", route => route.fulfill({
+      json: { ok: true, result: { status: "ok", summary: { unlocked: true, local_alive: 1 }, details: [] } },
+    }));
+    await page.reload();
+    await page.locator("[data-overview-summary]").waitFor();
+    assert.equal(await page.locator("[data-first-memory]").count(), 0);
+    assert.equal(fixture.requests.some(request => request.body?.name === "memory_remember"), false);
+  });
+
   test(`Issue 335: retired navigation and memory dump tools stay absent (${language})`, { timeout: 30000 }, async t => {
     const { fixture, page } = await open(t, language);
     await page.goto(`${fixture.url}#memories`);

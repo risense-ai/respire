@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Apple Silicon desktop DMG, sign and notarize it when Apple Developer
 # credentials are configured, verify the final bytes and append their hash.
-# CLI and Runtime are downloaded independently at first use.
+# CLI and Runtime bootstrap components are embedded in the app bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,8 +11,8 @@ volname="Respire"
 
 [[ "$(uname -s)" == Darwin ]] || { echo "DMG builds need macOS (hdiutil)" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "$app is missing; run scripts/build.sh first" >&2; exit 1; }
-[[ ! -e "$app/Contents/Resources/bootstrap" ]] || {
-    echo 'DMG must not bundle CLI or Runtime components' >&2
+[[ -f "$app/Contents/Resources/bootstrap/bootstrap.json" ]] || {
+    echo 'Bundle is missing bootstrap/bootstrap.json; run fetch-macos-components.sh first' >&2
     exit 1
 }
 if file "$app/Contents/MacOS/respire" | grep -qv arm64; then
@@ -60,7 +60,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg" >/dev/null
 [[ -d "$mountpoint/Respire.app" ]] || { echo "mounted volume is missing Respire.app" >&2; exit 1; }
 [[ -L "$mountpoint/Applications" ]] || { echo "mounted volume is missing the /Applications symlink" >&2; exit 1; }
 [[ "$(readlink "$mountpoint/Applications")" == /Applications ]] || { echo "Applications symlink must target /Applications" >&2; exit 1; }
-[[ ! -e "$mountpoint/Respire.app/Contents/Resources/bootstrap" ]] || { echo "DMG contains bundled components" >&2; exit 1; }
+[[ -f "$mountpoint/Respire.app/Contents/Resources/bootstrap/bootstrap.json" ]] || { echo "DMG is missing bootstrap/bootstrap.json" >&2; exit 1; }
 codesign --verify --deep --strict "$mountpoint/Respire.app"
 if macos_signing_available; then
     shipped_team=$(codesign -d --verbose=2 "$mountpoint/Respire.app" 2>&1 | sed -n 's/^TeamIdentifier=//p')

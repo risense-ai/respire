@@ -101,7 +101,9 @@ func (d *desktop) applyUpdates(ctx context.Context) error {
 		target := snap.runtime
 		d.mu.Lock()
 		clientPending := d.clientVersion != "" && d.clientSource == channel
+		release := d.clientRelease
 		d.mu.Unlock()
+		installerUpdate := clientPending && isWindowsInstallerRelease(release)
 		if target.Version == "" && !clientPending && !snap.Available {
 			return true, errors.New("check for updates before applying")
 		}
@@ -113,9 +115,15 @@ func (d *desktop) applyUpdates(ctx context.Context) error {
 				}
 			}
 		}
-		runtimePending, err := stageUpdates(ctx, d.m, d.app.Updater, target, clientPending)
+		runtimePending, err := stageUpdates(ctx, d.m, d.app.Updater, target, clientPending && !installerUpdate)
 		if err != nil {
 			return true, err
+		}
+		if installerUpdate {
+			if runtimePending || d.m.HasActiveOperations() || d.m.TaskSnapshot().Busy {
+				return true, nil
+			}
+			return true, d.applyWindowsInstaller(ctx, release)
 		}
 		d.mu.Lock()
 		clientReady := d.app.Updater.State() == updater.StateReady && d.clientSource == channel && d.clientVersion != ""

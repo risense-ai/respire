@@ -21,8 +21,6 @@ const STEP_ORDER = [
 "account",
 "recovery",
 "model",
-"device",
-"confirm",
 "execute",
 "agents",
 ];
@@ -33,8 +31,6 @@ sync: i18nMessages.m5f30fb70507cbc2c,
 account: i18nMessages.m061246bd31e084a7,
 recovery: i18nMessages.mbd1b5e718803f832,
 model: i18nMessages.mc98e118e0a43f078,
-device: i18nMessages.m2ba569c9b4c8c68b,
-confirm: i18nMessages.m36f33adaf0942634,
 execute: i18nMessages.mc0b3fbff51ccc40b,
 agents: i18nMessages.m09225fee469e33eb,
 };
@@ -76,8 +72,16 @@ render();
 }
 
 function stepIndex(step) {
-const index = STEP_ORDER.indexOf(step);
-return index < 0 ? STEP_ORDER.length : index;
+return visibleSteps().indexOf(step);
+}
+
+function visibleSteps() {
+return STEP_ORDER.filter((step) => {
+if (step === "language") return wizard.state.showLanguage || wizard.state.step === "language";
+if (step === "account") return wizard.state.syncChoice === "cloud" || wizard.state.step === "account";
+if (step === "recovery") return Boolean(wizard.state.material) || wizard.state.step === "recovery";
+return true;
+});
 }
 
 // ---------------------------------------------------------------- render
@@ -93,7 +97,7 @@ telemetryEvent(ctx, "action", `wizard.step.${telemetryStep}`);
 root.className = "onboarding";
 // A re-run opened from Settings can be backed out; the first run has no
 // exit by design.
-root.innerHTML = `${i18nMessages.m1deb9e741051c3d1}${wizard.state.reRun ? i18nMessages.m19cc84e67971b1c4 : ""}<ol class="wizard-steps">${STEP_ORDER.map(
+root.innerHTML = `${i18nMessages.m1deb9e741051c3d1}${wizard.state.reRun ? i18nMessages.m19cc84e67971b1c4 : ""}<ol class="wizard-steps">${visibleSteps().map(
 (step, index) => {
 const current = stepIndex(wizard.state.step);
 const cls =
@@ -126,8 +130,6 @@ sync: renderSync,
 account: renderAccount,
 recovery: renderRecovery,
 model: renderModel,
-device: renderDevice,
-confirm: renderConfirm,
 execute: renderExecute,
 agents: renderAgents,
 }[wizard.state.step];
@@ -189,7 +191,7 @@ root,
 session,
 });
 
-const { renderModel, renderDevice, renderConfirm, renderExecute } = modelSteps(wizard, {
+const { renderModel, renderExecute } = modelSteps(wizard, {
 frame,
 card,
 backButton,
@@ -199,7 +201,6 @@ connected,
 ctx,
 setError,
 root,
-session,
 exitToModels,
 curatedModels: modelKit.CURATED_MODELS,
 defaultModel: DEFAULT_ID,
@@ -297,7 +298,7 @@ accountPhase: "auth",
 autoSync: true,
 material: null,
 model: DEFAULT_ID,
-device: "cpu",
+device: ctx.desktop?.engine?.engine === "gpu" && modelKit.engineAvailable(ctx.desktop?.platform, "gpu") ? "gpu" : "cpu",
 variant: modelKit.defaultVariantForModel?.(DEFAULT_ID) || "quint8_avx2",
 stages: {},
 error: "",
@@ -305,13 +306,13 @@ done: false,
 // Re-run (Settings entry or an already-completed install): starts from
 // the top and may be exited without writing anything.
 reRun: Boolean(reopen || completed),
+showLanguage: Boolean(reopen || completed || !(prefs.language || localStorage.getItem("respire-language"))),
 };
+if (["device", "confirm", "execute"].includes(wizard.state.step)) wizard.state.step = "model";
 if (!STEP_ORDER.includes(wizard.state.step)) wizard.state.step = "language";
 // Model/device/weight choices are deliberately not persisted; after a
 // reload the user re-selects them and already-verified files are skipped
 // by the download stage.
-if (wizard.state.step === "confirm" || wizard.state.step === "execute")
-wizard.state.step = "model";
 wizard.executeStarted = false;
 // A first run skips the language card when a language is already known;
 // a re-run always starts from the top so every step is reconfigurable.

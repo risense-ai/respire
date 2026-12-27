@@ -99,9 +99,10 @@ PY
 # assemble <staging-runtime-dir> <cli> <cli-version> <cli-sha> <rt-version> <rt-sha> <min-cli> <max-cli>:
 # copy the verified tree into the payload layout and write bootstrap.json.
 assemble() {
-    local rt_dir="$1" cli="$2" cli_version="$3" cli_sha="$4" version="$5" binary_sha="$6"
+    local rt_dir="$1" cli="$2" cli_version="$3" cli_sha="$4" version="$5" binary_sha="$6" rt_meta="$7"
     rm -rf "$out/runtime"
     cp -R "$rt_dir" "$out/runtime"
+    cp "$rt_meta" "$out/runtime-build-$target.json"
     [[ "$(sha_of "$cli")" == "$cli_sha" ]] || { echo "cached CLI binary SHA256 mismatch" >&2; exit 1; }
     cp "$cli" "$out/rsrs"
     [[ "$(sha_of "$out/rsrs")" == "$cli_sha" ]] || { echo "payload CLI binary SHA256 mismatch" >&2; exit 1; }
@@ -146,7 +147,8 @@ print("rt_sha=" + p["runtime"]["sha256"])
 print("rt_url=" + p["runtime"]["binary_url"])
 print("rt_archive=" + p["runtime"]["archive_file"])
 print("rt_archive_sha=" + p["runtime"]["archive_sha256"])
-print("rt_archive_url=" + p["runtime"]["archive_url"])')
+print("rt_archive_url=" + p["runtime"]["archive_url"])
+print("rt_meta_url=" + p["runtime"]["metadata_url"])')
 
 if [[ -f "$work/.complete" ]]; then
     echo "cache hit: $work" >&2
@@ -156,6 +158,7 @@ else
     fetch_artifact "$PLAN_rt_url" "$work/rsrs-runtime-download"
     fetch_artifact "$PLAN_rt_archive_url" "$work/runtime.tar.gz"
     fetch_artifact "$PLAN_cli_url" "$work/rsrs-cli"
+    fetch_artifact "$PLAN_rt_meta_url" "$work/runtime-build-$target.json"
     [[ "$(sha_of "$work/rsrs-runtime-download")" == "$PLAN_rt_sha" ]] || { echo "Runtime binary SHA256 mismatch" >&2; exit 1; }
     [[ "$(sha_of "$work/runtime.tar.gz")" == "$PLAN_rt_archive_sha" ]] || { echo "Runtime archive SHA256 mismatch" >&2; exit 1; }
     [[ "$(sha_of "$work/rsrs-cli")" == "$PLAN_cli_sha" ]] || { echo "CLI binary SHA256 mismatch" >&2; exit 1; }
@@ -173,5 +176,8 @@ else
     : > "$work/.complete"
 fi
 
-assemble "$work/runtime" "$work/rsrs" "$PLAN_cli_version" "$PLAN_cli_sha" "$PLAN_rt_version" "$PLAN_rt_sha"
+if [[ ! -f "$work/runtime-build-$target.json" ]]; then
+    fetch_artifact "$PLAN_rt_meta_url" "$work/runtime-build-$target.json"
+fi
+assemble "$work/runtime" "$work/rsrs" "$PLAN_cli_version" "$PLAN_cli_sha" "$PLAN_rt_version" "$PLAN_rt_sha" "$work/runtime-build-$target.json"
 echo "payload ready: $out (Runtime $PLAN_rt_version, CLI $PLAN_cli_version, channel $channel)" >&2

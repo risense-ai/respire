@@ -103,6 +103,7 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
       state: {}, status: { unlocked: true }, operations: [],
       agents: { targets: [{ id: "codex", name: "Fixture agent", mode: "all", state: "fresh", path: longText }] },
       commands: {
+        model_prepare: () => success(),
         account_list: () => success(Array.from({ length: 20 }, (_, index) => ({ name: `Profile ${index}`, dir: longText }))),
         space_list: () => success([{ id: "main", name: "Fixture space", current: true }]),
         capabilities: () => success(),
@@ -277,14 +278,20 @@ for (const [width, height, colorScheme] of [[1180, 800, "light"], [800, 600, "da
     await page.locator("[data-next-model]").waitFor();
     const wizardSlots = [".wizard-card", ".wizard-steps", ".wizard-step-content", ".wizard-actions"];
     await stable(page, wizardSlots, async () => {
+      await page.locator(".wizard-customize summary").click();
+    });
+    await stable(page, wizardSlots, async () => {
       await page.locator("[data-choice=m3]").click();
-      await page.locator("[data-next-model]").click();
-      await page.locator("[data-device-next]:enabled").waitFor();
+      await page.locator("[data-next-model]:enabled").waitFor();
     });
     await stable(page, wizardSlots, async () => {
       await page.locator('.wizard-engines [data-choice="gpu"]').click();
-      await page.locator("[data-device-next]").click();
-      await page.locator('.wizard-step[aria-current="step"]').filter({ hasText: /confirm/i }).waitFor();
+      assert.equal(await page.locator("[data-setup-device]").textContent(), "GPU");
+      await page.locator(".wizard-customize summary").click();
+    });
+    await stable(page, wizardSlots, async () => {
+      await page.locator("[data-next-model]").click();
+      await page.locator(".wizard-stagelist").waitFor();
     });
   });
 }

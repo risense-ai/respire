@@ -285,11 +285,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     fixture.preferences.onboardingCompleted = false;
     fixture.preferences.onboardingStep = "model";
     await page.reload();
+    await page.locator("[data-next-model]:enabled").waitFor();
+    assert.equal(await page.locator(".wizard-customize").getAttribute("open"), null);
+    assert.match(await page.locator("[data-setup-summary]").textContent(), /Granite.*CPU/s);
+    await page.locator(".wizard-customize summary").click();
     await page.locator('[data-choice="granite-311m-r2"].active').waitFor();
-    await page.locator("[data-next-model]").click();
     assert.equal(await page.locator("[data-weights]").count(), 0);
-    await page.locator("[data-device-next]:enabled").waitFor();
     await page.locator('.wizard-engines [data-choice="cpu"].active').waitFor();
+    await page.locator("[data-next-model]").click();
+    await page.locator(".wizard-stagelist").waitFor();
+    assert.equal(fixture.preferences.onboardingStep, "execute");
   });
 
   test("1s live telemetry updates card and discards stale responses across scope change", async t => {

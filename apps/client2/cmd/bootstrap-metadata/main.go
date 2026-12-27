@@ -42,6 +42,7 @@ type runtimePlan struct {
 	ArchiveFile string `json:"archive_file"`
 	ArchiveHash string `json:"archive_sha256"`
 	ArchiveURL  string `json:"archive_url"`
+	MetadataURL string `json:"metadata_url"`
 }
 
 // readInput accepts https URLs (real release sources) and plain paths
@@ -204,6 +205,7 @@ func main() {
 			Version: meta.RuntimeVersion, Tag: meta.Tag, SHA256: meta.BinaryHash,
 			BinaryFile: meta.Binary, BinaryURL: runtimeBinaryURL,
 			ArchiveFile: meta.ArchiveFile, ArchiveHash: meta.ArchiveHash, ArchiveURL: runtimeArchiveURL,
+			MetadataURL: runtimeBuildURL,
 		},
 	}
 	enc := json.NewEncoder(os.Stdout)

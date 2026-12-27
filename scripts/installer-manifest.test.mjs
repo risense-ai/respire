@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -63,6 +64,59 @@ test("buildInstallerManifest is deterministic and refreshManifestMirrors preserv
     sha256sumsText: sums,
     mirrors: [{ id: "bad", prefix: "http://insecure.example.com" }],
   }), /Invalid mirror prefix/);
+});
+
+test("Python update manifest keeps six artifacts and supplies verified Windows installers", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "client-update-manifest-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const names = [
+    "respire-windows-amd64.exe", "respire-windows-arm64.exe",
+    "respire-darwin-amd64.zip", "respire-darwin-arm64.zip",
+    "respire-linux-amd64.tar.gz", "respire-linux-arm64.tar.gz",
+    "respire-windows-amd64-setup.exe", "respire-windows-arm64-setup.exe",
+    "respire-darwin-arm64.dmg",
+  ];
+  const distSizes = {};
+  const sums = [];
+  for (const name of names) {
+    const payload = Buffer.from(`synthetic bytes for ${name}`);
+    await writeFile(join(dir, name), payload);
+    distSizes[name] = payload.length;
+    sums.push(`${createHash("sha256").update(payload).digest("hex")}  ${name}`);
+  }
+  const sha256sumsText = sums.join("\n") + "\n";
+  await writeFile(join(dir, "SHA256SUMS"), sha256sumsText);
+  const notes = join(dir, "notes.txt");
+  await writeFile(notes, "Synthetic release notes");
+  for (const version of ["3.0.0", "3.0.0-dev.1"]) {
+    const output = join(dir, "client-updates.json");
+    const result = spawnSync("python", ["apps/client2/scripts/update-manifest.py", `client2-v${version}`, dir, notes, output], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    const clientUpdates = JSON.parse(await readFile(output, "utf8"));
+    const release = clientUpdates.stable ?? clientUpdates.dev;
+    assert.equal(release.artifacts.length, 6);
+    assert.deepEqual(release.installers.map(item => item.filename), names.slice(6, 8));
+    const input = { clientUpdates, sha256sumsText, distSizes };
+    const manifest = buildInstallerManifest(input);
+    assert.equal(Object.keys(manifest.targets).length, 6);
+    for (const arch of ["amd64", "arm64"]) {
+      const item = release.installers.find(item => item.filename.includes(arch));
+      assert.deepEqual(manifest.installers[`windows-${arch}`], { ...item, sha256: Buffer.from(item.sha256, "base64").toString("hex") });
+    }
+    for (const [field, value, pattern] of [
+      ["sha256", sampleB64, /mismatch/],
+      ["size", 1, /size mismatch/],
+      ["url", "https://example.com/foreign.exe", /Invalid installer URL/],
+    ]) {
+      const invalid = structuredClone(clientUpdates);
+      (invalid.stable ?? invalid.dev).installers[0][field] = value;
+      assert.throws(() => buildInstallerManifest({ ...input, clientUpdates: invalid }), pattern);
+    }
+    const duplicate = structuredClone(clientUpdates);
+    const installers = (duplicate.stable ?? duplicate.dev).installers;
+    installers.push(installers[0]);
+    assert.throws(() => buildInstallerManifest({ ...input, clientUpdates: duplicate }), /duplicate installer/);
+  }
 });
 
 test("probeOriginRange fails closed on truncated origin and checkMirrors enforces 64 KiB Range integrity", async t => {

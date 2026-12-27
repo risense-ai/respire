@@ -1,4 +1,13 @@
 export const messages04 = {
+  onboardingSetup: "\u63a8\u8350\u8bbe\u7f6e",
+  onboardingCustomize: "\u81ea\u5b9a\u4e49\u6a21\u578b\u4e0e\u8bbe\u5907",
+  onboardingSize: "\u6b63\u5728\u68c0\u67e5\u4e0b\u8f7d\u5927\u5c0f\u2026",
+  onboardingDownload: "\u4e0b\u8f7d\u5e76\u8bbe\u7f6e",
+  onboardingLater: "\u7a0d\u540e\u8bbe\u7f6e",
+  onboardingConnect: "\u8fde\u63a5 Runtime \u540e\u7ee7\u7eed\u3002",
+  firstMemoryTitle: "\u8bd5\u4e00\u8bd5\uff1a\u4fdd\u5b58\u5e76\u53ec\u56de\u4f60\u7684\u7b2c\u4e00\u6761\u8bb0\u5fc6",
+  firstMemoryOpen: "\u6253\u5f00\u8bb0\u5fc6",
+  firstMemoryDismiss: "\u5173\u95ed\u63d0\u793a",
   qpLocalMemories: "本地记忆",
   qpCloudMemories: "云端记忆",
   qpPendingSync: "待同步",

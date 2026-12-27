@@ -56,9 +56,11 @@ func (d *desktop) refreshClient(parent context.Context) error {
 	}
 	if err == nil && r == nil {
 		d.clientVersion, d.clientNotes, d.clientSource = "", "", channel
+		d.clientRelease = nil
 	}
 	if err == nil && r != nil {
 		d.clientVersion, d.clientNotes, d.clientSource = r.Version, r.Notes, r.Channel
+		d.clientRelease = r
 	}
 	d.clientError = ""
 	if errors.Is(err, context.Canceled) {
@@ -140,6 +142,7 @@ func (d *desktop) savePreferences(p host.Preferences) error {
 		cancel := d.updateCancel
 		d.clientVersion, d.clientNotes, d.clientError = "", "", ""
 		d.clientSource = channel
+		d.clientRelease = nil
 		d.mu.Unlock()
 		if cancel != nil {
 			cancel()

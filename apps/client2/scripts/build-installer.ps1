@@ -1,12 +1,16 @@
 param(
     [Parameter(Mandatory)][string]$Version,
-    [ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64'
+    [ValidateSet('amd64', 'arm64')][string]$Arch = 'amd64',
+    [switch]$AllowWithoutBootstrap
 )
-# Compile only the desktop application; CLI and Runtime install independently.
+# Compile the desktop application with its staged bootstrap payload.
 # Prerequisite: scripts/build.ps1 has produced the per-arch dist inputs.
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Use a semantic version without a v prefix' }
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if (!$AllowWithoutBootstrap -and !(Test-Path -LiteralPath (Join-Path $repoRoot 'dist\bootstrap\bootstrap.json') -PathType Leaf)) {
+    throw 'Missing dist\bootstrap\bootstrap.json; run scripts/stage-bootstrap.ps1 or pass -AllowWithoutBootstrap for a desktop-only build'
+}
 
 $iscc = @(
     (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),

@@ -114,12 +114,36 @@ export function buildInstallerManifest({
     };
   }
 
+  if (release.installers !== undefined) {
+    if (!Array.isArray(release.installers)) throw new Error("Invalid installers in client-updates.json");
+    const seen = new Set();
+    for (const artifact of release.installers) {
+      const filename = artifact?.filename;
+      if (typeof filename !== "string" || !/^respire-windows-(amd64|arm64)-setup\.exe$/.test(filename) || seen.has(filename)) {
+        throw new Error(`Invalid or duplicate installer filename: ${String(filename)}`);
+      }
+      seen.add(filename);
+      if (artifact.url !== `https://github.com/${repo}/releases/download/${resolvedTag}/${filename}`) {
+        throw new Error(`Invalid installer URL for ${filename}`);
+      }
+      if (!Number.isSafeInteger(artifact.size) || artifact.size <= 0 || artifact.size > 512 * 1024 * 1024) {
+        throw new Error(`Invalid installer size for ${filename}`);
+      }
+      if (base64ToHexSha256(artifact.sha256, filename) !== sums.get(filename)) {
+        throw new Error(`SHA256SUMS mismatch for ${filename}`);
+      }
+      if (distSizes[filename] !== undefined && distSizes[filename] !== artifact.size) {
+        throw new Error(`File size mismatch for ${filename}`);
+      }
+    }
+  }
+
   const installers = {};
   for (const [filename, digest] of [...sums.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const instMatch = INSTALLER_RE.exec(filename);
     if (!instMatch) continue;
     const [, osName, arch] = instMatch;
-    const size = distSizes[filename];
+    const size = distSizes[filename] ?? release.installers?.find(artifact => artifact.filename === filename)?.size;
     if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0)) {
       throw new Error(`Invalid installer size for ${filename}`);
     }

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -34,6 +35,7 @@ type manifestRelease struct {
 	Notes       string             `json:"notes"`
 	PublishedAt string             `json:"publishedAt"`
 	Artifacts   []manifestArtifact `json:"artifacts"`
+	Installers  []manifestArtifact `json:"installers,omitempty"`
 }
 
 type updateManifest struct {
@@ -107,17 +109,32 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 		return nil, errors.New("Client2 component update manifest identity mismatch")
 	}
 	filename := host.ClientAsset(req.Platform, req.Arch)
+	artifacts := picked.Artifacts
+	installer := false
+	if runtime.GOOS == "windows" || req.Platform == "windows" {
+		installerName := "respire-windows-" + req.Arch + "-setup.exe"
+		for _, artifact := range picked.Installers {
+			if artifact.Filename == installerName {
+				filename, artifacts, installer = installerName, picked.Installers, true
+				break
+			}
+		}
+	}
 	boundURL, err := host.ReleaseAssetURL(*selected, "respire-client2", filename)
 	if err != nil {
 		return nil, err
 	}
 	var matches []manifestArtifact
-	for _, artifact := range picked.Artifacts {
+	for _, artifact := range artifacts {
 		if artifact.Filename == filename {
 			matches = append(matches, artifact)
 		}
 	}
-	if len(matches) != 1 || matches[0].Size <= 0 || matches[0].Size > 256<<20 {
+	maxSize := int64(256 << 20)
+	if installer {
+		maxSize = 512 << 20
+	}
+	if len(matches) != 1 || matches[0].Size <= 0 || matches[0].Size > maxSize {
 		return nil, errors.New("Invalid component update artifact count or size")
 	}
 	artifact := matches[0]
@@ -135,12 +152,20 @@ func (p releaseProvider) Check(ctx context.Context, req updater.CheckRequest) (*
 	if err != nil || len(digest) != sha256.Size {
 		return nil, errors.New("Invalid component update artifact digest")
 	}
+	metadata := map[string]any{"respire.component-url": boundURL}
+	if installer {
+		metadata["respire.update-kind"] = "windows-installer"
+	}
 	return &updater.Release{
 		Version: version, Channel: channel, Name: "Respire " + version, Notes: picked.Notes,
 		Artifact:     updater.Artifact{Filename: filename, Size: artifact.Size, Platform: req.Platform, Arch: req.Arch},
 		Verification: &updater.Verification{DigestAlgo: "sha256", Digest: digest},
-		Metadata:     map[string]any{"respire.component-url": boundURL},
+		Metadata:     metadata,
 	}, nil
+}
+
+func isWindowsInstallerRelease(r *updater.Release) bool {
+	return r != nil && r.Metadata["respire.update-kind"] == "windows-installer"
 }
 
 func (p releaseProvider) Download(ctx context.Context, r *updater.Release, dst io.Writer, progress func(int64, int64)) error {
