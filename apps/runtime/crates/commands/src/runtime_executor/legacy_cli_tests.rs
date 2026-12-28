@@ -105,6 +105,43 @@ fn with_isolated_session<T>(test: impl FnOnce(&std::path::Path) -> Result<T>) ->
     with_isolated_profile(true, test)
 }
 
+fn with_business_library<T>(
+    session: bool,
+    test: impl FnOnce(&std::path::Path) -> Result<T>,
+) -> Result<T> {
+    with_isolated_profile(false, |root| {
+        let loopback = std::net::TcpListener::bind("127.0.0.1:0")?;
+        std::env::set_var("RSRS_RPC_PORT", loopback.local_addr()?.port().to_string());
+        // Explicit creation must precede any synthetic session evidence.
+        let ownership = respire_app::lock::LibraryLock::try_acquire(root)?;
+        let store = respire_app::service::create_local_library(&ownership)?;
+        let scope = respire_app::auth::RuntimeLibrary::open_local_parent(&ownership, &store)?;
+        assert_eq!(scope.owner, "local");
+        assert_eq!(scope.profile, root.canonicalize()?);
+        assert!(store.has_structured_records()?);
+        if session {
+            seed_capture_session()?;
+        }
+        let verified = respire_app::auth::with_runtime_library(
+            &scope.profile,
+            |owner, _, library| {
+                owner == "local" && library.local_scope().is_some_and(|local| local == &scope)
+            },
+        )?;
+        assert_eq!(verified, Some(true));
+        assert_eq!(store.local_owner()?, "local");
+        struct Publication(crate::rpc_serve::StoreState);
+        impl Drop for Publication {
+            fn drop(&mut self) {
+                self.0.publish();
+            }
+        }
+        let _publication = Publication(crate::rpc_serve::store_state());
+        crate::rpc_serve::StoreState::Structured.publish();
+        test(root)
+    })
+}
+
 fn capture_run(args: Vec<String>) -> Captured {
     let parsed =
         Cli::try_parse_from(std::iter::once("rsrs".to_owned()).chain(args.iter().cloned()));

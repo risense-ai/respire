@@ -1,4 +1,4 @@
-use super::{capture_run, with_isolated_profile, with_isolated_session};
+use super::{capture_run, with_business_library, with_isolated_profile, with_isolated_session};
 use crate::sync_flow::run_sync_attempts;
 use anyhow::Context;
 use respire_app::MemoryTransport;
@@ -29,7 +29,7 @@ fn readonly_taxonomy_dispatch_reaches_the_real_read_only_command() -> anyhow::Re
 
 #[test]
 fn residual_input_errors_use_user_envelopes() -> anyhow::Result<()> {
-    with_isolated_session(|root| {
+    with_business_library(true, |root| {
         let missing = root.join("missing.json").to_string_lossy().into_owned();
         let missing_output = root
             .join("absent")
@@ -94,31 +94,43 @@ fn residual_input_errors_use_user_envelopes() -> anyhow::Result<()> {
 
 #[test]
 fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Result<()> {
-    with_isolated_session(|root| {
-        let keys = crate::engine::build_session()?;
+    with_business_library(false, |root| {
         let store = crate::engine::build_local()?;
+        let content = format!("benchmark pending needle {} full source tail", "λ🧪".repeat(300));
         let entry: respire_app::MemoryEntry = serde_json::from_value(serde_json::json!({
             "id":"pending-bench","kind":"Context","tags":[],"title":"benchmark pending needle",
-            "content":"benchmark pending needle","user":"test","computer":"test","project":"",
+            "content":content,"user":"local","computer":"test","project":"",
             "created_at":"2026-10-10T00:00:00Z","updated_at":"2026-10-10T00:00:00Z",
             "emotion":0,"parent_id":"","importance":"important"
         }))?;
-        let stored = {
+        {
             let _defer = respire_app::core_sdk::defer_indexing();
-            respire_app::MemoryEngine::seal(
-                &keys,
-                &respire_app::core_sdk::search::HashingEmbedder::new(1024),
-                &entry,
-                "test",
-            )?
+            respire_app::service::local_memory::create(&store, &entry, || true)?;
+        }
+        let source = respire_app::review::ReviewService::new(&store, "local")?.recall_source()?;
+        assert_eq!(source.pending(), 1);
+        assert_eq!(source.entries().next().context("resident entry")?.content, content);
+        let revision = store.memory_revision()?;
+        let retrieval_revision = store.retrieval_revision()?;
+        let db = rusqlite::Connection::open_with_flags(
+            store.database_path().context("business database")?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let counts = || -> rusqlite::Result<(i64, i64)> {
+            db.query_row(
+                "SELECT (SELECT count(*) FROM core_artifacts), (SELECT count(*) FROM query_log)",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            )
         };
-        store.put_checked(&stored, None)?;
+        assert_eq!(counts()?, (0, 0));
         let eval = root.join("eval.jsonl");
         let output = root.join("bench.json");
         std::fs::write(
             &eval,
             r#"{"query":"benchmark pending needle","expect":["pending-bench"]}"#,
         )?;
+        // Enter the actual authorized pending snapshot, as the serving reader does.
+        let resident = source.enter();
         let captured = capture_run(vec![
             "--json".into(),
             "bench".into(),
@@ -127,6 +139,7 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
             "--save".into(),
             output.to_string_lossy().into_owned(),
         ]);
+        drop(resident);
         assert_eq!(captured.exit, 0, "{:?}", captured.envelope);
         let report: crate::bench::BenchReport = serde_json::from_slice(&std::fs::read(output)?)?;
         assert_eq!(
@@ -137,8 +150,18 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
         assert_eq!(report.n_entries, 1);
         let current = store.all(false)?;
         assert_eq!(current.len(), 1);
-        assert_eq!(current[0].ciphertext, stored.ciphertext);
         assert!(current[0].local_artifact.is_empty());
+        let saved = respire_app::service::local_memory::read(&store, &entry.id)?
+            .context("pending source disappeared")?;
+        assert_eq!(serde_json::to_value(saved)?, serde_json::to_value(&entry)?);
+        assert_eq!(store.memory_revision()?, revision);
+        assert_eq!(store.retrieval_revision()?, retrieval_revision);
+        assert_eq!(counts()?, (0, 0));
+        let after = respire_app::review::ReviewService::new(&store, "local")?.recall_source()?;
+        assert_eq!(after.pending(), 1);
+        assert_eq!(after.entries().next().context("resident entry after bench")?.content, content);
+        assert!(!root.join("session.json").exists());
+        assert!(!root.join("absent-model").exists());
         respire_app::resident::clear()?;
         Ok(())
     })
@@ -146,7 +169,7 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
 
 #[test]
 fn memory_revision_capture_preserves_identity_across_status_reads() -> anyhow::Result<()> {
-    with_isolated_profile(false, |root| {
+    with_business_library(false, |root| {
         let _store = respire_app::service::open_store()?;
         _store.refresh_status_snapshot()?;
         crate::rpc_worker::set_worker_active(true);
@@ -159,6 +182,8 @@ fn memory_revision_capture_preserves_identity_across_status_reads() -> anyhow::R
         );
         let status = capture_run(vec!["status".into(), "--json".into()]);
         assert_eq!(status.exit, 0);
+        assert_eq!(status.envelope.summary["local_total"], 0);
+        assert_eq!(status.envelope.summary["local_alive"], 0);
         assert_eq!(
             status.envelope.summary["data_dir"],
             before.envelope.summary["profile"]
@@ -166,6 +191,8 @@ fn memory_revision_capture_preserves_identity_across_status_reads() -> anyhow::R
         let after = capture_run(vec!["memory-revision".into(), "--json".into()]);
         assert_eq!(after.exit, 0);
         assert_eq!(after.envelope.summary, before.envelope.summary);
+        assert_eq!(_store.catalog_counts()?, (0, 0));
+        assert_eq!(after.envelope.summary["revision"], _store.memory_revision()?);
         assert!(!root.join("session.json").exists());
         assert!(!root.join("model").exists());
         Ok(())
@@ -284,7 +311,7 @@ fn protocol_error_does_not_retry() {
 
 #[test]
 fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Result<()> {
-    with_isolated_session(|root| {
+    with_business_library(true, |root| {
         use respire_app::core_sdk::indexing_deferred;
         assert!(!indexing_deferred());
         let marker = root.join("plugin-must-not-run");
@@ -304,6 +331,11 @@ fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Re
         assert!(!indexing_deferred());
         let id = written.envelope.summary["id"]
             .as_str().context("remember response is missing its ID")?;
+        let store = crate::engine::build_local()?;
+        let record = store.read_record(id)?.context("remember did not commit a local record")?;
+        assert_eq!(record.user, "local");
+        assert_eq!(record.payload.content, "deferred source fixture");
+        assert!(!record.deleted);
         assert!(!marker.exists(), "Runtime executed a host shell hook");
         let events = &written.envelope.summary["host_plugin_events"];
         assert_eq!(events.as_array().map(Vec::len), Some(1));
@@ -323,6 +355,8 @@ fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Re
         ]);
         assert_eq!(shown.exit, 0, "{:?}", shown.envelope);
         assert_eq!(shown.envelope.details["entry"]["content"], "updated deferred source");
+        assert_eq!(store.read_record(id)?.context("updated local record")?.payload.content,
+            "updated deferred source");
         assert!(!indexing_deferred());
         let failed = super::super::capture_run(vec![
             "--json".into(), "import".into(),
@@ -335,6 +369,9 @@ fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Re
         assert_eq!(forgotten.exit, 0, "{:?}", forgotten.envelope);
         assert_eq!(forgotten.envelope.summary["host_plugin_events"][0]["event"], "post-forget");
         assert_eq!(forgotten.envelope.summary["host_plugin_events"][0]["data"]["id"], id);
+        assert!(store.read_record(id)?.context("forget lost its tombstone")?.deleted);
+        assert!(respire_app::service::local_memory::read(&store, id)?.is_none());
+        assert!(!indexing_deferred());
         assert!(!marker.exists(), "Runtime executed a post hook");
         Ok(())
     })
