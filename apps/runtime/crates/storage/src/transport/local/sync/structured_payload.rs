@@ -1,12 +1,19 @@
 //! Capture nested shapes from the same authoritative columns as the writer.
 use super::LocalStore;
 use anyhow::Result;
-use respire_protocol::PayloadV2;
+use respire_protocol::{MemoryMeta, PayloadV2};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
 impl LocalStore {
     pub(super) fn capture_payload(&self, id: &str, body: &PayloadV2) -> Result<Vec<u8>> {
+        // These fields are omitted by the codec, so there is no nested shape to overlay.
+        if body.metadata == MemoryMeta::default()
+            && body.see_also.is_empty()
+            && body.unknown_fields.is_empty()
+        {
+            return Ok(serde_json::to_vec(body)?);
+        }
         // The caller owns the write transaction. This bounded primary-key lookup
         // sees the JSON columns just committed by the shared structured writer.
         let [links, refs, artifact, verification, extensions] =

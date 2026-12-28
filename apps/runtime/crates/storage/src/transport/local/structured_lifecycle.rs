@@ -101,7 +101,11 @@ impl LocalStore {
         }
         record.deleted = true;
         record.updated_at = stamp;
-        structured_record::write(&self.connection, &record, Some(true))?;
+        let changed = self.connection.prepare_cached(
+            "UPDATE memories SET deleted=1, updated_at=?2, dirty=1
+             WHERE id=?1 AND deleted=0 AND content IS NOT NULL",
+        )?.execute(params![id, record.updated_at])?;
+        anyhow::ensure!(changed == 1, "missing, pending or purged record for update");
         self.capture_head(&record, false)?;
         Ok(true)
     }
