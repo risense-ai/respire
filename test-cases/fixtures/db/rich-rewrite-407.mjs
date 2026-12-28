@@ -37,7 +37,10 @@ export async function seedRewriteSource(path, account, markers, options) {
 }
 
 export function readRewrite(path, id, urk) {
-  const database = goldenSnapshot(path);
+  return readRewriteSnapshot(goldenSnapshot(path), id, urk);
+}
+
+export function readRewriteSnapshot(database, id, urk) {
   const cells = database.tables.memories.rows.find(item => item.id === id);
   assert(cells, 'Rich record must exist in the receiving store');
   // Golden keeps INTEGER storage classes explicit; expose only the safe numeric

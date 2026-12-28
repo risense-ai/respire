@@ -27,9 +27,11 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const quote = name => '"' + name.replaceAll('"', '""') + '"';
 
 // Stock SQLite observes the original bytes independently of Runtime's mapper.
-export function goldenSnapshot(path) {
+export function goldenSnapshot(path, {transaction = false} = {}) {
   const db = new DatabaseSync(path, {readOnly: true});
   try {
+    // Opt-in live diagnostic snapshots pin all tables to one read generation.
+    if (transaction) db.exec('BEGIN');
     assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     const schema = db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all();

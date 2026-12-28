@@ -15,6 +15,7 @@ import {historicalPrivacyRecord, privacyRecord} from './preview-privacy.mjs';
 import {checkPrivacyEgress, checkPrivacySql} from './preview-privacy-source.mjs';
 import {mixedOldRewrite} from './rich-rewrite-407.mjs';
 import {probeUnknownRewrite, syncTerminal} from './rich-unknown-407.mjs';
+import {collectGatePair, responseEvidence, sameAccountGate} from './rich-same-account-407.mjs';
 
 const [, , binary, port, ...args] = process.argv;
 const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli': privacyCli, 'rich-rewrites': richRewrites, 'rich-cohort': richCohort}, positionals} = parseArgs({
@@ -23,8 +24,8 @@ const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli'
 });
 assert(!privacyFields || (preview && capture && privacyCli), '--privacy-fields requires --preview, --privacy-cli and a fresh --capture');
 assert(!richRewrites || (preview && capture && privacyCli), '--rich-rewrites requires --preview, --privacy-cli and a fresh --capture');
-assert(!richCohort || (richRewrites && ['known', 'unknown-old-to-new', 'unknown-new-to-old'].includes(richCohort)),
-  '--rich-cohort requires --rich-rewrites and a named known/unknown direction');
+assert(!richCohort || (richRewrites && ['known', 'unknown-old-to-new', 'unknown-new-to-old', 'same-account-gate'].includes(richCohort)),
+  '--rich-cohort requires --rich-rewrites and a named cohort');
 assert(positionals.length <= 1, 'Supply at most one legacy model path');
 const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
@@ -34,6 +35,7 @@ assert.equal(health.source_revision, 'fb370b2a49193db64d2530c9af9a2a3895fd231c')
 
 const markers = [];
 const richFailures = [];
+const gateResults = [];
 if (capture) {
   mkdirSync(capture);
   for (const name of ['http', 'logs']) mkdirSync(join(capture, name));
@@ -96,14 +98,26 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
   markers.push(marker);
   const paths = new Set();
   let failure;
+  let diagnosticContext;
+  let requestSequence = 0;
+  const responses = [];
   const proxy = createServer(async (req, res) => {
+    const request_id = ++requestSequence;
+    const context = diagnosticContext;
+    const recordResponse = (source, status, bytes) => {
+      if (cohort !== 'same-account-gate') return;
+      const event = {...responseEvidence(request_id, context, source, status, bytes), method: req.method, path: req.url.split('?')[0]};
+      responses.push(event);
+      appendFileSync(join(capture, 'http', 'sync-responses.jsonl'), JSON.stringify({...event, url: req.url}) + '\n');
+    };
     try {
       const route = req.url.split('?')[0];
       const bytes = await buffer(req);
       if (capture) {
         const request = {
           method: req.method, path: req.url, type: req.headers['content-type'],
-          encoding: req.headers['content-encoding'] ?? 'identity', body_base64: bytes.toString('base64')
+          encoding: req.headers['content-encoding'] ?? 'identity', body_base64: bytes.toString('base64'),
+          ...(cohort === 'same-account-gate' && {request_id, context})
         };
         appendFileSync(join(capture, 'http', 'sync.jsonl'), JSON.stringify(request) + '\n');
       }
@@ -115,6 +129,7 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
       }
       if ((route === '/sync/capabilities' && push !== '/v2/push/batch') ||
           (route === '/push/batch' && push === '/push')) {
+        recordResponse('emulated_404', 404, Buffer.from('{}'));
         res.writeHead(404).end('{}');
         return;
       }
@@ -123,9 +138,13 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         headers: {authorization: req.headers.authorization, 'content-type': 'application/json'}
       });
       if (reply.ok) paths.add(route);
-      res.writeHead(reply.status, {'content-type': 'application/json'}).end(Buffer.from(await reply.arrayBuffer()));
+      const responseBytes = Buffer.from(await reply.arrayBuffer());
+      recordResponse('server', reply.status, responseBytes);
+      res.writeHead(reply.status, {'content-type': 'application/json'}).end(responseBytes);
     } catch (error) {
       failure = error;
+      try { recordResponse('proxy_error', 500, Buffer.from('{}')); }
+      catch (captureError) { failure = captureError; }
       res.writeHead(500).end('{}');
     }
   });
@@ -141,6 +160,27 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         return model ? legacyRoundTrip(binary, model, account, 'x'.repeat(501) + marker)
           : standalone(a => standalone(b => exercise(a.target, b.target)));
       };
+      if (cohort === 'same-account-gate') {
+        const pair = await collectGatePair(async writerOrigin => {
+          // Separate paired cells prevent a control's server rows from entering
+          // the treatment. Inside each cell writer and fresh reader share keys.
+          const account = {...syncAccount, ...await register(), urk: randomBytes(32)};
+          const priorFailure = failure;
+          const result = await sameAccountGate(binary, preview, account, privacyCli, capture, push, writerOrigin,
+            context => { diagnosticContext = context; }, () => responses);
+          if (failure && failure !== priorFailure) { result.decision = 'HARNESS_FAILED'; result.proxy_error = failure.message; }
+          return result;
+        });
+        for (const result of pair) {
+          result.transport = push;
+          gateResults.push(result);
+          writeFileSync(join(capture, 'same-account-' + push.replaceAll('/', '-') + '-' + result.writer_origin + '.json'),
+            JSON.stringify(result, null, 2) + '\n', {flag: 'wx'});
+          if (result.decision === 'HARNESS_FAILED') richFailures.push(result);
+          console.log('RECORDED', push, result.writer_origin, result.decision, 'qualification HOLD');
+        }
+        continue;
+      }
       if (cohort?.startsWith('unknown-')) {
         const path = join(capture, 'rich-rewrite-' + push.replaceAll('/', '-') + '-' + cohort + '.json');
         let receipt;
@@ -235,4 +275,9 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
 }
 
 if (capture) writeFileSync(join(capture, 'markers.json'), JSON.stringify(markers));
+if (richCohort === 'same-account-gate') {
+  writeFileSync(join(capture, 'same-account-summary.json'), JSON.stringify({qualification: 'HOLD',
+    scope: 'FIRST SYNC DIAGNOSIS; NO COMPATIBILITY WAIVER', cases: gateResults}, null, 2) + '\n', {flag: 'wx'});
+  assert.equal(gateResults.length, 6);
+}
 assert.equal(richFailures.length, 0, 'Unknown probe failures retained: ' + JSON.stringify(richFailures));
