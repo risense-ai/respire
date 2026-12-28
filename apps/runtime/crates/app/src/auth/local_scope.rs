@@ -197,7 +197,7 @@ impl RuntimeLibrary<'_> {
         if store.sync_destination(&parent.scope)?.is_some() {
             return Ok(true);
         }
-        for space in self.list_device_spaces(ownership)? {
+        for space in self.keygen_device_spaces(ownership)? {
             let (raw, _) = space.into_legacy_alias();
             let bound = super::device_spaces::with_device_space_reader(self,
                 &parent.scope.installation, &raw, || true, |store| -> Result<bool> {

@@ -210,6 +210,14 @@ impl RuntimeLibrary<'_> {
     }
 
     pub fn list_device_spaces(&self, ownership: &LibraryLock) -> Result<Vec<DeviceSpace>> {
+        self.list_device_spaces_in(ownership, false)
+    }
+
+    pub(super) fn keygen_device_spaces(&self, ownership: &LibraryLock) -> Result<Vec<DeviceSpace>> {
+        self.list_device_spaces_in(ownership, true)
+    }
+
+    fn list_device_spaces_in(&self, ownership: &LibraryLock, complete: bool) -> Result<Vec<DeviceSpace>> {
         let Some(area) =
             LocalSpaceNamespace::open_existing(&self.device_space_installation(ownership)?)?
         else {
@@ -224,11 +232,32 @@ impl RuntimeLibrary<'_> {
         for candidate in area.candidates()? {
             let id = Uuid::parse_str(&candidate).context("invalid local space candidate")?;
             if id.get_version_num() != 4 {
+                ensure!(!complete, "unclassified local space candidate");
                 continue;
             }
             if let Some(mut found) = self.read_device_space(&area, installation, &key, id)? {
                 state.project(&mut found);
                 result.push(found);
+            } else if complete {
+                // Listing may hide unknown claims. Destructive key replacement
+                // may exclude a candidate only with verified foreign ownership.
+                let receipt = area.receipt(&candidate)?.context("missing local space claim")?;
+                let claim: Claim = serde_json::from_slice(&decode_catalog(&key, &receipt, LIMIT)?)?;
+                ensure!(claim.profile != self.2 && claim.profile.canonicalize()? == claim.profile,
+                    "unclassified local space owner");
+                let (foreign, _) = super::LocalParent::load(&claim.profile)?
+                    .context("unverified foreign local parent")?;
+                ensure!(foreign.library().verify_device_space(&receipt, installation, &key, id).is_some(),
+                    "unverified foreign local space");
+                respire_core_sdk::with_index_root(Some(&claim.profile), || -> Result<()> {
+                    let store = LocalStore::open_read_only(&foreign.scope.database)?;
+                    store.require_preview_generation()?;
+                    store.verified_store_owner(&foreign.scope)?;
+                    Ok(())
+                })?;
+                with_device_space_reader(&foreign.library(), &foreign.scope.installation,
+                    &format!("local-{}", id.simple()), || true, |_| (),
+                    LocalStore::open_read_only, false)?.context("unverified foreign child store")?;
             }
         }
         Ok(result)

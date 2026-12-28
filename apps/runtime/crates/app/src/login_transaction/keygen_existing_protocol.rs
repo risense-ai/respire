@@ -238,3 +238,74 @@ fn first_keygen_accepts_unbound_children_and_refuses_unreadable_children() -> Re
     keygen_overwrite_guard(&root, None, true, &ownership._root_lock)?;
     Ok(())
 }
+
+#[test]
+fn keygen_inventory_requires_classifiable_child_receipts() -> Result<()> {
+    let isolated = crate::test_lock::Isolate::new()?;
+    let root = isolated.path().canonicalize()?;
+    let ownership = AuthOwnership::acquire(&root, &root)?;
+    let _local = crate::service::create_local_library(&ownership._root_lock)?;
+    let receipt = crate::auth::with_runtime_library(&root, |_, _, library| -> Result<_> {
+        let (id, _) = library.create_device_space(&ownership._root_lock,
+            "receipt control".into(), || true, || true)?.into_legacy_alias();
+        library.with_device_space_store(&ownership._root_lock, &id, || true,
+            |store| -> Result<_> { Ok(store.backup_target()?.with_file_name("owner.receipt")) })?
+            .context("child missing")?
+    })?.context("local library missing")??;
+    keygen_overwrite_guard(&root, None, false, &ownership._root_lock)?;
+    let original = std::fs::read(&receipt)?;
+    std::fs::write(&receipt, b"unsupported child receipt")?;
+    let malformed_refused = keygen_overwrite_guard(&root, None, false, &ownership._root_lock).is_err();
+    std::fs::write(&receipt, &original)?;
+    let retained = receipt.with_file_name("retained-owner.receipt");
+    std::fs::rename(&receipt, &retained)?;
+    let missing_refused = keygen_overwrite_guard(&root, None, false, &ownership._root_lock).is_err();
+    std::fs::rename(retained, &receipt)?;
+    keygen_overwrite_guard(&root, None, false, &ownership._root_lock)?;
+    assert_eq!(std::fs::read(&receipt)?, original);
+    assert!(!root.join("session.json").exists());
+    assert!(malformed_refused, "unclassifiable receipt was treated as an empty inventory");
+    assert!(missing_refused, "missing receipt was treated as an empty inventory");
+    Ok(())
+}
+
+#[test]
+fn keygen_inventory_does_not_adopt_verified_foreign_profile_children() -> Result<()> {
+    let isolated = crate::test_lock::Isolate::new()?;
+    let root = isolated.path().canonicalize()?;
+    let ownership = AuthOwnership::acquire(&root, &root)?;
+    let _local = crate::service::create_local_library(&ownership._root_lock)?;
+    let foreign = root.join("accounts/foreign-owner");
+    std::fs::create_dir_all(&foreign)?;
+    let foreign = foreign.canonicalize()?;
+    let lock = crate::lock::LibraryLock::try_acquire(&foreign)?;
+    let config = root.join("client.json");
+    std::fs::write(&config, serde_json::to_vec(&serde_json::json!({"data_dir":foreign}))?)?;
+    let foreign_store = crate::service::create_local_library(&lock)?;
+    let scope = crate::auth::RuntimeLibrary::open_local_parent(&lock, &foreign_store)?;
+    let child = crate::auth::with_runtime_library(&foreign, |_, _, library| -> Result<_> {
+        let (id, _) = library.create_device_space(&lock, "foreign bound child".into(),
+            || true, || true)?.into_legacy_alias();
+        library.with_device_space_store(&lock, &id, || true, |store| -> Result<_> {
+            let child_scope = crate::transport::local::StoreScope {
+                database: store.backup_target()?, space: id.clone(), ..scope.clone()
+            };
+            store.bind_after_pull(&child_scope, "foreign-cloud", "http://127.0.0.1:9",
+                &Default::default())?;
+            store.backup_target()
+        })?.context("foreign child missing")?
+    })?.context("foreign library missing")??;
+    std::fs::remove_file(config)?;
+    crate::core_sdk::set_index_root(&root)?;
+    keygen_overwrite_guard(&root, None, false, &ownership._root_lock)?;
+    let retained = child.with_file_name("retained-child.db");
+    std::fs::rename(&child, &retained)?;
+    let missing_refused = keygen_overwrite_guard(&root, None, false, &ownership._root_lock).is_err();
+    std::fs::rename(retained, &child)?;
+    assert!(missing_refused, "foreign claim alone excluded an unreadable child store");
+    keygen_overwrite_guard(&root, None, false, &ownership._root_lock)?;
+    assert!(!root.join("session.json").exists());
+    assert!(!foreign.join("session.json").exists());
+    assert!(foreign_store.local_history(None)?.is_empty());
+    Ok(())
+}
