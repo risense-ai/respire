@@ -38,6 +38,65 @@ fn snapshot(dir: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     Ok(files)
 }
 
+#[cfg(unix)]
+#[test]
+fn inspection_accepts_owned_staging_beneath_a_symlinked_temp_ancestor() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let root_path = root.path().canonicalize()?;
+    let actual = root_path.join("actual-temp");
+    let alias = root_path.join("temp-alias");
+    fs::create_dir(&actual)?;
+    std::os::unix::fs::symlink(&actual, &alias)?;
+    let source = root_path.join("source.db");
+    fs::write(&source, POPULATED)?;
+    let staging = tempfile::tempdir_in(&alias)?;
+    assert!(staging.path().starts_with(&alias));
+    let staging_path = staging.path().to_owned();
+    let inspected = inspect_in_staging(&source, references()?, staging)?;
+    assert_eq!(inspected.route, Route::UpgradeUnversioned);
+    let opened = Path::new(inspected.db.path().unwrap());
+    assert_eq!(opened, opened.canonicalize()?);
+    assert_eq!(fs::read(&source)?, POPULATED);
+    drop(inspected);
+    assert!(!staging_path.exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn inspection_still_refuses_linked_source_and_database_leaf() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let root_path = root.path().canonicalize()?;
+    let source = root_path.join("source.db");
+    fs::write(&source, POPULATED)?;
+    let linked = root_path.join("linked.db");
+    std::os::unix::fs::symlink(&source, &linked)?;
+    assert!(inspect_existing(&linked, references()?).is_err());
+    assert!(Connection::open_with_flags(
+        &linked,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    ).is_err());
+    assert_eq!(fs::read(&source)?, POPULATED);
+    assert!(fs::symlink_metadata(&linked)?.file_type().is_symlink());
+    assert!(inspect_existing(&root_path.join("missing.db"), references()?).is_err());
+    assert!(!root_path.join("missing.db").exists());
+    Ok(())
+}
+
+#[test]
+fn inspection_does_not_fall_back_when_staging_directory_cannot_be_resolved() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("source.db");
+    fs::write(&source, POPULATED)?;
+    let staging = tempfile::tempdir_in(root.path())?;
+    let removed = staging.path().to_owned();
+    fs::remove_dir(&removed)?;
+    assert!(inspect_in_staging(&source, references()?, staging).is_err());
+    assert!(!removed.exists());
+    assert_eq!(fs::read(&source)?, POPULATED);
+    Ok(())
+}
+
 fn check(path: &Path, known: &References, expected: Option<Route>) -> Result<()> {
     let dir = path.parent().unwrap();
     let before = snapshot(dir)?;

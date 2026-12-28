@@ -81,11 +81,20 @@ pub(super) struct Inspection {
 }
 
 pub(super) fn inspect_existing(path: &Path, known: &References) -> Result<Inspection> {
+    inspect_in_staging(path, known, tempfile::tempdir()?)
+}
+
+fn inspect_in_staging(
+    path: &Path,
+    known: &References,
+    staging: tempfile::TempDir,
+) -> Result<Inspection> {
     check_path(path, false)?;
     let wal = sidecar(path, "-wal");
     let has_wal = regular_file(&wal)?;
-    let staging = tempfile::tempdir()?;
-    let copy = staging.path().join("library.db");
+    // macOS temp roots can include /var -> /private/var. Resolve only our
+    // owned directory; NOFOLLOW must still reject a linked database leaf.
+    let copy = staging.path().canonicalize()?.join("library.db");
     ensure!(fs::copy(path, &copy)? > 0, "empty library");
     if has_wal {
         fs::copy(wal, sidecar(&copy, "-wal"))?;

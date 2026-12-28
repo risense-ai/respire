@@ -139,9 +139,12 @@ impl Evidence {
         // SQLite interprets its own journal. Authenticate the recovered private
         // copy before allowing it to recover the selected live generation.
         let stage = tempfile::tempdir()?;
-        let copy = stage.path().join("library.db");
+        // Resolve the owned temp directory, not the database leaf. macOS /var
+        // may be an alias; SQLite NOFOLLOW still protects each opened file.
+        let stage_root = stage.path().canonicalize()?;
+        let copy = stage_root.join("library.db");
         std::fs::copy(path, &copy)?;
-        std::fs::copy(&journal, stage.path().join("library.db-journal"))?;
+        std::fs::copy(&journal, stage_root.join("library.db-journal"))?;
         let recover = |selected: &Path| -> Result<()> {
             let mut db = Connection::open_with_flags(
                 selected,
