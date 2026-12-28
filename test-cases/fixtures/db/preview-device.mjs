@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {appendFileSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -11,6 +11,7 @@ import {prepareModernReady, unlockBody, unlockModernReady} from '../../modern-re
 import {checkPrivacyBinding, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource, sha256} from './preview-privacy-source.mjs';
 import {enablePrivacyMetadata} from './preview-privacy-enable.mjs';
 import {goldenSnapshot} from '../../../scripts/e2e/golden-db-upgrade.mjs';
+import {verifyLegacyCold} from './rich-cold-407.mjs';
 
 async function historicalDevice(old, preview, syncAccount, marker, runProfile, capture, privacy) {
   await assertBinary(preview, 'Preview');
@@ -169,7 +170,27 @@ export async function legacyDevice(old, preview, syncAccount, marker, run, captu
       await unlockModernReady(restarted.base, pid(), profile, fixture, token, running);
       await check(restarted.target);
       await stop();
-      assert.deepEqual(goldenSnapshot(source.databasePath), committed, 'Frozen writer cold restart retains every typed cell');
+      const cold = goldenSnapshot(source.databasePath);
+      const changed = [...new Set([...Object.keys(committed.tables), ...Object.keys(cold.tables)])]
+        .filter(name => sha256(JSON.stringify(committed.tables[name] ?? null)) !== sha256(JSON.stringify(cold.tables[name] ?? null)))
+        .map(name => ({table: name, before_rows: committed.tables[name]?.rows.length, after_rows: cold.tables[name]?.rows.length,
+          before_sha256: sha256(JSON.stringify(committed.tables[name] ?? null)),
+          after_sha256: sha256(JSON.stringify(cold.tables[name] ?? null))}));
+      if (changed.length) {
+        const address = new URL(syncAccount.addr);
+        assert.equal(address.protocol, 'http:');
+        assert.equal(address.hostname, '127.0.0.1');
+        const response = await fetch(new URL('/pull', address), {redirect: 'error', signal: AbortSignal.timeout(15000),
+          headers: {authorization: 'Bearer ' + syncAccount.token}});
+        assert.equal(response.status, 200);
+        const server = (await response.json()).blobs;
+        // Preserve the raw difference even if the independent safety oracle fails.
+        const evidence = {original: source.receipt.id, changed,
+          memories_unchanged: sha256(JSON.stringify(committed.tables.memories)) === sha256(JSON.stringify(cold.tables.memories))};
+        if (capture) await writeFile(join(capture, 'legacy-cold-' + source.receipt.id + '.json'),
+          JSON.stringify(evidence, null, 2) + '\n', {flag: 'wx'});
+        source.receipt.cold_reclamation = verifyLegacyCold(committed, cold, server);
+      } else assert.deepEqual(cold, committed, 'Frozen writer cold restart retains every typed cell');
       return source.receipt;
     }, capture, privacy);
 }

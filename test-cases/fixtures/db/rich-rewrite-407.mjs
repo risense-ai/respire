@@ -152,6 +152,7 @@ export async function mixedOldRewrite(old, preview, account, cli, kind, capture,
           'Preview receives the entire source before editing');
         const results = await rewriteOnOld(writer, oldView, parent, capture, kind + '-' + label + '-' + source.receipt.id,
           async expected => {
+            if (kind === 'known') assert.equal(expected.decision, 'EXACT_REWRITE', 'Known cohort requires actual successful native rewrites');
             await sync(writer);
             await sync(candidate);
             const received = readRewrite(newer.databasePath, source.receipt.id, source.urk);

@@ -7,7 +7,6 @@ import {randomBytes, randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {buffer} from 'node:stream/consumers';
-import {setTimeout as delay} from 'node:timers/promises';
 import {withRuntime} from '../../targets.mjs';
 import {legacyRoundTrip} from './sync-monolith.mjs';
 
@@ -15,14 +14,17 @@ import {migratedDevice} from './preview-device.mjs';
 import {historicalPrivacyRecord, privacyRecord} from './preview-privacy.mjs';
 import {checkPrivacyEgress, checkPrivacySql} from './preview-privacy-source.mjs';
 import {mixedOldRewrite} from './rich-rewrite-407.mjs';
+import {probeUnknownRewrite, syncTerminal} from './rich-unknown-407.mjs';
 
 const [, , binary, port, ...args] = process.argv;
-const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli': privacyCli, 'rich-rewrites': richRewrites}, positionals} = parseArgs({
+const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli': privacyCli, 'rich-rewrites': richRewrites, 'rich-cohort': richCohort}, positionals} = parseArgs({
   args, allowPositionals: true,
-  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}, 'privacy-cli': {type: 'string'}, 'rich-rewrites': {type: 'boolean'}}
+  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}, 'privacy-cli': {type: 'string'}, 'rich-rewrites': {type: 'boolean'}, 'rich-cohort': {type: 'string'}}
 });
 assert(!privacyFields || (preview && capture && privacyCli), '--privacy-fields requires --preview, --privacy-cli and a fresh --capture');
 assert(!richRewrites || (preview && capture && privacyCli), '--rich-rewrites requires --preview, --privacy-cli and a fresh --capture');
+assert(!richCohort || (richRewrites && ['known', 'unknown-old-to-new', 'unknown-new-to-old'].includes(richCohort)),
+  '--rich-cohort requires --rich-rewrites and a named known/unknown direction');
 assert(positionals.length <= 1, 'Supply at most one legacy model path');
 const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
@@ -31,24 +33,31 @@ const health = await (await fetch(origin + '/health', {redirect: 'error'})).json
 assert.equal(health.source_revision, 'fb370b2a49193db64d2530c9af9a2a3895fd231c');
 
 const markers = [];
+const richFailures = [];
 if (capture) {
   mkdirSync(capture);
   for (const name of ['http', 'logs']) mkdirSync(join(capture, name));
 }
 
 async function sync(target) {
-  const accepted = await target.request({method: 'POST', path: '/v1/sync/trigger', body: {}});
-  assert.equal(accepted.status, 202);
-  const path = '/v1/operations/' + accepted.data.operation_id;
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    const {status, data} = await target.request({method: 'GET', path});
-    assert.equal(status, 200);
-    if (data.state === 'completed') return;
-    assert(['pending', 'running'].includes(data.state), 'Sync ' + JSON.stringify(data));
-    await delay(100);
+  const result = await syncTerminal(target);
+  if (result.state !== 'completed') {
+    const status = await target.request({method: 'GET', path: '/v1/sync/status'});
+    if (capture) appendFileSync(join(capture, 'sync-failures.jsonl'), JSON.stringify({result, status}) + '\n');
   }
-  assert.fail('Sync timed out');
+  assert.equal(result.state, 'completed', 'Sync ' + JSON.stringify(result));
+}
+
+async function register() {
+  const user = 'writer-' + randomUUID();
+  const registration = await fetch(origin + '/register', {
+    method: 'POST', redirect: 'error', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({user, pass_hash: randomBytes(32).toString('hex')})
+  });
+  assert.equal(registration.status, 200);
+  const {token} = await registration.json();
+  assert(token);
+  return {user, token};
 }
 
 async function roundTrip(a, b, content) {
@@ -79,16 +88,10 @@ async function roundTrip(a, b, content) {
 }
 
 // Only emulate absent endpoints. The unmodified server owns all successful responses.
+for (const cohort of richRewrites ? richCohort ? [richCohort] : ['known', 'unknown-old-to-new', 'unknown-new-to-old'] : [undefined])
 for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
   const privacySources = [];
-  const user = 'writer-' + randomUUID();
-  const registration = await fetch(origin + '/register', {
-    method: 'POST', redirect: 'error', headers: {'content-type': 'application/json'},
-    body: JSON.stringify({user, pass_hash: randomBytes(32).toString('hex')})
-  });
-  assert.equal(registration.status, 200);
-  const {token} = await registration.json();
-  assert(token);
+  const {user, token} = await register();
   const marker = randomUUID();
   markers.push(marker);
   const paths = new Set();
@@ -133,9 +136,30 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
     const device = run => withRuntime(binary, {syntheticReady: true}, run, {syncAccount});
     try {
       const exercise = (a, b) => roundTrip(a, b, 'x'.repeat(501) + marker);
-      const baseline = () => model
-        ? legacyRoundTrip(binary, model, syncAccount, 'x'.repeat(501) + marker)
-        : device(a => device(b => exercise(a.target, b.target)));
+      const baseline = async (account = syncAccount) => {
+        const standalone = run => withRuntime(binary, {syntheticReady: true}, run, {syncAccount: account});
+        return model ? legacyRoundTrip(binary, model, account, 'x'.repeat(501) + marker)
+          : standalone(a => standalone(b => exercise(a.target, b.target)));
+      };
+      if (cohort?.startsWith('unknown-')) {
+        const path = join(capture, 'rich-rewrite-' + push.replaceAll('/', '-') + '-' + cohort + '.json');
+        let receipt;
+        try {
+          receipt = await probeUnknownRewrite(binary, preview, syncAccount, privacyCli, cohort, capture, origin, sync);
+          if (failure) throw failure;
+          assert(paths.has(push), 'Healthy known neighbor used the selected native transport');
+          console.log('RECORDED', push, cohort, 'bounded unknown probe; qualification HOLD');
+        } catch (error) {
+          error = failure ?? error;
+          const failed = {decision: 'FAIL', qualification: 'HOLD', cohort, transport: push,
+            error: error.message.slice(0, 2000), healthy_transport_observed: paths.has(push)};
+          richFailures.push(failed);
+          receipt = failed;
+          console.log('FAIL', push, cohort, failed.error);
+        }
+        writeFileSync(path, JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
+        continue;
+      }
       await baseline();
       if (preview) {
         await migratedDevice(binary, preview, syncAccount, marker, async (candidate, checkPending) => {
@@ -188,14 +212,18 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
             capture, {markers, kind: 'unknown', cli: privacyCli, mode: 'isolated'});
           writeFileSync(join(capture, 'privacy-receipt-' + unknown.id + '.json'), JSON.stringify(unknown, null, 2) + '\n', {flag: 'wx'});
         }
-        if (richRewrites) for (const kind of ['known', 'unknown']) {
-          const receipt = await mixedOldRewrite(binary, preview, syncAccount, privacyCli, kind, capture, sync);
-          writeFileSync(join(capture, 'rich-rewrite-' + push.replaceAll('/', '-') + '-' + kind + '.json'),
-            JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
-        }
         if (richRewrites) {
-          await baseline();
-          console.log('PASS', push, 'separate old-only service after rich rewrite attempts');
+          const receipt = cohort === 'known'
+            ? await mixedOldRewrite(binary, preview, syncAccount, privacyCli, 'known', capture, sync)
+            : await probeUnknownRewrite(binary, preview, syncAccount, privacyCli, cohort, capture, origin, sync);
+          writeFileSync(join(capture, 'rich-rewrite-' + push.replaceAll('/', '-') + '-' + cohort + '.json'),
+            JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
+          console.log(cohort === 'known' ? 'PASS' : 'RECORDED', push, cohort,
+            cohort === 'known' ? 'exact native rich rewrites, both origins' : 'bounded unknown probe; qualification HOLD');
+        }
+        if (richRewrites && cohort === 'known') {
+          await baseline({...syncAccount, ...await register()});
+          console.log('PASS', push, 'separate-account old-only service after rich rewrite attempts');
         }
       }
     } catch (error) {
@@ -210,3 +238,4 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
 }
 
 if (capture) writeFileSync(join(capture, 'markers.json'), JSON.stringify(markers));
+assert.equal(richFailures.length, 0, 'Unknown probe failures retained: ' + JSON.stringify(richFailures));
