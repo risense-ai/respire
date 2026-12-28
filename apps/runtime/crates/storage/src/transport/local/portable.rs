@@ -7,6 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+mod tests;
+
 fn reader(path: &Path) -> Result<Connection> {
     Ok(Connection::open_with_flags(
         path,
@@ -97,8 +100,11 @@ pub fn export_portable(source: &Path, destination: &Path) -> Result<()> {
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let output = tempfile::NamedTempFile::new_in(parent)?;
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    // Resolve the staging directory before tempfile records its path. Keep
+    // the destination leaf and exclusive publication checks unchanged.
+    let output = tempfile::NamedTempFile::new_in(&parent)?;
     backup.execute(
         "VACUUM INTO ?1",
         [output.path().to_str().context("invalid backup path")?],
@@ -133,7 +139,8 @@ pub fn restore_portable_offline(source: &Path, profile: &Path) -> Result<PathBuf
     fs::create_dir(profile)?;
     let path = profile.join("detached.db");
     let result = (|| -> Result<()> {
-        let mut output = tempfile::NamedTempFile::new_in(profile)?;
+        let stage_parent = profile.canonicalize()?;
+        let mut output = tempfile::NamedTempFile::new_in(&stage_parent)?;
         let mut input = fs::File::open(source)?;
         let size = input.metadata()?.len();
         ensure!(
