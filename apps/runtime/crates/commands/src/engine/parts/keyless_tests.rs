@@ -93,6 +93,44 @@ fn keyless_local_commands() -> Result<()> {
         "--force",
     ])?;
     let id = child.summary["id"].as_str().context("child id")?;
+    // Normal remember uses the ambient structured resident view, not snapshots: [].
+    for args in [
+        vec!["remember", "root parent", "--importance", "important"],
+        vec![
+            "remember",
+            "root parent",
+            "--importance",
+            "important",
+            "--parent",
+            parent,
+        ],
+    ] {
+        let before = LocalStore::open_existing(&path)?.memory_revision()?;
+        let candidates = crate::runtime_executor::capture_run(
+            std::iter::once("--json")
+                .chain(args)
+                .map(String::from)
+                .collect(),
+        )
+        .envelope;
+        assert!(
+            matches!(candidates.status, OutputStatus::Pending),
+            "{candidates:?}"
+        );
+        assert_eq!(candidates.summary["written"], false);
+        assert!(
+            candidates.details["merge"]
+                .as_array()
+                .context("merge candidates")?
+                .iter()
+                .any(|item| item["entry"]["id"] == parent),
+            "{candidates:?}"
+        );
+        let store = LocalStore::open_existing(&path)?;
+        assert_eq!(store.catalog_counts()?.0, 2);
+        assert_eq!(store.memory_revision()?, before);
+        assert!(store.outgoing()?.is_empty());
+    }
     let body = "x".repeat(501) + "tail";
     command(&["update", id, "--content", &body])?;
     command(&["attach", id, "--parent", parent])?;
