@@ -150,9 +150,10 @@ fn process_identity() -> ProcessIdentity {
 
 pub fn validate_process_identity() -> Result<()> {
     let identity = process_identity();
+    let account = respire_app::auth::profile_identity(&respire_app::service::data_dir())?;
     anyhow::ensure!(
         !identity.process_start_id.is_empty()
-            && !account_identity().is_empty()
+            && !account.is_empty()
             && std::path::Path::new(&identity.image_path).is_absolute()
             && identity.image_sha256.len() == 64
             && identity

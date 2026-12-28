@@ -310,7 +310,7 @@ export async function verifyGoldenDbRefusal(runtimeBinary, schema) {
     const bytes = await readFile(path);
     const session = await readFile(sessionPath);
     const runtime = ownedProcess(runtimeBinary,
-      ['serve', '--host', '127.0.0.1', '--port', env.RSRS_RPC_PORT, '--data-dir', env.RSRS_DATA_DIR],
+      ['serve', '--foreground', '--host', '127.0.0.1', '--port', env.RSRS_RPC_PORT, '--data-dir', env.RSRS_DATA_DIR],
       {cwd: root, env, stdio: ['ignore', 'pipe', 'pipe']});
     let diagnostic = '';
     runtime.child.stderr.on('data', chunk => { diagnostic += chunk.toString(); });
@@ -320,7 +320,7 @@ export async function verifyGoldenDbRefusal(runtimeBinary, schema) {
         throw new Error('Unknown/newer schema was not refused at startup');
       })]);
       assert.equal(result.signal, null, 'Schema refusal must be a deliberate process exit');
-      assert.equal(result.code, 1, 'Schema refusal must fail startup');
+      assert.equal(result.code, 2, 'Schema refusal must fail startup');
       assert.match(diagnostic, schema === 'unknown' ? /inconsistent library shape requires recovery/ :
         /Unsupported local memory database version 999001; this Runtime supports version 2/,
         'Startup must report a schema refusal');
