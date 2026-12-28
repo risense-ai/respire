@@ -17,6 +17,7 @@ use std::net::SocketAddr;
 
 #[path = "memory_business.rs"]
 mod memory_business;
+#[cfg(test)]
 #[path = "memory_diary.rs"]
 mod memory_diary;
 #[path = "memory_fields.rs"]
@@ -232,7 +233,7 @@ async fn create(
                 }
             }
             let revision = store.memory_revision().map_err(write_failure)?;
-            let diary_plan = memory_diary::prepare_create_diary(
+            let diary_plan = crate::engine::memory_write::prepare_create_diary(
                 store,
                 &ctx.scope.account,
                 explicit_title,

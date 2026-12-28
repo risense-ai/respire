@@ -408,6 +408,8 @@ pub fn run_resort(
 
 /// Daily identity is stable even when its display title or importance changes.
 /// Legacy same-user/title tracks still participate in the existing atomic merge.
+pub(crate) mod memory_write;
+
 pub fn diary_track_identity(user: &str, day: &str) -> (String, String) {
     let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, format!("activity-track/{user}/{day}").as_bytes());
     (id.to_string(), format!("\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} {day}"))

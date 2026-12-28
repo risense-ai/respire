@@ -1,9 +1,9 @@
 use super::{
     reads::with_memory_store,
     registration::{bind, RouteSpec, Verb},
-    rest_dispatch::{self, LibraryContext},
+    rest_dispatch,
     transport::{self, invalid},
-    writes::{admit_device_write, new_entry, notify, write_failure},
+    writes::{admit_device_write, memory_fields, new_entry, notify, write_failure},
     V1Result,
 };
 use axum::{
@@ -13,7 +13,7 @@ use axum::{
     Router,
 };
 use chrono::{Local, NaiveDate, SecondsFormat, TimeZone};
-use respire_app::MemoryEntry;
+use respire_app::{service, transport::local::LocalStore, MemoryEntry};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -74,8 +74,15 @@ async fn upsert(
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let entry = rest_dispatch::submit_memory_write(scope, move |ctx, admission| {
         with_memory_store(ctx, input.space_id, |store, device_local| {
-            let entry = append(ctx, store, &input.date, input.content, created,
-                || !device_local || admit_device_write(ctx, admission)).map_err(write_failure)?;
+            let entry = append(
+                &ctx.scope.account,
+                store,
+                &input.date,
+                input.content,
+                created,
+                || !device_local || admit_device_write(ctx, admission),
+            )
+            .map_err(write_failure)?;
             if !device_local {
                 notify();
             }
@@ -86,44 +93,99 @@ async fn upsert(
     transport::json_response(StatusCode::OK, item(entry))
 }
 
+use crate::engine::memory_write::read_tracks;
+#[cfg(test)]
+use respire_app::service::local_memory;
+
 fn append(
-    ctx: &LibraryContext<'_>, store: &respire_app::transport::local::LocalStore,
-    date: &str, content: String, created: String, admit: impl FnOnce() -> bool,
+    account: &str,
+    store: &LocalStore,
+    date: &str,
+    content: String,
+    created: String,
+    admit: impl FnOnce() -> bool,
 ) -> anyhow::Result<MemoryEntry> {
     let user = crate::util::current_user();
     let (id, title) = crate::engine::diary_track_identity(&user, date);
+    let revision = store.memory_revision()?;
     let rows = store.active_diary_tracks(&id, &title)?;
-    let tracks = crate::engine::select_diary_tracks(&rows, &id, &title, |row| {
-        let author = ctx.library.open_memory(row)?.user;
-        Ok(author == user || author == ctx.scope.account)
-    })?;
-    let Some((primary, duplicates)) = tracks.split_first() else {
-        let mut entry = new_entry(ctx.scope.account.clone(), title, content);
+    let mut tracks = read_tracks(store, &rows, &id, &title, &user, account)?.into_iter();
+    let primary = tracks.next();
+    let previous = primary.is_some();
+    let entry = if let Some(mut entry) = primary {
+        let marker = format!("{}\n", crate::engine::diary_track_marker(date));
+        let mut merged = String::new();
+        for previous in std::iter::once(&entry).chain(tracks.as_slice()) {
+            let body = previous
+                .content
+                .strip_prefix(&marker)
+                .unwrap_or(&previous.content);
+            merged.push_str(body);
+            if !body.is_empty() && !body.ends_with('\n') {
+                merged.push('\n');
+            }
+        }
+        merged.push_str(&content);
+        entry.content = merged;
+        entry.updated_at = store.edit_stamp(&entry.id)?;
+        entry.modified_by = service::device_tag();
+        entry
+    } else {
+        let mut entry = new_entry(account.to_owned(), title, content);
         entry.id = id;
         entry.created_at = created;
         entry.importance = "trivial".to_owned();
-        respire_app::service::local_memory::create(store, &entry, admit)?;
-        return Ok(entry);
+        entry
     };
-    let mut entry = ctx.library.open_memory(primary)?;
-    let marker = format!("{}\n", crate::engine::diary_track_marker(date));
-    let mut merged = String::new();
-    for row in &tracks {
-        let previous = ctx.library.open_memory(row)?;
-        let body = previous
-            .content
-            .strip_prefix(&marker)
-            .unwrap_or(&previous.content);
-        merged.push_str(body);
-        if !body.is_empty() && !body.ends_with('\n') {
-            merged.push('\n');
-        }
-    }
-    merged.push_str(&content);
-    entry.content = merged;
-    entry.updated_at = store.edit_stamp(&entry.id)?;
-    entry.modified_by = respire_app::service::device_tag();
-    ctx.library
-        .append_diary_with_admission(store, &entry, primary, duplicates, admit)?;
+    let duplicates: Vec<_> = tracks.map(|track| track.id).collect();
+    store.write_transaction(|| {
+        memory_fields::commit(store, &entry, previous, &duplicates, &revision, admit)
+    })?;
     Ok(entry)
+}
+
+#[test]
+fn diary_append_preserves_structured_body_and_legacy_evidence() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memories.db");
+    let date = "2026-12-17";
+    let created = "2026-12-17T12:00:00.000Z";
+    let store = LocalStore::open(&path)?;
+    store.install_structured_source()?;
+    let body = "long entry ".repeat(60);
+    let first = append("alice", &store, date, body.clone(), created.into(), || true)?;
+    // Simulate retained evidence on a converted row without requiring a Vault.
+    let mut row = store.active_memory_exact(&first.id)?.expect("daily track");
+    row.ciphertext = "legacy".into();
+    row.nonce = "nonce".into();
+    assert!(store.put_synced(&row)?);
+    drop(store);
+
+    let store = LocalStore::open_existing(&path)?;
+    assert!(append(
+        "alice",
+        &store,
+        date,
+        "denied".into(),
+        created.into(),
+        || false
+    )
+    .is_err());
+    let next = append(
+        "alice",
+        &store,
+        date,
+        "after restart".into(),
+        created.into(),
+        || true,
+    )?;
+    assert_eq!(next.id, first.id);
+    drop(store);
+    let store = LocalStore::open_existing(&path)?;
+    let saved = local_memory::read(&store, &first.id)?.expect("daily track");
+    assert_eq!(saved.content, format!("{body}\nafter restart"));
+    let row = store.active_memory_exact(&first.id)?.expect("daily track");
+    assert_eq!(row.ciphertext, "legacy");
+    assert_eq!(row.nonce, "nonce");
+    Ok(())
 }

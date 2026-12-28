@@ -23,13 +23,12 @@
                     );
                 }
             }
-            let (session, profile_owner) = build_session_with_owner()?;
             let store = build_local()?;
             if metadata_patch.is_some() || new_kind {
                 anyhow::ensure!(store.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
             }
             let stamp = now_stamp();
-            let mut id = Uuid::new_v4().to_string();
+            let id = Uuid::new_v4().to_string();
             // Auto-fill device tag: explicit --computer first, else hostname/platform - so recall across devices can tell whose paths they are
             let computer = if computer.trim().is_empty() {
                 respire_app::service::device_tag()
@@ -37,91 +36,12 @@
                 computer
             };
 
-            // -- Trivia = diary, two modes (agent.json diary_mode; the AI reads it from the inject source):
-            //    concise (default) = untitled events append to one daily track;
-            //    an explicit title names an independent entry in either mode.
-            //    verbose = one diary entry each (old behavior) --
-            let (mut content, mut title) = (content, title);
-            if importance == "trivial" && merge_ids.is_none() && metadata_patch.is_none() && !new_kind {
-                if respire_app::service::diary_mode() != "verbose" && title.trim().is_empty() {
-                    // Stable identity survives retitling; dated titles remain a fallback
-                    // for legacy tracks created before deterministic IDs were used.
-                    let now_local = chrono::Local::now();
-                    let day = now_local.format("%Y-%m-%d").to_string();
-                    let line = format!("\u{3010}{}\u{3011}{}", now_local.format("%H:%M"), content.trim());
-                    let user = current_user();
-                    let (track_id, track_title) = diary_track_identity(&user, &day);
-                    let marker = diary_track_marker(&day);
-                    let all = store.active_diary_tracks(&track_id, &track_title)?;
-                    let tracks = select_diary_tracks(&all, &track_id, &track_title, |memory| {
-                        let author = MemoryEngine::open(&session, memory)?.user;
-                        Ok(author == user || profile_owner.as_deref() == Some(author.as_str()))
-                    })?;
-                    if !tracks.is_empty() {
-                        // Prefer the stable ID; otherwise keep the earliest legacy track.
-                        // The source-checked transaction still protects every merged row.
-                        let main = tracks[0];
-                        let mut merged = String::new();
-                        for t in &tracks {
-                            let full = MemoryEngine::open(&session, t)?;
-                            for row in full.content.lines() {
-                                if row.trim() == marker
-                                    || row.trim().is_empty()
-                                {
-                                    continue;
-                                }
-                                merged.push_str(row.trim_end());
-                                merged.push('\n');
-                            }
-
-                        }
-                        merged.push_str(&line);
-                        // Appending must preserve a user's title and other metadata.
-                        let mut e = MemoryEngine::open(&session, main)?;
-                        e.content = merged;
-                        e.updated_at = store.edit_stamp(&main.id)?;
-                        e.modified_by = respire_app::service::device_tag();
-                        let metadata_receipt = metadata::prepare(&store, &e)?;
-                        let stored = MemoryEngine::seal(&session, embedder!(), &e, &main.user)?;
-                        anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_diary_checked(&stored, &main.ciphertext, &tracks[1..]))?, "diary was not saved");
-                        crate::hooks::record(
-                            crate::hooks::HookEvent::PostRemember,
-                            crate::hooks::remember_done_payload(&stored.id, &e.title, &e.importance),
-                        );
-                        // Return the same decrypted public entry that show exposes,
-                        // never the sealed StoredMemory persistence representation.
-                        let mut result = ResultEnvelope::new(
-                            "remember",
-                            OutputStatus::Ok,
-                            serde_json::json!({
-                                "action": "diary_appended",
-                                "index_state": "pending",
-                                "id": stored.id,
-                                "title": e.title,
-                            }),
-                            vec![OutputItem::new(
-                                "write",
-                                OutputStatus::Ok,
-                                format!("id={}", stored.id),
-                            )],
-                        );
-                        metadata::add_receipt(&mut result, metadata_receipt);
-                        result.details = serde_json::to_value(&e)?;
-                        emit_result(result)?;
-                        return Ok(());
-                    }
-                    // No track for today: create with a deterministic id (same id across devices that day; sync converges), then the generic create path
-                    id = track_id;
-                    content = format!("{marker}\n{line}");
-                    title = track_title;
-                } else {
-                    content = respire_app::taxonomy::diary_content(&content);
-                }
-            }
-            // -- Untitled fallback: first 20 chars of the first body line (tree view must not show a blank title; an explicit --title is untouched) --
-            if title.trim().is_empty() {
-                title = respire_app::service::derive_title(&content);
-            }
+            let explicit_title = !title.trim().is_empty();
+            let content = if importance == "trivial" && merge_ids.is_none() && metadata_patch.is_none() && !new_kind
+                && (explicit_title || respire_app::service::diary_mode() == "verbose") {
+                respire_app::taxonomy::diary_content(&content)
+            } else { content };
+            let title = if explicit_title { title } else { respire_app::service::derive_title(&content) };
 
             // -- Judge-then-store (dedup first, then choose): unless --force/--merge-ids/--supersedes/--see-also
             //    or trivial diary, run an internal recall of similar candidates; passing --parent still checks high-similarity merge candidates --
@@ -132,12 +52,12 @@
                 !see_also.is_empty(),
                 &importance,
             ) {
-                let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&session, &store)?;
+                let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&store)?;
                 let _resident = lease.enter();
                 if pending > 0 { rpc::kick_index(); }
                 let q = MemoryQuery::new(&content).limit(respire_app::service::DEFAULT_CANDIDATE_LIMIT);
                 let candidates:respire_app::core_sdk::RememberCandidates=respire_app::core_sdk::execute("remember_candidates",serde_json::json!({
-                    "model":embedder!().model_name(),"snapshots":respire_app::memory::engine::snapshots(&session,&candidates_all)?,
+                    "model":embedder!().model_name(),"snapshots":[],
                     "query":q,"query_settings":respire_app::feedback::query_settings(&store,&q,&candidates_all)?
                 }))?;
                 let merge_cand = candidates.merge;
@@ -339,18 +259,14 @@
             }
 
             // -- Causal attach: --parent is the cause (full id first; unique 8-char prefix also works) --
-            // Unresolvable -> warn and actually clear (own cause), so we never warn "stored independently" then print "attached".
             let mut issues: Vec<String> = Vec::new();
-            let parent_id = if !parent.is_empty() {
-                let all = store.all(false)?;
-                Some(
-                    respire_app::service::resolve_prefix(&all, &parent)
-                        .map_err(|e| anyhow!("parent (cause) cannot be resolved: {e}"))?,
-                )
+            let revision = store.memory_revision()?;
+            let parent_id = if parent.is_empty() {
+                String::new()
             } else {
-                None
+                respire_app::service::resolve_local_id(&store, &parent)
+                    .map_err(|e| anyhow!("parent (cause) cannot be resolved: {e}"))?
             };
-            let parent_id = parent_id.unwrap_or_default();
             let mut entry = respire_app::MemoryEntry {
                 metadata: Default::default(),
                 unknown_fields: Default::default(),
@@ -379,6 +295,10 @@
                 modified_by: respire_app::service::device_tag(),
             };
             metadata.apply(&mut entry);
+            let diary = memory_write::prepare_create_diary(
+                &store, &current_user(), explicit_title, metadata_patch.is_some(),
+                &mut entry, chrono::Local::now(),
+            )?;
             let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = skill::missing_sections(&entry.content);
@@ -397,7 +317,9 @@
                 if supersedes.is_some() || !see_also.is_empty() {
                     respire_app::service::store_related(&store, &mut entry, supersedes.as_deref(), &see_also)
                 } else {
-                    respire_app::service::local_memory::create(&store, &entry, || true)
+                    store.write_transaction(|| memory_write::commit(
+                        &store, &entry, diary.previous, &diary.duplicates, &revision, || true,
+                    ))
                 }
             })?;
             crate::hooks::record(
@@ -405,7 +327,7 @@
                 crate::hooks::remember_done_payload(&entry.id, &entry.title, &entry.importance),
             );
             // Adoption: explicit attach (--parent) adopts that cause node; --force with no hang is not adoption
-            if !parent_id.is_empty() {
+            if !diary.previous && !parent_id.is_empty() {
                 let _ = store.mark_adopted(&parent_id);
             }
             let hint = note_write_maintenance();
@@ -418,10 +340,10 @@
                 "remember",
                 status,
                 serde_json::json!({
-                    "action": "created",
+                    "action": if diary.previous { "diary_appended" } else { "created" },
                     "index_state": "pending",
                     "id": entry.id,
-                    "parent": parent_id,
+                    "parent": entry.parent_id,
                     "maintenance_hint": hint,
                     "skill_template_missing": skill_missing,
                 }),

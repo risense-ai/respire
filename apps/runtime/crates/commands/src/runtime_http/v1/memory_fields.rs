@@ -6,7 +6,7 @@ use super::{
 use respire_app::{
     memory::{model::SourceRef, Kind},
     service::local_memory,
-    transport::local::{LocalStore, MemorySourceChanged},
+    transport::local::LocalStore,
     MemoryEntry,
 };
 use serde::{Deserialize, Serialize};
@@ -227,37 +227,4 @@ pub(super) fn item_with_revision(entry: &MemoryEntry, revision: Option<&str>) ->
     value
 }
 
-/// The caller holds the receipt transaction. Check the snapshot before any reverse edge changes.
-pub(in crate::runtime_http::v1) fn commit(
-    store: &LocalStore,
-    entry: &MemoryEntry,
-    previous: bool,
-    duplicates: &[String],
-    revision: &str,
-    admit: impl FnOnce() -> bool,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(store.memory_revision()? == revision, MemorySourceChanged);
-    let current = if previous {
-        let record = store
-            .read_record(&entry.id)?
-            .filter(|row| !row.deleted)
-            .ok_or(MemorySourceChanged)?;
-        Some(local_memory::EditOrigin::open(record)?)
-    } else {
-        anyhow::ensure!(
-            store.updated_at_of(&entry.id)?.is_none(),
-            MemorySourceChanged
-        );
-        None
-    };
-    respire_app::metadata_gate::ensure_write(store, entry)?;
-    respire_app::metadata_gate::ensure_sources(store, entry)?;
-    respire_app::service::update_relations(store, entry, current.as_ref().map(|(old, _)| old))?;
-    let record = match current {
-        Some((_, origin)) => origin.apply(entry),
-        None => respire_app::memory::model::LocalRecord::from_entry(entry, &entry.user),
-    };
-    anyhow::ensure!(admit(), "memory commit was not admitted");
-    let ids: Vec<_> = duplicates.iter().map(String::as_str).collect();
-    store.put_diary_record_checked(&record, &store.memory_revision()?, &ids)
-}
+pub(in crate::runtime_http::v1) use crate::engine::memory_write::commit;
