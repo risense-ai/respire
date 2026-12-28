@@ -32,6 +32,16 @@ tracks the evidence needed to change that path.
 The migration baseline is
 `git show 4848d1b:openspec/specs/storage-and-vault/spec.md`.
 
+Preview structured edits retain existing JSON column text when its typed value
+is unchanged, including nested unknown fields, whitespace and omitted optionals.
+Changed typed values serialize normally; application metadata validation still
+rejects unsupported writes. The shared [record writer](../../apps/runtime/crates/storage/src/transport/local/structured_record.rs)
+and [lifecycle regression](../../apps/runtime/crates/commands/src/runtime_executor/legacy_cli_tests/nested_metadata.rs)
+cover title, parent, review, restore and import edits without a shadow payload.
+Capture reuses these column values inside its writer transaction. Outbox sealing
+validates the captured typed metadata and encrypts the exact immutable JSON once,
+preserving nested omission/null distinctions in both existing namespaces.
+
 ### Preview optional binding draft
 
 The [handoff receipt](../../apps/runtime/crates/storage/src/transport/local/store_scope.rs)

@@ -1,7 +1,8 @@
 //! Preview #369. The caller owns the transaction, lifecycle and sync policy.
 use anyhow::{ensure, Result};
 use respire_protocol::{LocalRecord, MemoryMeta, PayloadV2};
-use rusqlite::{named_params, Connection, Row};
+use rusqlite::{named_params, Connection, OptionalExtension, Row};
+use serde::{de::DeserializeOwned, Serialize};
 
 #[cfg(test)]
 #[path = "structured_record_tests.rs"]
@@ -23,6 +24,11 @@ pub(super) fn write(db: &Connection, record: &LocalRecord, dirty: Option<bool>) 
     let payload = &record.payload;
     let meta = &payload.metadata;
     ensure!(payload.emotion.is_finite(), "non-finite emotion");
+    // Reuse authoritative column text only when its typed value is unchanged.
+    // This covers EditOrigin, review, import and tombstone callers alike, without
+    // a shadow payload or any change to application write validation. The caller
+    // holds the write transaction, so this primary-key read and UPSERT are atomic.
+    let [links, refs, artifact, verification, extensions] = nested_json(db, &record.id)?;
     let head_end = payload
         .content
         .char_indices()
@@ -78,19 +84,41 @@ pub(super) fn write(db: &Connection, record: &LocalRecord, dirty: Option<bool>) 
         ":emotion": payload.emotion,
         ":supersedes": payload.supersedes,
         ":superseded_by": payload.superseded_by,
-        ":see_also": serde_json::to_string(&payload.see_also)?,
+        ":see_also": unchanged_json(links, &payload.see_also)?,
         ":content_head": &payload.content[..head_end],
         ":memory_contract": meta.memory_contract,
         ":summary": meta.summary,
-        ":source_refs": serde_json::to_string(&meta.source_refs)?,
+        ":source_refs": unchanged_json(refs, &meta.source_refs)?,
         ":valid_until": meta.valid_until,
         ":review_at": meta.review_at,
-        ":artifact": meta.artifact.as_ref().map(serde_json::to_string).transpose()?,
-        ":verification": meta.verification.as_ref().map(serde_json::to_string).transpose()?,
-        ":extensions": serde_json::to_string(&payload.unknown_fields)?,
+        ":artifact": meta.artifact.as_ref().map(|value| unchanged_json(artifact, value)).transpose()?,
+        ":verification": meta.verification.as_ref().map(|value| unchanged_json(verification, value)).transpose()?,
+        ":extensions": unchanged_json(extensions, &payload.unknown_fields)?,
     })?;
     ensure!(changed == 1, "missing, pending or purged record for update");
     Ok(())
+}
+
+fn unchanged_json<T: Serialize + DeserializeOwned + PartialEq>(
+    original: Option<String>, value: &T,
+) -> Result<String> {
+    let encoded = serde_json::to_string(value)?;
+    if let Some(original) = original {
+        // Canonical rows avoid a second parse. Other rows retain whitespace,
+        // nested unknown fields and omitted/null distinctions until edited.
+        if original == encoded || serde_json::from_str::<T>(&original)? == *value {
+            return Ok(original);
+        }
+    }
+    Ok(encoded)
+}
+
+fn nested_json(db: &Connection, id: &str) -> Result<[Option<String>; 5]> {
+    Ok(db.prepare_cached(
+        "SELECT see_also,source_refs,artifact,verification,extensions FROM memories WHERE id=?1"
+    )?.query_row([id], |row| Ok([
+        row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?
+    ])).optional()?.unwrap_or_default())
 }
 
 fn json<'a>(row: &'a Row<'_>, name: &str) -> Result<&'a str> {

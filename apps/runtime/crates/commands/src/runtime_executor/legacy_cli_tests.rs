@@ -13,6 +13,8 @@ mod brief_coverage;
 mod business_coverage;
 #[path = "legacy_cli_tests/metadata_coverage.rs"]
 mod metadata_coverage;
+#[path = "legacy_cli_tests/nested_metadata.rs"]
+mod nested_metadata;
 #[path = "legacy_cli_tests/review_coverage.rs"]
 mod review_coverage;
 #[path = "legacy_cli_tests/diary_identity.rs"]

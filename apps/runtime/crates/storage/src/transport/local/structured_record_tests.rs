@@ -34,6 +34,73 @@ fn store(db: Connection) -> Result<LocalStore> {
 }
 
 #[test]
+fn unchanged_nested_shapes_survive_shared_record_writes() -> Result<()> {
+    let store = store(Connection::open_in_memory()?)?;
+    let mut record = LocalRecord {
+        id: "raw".into(),
+        user: "route".into(),
+        updated_at: "wire".into(),
+        deleted: false,
+        payload: serde_json::from_value(fixture())?,
+    };
+    write(&store.connection, &record, Some(true))?;
+    let artifact =
+        r#" {"path":"fixture", "purpose":null,"future": {"nullable":null,"items":[1,2]} } "#;
+    let refs = r#"[ {"required":false,"revision":"rev", "id":"ref", "future": [null,2]} ]"#;
+    let verification = r#"{ "scope":{"future":null}, "claim":"claim", "record_revision":"rev", "method":"method", "confirmed_at":"then", "evidence":[{"kind":"memory", "id":"ref", "revision":"rev", "extra":[1,"1"]}], "confirmed_by":{"kind":"human","id":"actor","event_id":"event","extra":{}}, "extra":null }"#;
+    let extensions = r#"{ "unrecognized":null, "future":{"nullable":null,"empty":"","ordered":[true,3,"3",[]]} }"#;
+    let links = r#"[ "b", "a", "b" ]"#;
+    store.connection.execute("UPDATE memories SET artifact=?1,source_refs=?2,verification=?3,extensions=?4,see_also=?5 WHERE id='raw'",
+        rusqlite::params![artifact, refs, verification, extensions, links])?;
+    record = read(&store.connection, "raw")?.unwrap();
+    record.payload.title = "edited".into();
+    record.payload.parent_id = "parent".into();
+    write(&store.connection, &record, Some(true))?;
+    let raw = |name: &str| -> Result<String> {
+        Ok(store.connection.query_row(
+            &format!("SELECT {name} FROM memories WHERE id='raw'"),
+            [],
+            |row| row.get(0),
+        )?)
+    };
+    for (name, expected) in [
+        ("artifact", artifact),
+        ("source_refs", refs),
+        ("verification", verification),
+        ("extensions", extensions),
+        ("see_also", links),
+    ] {
+        assert_eq!(raw(name)?, expected, "changed raw {name}");
+    }
+    // A real typed change replaces only that JSON column normally.
+    record.payload.metadata.artifact.as_mut().unwrap().path = Some("changed".into());
+    write(&store.connection, &record, Some(true))?;
+    assert_eq!(
+        raw("artifact")?,
+        serde_json::to_string(&record.payload.metadata.artifact)?
+    );
+    assert_eq!(raw("verification")?, verification);
+    assert_eq!(raw("source_refs")?, refs);
+    assert_eq!(raw("extensions")?, extensions);
+    record
+        .payload
+        .metadata
+        .verification
+        .as_mut()
+        .unwrap()
+        .scope
+        .version = Some("changed".into());
+    write(&store.connection, &record, Some(true))?;
+    assert_eq!(
+        raw("verification")?,
+        serde_json::to_string(&record.payload.metadata.verification)?
+    );
+    assert_eq!(raw("source_refs")?, refs);
+    assert_eq!(raw("extensions")?, extensions);
+    Ok(())
+}
+
+#[test]
 fn create_edit_reparent_and_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("structured.db");

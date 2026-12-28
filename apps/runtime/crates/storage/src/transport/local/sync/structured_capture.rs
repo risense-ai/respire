@@ -46,7 +46,7 @@ impl LocalStore {
         initial: bool,
         reviewed: Option<i64>,
     ) -> Result<()> {
-        let payload = body.map(serde_json::to_vec).transpose()?;
+        let payload = body.map(|body| self.capture_payload(id, body)).transpose()?;
         let captured = self.connection.execute(
             "INSERT INTO sync_outbox(op_id,id,base_rev,parent_op_id,user,updated_at,deleted,
                                       ciphertext,nonce,state,local_payload)
@@ -61,3 +61,6 @@ impl LocalStore {
         Ok(())
     }
 }
+
+#[path = "structured_payload.rs"]
+mod structured_payload;

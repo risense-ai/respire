@@ -1,7 +1,6 @@
 //! Seal immutable snapshots before negotiation. Candidates never reach transport.
 use super::{LocalStore, SessionKeys};
 use anyhow::{ensure, Result};
-use respire_protocol::LocalRecord;
 use rusqlite::{params, OptionalExtension};
 
 pub struct OutboxSeal {
@@ -41,14 +40,8 @@ impl LocalStore {
         let Some((seq, op_id, id, user, updated_at, deleted, payload)) = next else {
             return Ok(None);
         };
-        let record = LocalRecord {
-            id,
-            user,
-            updated_at,
-            deleted,
-            payload: serde_json::from_slice(&payload)?,
-        };
-        let sealed = crate::MemoryEngine::seal_record(keys, record)?;
+        let sealed = crate::MemoryEngine::seal_captured(keys, id, user, updated_at,
+            deleted, std::str::from_utf8(&payload)?)?;
         Ok(Some(OutboxSeal {
             seq,
             op_id,
