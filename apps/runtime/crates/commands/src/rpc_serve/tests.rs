@@ -229,9 +229,10 @@ fn context_changed_clears_sync_live_and_last_success_and_rejects_late_result() {
 #[test]
 fn idempotent_admission_replays_or_reports_unknown() -> Result<()> {
     let _serial = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    struct RestoreConfigEnv(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+    struct RestoreConfigEnv(Option<std::ffi::OsString>, Option<std::ffi::OsString>, StoreState);
     impl Drop for RestoreConfigEnv {
         fn drop(&mut self) {
+            self.2.publish();
             for (key, value) in [("RSRS_DATA_DIR", self.0.as_ref()), ("RSRS_M3_DIR", self.1.as_ref())] {
                 match value {
                     Some(value) => std::env::set_var(key, value),
@@ -241,7 +242,8 @@ fn idempotent_admission_replays_or_reports_unknown() -> Result<()> {
         }
     }
     let root = tempfile::tempdir()?;
-    let _environment = RestoreConfigEnv(std::env::var_os("RSRS_DATA_DIR"), std::env::var_os("RSRS_M3_DIR"));
+    let _environment = RestoreConfigEnv(std::env::var_os("RSRS_DATA_DIR"), std::env::var_os("RSRS_M3_DIR"), store_state());
+    StoreState::Structured.publish();
     std::env::set_var("RSRS_DATA_DIR", root.path());
     std::env::set_var("RSRS_M3_DIR", root.path().join("models"));
     fn request(id: &str, args: &[&str]) -> RpcRequest {

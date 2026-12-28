@@ -93,6 +93,9 @@ fn authority_policy_and_receipts_reach_the_command_layer() -> Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("test environment poisoned"))?;
     respire_app::service::install_runtime_profile(respire_app::service::data_dir());
+    let ownership = respire_app::lock::LibraryLock::try_acquire(&respire_app::service::data_dir())?;
+    respire_app::service::create_local_library(&ownership)?;
+    mark_http_fixture_ready();
     let queue = QueueFixture::start()?;
     let mut context = McpHttpIn {
         method: "POST".into(),
