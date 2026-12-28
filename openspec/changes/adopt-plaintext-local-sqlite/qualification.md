@@ -19,7 +19,7 @@ or package gates. Only #361, #362 and #365 are formally accepted so far.
 ## Required PR review
 
 PR #414 is ready for review. The latest observed asura-reviewer acknowledgement
-is in progress on 5f01a54. This does not approve later heads. Preview is included
+is in progress on dd70868. This does not approve later heads. Preview is included
 in incremental bot review and in pull-request CI and compiled E2E triggers.
 Merge requires exact-head bot PASS, passing ci-gate and resolved review threads.
 The existing pr-merge-ready.mjs checks those conditions before integration.
@@ -29,7 +29,7 @@ No product change has been integrated into Preview yet.
 
 | Milestone | Observed draft evidence | Remaining qualification |
 | --- | --- | --- |
-| M20 | #361 inventory, #362 readers and #365 frozen budgets accepted. Historic #359 clients and disconnected Linux V1 writer exercised. | #363 deployed artifact and effective configuration unknown. #364 and #366 baseline acceptance remains conditional. |
+| M20 | #361 architecture, #362 field/wire inventory and #365 frozen budgets accepted. Historic #359 clients and disconnected Linux V1 writer exercised. | #363 deployed artifact and effective configuration unknown. #364 and #366 baseline acceptance remains conditional. |
 | M21 | Structured CRUD, import links, lifecycle, witness, keyless recall and raw nested preservation exercised. | Final combined-head #374 independent acceptance and supported-platform replay. |
 | M22 | Ordered versions, delayed receipts, epochs, conflict decisions and restoration exercised. Independent #380 audit passed its scoped checks. | Complete prerequisite gate and final-head replay. |
 | M23 | Three old/new transport modes against pinned fb370b2 and focused egress cases passed. | Final rich-field capture, package/platform matrix and deployment qualification. |
@@ -185,9 +185,10 @@ The retained log is E:/respire-preview-targets/candidate/golden-5f01.log.
 
 ## Cloud privacy and unsupported historical metadata
 
-Capture scan409-06 passed all three actual #359/Preview transport modes using
-Runtime SHA-256 64ca28a02863d85b3d3c9331f80cac767fa3a1de25a304749353e3f0cbd886a2
-and the unchanged pinned fb370b2 server. Old-only before/after and both basic
+Capture scan409-06 passed all three actual #359/Preview transport modes against
+the unchanged pinned fb370b2 server. The prior ledger named a Preview Runtime
+hash, but a direct immutable invocation-hash receipt is unresolved. Final-artifact
+capture replay must establish that identity explicitly. Old-only before/after and both basic
 mixed directions passed. Two migrated known-field specimens per mode exchanged
 all 45 known leaves with independent decryption and full receiving SQL checks.
 The separate unknown specimen preserved its complete original and refused unsafe
@@ -225,7 +226,9 @@ Commit 01e761e strengthens the privacy helper to require exact 409, unsupported_
 retryable=false for that specimen, records REFUSED_UNSUPPORTED and preserves
 original SQL/export assertions. Its fail-first test caught the previous helper
 accepting 503. Main explicitly ran all seven offline/native cases with zero skips
-on the 64ca28a0 Runtime. Logs remain privacy-9cbc-native.log. Fresh independent source review passed both helper files. No general
+on Runtime 64ca28a0, extracted directly from all three identity records in
+privacy-9cbc-native.log. A draft attribution was corrected against these raw
+records. The scanner invocation identity remains independently unresolved. Fresh independent source review passed both helper files. No general
 unknown-field read support is claimed.
 
 ## Staged recovery and final reconciliation
@@ -253,7 +256,7 @@ selected an older test executable and correctly failed for a missing seed marker
 The passing replay selected the executable from Cargo JSON compiler artifacts.
 Packaged Windows, Linux/macOS and an actual packaged Runtime interrupted during
 publication remain UNTESTED. #411 and #412 are
-In Progress with acceptance HOLD. A 52-task reconciliation draft exists locally.
+In Progress with acceptance HOLD. The persisted reconciliation inventories all 51 preceding tasks and #412 HOLD.
 
 ## Lean implementation and canonical ABI follow-up
 
@@ -307,6 +310,20 @@ Regular CI run 52320116594 at ebd3610 passed all relevant jobs and ci-gate.
 Compiled run 52320026005 passed Windows and Linux. macOS was cancelled before
 runner acquisition, with annotations recording hosted-runner capacity constraints.
 These older-head results do not qualify later commits or the macOS artifact.
+
+Current #395 optimized Storage replay at dd70868 passed all 48 cases,
+63 verified backups, 96 cold opens and 18 interruptions with zero budget breaches.
+Maximum migration time was 15.6456214 s, RSS 34,766,848 bytes and additional disk
+634,948,568 bytes. Binary SHA-256 is
+8a672bcaf2bd90042620d1ae1d33d92fafd06662f20a79eb3506dddb14a98689.
+Evidence E:/respire-preview-targets/p395/evidence-rjs40aj1/observations.jsonl has
+SHA-256 c1eac23e2f59269db8c3fd3decacacf7a2f73e1475275d3a190d54531b5460aa.
+An initial isolated-Python launch could not import its sibling module and ran no
+cases. The normal script entrypoint then completed the recorded native replay.
+
+The [51-task reconciliation](reconciliation-412.md) records scoped evidence,
+remaining compatibility cells, independently reviewed recovery corrections and
+bounded ordinary openers. #411/#412 remain HOLD for combined-head and package gates.
 
 ## External evidence and completion limits
 
