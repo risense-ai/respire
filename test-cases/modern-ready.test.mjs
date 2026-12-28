@@ -12,6 +12,85 @@ import {prepareModernReady, unlockModernReady} from "./modern-ready.mjs";
 import {canonicalMcpEnv, isolatedEnv, probeReadiness, withRuntime} from "./targets.mjs";
 import {loadScenarios, runScenario} from "./runner.mjs";
 
+test("plaintext preparation leaves library creation to Runtime without a legacy session", async t => {
+  const root = await mkdtemp(join(tmpdir(), "respire-plaintext-ready-"));
+  t.after(() => rm(root, {recursive: true}));
+  const env = isolatedEnv(root, 12345, "synthetic-token");
+  await mkdir(env.RSRS_DATA_DIR);
+  const fixture = await prepareModernReady(root, env, "synthetic-token", {initialization: "plaintext-create"});
+  assert.deepEqual(await readdir(env.RSRS_DATA_DIR), ["runtime"]);
+  assert.deepEqual(fixture, {initialization: "plaintext-create"});
+  assert.deepEqual(await readdir(join(env.RSRS_DATA_DIR, "runtime")), ["token"]);
+  assert.equal(env.RSRS_NO_AUTOSYNC, "1");
+  await assert.rejects(prepareModernReady(root, env, "replacement", {initialization: "plaintext-create"}),
+    {code: "EEXIST"});
+});
+
+test("plaintext setup rejects incompatible target modes before reading or launching binaries", async () => {
+  for (const [fixture, options] of [
+    [{syntheticReady: true}, {releasedOld: true}],
+    [{syntheticReady: true, profile: "unread-profile"}, {}],
+    [{}, {}],
+    [{syntheticReady: true}, {syncAccount: {}}],
+  ]) {
+    await assert.rejects(withRuntime("unread-binary", {...fixture, initialization: "plaintext-create"},
+      () => assert.fail("must not run"), options), /Plaintext creation requires an owned synthetic profile/);
+  }
+  await assert.rejects(withRuntime("unread-binary", {syntheticReady: true, initialization: "typo"},
+    () => assert.fail("must not run")), /Invalid synthetic initialization mode/);
+});
+
+test("plaintext creation uses authenticated health identity and refuses unsafe admission or failed creation", async t => {
+  const root = await mkdtemp(join(tmpdir(), "respire-create-ready-"));
+  t.after(() => rm(root, {recursive: true}));
+  await mkdir(join(root, "runtime"));
+  const base = "http://127.0.0.1:31337", pid = 123, instance_id = "owned-fresh";
+  await writeFile(join(root, "runtime", "endpoint.json"), JSON.stringify({pid, instance_id, url: base}));
+  const initial = {pid, instance_id, generation: 7, data_dir: root, status: "degraded", store_ready: false,
+    capabilities: ["library.create.v1"], readiness: {local: "uninitialized", sync: "unavailable"}};
+  let health = initial, created = false, createStatus = 201, createBody = {local: "ready"};
+  const routes = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, "Bearer synthetic-token");
+    assert.equal(options.redirect, "error");
+    routes.push(url.slice(base.length));
+    if (url === base + "/v1/health") return Response.json(created ? {...health, status: "ready", store_ready: true,
+      readiness: {local: "ready", sync: "unbound"}} : health);
+    assert.equal(url, base + "/v1/library/create", "Plaintext setup must never invoke legacy unlock");
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), {instance_id, generation: 7, data_dir: root});
+    created = createStatus === 201;
+    return Response.json(createBody, {status: createStatus});
+  });
+  const initialize = () => unlockModernReady(base, pid, root, {initialization: "plaintext-create"},
+    "synthetic-token", () => {});
+  assert.equal(await initialize(), instance_id);
+  assert.deepEqual(routes, ["/v1/health", "/v1/library/create", "/v1/health"]);
+  for (const invalid of [{pid: pid + 1}, {instance_id: "other"}, {generation: 0}, {data_dir: tmpdir()},
+    {capabilities: []}, {store_ready: true}, {readiness: {local: "migration_required"}}]) {
+    created = false;
+    health = {...initial, ...invalid};
+    routes.length = 0;
+    await assert.rejects(initialize(), /identity mismatch|generation|destination mismatch|library.create.v1|uninitialized/);
+    assert.deepEqual(routes, ["/v1/health"]);
+  }
+  health = initial;
+  for (const file of ["session.json", "memory.db"]) {
+    created = false;
+    await writeFile(join(root, file), "occupied");
+    routes.length = 0;
+    await assert.rejects(initialize(), /must not contain a session or library/);
+    assert.deepEqual(routes, ["/v1/health"]);
+    await rm(join(root, file));
+  }
+  created = false;
+  createStatus = 409;
+  await assert.rejects(initialize(), /HTTP request failed at \/v1\/library\/create: 409/);
+  createStatus = 201;
+  createBody = {local: "uninitialized"};
+  await assert.rejects(initialize(), /explicit creation did not open the store/);
+});
+
 test("synthetic modern fixture generates a decryptable disposable session without plaintext credentials", async t => {
   const root = await mkdtemp(join(tmpdir(), "respire-synthetic-ready-"));
   t.after(() => rm(root, {recursive: true}));

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
 import {createCipheriv, createHash, hkdfSync, randomBytes} from "node:crypto";
-import {mkdir, readdir, readFile, writeFile} from "node:fs/promises";
+import {mkdir, readdir, readFile, realpath, writeFile} from "node:fs/promises";
 import {isAbsolute, join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {promisify} from "node:util";
 
 // Mirrors monorepo apps/runtime/scripts/smoke-owner-handshake.mjs and
 // runtime-release-smoke-helpers.mjs. All keys and profile bytes are disposable.
-export async function prepareModernReady(root, env, token, {deviceLocal = false, syncAccount} = {}) {
+export async function prepareModernReady(root, env, token, {deviceLocal = false, syncAccount,
+  initialization = "legacy-unlock"} = {}) {
+  assert(["legacy-unlock", "plaintext-create"].includes(initialization), "Invalid synthetic initialization mode");
+  assert(initialization !== "plaintext-create" || !syncAccount,
+    "Plaintext creation cannot pre-bind a synthetic sync account");
   assert(typeof deviceLocal === "boolean", "Invalid synthetic profile mode");
   if (syncAccount) {
     const address = new URL(syncAccount.addr);
@@ -40,6 +44,13 @@ export async function prepareModernReady(root, env, token, {deviceLocal = false,
         windowsHide: true, timeout: 60_000
       });
   }
+  await mkdir(join(profile, "runtime"), {recursive: true, mode: 0o700});
+  await writeFile(join(profile, "runtime", "token"), token, {flag: "wx", mode: 0o600});
+  env.RSRS_M3_DIR = join(root, "empty-models");
+  await mkdir(env.RSRS_M3_DIR, {mode: 0o700});
+  env.RSRS_NO_AUTOSYNC = "1";
+  // Fresh Preview intent has no legacy session or database. Only Runtime creates its store.
+  if (initialization === "plaintext-create") return {initialization};
   const entropy = randomBytes(18), salt = randomBytes(16), nonce = randomBytes(12);
   const superPassword = "A3-" + entropy.toString("hex");
   const kek = hkdfSync("sha256", entropy, salt, Buffer.from("onememory:kek:v4"), 32);
@@ -49,12 +60,7 @@ export async function prepareModernReady(root, env, token, {deviceLocal = false,
     : {user: "runtime-smoke", ...(!deviceLocal && {addr: "https://smoke.invalid"})};
   const session = Buffer.from(JSON.stringify({...identity,
     vault_version: 4, kdf_salt: salt.toString("hex"), urk_nonce: nonce.toString("hex"), wrapped_urk: wrapped.toString("hex")}));
-  await mkdir(join(profile, "runtime"), {recursive: true, mode: 0o700});
   await writeFile(join(profile, "session.json"), session, {flag: "wx", mode: 0o600});
-  await writeFile(join(profile, "runtime", "token"), token, {flag: "wx", mode: 0o600});
-  env.RSRS_M3_DIR = join(root, "empty-models");
-  await mkdir(env.RSRS_M3_DIR, {mode: 0o700});
-  env.RSRS_NO_AUTOSYNC = "1";
   return {superPassword, sessionSha256: createHash("sha256").update(session).digest("hex")};
 }
 
@@ -82,8 +88,37 @@ export async function unlockModernReady(base, pid, profile, fixture, token, asse
   async function call(path, options = {}) {
     const response = await fetch(base + path, {redirect: "error", signal: AbortSignal.timeout(15_000),
       ...options, headers: {connection: "close", ...options.headers}});
-    assert(response.status === 200, "Synthetic setup HTTP request failed at " + path);
+    assert(response.status === (path === "/v1/library/create" ? 201 : 200),
+      "Synthetic setup HTTP request failed at " + path + ": " + response.status);
     return response.json();
+  }
+  if (fixture.initialization === "plaintext-create") {
+    const headers = {authorization: "Bearer " + token, "content-type": "application/json"};
+    const health = await poll(async () => {
+      const info = await call("/v1/health", {headers});
+      assert(info.pid === pid && info.instance_id === endpoint.instance_id, "Synthetic fresh identity mismatch");
+      if (info.status === "starting") return;
+      assert(info.status === "degraded" && info.store_ready === false &&
+        info.readiness?.local === "uninitialized", "Synthetic Runtime must be uninitialized before creation");
+      assert(info.capabilities?.includes("library.create.v1"), "Synthetic Runtime lacks library.create.v1");
+      assert(Number.isSafeInteger(info.generation) && info.generation > 0, "Missing synthetic creation generation");
+      assert(typeof info.data_dir === "string" && await realpath(info.data_dir) === await realpath(profile),
+        "Synthetic creation destination mismatch");
+      return info;
+    });
+    const files = await readdir(profile);
+    assert(!files.includes("session.json") && !files.some(name => name.endsWith(".db") && name !== "lock.db"),
+      "Synthetic fresh profile must not contain a session or library before creation");
+    const {instance_id, generation, data_dir} = health;
+    const created = await call("/v1/library/create", {method: "POST", headers,
+      body: JSON.stringify({instance_id, generation, data_dir})});
+    assert(created.local === "ready", "Synthetic explicit creation did not open the store");
+    const ready = await call("/v1/health", {headers});
+    assert(ready.pid === pid && ready.instance_id === instance_id && ready.status === "ready" &&
+      ready.store_ready === true && ready.readiness?.local === "ready" && ready.readiness?.sync === "unbound",
+    "Synthetic created library must be locally ready and unbound");
+    assert(!(await readdir(profile)).includes("session.json"), "Synthetic creation wrote a legacy session");
+    return instance_id;
   }
   const locked = await poll(async () => {
     const info = await call("/api/health");

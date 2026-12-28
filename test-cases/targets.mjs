@@ -237,6 +237,7 @@ export async function loopbackPort() {
   await once(reserve, "listening");
   const port = reserve.address().port;
   await new Promise((resolve, reject) => reserve.close(error => error ? reject(error) : resolve()));
+  assert.notEqual(port, 15169, "Fixture must never use the default Runtime port");
   return port;
 }
 
@@ -365,6 +366,11 @@ export async function probeReadiness(base, pid, releasedOld = false, profile) {
 }
 
 export async function withRuntime(binary, fixture, run, {releasedOld = false, junction = false, deviceLocal = false, downloadMirrorPort, syncAccount} = {}) {
+  const initialization = fixture?.initialization ?? "legacy-unlock";
+  assert(["legacy-unlock", "plaintext-create"].includes(initialization), "Invalid synthetic initialization mode");
+  assert(initialization !== "plaintext-create" ||
+    (fixture?.syntheticReady === true && !releasedOld && !fixture.profile && !syncAccount),
+  "Plaintext creation requires an owned synthetic profile without a pre-bound sync account");
   assert(!deviceLocal || (fixture?.syntheticReady === true && !releasedOld && !fixture.profile),
     "Device-local setup requires an owned synthetic ready fixture");
   assert(!fixture?.syntheticReady || (!releasedOld && !fixture.profile),
@@ -397,8 +403,11 @@ export async function withRuntime(binary, fixture, run, {releasedOld = false, ju
         }
       });
     } else await mkdir(env.RSRS_DATA_DIR);
-    const synthetic = fixture?.syntheticReady ? await prepareModernReady(root, env, token, {deviceLocal, syncAccount}) : undefined;
-    if (synthetic) console.log("FIXTURE SYNTHETIC MODERN READY: disposable Vault v4 session, local host unlock, no user configuration");
+    const synthetic = fixture?.syntheticReady ? await prepareModernReady(root, env, token,
+      {deviceLocal, syncAccount, initialization}) : undefined;
+    if (synthetic) console.log("FIXTURE SYNTHETIC MODERN READY: " + (initialization === "plaintext-create"
+      ? "explicit local library creation, no legacy session or user configuration"
+      : "disposable Vault v4 session, local host unlock, no user configuration"));
     if (downloadMirrorPort !== undefined) {
       env.RSRS_E2E_LOOPBACK_MIRROR = "http://127.0.0.1:" + downloadMirrorPort;
     }
