@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use anyhow::Context;
 use respire_core_sdk::profiles::ACTIVE_SELECTION_KEY;
