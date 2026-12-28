@@ -417,3 +417,36 @@ fn failed_child_scope_installation_never_publishes_a_visible_child() -> Result<(
     })?.context("local authority missing")??;
     Ok(())
 }
+
+#[test]
+fn selected_child_sync_restores_the_incoming_index_root() -> Result<()> {
+    use base64::Engine as _;
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let _store = service::create_local_library(&lock)?;
+    with_runtime_library(&root, |_, _, library| create(&library, &lock, "active", true))?
+        .context("local library missing")??;
+    let incoming = root.join("incoming-index");
+    fs::create_dir_all(incoming.join("core-index"))?;
+    let bytes = b"synthetic incoming root sentinel";
+    let identity = hex::encode(Sha256::digest(bytes));
+    fs::write(incoming.join("core-index").join(&identity), bytes)?;
+    let locator = base64::engine::general_purpose::STANDARD.encode(format!("rsi1:{identity}"));
+    for fail in [false, true] {
+        respire_core_sdk::with_index_root(Some(&incoming), || {
+            let _: serde_json::Value = respire_core_sdk::execute("capabilities",
+                serde_json::json!({"artifact":locator}))?;
+            let result = RuntimeLibrary::with_local_sync_store(&root, fail, |_, _| {
+                if fail { anyhow::bail!("synthetic callback failure"); }
+                Ok(())
+            });
+            assert_eq!(result.is_err(), fail);
+            // Public Core host plumbing must still resolve the opaque locator
+            // under the caller's root after both callback outcomes.
+            let _: serde_json::Value = respire_core_sdk::execute("capabilities",
+                serde_json::json!({"artifact":locator}))?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

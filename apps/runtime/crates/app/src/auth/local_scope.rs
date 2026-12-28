@@ -148,8 +148,12 @@ impl RuntimeLibrary<'_> {
         run: impl FnOnce(&LocalStore, &StoreScope) -> Result<T>) -> Result<T> {
         let open = if writable { LocalStore::open_existing } else { LocalStore::open_read_only };
         let (parent, active) = LocalParent::load(profile)?.context("missing local authority")?;
-        let parent_open = if active.is_some() { LocalStore::open_read_only } else { open };
-        let store = parent_open(&parent.scope.database)?;
+        let store = if active.is_some() {
+            respire_core_sdk::with_index_root(Some(profile), ||
+                LocalStore::open_read_only(&parent.scope.database))?
+        } else {
+            open(&parent.scope.database)?
+        };
         store.require_preview_generation()?;
         store.verified_store_owner(&parent.scope)?;
         if let Some(raw) = active {
