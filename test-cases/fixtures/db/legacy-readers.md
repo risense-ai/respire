@@ -52,7 +52,7 @@ local RPC. Server sync negotiation requires its own receipt.
 | respire-cli v1.0.6-dev.37036634228 | --onememory | Direct show matched v1, v2 and v3 unmarked |
 | respire-cli v1.0.7 | --onememory | Direct show matched v1, v2 and v3 unmarked |
 | respire-cli v1.0.10-dev.4 | --onememory | Direct show matched v1, v2 and v3 unmarked |
-| respire-runtime v1.0.21-dev.17 with respire-cli v1.0.21-dev.6 | --dev17 CLI_PATH | Eight exact RPC reads and eight matching CLI reads across v1¨Cv4, both domains. Marked v4 RPC attach then show returned the new parent and identical body |
+| respire-runtime v1.0.21-dev.17 with respire-cli v1.0.21-dev.6 | --dev17 CLI_PATH | Eight exact RPC reads and eight matching CLI reads across v1-v4, both domains. Marked v4 RPC attach then show returned the new parent and identical body |
 | respire runtime-v2.0.4 | default | Eight exact RPC reads, eight wrong factors returned 409 and stayed locked, eight correct unlocks returned 200 and ready |
 | respire runtime-v2.0.5-dev.1 | default | Same eight reads and 409/200 pairs. Release source 67d1dac36606546f55dbfd42adc0036266a7c6ed |
 

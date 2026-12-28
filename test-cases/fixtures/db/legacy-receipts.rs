@@ -13,7 +13,7 @@ fn main() -> Result<()> {
     let keys = SessionKeys::from_urk([9; 32])?;
     let mut entry: MemoryEntry = serde_json::from_value(json!({
         "id":"child", "kind":"Context", "tags":[], "title":"original",
-        "user":"fixture", "computer":"test", "project":"sync", "content":"界".repeat(501),
+        "user":"fixture", "computer":"test", "project":"sync", "content":"\u{754c}".repeat(501),
         "created_at":"2026-01-01T00:00:00Z", "updated_at":"2026-01-01T00:00:01Z",
         "emotion":0.5, "parent_id":""
     }))?;
