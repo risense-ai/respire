@@ -51,7 +51,7 @@ const second = 'dddddddd-0000-4000-8000-000000000004';
 const user = 'card018-public-synthetic';
 const at = '2026-01-01T00:00:00.000Z';
 const original = {
-  kind: ' Context ', tags: 'red,blue', title: 'original', content: '界'.repeat(620) + '🌱tail',
+  kind: ' Context ', tags: 'red,blue', title: 'original', content: '\u754c'.repeat(620) + '🌱tail',
   user, computer: 'fixture', project: 'history', created_at: at, updated_at: at, parent_id: '',
   emotion: 0.5, importance: 'important', device: 'fixture', modified_by: 'fixture', see_also: [future, parent],
 };
