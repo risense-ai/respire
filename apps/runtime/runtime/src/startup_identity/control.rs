@@ -211,7 +211,7 @@ fn authorize_control_inner(grant: LaunchGrant, auth: bool, paused: bool) -> Resu
     )?;
     verify_authority_for_mode(Some(&grant), &context, paused)?;
     // Strict parsing must precede accepting the legacy account/path hash.
-    let local = respire_app::auth::RuntimeLibrary::local_profile_owner(&context.profile)?.is_some();
+    let local = respire_app::auth::RuntimeLibrary::has_local_parent(&context.profile)?;
     if !auth && !local { control_account(&context.profile)?; }
     // Pin the exact resolved spelling used by memory_revision before it opens DB.
     if !auth { respire_app::service::install_runtime_profile(resolved_profile); }
@@ -462,8 +462,9 @@ pub(super) fn validate_control_binding(
 }
 
 fn control_account(profile: &Path) -> Result<Option<String>> {
-    if respire_app::auth::RuntimeLibrary::local_profile_owner(profile)?.is_some() {
-        return Ok(Some(respire_app::auth::profile_identity(profile)?));
+    let identity = respire_app::auth::profile_identity(profile)?;
+    if respire_app::auth::RuntimeLibrary::has_local_parent(profile)? {
+        return Ok(Some(identity));
     }
     let Some(bytes) = read_private_file(&profile.join("session.json"))? else {
         return Ok(None);
@@ -481,9 +482,10 @@ fn control_account(profile: &Path) -> Result<Option<String>> {
 
 /// Local metadata uses Runtime-verified ownership. Legacy metadata retains its session fence.
 pub(crate) fn local_metadata_identity(profile: &Path) -> Result<respire_protocol::metadata_control::HostMetadataIdentity> {
-    if profile.try_exists()? && respire_app::auth::RuntimeLibrary::local_profile_owner(profile)?.is_some() {
+    let identity = respire_app::auth::profile_identity(profile)?;
+    if profile.try_exists()? && respire_app::auth::RuntimeLibrary::has_local_parent(profile)? {
         return Ok(respire_protocol::metadata_control::HostMetadataIdentity {
-            account_id: Some(respire_app::auth::profile_identity(profile)?), session_sha256: None,
+            account_id: Some(identity), session_sha256: None,
         });
     }
     Ok(respire_protocol::metadata_control::metadata_identity(profile, hash)?)

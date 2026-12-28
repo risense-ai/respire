@@ -124,18 +124,21 @@ impl std::fmt::Display for Cancelled {
 }
 impl std::error::Error for Cancelled {}
 
-pub(crate) fn pending_at(root: &Path) -> Result<bool> {
+/// Match locked discovery to the existing journal scope; admission checks presence globally.
+pub(crate) fn pending_at(root: &Path) -> Result<Option<StoreScope>> {
     let Some(area) = LocalSpaceNamespace::open_configured(root)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(Journal::read(&area)?.is_some_and(|j| j.phase.pending()))
+    Ok(Journal::read(&area)?
+        .filter(|j| j.phase.pending())
+        .map(|j| j.scope))
 }
 
 impl LibraryLock {
     /// Call before admitting any worker, including after a process restart.
     pub fn preview_migration_pending(&self) -> Result<bool> {
         let location = Location::current(self)?;
-        pending_at(&location.root)
+        Ok(pending_at(&location.root)?.is_some())
     }
 
     /// Re-entry after an uncertain commit uses the same journal. Once all stores

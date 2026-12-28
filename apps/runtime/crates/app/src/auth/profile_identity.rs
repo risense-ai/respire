@@ -11,12 +11,20 @@ pub fn profile_identity(profile: &Path) -> Result<String> {
             profile.display().to_string().as_bytes(),
         )));
     }
-    let source = if let Some(owner) = super::RuntimeLibrary::local_profile_owner(&profile)? {
-        owner
+    let root = crate::service::main_data_dir().canonicalize()?;
+    let pending = crate::migration::preview::pending_at(&root)?;
+    // Discovery verifies persisted identity without admitting a business library.
+    let source = if let Some(parent) = super::LocalParent::verified(&profile)? {
+        parent.scope.owner
     } else {
         let database = crate::service::database_path(&profile)?;
+        // A committed DB can precede publication of its parent receipt. Only
+        // that journal's exact scope may retain the locked legacy identity.
+        let staged = pending.as_ref().is_some_and(|scope| {
+            scope.installation == root && scope.profile == profile && scope.database == database
+        });
         anyhow::ensure!(
-            !database.try_exists()? || !LocalStore::preview_ready(&database)?,
+            staged || !database.try_exists()? || !LocalStore::preview_ready(&database)?,
             "structured library authority missing"
         );
         respire_protocol::metadata_control::offline_read_user(&profile)?

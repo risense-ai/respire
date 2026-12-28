@@ -273,7 +273,7 @@ fn describe_acquisition(root: &Path, profile: &Path) -> Result<Held> {
 
 fn account_id(profile: &Path) -> Result<String> {
     let identity = respire_app::auth::profile_identity(profile)?;
-    if respire_app::auth::RuntimeLibrary::local_profile_owner(profile)?.is_none() {
+    if !respire_app::auth::RuntimeLibrary::has_local_parent(profile)? {
         // Preserve native verification of legacy migrated/unbound claims. A
         // discovery projection alone cannot replace those launch checks.
         let source = respire_client_host::identity::host_session_user_of_dir(profile, digest)?

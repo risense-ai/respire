@@ -8,6 +8,10 @@ use anyhow::{Context, Result};
 mod local_scope;
 use local_scope::LocalParent;
 
+#[path = "profile_identity.rs"]
+mod profile_identity;
+pub use profile_identity::profile_identity;
+
 #[cfg(test)]
 #[path = "local_readiness.rs"]
 mod local_readiness;
@@ -69,7 +73,7 @@ pub fn with_runtime_library<T>(
 ) -> Result<Option<T>> {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     anyhow::ensure!(
-        !crate::migration::preview::pending_at(&crate::service::main_data_dir().canonicalize()?)?,
+        crate::migration::preview::pending_at(&crate::service::main_data_dir().canonicalize()?)?.is_none(),
         "Preview migration is pending"
     );
     if let Some(parent) = LocalParent::selected(canonical_profile)? {

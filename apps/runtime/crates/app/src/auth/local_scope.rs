@@ -88,7 +88,7 @@ impl LocalParent {
         Self::verified(profile)
     }
 
-    fn verified(profile: &Path) -> Result<Option<Self>> {
+    pub(super) fn verified(profile: &Path) -> Result<Option<Self>> {
         let Some((parent, _)) = Self::load(profile)? else {
             return Ok(None);
         };
@@ -137,7 +137,7 @@ impl RuntimeLibrary<'_> {
     /// Resolve the persisted owner independently of cloud session material.
     /// A damaged receipt must never fall back to a session or path identity.
     pub fn local_profile_owner(profile: &Path) -> Result<Option<String>> {
-        ensure!(!crate::migration::preview::pending_at(&service::main_data_dir().canonicalize()?)?,
+        ensure!(crate::migration::preview::pending_at(&service::main_data_dir().canonicalize()?)?.is_none(),
             "Preview migration is pending");
         Ok(LocalParent::verified(profile)?.map(|parent| parent.scope.owner))
     }

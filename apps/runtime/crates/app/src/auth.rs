@@ -217,7 +217,7 @@ pub use deepen::PlannedOutline;
 #[path = "auth/runtime_library.rs"]
 mod runtime_library;
 pub(crate) use runtime_library::{sync_keys, sync_session, sync_scope};
-pub use runtime_library::{open_runtime_library, runtime_vault_available, sync_readiness, RuntimeStartup};
+pub use runtime_library::{open_runtime_library, profile_identity, runtime_vault_available, sync_readiness, RuntimeStartup};
 pub use runtime_library::{open_runtime_model_switch_row, with_runtime_library, ModelSwitchVault, RuntimeLibrary};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use runtime_library::{valid_device_space_name, DeviceSpaceAuthorityChanged, DeviceSpacePatch, DeviceSpaceRetirement};
@@ -445,5 +445,3 @@ include!("auth/authorization.rs");
 mod tests;
 #[cfg(test)]
 mod golden_tests;
-mod profile_identity;
-pub use profile_identity::profile_identity;

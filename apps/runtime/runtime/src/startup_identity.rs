@@ -44,7 +44,8 @@ pub(crate) fn authorize(supervised: bool, boot_token: Option<&str>, port: u16) -
     fs::create_dir_all(respire_app::service::main_data_dir())?;
     fs::create_dir_all(respire_app::service::data_dir())?;
     let context = current_context(port)?;
-    let local = respire_app::auth::RuntimeLibrary::local_profile_owner(&context.profile)?.is_some();
+    // current_context already verified any persisted local receipt.
+    let local = respire_app::auth::RuntimeLibrary::has_local_parent(&context.profile)?;
     let migrated_identity = if local { None } else {
         respire_client_host::identity::read_migrated_local_session(&context.profile, hash)?
             .map(|(_, identity)| identity)
@@ -141,7 +142,7 @@ fn verify_managed_boot_inner(check_login_recovery: bool) -> Result<()> {
         current_context(startup.context.port)? == startup.context,
         "runtime launch context changed before opening the store"
     );
-    let local_serving = respire_app::auth::RuntimeLibrary::local_profile_owner(&startup.context.profile)?.is_some();
+    let local_serving = respire_app::auth::RuntimeLibrary::has_local_parent(&startup.context.profile)?;
     if !startup.auth_control && !local_serving {
         anyhow::ensure!(
             respire_client_host::identity::read_migrated_local_session(&startup.context.profile, hash)?

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "preview_identity_tests.rs"]
+mod identity_tests;
+
 use super::*;
 use crate::{
     auth::{self, DeviceSpacePatch},
