@@ -155,11 +155,14 @@ func (m *Manager) supplyMigrationSession(ctx context.Context, owner HealthInfo, 
 		return &RuntimeHTTPError{Status: response.StatusCode, Detail: "factor intake refused"}
 	}
 	var receipt struct {
-		Schema int   `json:"schema_version"`
-		Ready  *bool `json:"store_ready"`
+		Schema json.RawMessage `json:"schema_version"`
+		Ready  *bool           `json:"store_ready"`
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, controlFrameLimit+1))
-	if err != nil || len(data) > controlFrameLimit || json.Unmarshal(data, &receipt) != nil || receipt.Schema != 1 || receipt.Ready == nil || *receipt.Ready {
+	// The shipped V1 HTTP receipt contains only store_ready. An explicit
+	// schema, when provided, must still identify the requested V1 protocol.
+	if err != nil || len(data) > controlFrameLimit || json.Unmarshal(data, &receipt) != nil ||
+		(len(receipt.Schema) != 0 && !bytes.Equal(bytes.TrimSpace(receipt.Schema), []byte("1"))) || receipt.Ready == nil || *receipt.Ready {
 		return errors.New("invalid locked migration receipt")
 	}
 	return nil

@@ -37,10 +37,10 @@ func TestExplicitLibraryMigration(t *testing.T) {
 		name                        string
 		reads, unlocks, conversions int32
 	}{
-		{"success", 1, 1, 1}, {"unlock conflict", 1, 1, 0}, {"wrong key", 1, 1, 1}, {"lost reply", 1, 1, 1},
+		{"success", 1, 1, 1}, {"shipped V1 receipt", 1, 1, 1}, {"unlock conflict", 1, 1, 0}, {"wrong key", 1, 1, 1}, {"lost reply", 1, 1, 1},
 		{"missing capability", 0, 0, 0}, {"public only", 0, 0, 0}, {"stale", 0, 0, 0}, {"wrong profile", 0, 0, 0},
 		{"LAN", 0, 0, 0}, {"ready", 0, 0, 0}, {"missing factor", 1, 0, 0}, {"session changed", 0, 0, 0},
-		{"missing ready", 1, 1, 0}, {"ready receipt", 1, 1, 0}, {"wrong schema", 1, 1, 0}, {"owner replaced", 1, 1, 0},
+		{"missing ready", 1, 1, 0}, {"ready receipt", 1, 1, 0}, {"wrong schema", 1, 1, 0}, {"null schema", 1, 1, 0}, {"owner replaced", 1, 1, 0},
 		{"bad receipt", 1, 1, 1}, {"already pending", 0, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,6 +111,10 @@ func TestExplicitLibraryMigration(t *testing.T) {
 						send(map[string]any{"schema_version": 1, "store_ready": true})
 					case "wrong schema":
 						send(map[string]any{"schema_version": 2, "store_ready": false})
+					case "null schema":
+						send(map[string]any{"schema_version": nil, "store_ready": false})
+					case "shipped V1 receipt":
+						send(map[string]any{"store_ready": false})
 					default:
 						send(map[string]any{"schema_version": 1, "store_ready": false})
 					}
@@ -171,7 +175,7 @@ func TestExplicitLibraryMigration(t *testing.T) {
 			err = m.migrateLocalLibrary(ctx, target, func(ctx context.Context, h HealthInfo) error {
 				return m.supplyMigrationSession(ctx, h, store)
 			})
-			if (err == nil) != (tc.name == "success") {
+			if (err == nil) != (tc.name == "success" || tc.name == "shipped V1 receipt") {
 				t.Fatalf("unexpected result %v", err)
 			}
 			if tc.name == "wrong key" || tc.name == "unlock conflict" {

@@ -19,6 +19,66 @@ import (
 	"testing"
 )
 
+// Copy the pinned empty library created by released Runtime v1.0.21-dev.17.
+func disposableLegacyLibrary(t *testing.T, profile string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "test-cases", "fixtures", "db", "respire-1x-synthetic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if controlDigest(raw) != "a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d" {
+		t.Fatal("historical empty SQLite fixture digest changed")
+	}
+	if err := os.WriteFile(filepath.Join(profile, "onememory.db"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func migrateRealLegacyLibrary(t *testing.T, ctx context.Context, m *Manager, locked HealthInfo, supply func(context.Context, HealthInfo) error) {
+	t.Helper()
+	_, health, err := m.runtimeDiscoveryAuth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := libraryDestination(health)
+	if target == nil {
+		t.Fatal("legacy library did not advertise its confirmed migration destination")
+	}
+	if err := m.migrateLocalLibrary(ctx, *target, supply); err != nil {
+		t.Fatal(err)
+	}
+	ready, _, err := m.Health(ctx)
+	if err != nil || !ready.StoreReady || ready.InstanceID != locked.InstanceID || ready.PID != locked.PID || ready.Generation <= locked.Generation {
+		t.Fatalf("explicit migration did not publish a refreshed ready scope: %v", err)
+	}
+	_, profile, account, err := m.startupScope()
+	if err != nil || !samePath(profile, ready.DataDir) || account != ready.AccountID {
+		t.Fatalf("migrated serving identity disagrees with refreshed native scope: %v", err)
+	}
+	info, err := m.Installed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.verifyScopedRuntimeOwner(ctx, ready, info, profile, account); err != nil {
+		t.Fatal(err)
+	}
+	m.directRuntime = ready
+	if err := m.unlockIfNeededUsing(ctx, ready, func(context.Context, HealthInfo) error {
+		t.Fatal("ready plaintext library requested credentials")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(profile, "rsrs.db")); !os.IsNotExist(err) {
+		t.Fatal("migration replaced the selected historical database filename")
+	}
+	backups, err := filepath.Glob(filepath.Join(profile, "onememory.db.bak-pre-v*"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("explicit migration did not preserve its legacy backup: %v", err)
+	}
+	t.Log("real HTTP migration preserved the legacy backup and filename, refreshed verified native scope, and published keyless local readiness")
+}
+
 func disposableV4Session(t *testing.T, profile string) (string, string) {
 	t.Helper()
 	entropy := make([]byte, 18)
@@ -92,15 +152,15 @@ func realUnlockV2(t *testing.T, ctx context.Context, m *Manager, health HealthIn
 	}
 	if want == http.StatusOK {
 		var receipt struct {
-			Schema   int  `json:"schema_version"`
-			Ready    bool `json:"store_ready"`
+			Schema   int   `json:"schema_version"`
+			Ready    *bool `json:"store_ready"`
 			Provider struct {
 				State string `json:"state"`
 			} `json:"provider_status"`
 		}
 		if err := json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&receipt); err != nil ||
-			receipt.Schema != 2 || !receipt.Ready || receipt.Provider.State != "ready" {
-			t.Fatalf("Runtime did not confirm a ready store and empty provider snapshot: %v", err)
+			receipt.Schema != 2 || receipt.Ready == nil || *receipt.Ready || receipt.Provider.State != "ready" {
+			t.Fatalf("Runtime did not confirm locked legacy credential intake and empty provider snapshot: %v", err)
 		}
 	}
 }
@@ -109,6 +169,7 @@ func TestRealRuntimeUnlockV2(t *testing.T) {
 	m, info := realRuntimeManager(t)
 	ctx := realRuntimeContext(t)
 	t.Cleanup(func() { cleanupRealRuntime(t, m, info) })
+	disposableLegacyLibrary(t, m.DataRoot)
 	secret, digest := disposableV4Session(t, m.DataRoot)
 	// Use production installed-image startup, but supply the entirely synthetic
 	// factors directly over the real host protocol. This never asks Client2 to
@@ -141,17 +202,19 @@ func TestRealRuntimeUnlockV2(t *testing.T) {
 		t.Fatalf("failed unlock changed the serving identity or readiness: %v", err)
 	}
 	realUnlockV2(t, ctx, m, locked, profile, digest, token, secret, http.StatusOK)
-	ready, _, err := m.Health(ctx)
-	if err != nil || !ready.StoreReady || ready.CredentialState != "available" ||
-		ready.InstanceID != locked.InstanceID || ready.AccountID != locked.AccountID || ready.PID != locked.PID {
-		t.Fatalf("the same native process did not report an unlocked library: %v", err)
+	authorized, _, err := m.Health(ctx)
+	if err != nil || authorized.StoreReady || authorized.CredentialState != "available" ||
+		authorized.InstanceID != locked.InstanceID || authorized.AccountID != locked.AccountID || authorized.PID != locked.PID || authorized.Generation != locked.Generation {
+		t.Fatalf("credential intake changed the locked legacy scope: %v", err)
 	}
+	migrateRealLegacyLibrary(t, ctx, m, locked, func(context.Context, HealthInfo) error { return nil })
 }
 
 func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
 	m, info := realRuntimeManager(t)
 	ctx := realRuntimeContext(t)
 	t.Cleanup(func() { cleanupRealRuntime(t, m, info) })
+	disposableLegacyLibrary(t, m.DataRoot)
 	factor, _ := disposableV4Session(t, m.DataRoot)
 	locked, err := m.startDetached(ctx, info)
 	if err != nil {
@@ -191,12 +254,13 @@ func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
 		t.Fatalf("failed host unlock changed the serving identity or readiness: %v", err)
 	}
 	provided = factor
-	if err := m.unlockNativeRuntime(ctx, locked, store); err != nil {
-		t.Fatal(err)
-	}
-	ready, _, err := m.Health(ctx)
-	if err != nil || reads != 2 || !ready.StoreReady || ready.InstanceID != locked.InstanceID {
-		t.Fatalf("production Manager unlock did not open the same Runtime, reads=%d, error=%v", reads, err)
+	migrateRealLegacyLibrary(t, ctx, m, locked, func(ctx context.Context, owner HealthInfo) error {
+		return m.withVerifiedUnlockOwner(ctx, owner, func(held context.Context) error {
+			return m.supplyMigrationSession(held, owner, store)
+		})
+	})
+	if reads != 2 {
+		t.Fatalf("native migration bridge performed %d credential reads, want 2", reads)
 	}
 	next, err := m.acquireStartup(ctx, info)
 	if err != nil {
