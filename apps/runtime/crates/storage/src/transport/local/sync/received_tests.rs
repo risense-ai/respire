@@ -97,6 +97,17 @@ fn audit17c_replay_still_rejects_mismatched_retained_evidence_and_read_failures(
     assert!(store.apply_page(&keys, &changed, false).is_err());
     store.maintain_sync_storage()?;
     assert_eq!(number(&store, "SELECT count(*) FROM sync_inbox")?, 0);
+    assert_eq!(number(&store, "SELECT count(*) FROM sync_remote_heads")?, 1);
+    let status_replays: Vec<_> = ["conflict_saved", "legacy_rejected"]
+        .into_iter()
+        .map(|status| {
+            let mut replay = first.clone();
+            replay.changes[0].status = status.into();
+            (status, store.apply_page(&keys, &replay, false).is_err())
+        })
+        .collect();
+    assert!(status_replays.iter().all(|(_, refused)| *refused),
+        "Retained head must reject both changed replay statuses: {status_replays:?}");
     changed = first.clone();
     changed.changes[0].blob.updated_at = "2026-10-02T00:00:00Z".into();
     assert!(store.apply_page(&keys, &changed, false).is_err(), "A retained head still pins exact wire");

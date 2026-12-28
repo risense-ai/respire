@@ -76,8 +76,8 @@ impl LocalStore {
         // but mismatched evidence is still an error, never a successful skip.
         let retained: bool = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_inbox WHERE epoch=?1 AND rev=?2)
-             OR (?3='applied' AND EXISTS(SELECT 1 FROM sync_remote_heads WHERE rev=?2 AND id=?4))",
-            params![epoch, change.rev, change.status, change.blob.id],
+             OR EXISTS(SELECT 1 FROM sync_remote_heads WHERE rev=?2 AND id=?3)",
+            params![epoch, change.rev, change.blob.id],
             |row| row.get(0),
         )?;
         anyhow::ensure!(!retained, "inconsistent received replay");
