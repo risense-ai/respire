@@ -99,23 +99,13 @@ fn check_status(base: &std::path::Path) -> Result<()> {
     let token = crate::net_rpc::token_path();
     fs::create_dir_all(token.parent().context("token parent")?)?;
     fs::write(&token, "synthetic-status")?;
-    let (secret, _, salt, wrapped, nonce) = auth::new_vault_v4()?;
-    let session = auth::write_session_json(
-        &json!({"user":"fixture","vault_version":4,"kdf_salt":salt,"urk_nonce":nonce,"wrapped_urk":wrapped}),
-    )?;
-    auth::supply_runtime_session(respire_protocol::credentials::RuntimeUnlock {
-        schema_version: respire_protocol::credentials::CREDENTIAL_SCHEMA_V,
-        profile: profile.clone(),
-        session_sha256: hex::encode(Sha256::digest(fs::read(session)?)),
-        instance_id: uuid::Uuid::new_v4().to_string(),
-        generation: 1,
-        super_password: Some(secret),
-        login_password: None,
-        legacy_secret: None,
-        provider_credentials: vec![],
-    })?;
     let lock = LibraryLock::acquire(&profile, Duration::from_secs(5))?;
-    let store = LocalStore::open(&profile.join("onememory.db"))?;
+    let store = service::create_local_library(&lock)?;
+    let owner = auth::RuntimeLibrary::open_local_parent(&lock, &store)?;
+    assert_eq!(owner.owner, "local");
+    assert!(store.has_structured_records()?);
+    assert!(auth::RuntimeLibrary::has_local_parent(&profile)?);
+    assert!(!auth::runtime_vault_available()?);
     crate::rpc_serve::mark_http_fixture_ready();
     let addr = "127.0.0.1:12345".parse()?;
     let parts = axum::http::Request::get("/v1/status/light")
@@ -133,14 +123,15 @@ fn check_status(base: &std::path::Path) -> Result<()> {
     for count in [1000, 100000] {
         store.write_transaction(|| {
             for i in previous..count {
-                let mut row = respire_app::StoredMemory::new_pending(
-                    format!("perf-{i:06}"),
-                    "fixture".into(),
-                );
-                row.updated_at = "2025-01-01T00:00:00.000Z".into();
-                hash.update(row.id.as_bytes());
-                hash.update(row.updated_at.as_bytes());
-                assert!(store.put_synced(&row)?);
+                let entry: respire_app::MemoryEntry = serde_json::from_value(json!({
+                    "id": format!("perf-{i:06}"), "kind": "Context", "tags": [],
+                    "title": "fixture", "content": "status fixture", "user": "fixture",
+                    "computer": "local", "project": "perf", "created_at": "2025-01-01T00:00:00.000Z",
+                    "updated_at": "2025-01-01T00:00:00.000Z", "emotion": -1.0, "parent_id": ""
+                }))?;
+                hash.update(entry.id.as_bytes());
+                hash.update(entry.updated_at.as_bytes());
+                store.put_record(&respire_protocol::LocalRecord::from_entry(&entry, &owner.owner))?;
             }
             Ok(())
         })?;
@@ -223,6 +214,8 @@ fn check_status(base: &std::path::Path) -> Result<()> {
             "PERF365 {}",
             json!({
                 "rows": count,
+                "local_store": "structured",
+                "vault_available": auth::runtime_vault_available()?,
                 "publication_io": publication,
                 "cached_io": cached,
                 "authority_io": authority,
@@ -238,6 +231,5 @@ fn check_status(base: &std::path::Path) -> Result<()> {
         );
     }
     clear();
-    auth::clear_runtime_session()?;
     Ok(())
 }
