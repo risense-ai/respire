@@ -131,15 +131,8 @@ impl LocalStore {
     /// The caller holds the scope lease and has verified that no prior library
     /// is expected. A collision requires new identity evidence from the owner.
     pub fn create_preview(path: &Path) -> Result<Self> {
-        Self::create_preview_with_model(path, None)
-    }
-
-    pub fn create_preview_with_model(
-        path: &Path,
-        selection: Option<respire_core_sdk::profiles::Selection>,
-    ) -> Result<Self> {
         let reservation = admission::reserve_unused(path)?;
-        let store = Self::initialize_preview_file(path, selection)?;
+        let store = Self::initialize_preview_file(path, None)?;
         drop(reservation);
         Ok(store)
     }
