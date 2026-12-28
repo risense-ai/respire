@@ -79,7 +79,12 @@ impl WriteIntent {
             return Err(transport::invalid());
         }
         let object = input.as_object_mut().ok_or_else(transport::invalid)?;
-        for key in ["operation_id", "idempotency_key", "expected_scope", "review_token"] {
+        for key in [
+            "operation_id",
+            "idempotency_key",
+            "expected_scope",
+            "review_token",
+        ] {
             object.remove(key);
         }
         Ok(Self {
@@ -169,8 +174,12 @@ pub(in crate::runtime_http::v1) fn public_receipt(mut receipt: Value) -> V1Resul
     object.retain(|key, _| {
         matches!(
             key.as_str(),
-            "operation_id" | "idempotency_key" | "outcome" | "memory_id"
-                | "record_revision" | "committed_at"
+            "operation_id"
+                | "idempotency_key"
+                | "outcome"
+                | "memory_id"
+                | "record_revision"
+                | "committed_at"
         )
     });
     Ok(receipt)
@@ -198,6 +207,10 @@ fn keyless_receipt_and_review_track_committed_body() -> anyhow::Result<()> {
         expected_scope: None,
     };
     let item = memory_fields::item(&entry)?;
+    assert_eq!(
+        gate::entry_record_revision(&entry)?,
+        item["evidence"]["record_revision"]
+    );
     let request = WriteIntent::new(&intent, "create", item.clone())?;
     let revision = store.memory_revision()?;
     let commit = || {
@@ -215,9 +228,14 @@ fn keyless_receipt_and_review_track_committed_body() -> anyhow::Result<()> {
     let saved = local_memory::read(&store, &entry.id)?.unwrap();
     let key = gate::library_key(&store, "writer")?;
     let token = gate::ReviewToken {
-        v: 1, nonce: "session".into(), library_key: key.clone(),
-        snapshot_generation: store.retrieval_revision()?, query_settings_hash: "settings".into(),
-        model: "local".into(), content_hash: "query".into(), complete: true,
+        v: 1,
+        nonce: "session".into(),
+        library_key: key.clone(),
+        snapshot_generation: store.retrieval_revision()?,
+        query_settings_hash: "settings".into(),
+        model: "local".into(),
+        content_hash: "query".into(),
+        complete: true,
         candidates: vec![(entry.id.clone(), gate::memory_revision_token(&saved)?)],
     };
     let signed = gate::encode_review_token(&token)?;

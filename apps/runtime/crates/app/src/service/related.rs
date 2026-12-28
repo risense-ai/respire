@@ -54,15 +54,14 @@ pub fn update_relations(
                 other.importance == "important",
                 WriteError::InvalidMetadata("cannot supersede diary memory")
             );
-            let successor = &other.superseded_by;
-            if !successor.is_empty() && successor != &entry.id {
-                ensure!(
-                    !local_memory::read(store, successor)?
-                        .is_some_and(|row| row.supersedes == target),
-                    WriteError::InvalidMetadata("memory already has an active replacement")
-                );
-            }
-            if successor != &entry.id {
+            ensure!(
+                !store
+                    .incoming_links(target)?
+                    .iter()
+                    .any(|(id, replaces)| *replaces && id != &entry.id),
+                WriteError::InvalidMetadata("memory already has an active replacement")
+            );
+            if other.superseded_by != entry.id {
                 other.superseded_by.clone_from(&entry.id);
                 changed = true;
             }

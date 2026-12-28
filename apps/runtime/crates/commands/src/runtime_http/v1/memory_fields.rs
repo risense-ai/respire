@@ -5,8 +5,9 @@ use super::{
 };
 use respire_app::{
     memory::{model::SourceRef, Kind},
+    service::local_memory,
     transport::local::{LocalStore, MemorySourceChanged},
-    service::local_memory, MemoryEntry,
+    MemoryEntry,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -200,16 +201,22 @@ pub(in crate::runtime_http::v1) fn validate_links(
     Ok(())
 }
 
-pub(in crate::runtime_http::v1) fn item(entry: &MemoryEntry) -> V1Result<Value> {
+pub(super) fn record_revision(entry: &MemoryEntry) -> V1Result<Option<String>> {
     let validated: Value =
         respire_app::core_sdk::execute("memory_metadata_validate", json!({"entry": entry}))
             .map_err(super::write_failure)?;
-    let revision = match validated.get("record_revision") {
-        Some(Value::String(revision)) => Some(revision.as_str()),
-        None | Some(Value::Null) if entry.metadata.memory_contract == 0 => None,
-        _ => return Err(transport::unavailable()),
-    };
-    Ok(item_with_revision(entry, revision))
+    match validated.get("record_revision") {
+        Some(Value::String(revision)) => Ok(Some(revision.clone())),
+        None | Some(Value::Null) if entry.metadata.memory_contract == 0 => Ok(None),
+        _ => Err(transport::unavailable()),
+    }
+}
+
+pub(in crate::runtime_http::v1) fn item(entry: &MemoryEntry) -> V1Result<Value> {
+    Ok(item_with_revision(
+        entry,
+        record_revision(entry)?.as_deref(),
+    ))
 }
 
 pub(super) fn item_with_revision(entry: &MemoryEntry, revision: Option<&str>) -> Value {
@@ -231,10 +238,16 @@ pub(in crate::runtime_http::v1) fn commit(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(store.memory_revision()? == revision, MemorySourceChanged);
     let current = if previous {
-        let record = store.read_record(&entry.id)?.filter(|row| !row.deleted).ok_or(MemorySourceChanged)?;
+        let record = store
+            .read_record(&entry.id)?
+            .filter(|row| !row.deleted)
+            .ok_or(MemorySourceChanged)?;
         Some(local_memory::EditOrigin::open(record)?)
     } else {
-        anyhow::ensure!(store.updated_at_of(&entry.id)?.is_none(), MemorySourceChanged);
+        anyhow::ensure!(
+            store.updated_at_of(&entry.id)?.is_none(),
+            MemorySourceChanged
+        );
         None
     };
     respire_app::metadata_gate::ensure_write(store, entry)?;

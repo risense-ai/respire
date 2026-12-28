@@ -40,7 +40,11 @@ pub fn merge_entries(
         &parent,
         inherit_importance,
         metadata,
-        |_, revision| Ok(revision.map(str::to_owned)),
+        |entry, revision| {
+            Ok(revision
+                .filter(|_| entry.metadata.memory_contract == 1)
+                .map(str::to_owned))
+        },
     )?;
     Ok((resolved, record_revision))
 }
@@ -196,23 +200,25 @@ pub fn merge_exact<T>(
                 cursor = entry.id.clone();
             }
         }
-        // Follow the reverse edges maintained by relations::update.
+        // Some historical rows link to a source without a reciprocal edge.
+        let mut affected = moves
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         entry.superseded_by.clear();
         for old in &selected_entries {
-            let id = &old.superseded_by;
-            if id.is_empty() || selected.contains(id) {
-                continue;
-            }
-            if let Some(next) = local_memory::read(store, id)? {
-                anyhow::ensure!(
-                    selected.contains(&next.supersedes),
-                    "inconsistent merge successor"
-                );
-                anyhow::ensure!(
-                    entry.superseded_by.is_empty() || entry.superseded_by == *id,
-                    "merge would combine competing active replacements"
-                );
-                entry.superseded_by.clone_from(id);
+            for (id, replaces) in store.incoming_links(&old.id)? {
+                if selected.contains(&id) {
+                    continue;
+                }
+                if replaces {
+                    anyhow::ensure!(
+                        entry.superseded_by.is_empty() || entry.superseded_by == id,
+                        "merge would combine competing active replacements"
+                    );
+                    entry.superseded_by.clone_from(&id);
+                }
+                affected.insert(id);
             }
         }
         let validated: serde_json::Value = crate::core_sdk::execute(
@@ -225,15 +231,7 @@ pub fn merge_exact<T>(
         crate::memory::model::metadata::validate_revision(record_revision)?;
         store.put_record(&LocalRecord::from_entry(entry, &entry.user))?;
         // A promoted child can also be a peer. Publish both changes in one version.
-        let mut affected = moves.keys().collect::<std::collections::BTreeSet<_>>();
-        affected.extend(&entry.see_also);
-        if !entry.superseded_by.is_empty() {
-            affected.insert(&entry.superseded_by);
-        }
-        if !entry.supersedes.is_empty() {
-            affected.insert(&entry.supersedes);
-        }
-        for id in affected {
+        for id in &affected {
             let saved = local_memory::update(store, id, |other| {
                 if let Some(parent) = moves.get(id) {
                     other.parent_id = (*parent).to_owned();

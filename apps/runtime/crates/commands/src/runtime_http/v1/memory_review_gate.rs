@@ -64,17 +64,19 @@ pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub(in crate::runtime_http::v1) fn memory_revision_token(entry: &MemoryEntry) -> anyhow::Result<String> {
+pub(in crate::runtime_http::v1) fn memory_revision_token(
+    entry: &MemoryEntry,
+) -> anyhow::Result<String> {
     Ok(sha256_hex(&serde_json::to_vec(entry)?))
 }
 
-pub(in crate::runtime_http::v1) fn entry_record_revision(entry: &MemoryEntry) -> anyhow::Result<String> {
-    if entry.metadata.memory_contract == 0 {
-        return memory_revision_token(entry);
+pub(in crate::runtime_http::v1) fn entry_record_revision(
+    entry: &MemoryEntry,
+) -> anyhow::Result<String> {
+    match super::memory_fields::record_revision(entry)? {
+        Some(revision) => Ok(revision),
+        None => memory_revision_token(entry),
     }
-    let item = super::memory_fields::item(entry)?;
-    item["evidence"]["record_revision"].as_str().map(str::to_owned)
-        .ok_or_else(|| anyhow::anyhow!("missing record revision"))
 }
 
 pub(in crate::runtime_http::v1) fn library_key(
@@ -203,9 +205,12 @@ pub(super) fn verify_review_token(
                 "Qualifying candidates must be read via GET /v1/memories/{id} with review_session before creating a new important memory.",
             ));
         }
-        let current = respire_app::service::local_memory::read(store, id)
-            .map_err(super::write_failure)?;
-        let revision = current.as_ref().map(memory_revision_token).transpose()
+        let current =
+            respire_app::service::local_memory::read(store, id).map_err(super::write_failure)?;
+        let revision = current
+            .as_ref()
+            .map(memory_revision_token)
+            .transpose()
             .map_err(super::write_failure)?;
         if revision.as_ref() != Some(expected_rev) {
             return Err(Problem::new(
@@ -241,8 +246,7 @@ pub(super) fn enforce_create_dedup_gate(
             | respire_app::memory::Kind::Reflection
             | respire_app::memory::Kind::SelfNote
     );
-    let ordinary_trivial =
-        entry.importance == "trivial" && !has_metadata_patch && !extended_kind;
+    let ordinary_trivial = entry.importance == "trivial" && !has_metadata_patch && !extended_kind;
     if ordinary_trivial {
         return Ok(None);
     }
@@ -276,9 +280,18 @@ pub(super) fn enforce_create_dedup_gate(
                 "total_candidates".to_owned(),
                 serde_json::json!(page.total_candidates),
             );
-            extensions.insert("next_cursor".to_owned(), serde_json::json!(page.next_cursor));
-            extensions.insert("review_token".to_owned(), serde_json::json!(page.review_token));
-            extensions.insert("review_session".to_owned(), serde_json::json!(page.review_session));
+            extensions.insert(
+                "next_cursor".to_owned(),
+                serde_json::json!(page.next_cursor),
+            );
+            extensions.insert(
+                "review_token".to_owned(),
+                serde_json::json!(page.review_token),
+            );
+            extensions.insert(
+                "review_session".to_owned(),
+                serde_json::json!(page.review_session),
+            );
             return Err(Problem::with_extensions(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "https://respire.dev/problems/candidate-review-required",

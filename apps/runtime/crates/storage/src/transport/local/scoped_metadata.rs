@@ -5,7 +5,19 @@ use rusqlite::params;
 const MATCH_TITLE: &str = "SELECT id FROM memories WHERE deleted=0 AND title=?1 LIMIT 2";
 const MATCH_SHORT: &str = "SELECT id FROM memories WHERE deleted=0 AND substr(id,1,8)=?1";
 
+const INCOMING: &str =
+    "SELECT id, 1 FROM memories WHERE deleted=0 AND supersedes<>'' AND supersedes=?1
+    UNION ALL SELECT id, 0 FROM memories WHERE deleted=0 AND superseded_by<>'' AND superseded_by=?1
+    UNION ALL SELECT source, 0 FROM memory_link_index WHERE target=?1";
+
 impl LocalStore {
+    /// Return referring IDs and whether each edge is an active replacement.
+    pub fn incoming_links(&self, target: &str) -> Result<Vec<(String, bool)>> {
+        let mut query = self.connection.prepare_cached(INCOMING)?;
+        let rows = query.query_map([target], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Exact IDs win, then unique titles, then eight Unicode scalars of the ID.
     pub fn matching_active_ids(&self, input: &str) -> Result<Vec<String>> {
         if self.connection.prepare_cached("SELECT 1 FROM memories WHERE id=?1 AND deleted=0")?.exists([input])? {
@@ -268,6 +280,42 @@ impl LocalStore {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn one_way_links_use_scoped_indexes_and_follow_tombstones() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = LocalStore::open(&dir.path().join("library.db"))?;
+        store.install_structured_source()?;
+        store.connection.execute_batch(
+            r#"INSERT INTO memories(id,see_also,supersedes,dirty)
+            VALUES ('a','["b","b"]','b',0)"#,
+        )?;
+        assert_eq!(store.incoming_links("b")?.len(), 2);
+        store
+            .connection
+            .execute_batch("UPDATE memories SET deleted=1 WHERE id='a'")?;
+        assert!(store.incoming_links("b")?.is_empty());
+        store
+            .connection
+            .execute_batch("UPDATE memories SET deleted=0 WHERE id='a'")?;
+        assert_eq!(store.incoming_links("b")?.len(), 2);
+        let mut plan = store
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {INCOMING}"))?;
+        let lines = plan
+            .query_map(["b"], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("SEARCH"))
+                .count(),
+            3,
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|line| line.contains("SCAN")));
+        Ok(())
+    }
 
     #[test]
     fn scoped_resolution_uses_indexes_and_preserves_title_priority() -> Result<()> {

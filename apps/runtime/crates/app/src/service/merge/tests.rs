@@ -266,3 +266,33 @@ fn app_create_uses_atomic_merge_and_keeps_requested_importance() -> Result<()> {
     assert_tree(&app.store)?;
     Ok(())
 }
+
+#[test]
+fn merge_redirects_asymmetric_legacy_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = LocalStore::open(&dir.path().join("merge.db"))?;
+    seed(
+        &store,
+        &[("source", ""), ("incoming", ""), ("successor", "")],
+    )?;
+    local_memory::update(&store, "incoming", |row| {
+        row.see_also = vec!["x".into(), "source".into(), "y".into()];
+        Ok(())
+    })?;
+    local_memory::update(&store, "successor", |row| {
+        row.supersedes = "source".into();
+        Ok(())
+    })?;
+    let mut merged = entry("new", "");
+    merge_entries(&store, &mut merged, &["source".into()], "", false, None)?;
+    assert_eq!(
+        local_memory::read(&store, "incoming")?.unwrap().see_also,
+        ["x", "new", "y"]
+    );
+    assert_eq!(
+        local_memory::read(&store, "successor")?.unwrap().supersedes,
+        "new"
+    );
+    assert_eq!(merged.superseded_by, "successor");
+    Ok(())
+}
