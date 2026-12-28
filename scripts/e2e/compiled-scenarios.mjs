@@ -11,6 +11,7 @@ import {verifyCliFreePlugins} from './cli-free-plugins.mjs';
 import {verifyCliCoreWorkflow} from './cli-core-workflow.mjs';
 import {verifyCliInject} from './cli-inject-e2e.mjs';
 import {verifyGoldenDbUpgrade} from './golden-db-upgrade.mjs';
+import {verifyPreviewRecovery} from './preview-recovery-process.mjs';
 
 const [binary, cli, downloadBinary] = process.argv.slice(2);
 // This entry runs current native builds. Historical controls keep withRuntime's legacy default.
@@ -104,6 +105,14 @@ try {
 } catch (error) {
   failures++;
   console.error('FAIL COMPILED GOLDEN DB UPGRADE — '+error.message);
+}
+try {
+  await verifyPreviewRecovery(binary, cli, {source: process.env.GITHUB_SHA,
+    receipt: process.env.RESPIRE_PREVIEW_RECOVERY_RECEIPT});
+  console.log('PASS COMPILED PREVIEW PROCESS RECOVERY');
+} catch (error) {
+  failures++;
+  console.error('FAIL COMPILED PREVIEW PROCESS RECOVERY — ' + error.message);
 }
 console.log(`SUMMARY passed=${passed} skipped=${skipped} failures=${failures} preflight=false`);
 process.exitCode=failures ? 1 : 0;

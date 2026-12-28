@@ -101,7 +101,7 @@ async function goldenSession(profile, fixture) {
   return {...fixture, sessionSha256: hash(bytes)};
 }
 
-function assertConverted(path, original) {
+export function assertConverted(path, original, pendingState = 'device_pending') {
   const current = goldenSnapshot(path);
   assert.equal(current.version, 2, 'Explicit migration must publish Preview schema 2');
   for (const [name, table] of Object.entries(original.tables)) {
@@ -127,7 +127,7 @@ function assertConverted(path, original) {
     assert.deepEqual(project(current.tables[name].rows), project(table.rows), `Preserve original ${name} authority`);
   }
   for (const row of current.tables.sync_outbox.rows) {
-    assert.equal(row.state, 'device_pending', 'Unbound legacy history must not become sendable');
+    assert.equal(row.state, pendingState, 'Converted history must retain its admitted delivery state');
   }
 }
 
@@ -151,7 +151,7 @@ async function assertPrivateCustody(paths, env) {
   }
 }
 
-async function call(base, token, path, body) {
+export async function call(base, token, path, body) {
   const response = await fetch(base + path, {
     method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
     headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json', connection: 'close'},
@@ -274,7 +274,7 @@ async function startAndVerify(binary, root, env, synthetic, token, path) {
   }
 }
 
-async function listBackups(path) {
+export async function listBackups(path) {
   const entries = await readdir(dirname(path));
   return entries.filter(name => name.startsWith(basename(path) + '.bak-pre-'));
 }
@@ -286,7 +286,7 @@ async function assertDatabaseSelection(path) {
     'Must not create an alternate database, sidecar or backup');
 }
 
-async function withGoldenFixture(runtimeBinary, run, databaseName = 'rsrs.db') {
+export async function withGoldenFixture(runtimeBinary, run, databaseName = 'rsrs.db', {retain = false, bound = false} = {}) {
   assert(['rsrs.db', 'onememory.db'].includes(databaseName), 'Expected a supported database filename');
   await assertBinary(runtimeBinary, 'Runtime');
   const root = await mkdtemp(join(tmpdir(), 'respire-golden-db-'));
@@ -295,7 +295,7 @@ async function withGoldenFixture(runtimeBinary, run, databaseName = 'rsrs.db') {
     const port1 = await loopbackPort();
     const env = isolatedEnv(root, port1, token);
     await mkdir(env.RSRS_DATA_DIR);
-    const fixture = await prepareModernReady(root, env, token, {deviceLocal: true});
+    const fixture = await prepareModernReady(root, env, token, {deviceLocal: !bound});
     const synthetic = await goldenSession(env.RSRS_DATA_DIR, fixture);
     const path = join(env.RSRS_DATA_DIR, databaseName);
     const row = await seedGolden(path);
@@ -303,7 +303,7 @@ async function withGoldenFixture(runtimeBinary, run, databaseName = 'rsrs.db') {
     await run({root, token, port1, env, synthetic, row, path});
     await assertDatabaseSelection(path);
   }, async () => {
-    await rm(root, {recursive: true, force: true, maxRetries: process.platform === 'win32' ? 3 : 0, retryDelay: 100});
+    if (!retain) await rm(root, {recursive: true, force: true, maxRetries: process.platform === 'win32' ? 3 : 0, retryDelay: 100});
   });
   assert.equal(hash(await readFile(GOLDEN_DB)), GOLDEN_SHA, 'Run must leave tracked Golden untouched');
 }

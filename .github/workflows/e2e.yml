@@ -69,6 +69,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           EXE: ${{ matrix.suffix }}
+          RESPIRE_PREVIEW_RECOVERY_RECEIPT: ${{ runner.temp }}/preview-process-recovery-${{ matrix.target }}.json
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -102,6 +103,14 @@ jobs:
           node scripts/e2e/compiled-verdict.mjs "$log" || verdict_status=$?
           if (( runner_status )); then exit "$runner_status"; fi
           exit "$verdict_status"
+      - name: Keep Preview process recovery receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: preview-process-recovery-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview-process-recovery-${{ matrix.target }}.json*
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Run Client2 host real-Runtime E2E
         working-directory: apps/client2
         shell: bash
