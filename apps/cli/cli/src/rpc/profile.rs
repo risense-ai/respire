@@ -37,7 +37,7 @@ pub(crate) fn restart_runtime_locked(
     } else {
         Some(crate::autostart::restart_maintenance_locked()?)
     };
-    respire_host_control::lifecycle_io::migrate_legacy_session_under_takeover(_takeover)?;
+    crate::autostart::migrate_runtime_legacy_session(Some(_takeover))?;
     crate::autostart::restart_stage("restart_probe");
     let stopped_pid = health.as_ref().map(|value| value.pid);
     match health.as_ref() {

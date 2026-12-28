@@ -108,7 +108,7 @@ fn explicit_restart_recovers_every_phase_and_clears_manual_stop() -> Result<()> 
             "nonce":instance, "instance_id":instance, "installation_root":root,
             "installation_id":hash(root.display().to_string().as_bytes()), "profile":root,
             "account_id":hash(b"recovery-fixture-account"), "sync_generation":0,
-            "image_path":runtime, "image_sha256":hash(b"synthetic runtime; never executed"),
+            "image_path":runtime, "image_sha256":hash(&fs::read(&runtime)?),
             "supervisor_pid":u32::MAX-1, "supervisor_birth":"456", "managed_id":config.id,
             "registration_sha256":hash(&registration), "maintenance":null,
             "port":crate::net_rpc::rpc_port(), "issued_at_ms":1, "expires_at_ms":2,
@@ -131,7 +131,7 @@ fn explicit_restart_recovers_every_phase_and_clears_manual_stop() -> Result<()> 
             "installation_root":root, "data_dir":root,
             "installation_id":hash(root.display().to_string().as_bytes()),
             "account_id":hash(b"recovery-fixture-account"), "generation":7,
-            "exe":runtime, "image_path":runtime, "image_sha256":hash(b"synthetic runtime; never executed"),
+            "exe":runtime, "image_path":runtime, "image_sha256":hash(&fs::read(&runtime)?),
             "managed_id":config.id, "launch_receipt_sha256":hash(&receipt),
         }))?;
         fs::write(&endpoint, &record)?;

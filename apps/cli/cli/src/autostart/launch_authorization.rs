@@ -9,6 +9,9 @@ use super::super::recovery::account_identity_source;
 #[path = "shared_host.rs"]
 pub(super) mod shared_host;
 
+#[path = "serving_identity.rs"]
+pub(super) mod serving_identity;
+
 #[path = "control.rs"]
 pub(crate) mod control;
 #[path = "identity_write_control.rs"]

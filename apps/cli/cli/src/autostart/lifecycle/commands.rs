@@ -261,7 +261,7 @@ fn enable(now: bool) -> Result<()> {
     // A platform-rejected native path must not even create lifecycle state.
     manager::validate_executable(Platform::current()?, &crate::mcp::stable_bin_path())?;
     let _ownership = crate::runtime_policy::takeover_lock()?;
-    respire_host_control::lifecycle_io::migrate_legacy_session_under_takeover(&_ownership)?;
+    super::supervise::migrate_runtime_legacy_session(Some(&_ownership))?;
     crate::rpc::resolve_runtime_executable()?;
     anyhow::ensure!(crate::runtime_fetch::managed_runtime_path()?.is_some(),
         "autostart requires a verified managed Runtime before registration; install the trusted release first");

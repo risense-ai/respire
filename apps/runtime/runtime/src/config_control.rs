@@ -148,7 +148,7 @@ fn verify_context(params: &ConfigValidateParams) -> Result<()> {
 /// Agent settings use the same Paused/config-CAS boundary, without requiring an enabled store.
 pub(crate) fn execute_agent_config(grant: HostControlLaunchGrant, request: &RpcRequest) -> Result<ResultEnvelope> {
     use respire_protocol::config_control::*;
-    use respire_protocol::metadata_control::metadata_identity;
+    use crate::startup_identity::local_metadata_identity;
     let canonical = |value: &str| uuid::Uuid::parse_str(value)
         .is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == value);
     anyhow::ensure!(request.v == respire_commands::rpc_worker::PROTOCOL_V && canonical(&request.id)
@@ -178,7 +178,7 @@ pub(crate) fn execute_agent_config(grant: HostControlLaunchGrant, request: &RpcR
     let _config = respire_app::service::client_config_lock()?;
     let verify = || -> Result<()> {
         crate::startup_identity::verify_metadata_control_binding(&params.binding, &review.identity)?;
-        anyhow::ensure!(metadata_identity(&profile, hash)? == review.identity
+        anyhow::ensure!(local_metadata_identity(&profile)? == review.identity
             && respire_app::service::main_data_dir().canonicalize()? == root
             && respire_app::service::data_dir().canonicalize()? == profile, "agent config context changed");
         Ok(())

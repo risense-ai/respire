@@ -114,6 +114,7 @@ pub(crate) use control::{
     authorize_model_control,
     authorize_metadata_control,
     verify_metadata_control_binding,
+    local_metadata_identity,
     verify_keygen_control_binding,
     verify_auth_control_binding,
     verify_registration_control_binding,
@@ -140,8 +141,7 @@ fn verify_managed_boot_inner(check_login_recovery: bool) -> Result<()> {
         current_context(startup.context.port)? == startup.context,
         "runtime launch context changed before opening the store"
     );
-    let local_serving = !startup.private_control
-        && respire_app::auth::RuntimeLibrary::local_profile_owner(&startup.context.profile)?.is_some();
+    let local_serving = respire_app::auth::RuntimeLibrary::local_profile_owner(&startup.context.profile)?.is_some();
     if !startup.auth_control && !local_serving {
         anyhow::ensure!(
             respire_client_host::identity::read_migrated_local_session(&startup.context.profile, hash)?

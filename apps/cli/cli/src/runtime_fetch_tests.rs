@@ -1,6 +1,7 @@
 //! Tests for the managed runtime fetcher: version validation, whitelist extraction,
 //! stage verification and offline installation against fixture archives.
 use super::*;
+include!("runtime_fetch_tests/identity_fixture.rs");
 
 /// Lifecycle fixtures use a fully verified synthetic selection, never an
 /// unproven old installation that the migration guard is supposed to preserve.
@@ -10,8 +11,16 @@ pub(crate) fn install_lifecycle_fixture() -> Result<PathBuf> {
     let binary = managed_binary_path(version);
     let directory = binary.parent().context("fixture directory missing")?;
     fs::create_dir_all(directory)?;
-    let payload = b"synthetic runtime; never executed";
-    fs::write(&binary, payload)?;
+    let fixture = tempfile::tempdir()?;
+    let fixture_binary = fixture.path().join(RUNTIME_BINARY);
+    compile_identity_fixture(&fixture_binary)?;
+    let payload = fs::read(fixture_binary)?;
+    fs::write(&binary, &payload)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+    }
     let resource = b"synthetic provider; never loaded";
     fs::create_dir_all(directory.join("lib"))?;
     fs::write(directory.join("lib/provider.bin"), resource)?;
@@ -22,11 +31,11 @@ pub(crate) fn install_lifecycle_fixture() -> Result<PathBuf> {
     let metadata = serde_json::json!({
         "schema_version":2, "runtime_version":version, "tag":format!("v{version}"),
         "target_triple":triple, "archive_file":format!("rsrs-runtime-{triple}.tar.gz"),
-        "archive_sha256":"0".repeat(64), "binary_file":name, "binary_sha256":sha256_hex(payload),
+        "archive_sha256":"0".repeat(64), "binary_file":name, "binary_sha256":sha256_hex(&payload),
         "source_commit":"0".repeat(40), "compat":{"min_cli":"1.0.0", "max_cli":"*"},
         "protocol_range":{"minimum":1, "maximum":1},
         "capabilities":{"business_executor":"1", "mcp_server":"1"},
-        "files":[{"path":name, "size":payload.len(), "sha256":sha256_hex(payload)},
+        "files":[{"path":name, "size":payload.len(), "sha256":sha256_hex(&payload)},
             {"path":CORE_MANIFEST_FILE, "size":core.len(), "sha256":sha256_hex(core.as_bytes())},
             {"path":"lib/provider.bin", "size":resource.len(), "sha256":sha256_hex(resource)}],
     }).to_string();

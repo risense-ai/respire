@@ -1,7 +1,7 @@
 // Native synthetic fixture: Runtime owns every library read and write.
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
-import {copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -82,13 +82,34 @@ await withCleanup(async () => {
   assert.notEqual(owner, sha(initial.data_dir), 'Local owner must differ from profile fallback');
   await bootstrap.stop();
   env.RSRS_BIN_DIR = join(env.RSRS_DATA_DIR, "bin");
-  await stageRuntime();
+  let staged = false;
   // A missing cloud input must never gate a locally ready startup or restart.
   env.RSRS_SUPER_FILE = join(root, 'absent-cloud-input');
   // The strict unbound env-custody format is Linux-only; do not fake it on Windows.
-  const cases = ['absent', ...(process.platform === 'linux' ? ['unbound'] : []), 'bound'];
+  const cases = ['malformed', 'legacy-v1', 'legacy-v3', 'migrated-anonymous', 'absent', ...(process.platform === 'linux' ? ['unbound'] : []), 'bound'];
   for (const cloud of cases) {
-    if (cloud === 'unbound') {
+    await rm(join(env.RSRS_DATA_DIR, 'session.json'), {force: true});
+    await rm(join(env.RSRS_DATA_DIR, '.rsrs-migration.json'), {force: true});
+    if (cloud === 'malformed') {
+      await writeFile(join(env.RSRS_DATA_DIR, 'session.json'), '{malformed-cloud');
+    } else if (cloud.startsWith('legacy-')) {
+      await writeFile(join(env.RSRS_DATA_DIR, 'session.json'), JSON.stringify({
+        user: 'synthetic-legacy-user', vault_version: cloud === 'legacy-v1' ? 1 : 3,
+        kdf_salt: 'synthetic-salt', wrapped_urk: 'synthetic-wrap', urk_nonce: 'synthetic-nonce',
+        keyring_backend: 'unavailable-fixture', keyring_account: 'synthetic-denied',
+      }));
+    } else if (cloud === 'migrated-anonymous') {
+      await writeFile(join(env.RSRS_DATA_DIR, 'session.json'), JSON.stringify({
+        vault_version: 3, kdf_salt: 'synthetic-salt', wrapped_urk: 'rsrs:v1:synthetic-wrap',
+        urk_nonce: 'synthetic-nonce', keyring_account: 'legacy-0000000000000000',
+        keyring_backend: 'native', legacy_secret_backend: 'native', crypto_namespace: 'rsrs:v1:',
+      }));
+      await writeFile(join(env.RSRS_DATA_DIR, '.rsrs-migration.json'), JSON.stringify({
+        schema: 2, complete: true, source_identity: '0'.repeat(64), source: initial.data_dir,
+        destination: initial.data_dir, keyring_backend: 'native', namespace_migrated: true,
+        original_preserved: true,
+      }));
+    } else if (cloud === 'unbound') {
       await writeFile(join(env.RSRS_DATA_DIR, 'session.json'), JSON.stringify({vault_version: 4,
         kdf_salt: 'synthetic-salt', wrapped_urk: 'synthetic-wrap', urk_nonce: 'synthetic-nonce',
         keyring_backend: 'env', keyring_account: 'synthetic-unused', auth_operation_id: randomUUID()}));
@@ -98,10 +119,26 @@ await withCleanup(async () => {
       }));
       assert.notEqual(owner, sha('synthetic-cloud-owner'));
     }
+    // Explicit selection must work without an installed manifest.
+    const managed = cloud === 'bound' || cloud === 'unbound';
+    if (managed) {
+      delete env.RSRS_RUNTIME_BIN;
+      if (!staged) { await stageRuntime(); staged = true; }
+    }
+    else env.RSRS_RUNTIME_BIN = runtimeBinary;
+    const originalSession = await readFile(join(env.RSRS_DATA_DIR, 'session.json')).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
     started = true;
     await cli('runtime', 'start');
     const running = await health();
     assert.equal(running.account_id, owner);
+    if (!managed) {
+      const endpoint = JSON.parse(await readFile(join(env.RSRS_DATA_DIR, "runtime/endpoint.json"), "utf8"));
+      assert.equal(await realpath(endpoint.image_path), await realpath(runtimeBinary));
+      assert.equal(staged, false, "Explicit selection required a managed installation");
+    }
     assert.equal(running.readiness.local, 'ready');
     assert.equal(running.store_ready, true);
     await cli('runtime', 'restart');
@@ -111,6 +148,8 @@ await withCleanup(async () => {
     assert.equal(restarted.readiness.local, 'ready');
     await command(cliBinary, ['--json', 'runtime', 'unlock'], false);
     assert.equal((await health()).readiness.local, 'ready', 'Failed explicit cloud unlock changed local readiness');
+    if (originalSession) assert.deepEqual(await readFile(join(env.RSRS_DATA_DIR, 'session.json')), originalSession,
+      'Local startup/restart changed retained cloud metadata');
     if (cloud === 'bound') {
       await cli('logout', '--full');
       const loggedOut = await health();
@@ -120,6 +159,29 @@ await withCleanup(async () => {
     }
     await cli('runtime', 'stop');
     started = false;
+    if (cloud === "bound") {
+      const library = join(env.RSRS_DATA_DIR, "rsrs.db");
+      const renamedLibrary = join(env.RSRS_DATA_DIR, "onememory.db");
+      const originalDatabase = sha(await readFile(library));
+      await rename(library, renamedLibrary);
+      try {
+        await command(cliBinary, ["--json", "--direct", "metadata", "status"], false);
+        await command(cliBinary, ["--json", "runtime", "start"], false);
+        assert.equal(sha(await readFile(renamedLibrary)), originalDatabase);
+        await assert.rejects(readFile(library), {code: "ENOENT"});
+      } finally { await rename(renamedLibrary, library); }
+      await writeFile(join(env.RSRS_DATA_DIR, "session.json"), "{malformed-cloud");
+      await cli("--direct", "metadata", "status");
+      await cli("agent-config");
+      started = true;
+      await cli("metadata", "status");
+      assert.equal((await health()).account_id, owner);
+      assert.equal((await health()).readiness.local, "ready");
+      await cli("runtime", "stop");
+      started = false;
+      await rm(join(env.RSRS_DATA_DIR, "session.json"));
+      console.log("OBSERVED offline metadata/agent-config and completed-recovery status ignore malformed cloud; changed database selection rejected");
+    }
     console.log(`OBSERVED native CLI start/restart local=ready cloud=${cloud} invalid-cloud-file=ignored explicit-unlock=rejected owner=stable`);
   }
 }, async () => {

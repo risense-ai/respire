@@ -6,8 +6,7 @@ fn prepare_grant(
     port: u16,
 ) -> Result<(serde_json::Value, String)> {
     let maintenance = lifecycle::launch_maintenance_binding(profile, managed_id)?;
-    let account_id = control::serving_account(profile)?;
-    prepare_grant_for_identity(binary, root, profile, managed_id, port, &account_id, maintenance)
+    prepare_grant_for_identity(binary, root, profile, managed_id, port, None, maintenance)
 }
 
 pub(crate) fn prepare_grant_for_identity(
@@ -16,7 +15,7 @@ pub(crate) fn prepare_grant_for_identity(
     profile: &Path,
     managed_id: Option<&str>,
     port: u16,
-    account_id: &str,
+    account_id: Option<&str>,
     maintenance: Option<serde_json::Value>,
 ) -> Result<(serde_json::Value, String)> {
     let registration = read_registration(root)?;
@@ -45,8 +44,12 @@ pub(crate) fn prepare_grant_for_identity(
             "managed launch registration is missing"
         );
     }
-    anyhow::ensure!(account_id == control::serving_account(profile)?, "serving identity changed before grant");
-    build_grant(binary, root, profile, managed_id, port, account_id, maintenance, registration.as_ref())
+    let runtime = serving_identity::runtime_for(binary, port)?;
+    let identity = runtime.serving_account(root, profile)
+        .context("read selected Runtime local owner before launch grant")?;
+    anyhow::ensure!(account_id.is_none_or(|expected| expected == identity),
+        "serving identity changed before grant");
+    build_grant(binary, root, profile, managed_id, port, &identity, runtime.sha256(), maintenance, registration.as_ref())
 }
 
 /// Fixed reads may inspect a stopped installation without authorizing a serving launch.
@@ -70,7 +73,7 @@ pub(super) fn prepare_offline_read_grant(
             verify_registered_supervisor(&std::env::current_exe()?, &config.executable)?;
         }
     }
-    let (grant, _) = build_grant(binary, root, profile, managed_id, port, account_id, None, registration.as_ref())?;
+    let (grant, _) = build_grant(binary, root, profile, managed_id, port, account_id, &hash_file(binary)?, None, registration.as_ref())?;
     Ok(grant)
 }
 
@@ -82,14 +85,15 @@ pub(super) fn prepare_login_recovery_status_grant(
     if let Some(config) = registration.as_ref() {
         lifecycle::owned(config)?;
     }
-    anyhow::ensure!(account_id == control::serving_account(profile)?, "recovery serving identity changed");
-    let (grant, _) = build_grant(binary, root, profile, None, port, account_id, None, registration.as_ref())?;
+    let runtime = serving_identity::runtime_for(binary, port)?;
+    anyhow::ensure!(account_id == runtime.serving_account(root, profile)?, "recovery serving identity changed");
+    let (grant, _) = build_grant(binary, root, profile, None, port, account_id, runtime.sha256(), None, registration.as_ref())?;
     Ok(grant)
 }
 
 fn build_grant(
     binary: &Path, root: &Path, profile: &Path, managed_id: Option<&str>,
-    port: u16, account_id: &str, maintenance: Option<serde_json::Value>,
+    port: u16, account_id: &str, image_sha256: &str, maintenance: Option<serde_json::Value>,
     registration: Option<&Registration>,
 ) -> Result<(serde_json::Value, String)> {
     let supervisor_pid = std::process::id();
@@ -113,7 +117,7 @@ fn build_grant(
         // Phase one starts a fresh worker; this is not a persistent owner generation.
         "sync_generation": 0,
         "image_path": binary,
-        "image_sha256": hash_file(binary)?,
+        "image_sha256": image_sha256,
         "supervisor_pid": supervisor_pid,
         "supervisor_birth": supervisor_birth,
         "managed_id": managed_id,
@@ -158,12 +162,7 @@ pub(super) fn control_memory_revision() -> Result<ResultEnvelope> {
         grant.image_path == binary && grant.image_sha256.eq_ignore_ascii_case(&manifest.sha256),
         "host control image changed while preparing authorization"
     );
-    let expected_account_id = respire_client_host::identity::host_session_user_of_dir(&profile, hash)?
-        .map(|user| hash(user.as_bytes()));
-    anyhow::ensure!(
-        grant.account_id == control::serving_account(&profile)?,
-        "host control account changed while preparing authorization"
-    );
+    let expected_account_id = control::local_control_account(&profile)?;
     let params = HostControlParams {
         schema_version: HOST_CONTROL_SCHEMA_V,
         binding: ControlBinding {

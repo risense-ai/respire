@@ -79,7 +79,7 @@ pub(crate) fn control_metadata(command: &respire_commands::metadata::Command, di
     std::fs::create_dir_all(&profile)?;
     let root = root.canonicalize()?;
     let profile = profile.canonicalize()?;
-    let identity = metadata_identity(&profile, super::hash)?;
+    let identity = super::control::metadata_identity(&profile)?;
     let mut operation = HostMetadataOperation { schema_version: HOST_METADATA_SCHEMA_V,
         operation_id: String::new(), key: String::new(), installation_root: root.clone(), profile: profile.clone(),
         identity, intent, fingerprint: String::new() };
@@ -134,7 +134,7 @@ pub(crate) fn control_metadata(command: &respire_commands::metadata::Command, di
         anyhow::ensure!(current_binary == binary && current_manifest.version == manifest.version
             && current_manifest.sha256.eq_ignore_ascii_case(&manifest.sha256)
             && current_root.canonicalize()? == root && current_profile.canonicalize()? == profile
-            && metadata_identity(&profile, super::hash)? == expected_identity, "metadata installation or selection changed");
+            && super::control::metadata_identity(&profile)? == expected_identity, "metadata installation or selection changed");
         Ok(())
     };
     let mut finished = false;
@@ -198,7 +198,7 @@ fn exchange(takeover: &LibraryLock, maintenance: &mut super::lifecycle::Maintena
     let root = root.canonicalize()?;
     let profile = profile.canonicalize()?;
     anyhow::ensure!(root == original.installation_root && profile == original.profile
-        && metadata_identity(&profile, super::hash)? == original.identity
+        && super::control::metadata_identity(&profile)? == original.identity
         && takeover.protects(&root.join("runtime/takeover"))?, "metadata exchange selection or ownership changed");
     let maintenance = maintenance.auth_launch_binding(&profile)?
         .context("metadata exchange requires actual Paused maintenance")?;
@@ -207,7 +207,7 @@ fn exchange(takeover: &LibraryLock, maintenance: &mut super::lifecycle::Maintena
         .map(|config| config.id.as_str());
     let account = super::control::serving_account(&profile)?;
     let (grant, _) = super::prepare_grant_for_identity(&binary, &root, &profile, managed_id,
-        crate::net_rpc::rpc_port(), &account, Some(maintenance))?;
+        crate::net_rpc::rpc_port(), Some(&account), Some(maintenance))?;
     let grant: HostControlLaunchGrant = serde_json::from_value(grant)?;
     anyhow::ensure!(grant.image_path == binary && grant.image_sha256.eq_ignore_ascii_case(&manifest.sha256),
         "metadata exchange image changed");
@@ -245,7 +245,7 @@ fn validate_response(response: RpcResponse<ResultEnvelope>, request: &RpcRequest
     }
     let receipt: HostMetadataResult = serde_json::from_value(envelope.summary.clone())
         .map_err(|_| anyhow::anyhow!("invalid private metadata result"))?;
-    anyhow::ensure!(receipt.original == *original && metadata_identity(profile, super::hash)? == original.identity,
+    anyhow::ensure!(receipt.original == *original && super::control::metadata_identity(profile)? == original.identity,
         "metadata result changed its original intent or identity");
     if receipt.outcome == HostMetadataOutcome::Unknown {
         anyhow::ensure!(!response.ok && response.exit == 2 && response.code.as_deref() == Some("metadata_outcome_unknown")
@@ -303,13 +303,13 @@ fn offline_read(kind: HostOfflineRead, legacy_snapshot_discovery: bool) -> Resul
     let profile = metadata_status_path(&profile)?;
     let identity = if kind == HostOfflineRead::SnapshotPreflight {
         HostMetadataIdentity { account_id: None, session_sha256: None }
-    } else { metadata_identity(&profile, super::hash)? };
+    } else { super::control::metadata_identity(&profile)? };
     let account = identity.account_id.clone()
         .unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
     let grant: HostControlLaunchGrant = serde_json::from_value(super::prepare_offline_read_grant(
         &binary, &root, &profile, crate::net_rpc::rpc_port(), &account, kind)?)?;
     anyhow::ensure!(grant.image_path == binary && grant.image_sha256.eq_ignore_ascii_case(&manifest.sha256)
-        && (kind == HostOfflineRead::SnapshotPreflight || metadata_identity(&profile, super::hash)? == identity),
+        && (kind == HostOfflineRead::SnapshotPreflight || super::control::metadata_identity(&profile)? == identity),
         "offline read image or identity changed");
     let params = HostMetadataReadParams { schema_version: HOST_METADATA_SCHEMA_V,
         binding: ControlBinding { installation_root: root.clone(), profile: profile.clone(),
@@ -392,7 +392,7 @@ fn offline_read(kind: HostOfflineRead, legacy_snapshot_discovery: bool) -> Resul
     anyhow::ensure!(current_binary == binary && current_manifest.version == manifest.version
         && current_manifest.sha256.eq_ignore_ascii_case(&manifest.sha256)
         && metadata_status_path(&current_root)? == root && metadata_status_path(&current_profile)? == profile
-        && (kind == HostOfflineRead::SnapshotPreflight || metadata_identity(&profile, super::hash)? == identity),
+        && (kind == HostOfflineRead::SnapshotPreflight || super::control::metadata_identity(&profile)? == identity),
         "offline read selection or installation changed");
     // Preserve the existing public output; readiness belongs only to the private response.
     envelope.items.truncate(envelope.items.len() - 2);

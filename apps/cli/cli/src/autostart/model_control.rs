@@ -53,8 +53,8 @@ fn account(profile: &Path) -> Result<Option<String>> {
 
 /// Runtime verifies local ownership; the caller's captured account remains a fence.
 pub(super) fn owner_scope_id(profile: &Path, account_id: Option<&str>) -> Result<String> {
+    if let Some(account) = account_id { return Ok(account.to_owned()); }
     let scope = super::control::serving_account(profile)?;
-    anyhow::ensure!(account_id.is_none_or(|expected| expected == scope), "serving account changed");
     Ok(scope)
 }
 
@@ -79,7 +79,6 @@ pub(crate) fn control_prepare_model(intent: &ModelInstallIntent) -> Result<Resul
     let registration = super::read_registration(&root)?;
     let managed = registration.as_ref().filter(|config| config.enabled && !config.manually_stopped);
     let expected_account = account(&profile)?;
-    let expected_cloud = super::control::identity(&profile)?;
     let owner = crate::rpc::probe_runtime()?;
     anyhow::ensure!(owner.is_some() || !crate::rpc::endpoint_path().try_exists()?,
         "model preparation has a recorded owner without verifiable health");
@@ -115,7 +114,7 @@ pub(crate) fn control_prepare_model(intent: &ModelInstallIntent) -> Result<Resul
         anyhow::ensure!(current_binary == binary && current_manifest.version == manifest.version
             && current_manifest.sha256.eq_ignore_ascii_case(&manifest.sha256)
             && local_roots()? == (root.clone(), profile.clone())
-            && account(&profile)? == expected_account && super::control::identity(&profile)? == expected_cloud,
+            && account(&profile)? == expected_account,
             "model preparation owner selection changed before restoration");
         if let Some(original) = owner.as_ref() {
             maintenance.start_account_runtime()?;
@@ -221,12 +220,11 @@ pub(crate) fn prepare_model_locked(
         "model preparation requires the serving Runtime to be drained"
     );
     let expected_account = account(&roots.1)?;
-    let expected_cloud = super::control::identity(&roots.1)?;
     let plan = model_install_plan_locked(takeover, maintenance, intent)?;
     anyhow::ensure!(
         local_roots()? == roots
             && allowed_model_roots()? == allowed
-            && account(&roots.1)? == expected_account && super::control::identity(&roots.1)? == expected_cloud,
+            && account(&roots.1)? == expected_account,
         "local model preparation scope changed while obtaining the plan"
     );
     let selected = super::model_maintenance::saved_selection(&roots.1)?;
@@ -240,7 +238,7 @@ pub(crate) fn prepare_model_locked(
     anyhow::ensure!(
         local_roots()? == roots
             && allowed_model_roots()? == allowed
-            && account(&roots.1)? == expected_account && super::control::identity(&roots.1)? == expected_cloud,
+            && account(&roots.1)? == expected_account,
         "local model preparation scope changed during verification"
     );
     let backend = verified
@@ -326,7 +324,6 @@ fn model_control_locked(
         .auth_launch_binding(&profile)?
         .context("model control requires an actual Paused maintenance grant")?;
     let expected_account_id = account(&profile)?;
-    let expected_cloud = super::control::identity(&profile)?;
     let grant_account = expected_account_id.clone().context("serving account missing")?;
     let registration = super::read_registration(&root)?;
     let managed_id = registration
@@ -339,7 +336,7 @@ fn model_control_locked(
         &profile,
         managed_id,
         crate::net_rpc::rpc_port(),
-        &grant_account,
+        Some(&grant_account),
         Some(paused),
     )?;
     let grant: HostControlLaunchGrant = serde_json::from_value(grant)?;
@@ -347,7 +344,7 @@ fn model_control_locked(
         grant.image_path == binary
             && grant.image_sha256.eq_ignore_ascii_case(&manifest.sha256)
             && grant.maintenance.is_some()
-            && account(&profile)? == expected_account_id && super::control::identity(&profile)? == expected_cloud,
+            && account(&profile)? == expected_account_id,
         "model control image, account or maintenance authorization changed"
     );
     let params = HostModelParams {
@@ -358,8 +355,7 @@ fn model_control_locked(
             installation_root: root.clone(),
             profile: profile.clone(),
             launch_id: grant.instance_id.clone(),
-            expected_account_id: respire_client_host::identity::host_session_user_of_dir(&profile, super::hash)?
-                .map(|user| super::hash(user.as_bytes())),
+            expected_account_id: super::control::local_control_account(&profile)?,
         },
     };
     let request = RpcRequest {
@@ -391,7 +387,7 @@ fn model_control_locked(
     anyhow::ensure!(
         current_binary == binary && current_manifest.version == manifest.version
             && current_manifest.sha256.eq_ignore_ascii_case(&manifest.sha256)
-            && local_roots()? == (root, profile.clone()) && account(&profile)? == expected_account_id && super::control::identity(&profile)? == expected_cloud,
+            && local_roots()? == (root, profile.clone()) && account(&profile)? == expected_account_id,
         "model control scope changed during the private read"
     );
     maintenance

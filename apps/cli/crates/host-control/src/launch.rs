@@ -32,11 +32,8 @@ pub(crate) fn prepare_grant(
         runtime.port != 0 && runtime.image_path.canonicalize()? == runtime.image_path,
         "host control Runtime path or port changed"
     );
-    let image_sha256 = hash_file(&runtime.image_path)?;
-    anyhow::ensure!(
-        image_sha256.eq_ignore_ascii_case(&runtime.image_sha256),
-        "host control Runtime image differs from the verified manifest"
-    );
+    let account_id = runtime.serving_account(binding.installation_root(), binding.profile())?;
+    let image_sha256 = runtime.sha256().to_owned();
     let root = binding.installation_root();
     let profile = binding.profile();
     anyhow::ensure!(
@@ -66,7 +63,7 @@ pub(crate) fn prepare_grant(
         installation_root: root.to_path_buf(),
         installation_id: hash(root.display().to_string().as_bytes()),
         profile: profile.to_path_buf(),
-        account_id: runtime.serving_account(root, profile)?,
+        account_id,
         // A new worker, not a persistent owner generation.
         sync_generation: 0,
         image_path: runtime.image_path.clone(),
@@ -93,7 +90,7 @@ pub(crate) fn prepare_grant(
 /// Starts one candidate under the opaque, one-shot Starting context. Returning a
 /// child is not proof of serving identity: the owner must verify health, native
 /// birth, exact image, scope and account receipt before advancing maintenance.
-pub fn spawn_serving(launch: &LaunchContext, runtime: &VerifiedRuntime) -> Result<(Child, String)> {
+pub fn spawn_serving(launch: &LaunchContext, runtime: &VerifiedRuntime) -> Result<(Child, HostControlLaunchGrant)> {
     let (binding, expected_identity) = launch.claim()?;
     anyhow::ensure!(
         binding.purpose() == LaunchPurpose::Serving && binding.phase() == Phase::Starting,
@@ -110,7 +107,7 @@ pub fn spawn_serving(launch: &LaunchContext, runtime: &VerifiedRuntime) -> Resul
     let token = format!("launch-v1:{nonce}");
     match respire_spawn::spawn_binary_with_boot_token(&runtime.image_path, &arguments, Some(&token))
     {
-        Ok(child) => Ok((child, nonce)),
+        Ok(child) => Ok((child, grant)),
         Err(error) => {
             remove_unconsumed_grant(
                 &path,

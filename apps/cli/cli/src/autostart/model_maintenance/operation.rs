@@ -80,7 +80,6 @@ fn coordinate(kind: ModelMaintenanceKind) -> Result<ResultEnvelope> {
     let (binary, manifest) = super::model_control::installed_model_runtime()?;
     let (root, profile) = roots()?;
     let expected_account = account(&profile)?;
-    let expected_cloud = super::control::identity(&profile)?;
     let registration = super::read_registration(&root)?;
     let managed = registration
         .as_ref()
@@ -127,7 +126,7 @@ fn coordinate(kind: ModelMaintenanceKind) -> Result<ResultEnvelope> {
                 && release.version == manifest.version
                 && release.sha256.eq_ignore_ascii_case(&manifest.sha256)
                 && roots()? == (root.clone(), profile.clone())
-                && account(&profile)? == expected_account && super::control::identity(&profile)? == expected_cloud,
+                && account(&profile)? == expected_account,
             "model maintenance installation/profile/account changed"
         );
         Ok(())

@@ -34,6 +34,7 @@ pub(crate) fn read_identity() -> Result<i32> {
     let held = wire::ProfileIdentity {
         schema_version: SCHEMA,
         installation_root: root.clone(), profile: profile.clone(), account_id: account,
+        local_store_ready: request.include_local_store_state.then(|| respire_app::auth::RuntimeLibrary::local_profile_owner(&profile)).transpose()?.map(|owner| owner.is_some()),
         helper_pid: std::process::id(),
         helper_birth: super::startup_identity::process_birth(std::process::id())?
             .context("identity helper birth unavailable")?,

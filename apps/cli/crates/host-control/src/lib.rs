@@ -11,6 +11,7 @@ mod login_custody;
 pub mod auth_material;
 mod exchange;
 mod serving_identity;
+pub use serving_identity::ServingIdentity;
 mod key;
 pub mod keys_export;
 mod launch;
@@ -53,6 +54,17 @@ impl VerifiedRuntime {
                 && expected_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid installed Runtime selection"
         );
+        let runtime = Self::verify_selected(path, version, port)?;
+        anyhow::ensure!(runtime.image_sha256.eq_ignore_ascii_case(expected_sha256),
+            "Runtime image differs from the selected manifest");
+        Ok(runtime)
+    }
+
+    /// Hash a Runtime explicitly selected by the trusted embedding. The caller
+    /// retains responsibility for selection and provenance policy.
+    pub fn verify_selected(path: &Path, version: &str, port: u16) -> Result<Self> {
+        anyhow::ensure!(path.is_absolute() && !version.is_empty() && port > 0,
+            "invalid explicit Runtime selection");
         let path = respire_client_host::config::normalize_control_path(path)?;
         let metadata = std::fs::symlink_metadata(&path)?;
         anyhow::ensure!(metadata.is_file(), "Runtime image is not a regular file");
@@ -60,10 +72,6 @@ impl VerifiedRuntime {
         let mut hash = Sha256::new();
         std::io::copy(&mut file, &mut hash)?;
         let image_sha256 = format!("{:x}", hash.finalize());
-        anyhow::ensure!(
-            image_sha256.eq_ignore_ascii_case(expected_sha256),
-            "Runtime image differs from the selected manifest"
-        );
         Ok(Self {
             image_path: path.canonicalize()?,
             image_sha256,

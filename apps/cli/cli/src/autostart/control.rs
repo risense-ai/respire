@@ -171,13 +171,7 @@ pub(crate) fn auth_result_locked(
     auth_request(takeover, maintenance, operation_id, force, true, material)
 }
 
-/// Read serving identity from the selected, hash-verified Runtime only.
-pub(crate) fn serving_account(profile: &Path) -> Result<String> {
-    let (binary, manifest) = super::model_control::installed_model_runtime()?;
-    let (root, _) = respire_client_host::config::control_roots()?;
-    respire_host_control::VerifiedRuntime::verify_installed(&binary, &manifest.sha256,
-        &manifest.version, crate::net_rpc::rpc_port())?.serving_account(&root, profile)
-}
+pub(crate) use super::serving_identity::{serving_account, metadata_identity, local_control_account, migrate_runtime_legacy_session};
 
 pub(crate) fn identity(profile: &Path) -> Result<HostAuthIdentity> {
     Ok(match auth_session_identity(profile, super::hash)? {
@@ -191,26 +185,26 @@ pub(crate) fn identity(profile: &Path) -> Result<HostAuthIdentity> {
 
 pub(crate) fn login_recovery_status(takeover: &LibraryLock) -> Result<respire_protocol::host_control::HostLoginRecoveryState> {
     crate::runtime_policy::require_host("login recovery status")?;
-    let (binary, manifest_sha256) = installed_auth_runtime()?;
+    let runtime = super::serving_identity::selected_runtime()?;
+    let binary = runtime.path();
     let (root, profile) = respire_client_host::config::control_roots()?;
     let root = root.canonicalize()?;
     let profile = profile.canonicalize()?;
     anyhow::ensure!(takeover.protects(&root.join("runtime/takeover"))?,
         "login recovery status requires installation takeover ownership");
-    let expected = identity(&profile)?;
-    let account = match &expected {
-        HostAuthIdentity::Bound { account_id, .. } => Some(account_id.clone()),
-        _ => None,
-    };
-    let grant_account = serving_account(&profile)?;
+    let account = runtime.serving_account(&root, &profile)?;
     let grant: HostControlLaunchGrant = serde_json::from_value(super::prepare_login_recovery_status_grant(
-        &binary, &root, &profile, crate::net_rpc::rpc_port(), &grant_account)?)?;
-    anyhow::ensure!(grant.image_path == binary && grant.image_sha256.eq_ignore_ascii_case(&manifest_sha256)
-        && identity(&profile)? == expected, "login recovery image or identity changed");
-    let request = login_recovery_request(
-        ControlBinding { installation_root: root, profile: profile.clone(),
-            launch_id: grant.instance_id.clone(), expected_account_id: account }, expected, false)?;
-    let envelope = super::exchange_control(&binary, &grant, &request,
+        binary, &root, &profile, crate::net_rpc::rpc_port(), &account)?)?;
+    anyhow::ensure!(grant.image_path == binary && grant.image_sha256.eq_ignore_ascii_case(runtime.sha256()),
+        "login recovery status image changed");
+    let params = respire_protocol::HostControlParams { schema_version: HOST_AUTH_SCHEMA_V,
+        binding: ControlBinding { installation_root: root, profile: profile.clone(),
+            launch_id: grant.instance_id.clone(), expected_account_id: Some(account) } };
+    let request = RpcRequest { v: respire_commands::rpc_client::PROTOCOL_V, id: uuid::Uuid::new_v4().to_string(),
+        method: respire_protocol::host_control::HOST_LOGIN_RECOVERY_STATUS_METHOD.to_owned(),
+        args: vec![serde_json::to_string(&params)?], scope: None, operation_id: None, idempotency_key: None,
+        parent_operation_id: None, queue_wait_ms: None, lifecycle: None };
+    let envelope = super::exchange_control(binary, &grant, &request,
         Instant::now() + Duration::from_secs(12),
         |response, pid| validate_login_recovery_response(response, &request, &profile, pid))?;
     let result: respire_protocol::host_control::HostLoginRecoveryResult = serde_json::from_value(envelope.summary)?;
@@ -344,7 +338,7 @@ pub(super) fn auth_exchange(
         .filter(|config| config.enabled && !config.manually_stopped)
         .map(|config| config.id.as_str());
     let (grant, _) = super::prepare_grant_for_identity(&binary, &root, &profile,
-        managed_id, crate::net_rpc::rpc_port(), &grant_account,
+        managed_id, crate::net_rpc::rpc_port(), Some(&grant_account),
         maintenance)?;
     let grant: HostControlLaunchGrant = serde_json::from_value(grant)?;
     anyhow::ensure!(grant.image_path == binary

@@ -35,8 +35,7 @@ pub(crate) fn verify_offline_read_binding(binding: &respire_protocol::ControlBin
     let current = offline_read_context(startup.context.port, kind)?;
     anyhow::ensure!(current == startup.context, "offline read selection or installation changed");
     let account = if kind == respire_protocol::metadata_control::HostOfflineRead::SnapshotPreflight { None }
-        else { respire_protocol::metadata_control::offline_read_user(&current.profile)?
-            .map(|user| hash(user.as_bytes())) };
+        else { local_metadata_identity(&current.profile)?.account_id };
     validate_control_binding(binding, &current, grant, account.as_deref())?;
     if kind != respire_protocol::metadata_control::HostOfflineRead::SnapshotPreflight {
         anyhow::ensure!(!respire_app::login_transaction::auth_recovery_pending()?,
@@ -50,8 +49,7 @@ pub(super) fn offline_read_context(port: u16, kind: respire_protocol::metadata_c
     let root = metadata_status_path(&respire_app::service::main_data_dir())?;
     let profile = metadata_status_path(&respire_app::service::data_dir())?;
     let account_id = if kind == respire_protocol::metadata_control::HostOfflineRead::SnapshotPreflight { None }
-        else { respire_protocol::metadata_control::offline_read_user(&profile)?
-            .map(|user| hash(user.as_bytes())) }
+        else { local_metadata_identity(&profile)?.account_id }
         .unwrap_or_else(|| hash(profile.display().to_string().as_bytes()));
     let image_path = std::env::current_exe()?.canonicalize()?;
     Ok(LaunchContext { root, profile, account_id,
@@ -67,7 +65,8 @@ pub(crate) fn authorize_auth_control(grant: LaunchGrant) -> Result<()> {
 /// This fixed read reports only journal state and cannot claim a maintenance owner.
 pub(crate) fn verify_login_recovery_status(
     grant: &LaunchGrant,
-    params: &respire_protocol::host_control::HostLoginRecoveryParams,
+    binding: &respire_protocol::ControlBinding,
+    identity: Option<&respire_protocol::HostAuthIdentity>,
 ) -> Result<()> {
     anyhow::ensure!(STARTUP.get().is_none() && grant.maintenance.is_none(),
         "recovery status cannot inherit a serving or maintenance authorization");
@@ -80,12 +79,16 @@ pub(crate) fn verify_login_recovery_status(
     anyhow::ensure!(grant.registration_sha256 == registration.as_deref().map(hash)
         && process_birth(grant.supervisor_pid)?.as_deref() == Some(grant.supervisor_birth.as_str()),
         "recovery status registration or parent changed");
-    let account = match &params.identity {
-        respire_protocol::HostAuthIdentity::Bound { account_id, .. } => Some(account_id.as_str()),
-        _ => None,
+    let account = match identity {
+        Some(respire_protocol::HostAuthIdentity::Bound { account_id, .. }) => Some(account_id.as_str()),
+        Some(_) => None,
+        None => Some(context.account_id.as_str()),
     };
-    validate_control_binding(&params.binding, &context, grant, account)?;
-    respire_app::login_transaction::verify_locked_auth_identity(&context.root, &context.profile, &params.identity)
+    validate_control_binding(binding, &context, grant, account)?;
+    if let Some(identity) = identity {
+        respire_app::login_transaction::verify_locked_auth_identity(&context.root, &context.profile, identity)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn authorize_account_completion(grant: LaunchGrant) -> Result<()> {
@@ -180,7 +183,7 @@ pub(crate) fn verify_metadata_control_binding(binding: &respire_protocol::Contro
     let grant = startup.grant.as_ref().context("metadata grant is missing")?;
     respire_spawn::verify_control_parent(grant.supervisor_pid)?;
     anyhow::ensure!(current_context(startup.context.port)? == startup.context
-        && respire_protocol::metadata_control::metadata_identity(&startup.context.profile, hash)? == *identity,
+        && local_metadata_identity(&startup.context.profile)? == *identity,
         "metadata selection or session identity changed");
     validate_control_binding(binding, &startup.context, grant, identity.account_id.as_deref())?;
     anyhow::ensure!(!respire_app::login_transaction::auth_recovery_pending()?,
@@ -208,11 +211,12 @@ fn authorize_control_inner(grant: LaunchGrant, auth: bool, paused: bool) -> Resu
     )?;
     verify_authority_for_mode(Some(&grant), &context, paused)?;
     // Strict parsing must precede accepting the legacy account/path hash.
-    if !auth { control_account(&context.profile)?; }
+    let local = respire_app::auth::RuntimeLibrary::local_profile_owner(&context.profile)?.is_some();
+    if !auth && !local { control_account(&context.profile)?; }
     // Pin the exact resolved spelling used by memory_revision before it opens DB.
     if !auth { respire_app::service::install_runtime_profile(resolved_profile); }
-    let unbound_identity = if auth { None } else { serving_unbound_identity(&context.profile)? };
-    let migrated_identity = if auth { None } else {
+    let unbound_identity = if auth || local { None } else { serving_unbound_identity(&context.profile)? };
+    let migrated_identity = if auth || local { None } else {
         respire_client_host::identity::read_migrated_local_session(&context.profile, hash)?
             .map(|(_, identity)| identity)
     };
@@ -458,6 +462,9 @@ pub(super) fn validate_control_binding(
 }
 
 fn control_account(profile: &Path) -> Result<Option<String>> {
+    if respire_app::auth::RuntimeLibrary::local_profile_owner(profile)?.is_some() {
+        return Ok(Some(respire_app::auth::profile_identity(profile)?));
+    }
     let Some(bytes) = read_private_file(&profile.join("session.json"))? else {
         return Ok(None);
     };
@@ -470,4 +477,14 @@ fn control_account(profile: &Path) -> Result<Option<String>> {
         Some(Value::String(user)) => Ok(Some(hash(user.as_bytes()))),
         _ => anyhow::bail!("control session user must be a string"),
     }
+}
+
+/// Local metadata uses Runtime-verified ownership. Legacy metadata retains its session fence.
+pub(crate) fn local_metadata_identity(profile: &Path) -> Result<respire_protocol::metadata_control::HostMetadataIdentity> {
+    if profile.try_exists()? && respire_app::auth::RuntimeLibrary::local_profile_owner(profile)?.is_some() {
+        return Ok(respire_protocol::metadata_control::HostMetadataIdentity {
+            account_id: Some(respire_app::auth::profile_identity(profile)?), session_sha256: None,
+        });
+    }
+    Ok(respire_protocol::metadata_control::metadata_identity(profile, hash)?)
 }

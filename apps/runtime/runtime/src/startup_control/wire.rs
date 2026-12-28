@@ -13,6 +13,8 @@ pub(super) struct Acquire {
     pub profile: PathBuf,
     pub controller_pid: u32,
     pub controller_birth: String,
+    #[serde(default)]
+    pub include_local_store_state: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -34,6 +36,8 @@ pub(super) struct ProfileIdentity {
     pub installation_root: PathBuf,
     pub profile: PathBuf,
     pub account_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_store_ready: Option<bool>,
     pub helper_pid: u32,
     pub helper_birth: String,
 }

@@ -20,7 +20,7 @@ pub(super) fn receive_and_execute(
     use respire_protocol::host_control::{HostLoginRecoveryResult, HostLoginRecoveryState,
         HOST_LOGIN_RECOVERY_METHOD, HOST_LOGIN_RECOVERY_STATUS_METHOD};
     if [HOST_LOGIN_RECOVERY_METHOD, HOST_LOGIN_RECOVERY_STATUS_METHOD].contains(&request.method.as_str()) {
-        let params = crate::auth_control::recovery_request(&request)
+        let (binding, identity) = crate::auth_control::recovery_request(&request)
             .map_err(|_| ("invalid_request", "invalid fixed login recovery request"))?;
         response.envelope = Some(ResultEnvelope::new("login-recovery", Status::Fail,
             serde_json::json!({}), Vec::new()));
@@ -28,23 +28,24 @@ pub(super) fn receive_and_execute(
         watch_auth_parent(events.clone())
             .map_err(|_| ("unauthorized", "login recovery parent watch failed"))?;
         let recovered = if request.method == HOST_LOGIN_RECOVERY_STATUS_METHOD {
-            crate::startup_identity::verify_login_recovery_status(&grant, &params)
+            crate::startup_identity::verify_login_recovery_status(&grant, &binding, identity.as_ref())
                 .map_err(|_| ("unauthorized", "login recovery status authorization failed"))?;
             false
         } else {
+            let identity = identity.as_ref().ok_or(("invalid_request", "login recovery requires cloud identity"))?;
             crate::startup_identity::authorize_auth_control(grant.clone())
                 .map_err(|_| ("unauthorized", "login recovery maintenance authorization failed"))?;
-            let ownership = crate::startup_identity::acquire_auth_ownership(&params.binding, &params.identity)
+            let ownership = crate::startup_identity::acquire_auth_ownership(&binding, identity)
                 .map_err(|_| ("auth_ownership_unavailable", "login recovery ownership unavailable"))?;
-            crate::startup_identity::verify_auth_control_binding(&params.binding, &params.identity)
+            crate::startup_identity::verify_auth_control_binding(&binding, identity)
                 .map_err(|_| ("scope_mismatch", "login recovery binding changed"))?;
-            ownership.recover_legacy(&params.identity)
+            ownership.recover_legacy(identity)
                 .map_err(|_| ("auth_recovery_required", "login recovery incomplete; retain maintenance and query the original operation"))?
         };
         let state = respire_app::login_transaction::recovery_state()
             .map_err(|_| ("auth_recovery_required", "invalid login recovery journal; retain it for recovery"))?;
         if request.method == HOST_LOGIN_RECOVERY_STATUS_METHOD {
-            crate::startup_identity::verify_login_recovery_status(&grant, &params)
+            crate::startup_identity::verify_login_recovery_status(&grant, &binding, identity.as_ref())
                 .map_err(|_| ("scope_mismatch", "login recovery status binding changed"))?;
         } else if state != HostLoginRecoveryState::Clear {
             return Err(("auth_recovery_required", "login recovery did not clear the journal"));

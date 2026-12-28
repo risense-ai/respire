@@ -226,7 +226,7 @@ pub(crate) fn review_agent_config_for_operation(intent: respire_protocol::config
     if workspace { config::validate_client_config(&candidate, &path)?; }
     let mut review = AgentConfigReview { operation_id: operation_id.map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         installation_root: root, profile: profile.clone(),
-        identity: respire_protocol::metadata_control::metadata_identity(&profile, |bytes| hex::encode(Sha256::digest(bytes)))?,
+        identity: crate::autostart::metadata_identity(&profile)?,
         intent, original_config, original_revision: revision(bytes.as_deref()).0,
         candidate_revision: hex::encode(Sha256::digest(serde_json::to_vec_pretty(&candidate)?)),
         fingerprint: String::new() };
@@ -251,7 +251,7 @@ fn reviewed_agent_config(
     let (root, profile) = config::control_roots()?;
     anyhow::ensure!(root.canonicalize()? == review.installation_root
         && profile.canonicalize()? == review.profile
-        && respire_protocol::metadata_control::metadata_identity(&profile, |bytes| hex::encode(Sha256::digest(bytes)))? == review.identity
+        && crate::autostart::metadata_identity(&profile)? == review.identity
         && uuid::Uuid::parse_str(&review.operation_id).is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == review.operation_id)
         && revision(review.original_config.as_deref().map(str::as_bytes)).0 == review.original_revision
         && hex::encode(Sha256::digest(review.fingerprint_bytes()?)) == review.fingerprint,

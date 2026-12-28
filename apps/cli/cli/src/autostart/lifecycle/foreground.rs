@@ -56,7 +56,7 @@ fn run_foreground(id: Option<&str>, root: Option<&Path>, supervised_child: bool)
         check_direct_access()?;
     }
     verify_managed_boot()?;
-    respire_host_control::lifecycle_io::migrate_legacy_session()?;
+    super::supervise::migrate_runtime_legacy_session(None)?;
     let stopped = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {

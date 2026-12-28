@@ -223,11 +223,7 @@ impl Maintenance {
                 .filter(|config| config.enabled && !config.manually_stopped)
                 .map(|config| config.id.as_str()),
             crate::net_rpc::rpc_port(),
-            original
-                .binding
-                .expected_account_id
-                .as_deref()
-                .context("snapshot account missing")?,
+            Some(original.binding.expected_account_id.as_deref().context("snapshot account missing")?),
             Some(binding),
         )?;
         let grant: HostControlLaunchGrant = serde_json::from_value(grant)?;

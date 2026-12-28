@@ -8,7 +8,7 @@ fn control_host_agent_config(intent: Option<respire_protocol::config_control::Ag
     std::fs::create_dir_all(&profile)?;
     let root = root.canonicalize()?;
     let profile = profile.canonicalize()?;
-    let identity = metadata_identity(&profile, super::hash)?;
+    let identity = metadata_identity(&profile)?;
     let saved = super::lifecycle::pending_agent_config(&root, query.is_some() || request.is_some())?;
     let online = OnlineAgentConfig::read(&root)?;
     anyhow::ensure!(saved.is_none() || online.record.is_none(), "multiple agent configuration operations are pending");

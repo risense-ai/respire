@@ -194,7 +194,11 @@ impl SnapshotOperation {
         )?;
         if action == Action::Restore {
             let mut params: Params = serde_json::from_str(&request.args[0])?;
-            params.material = Some(restore_material(&grant.profile)?);
+            let image = respire_host_control::VerifiedRuntime::verify_installed(binary,
+                &grant.image_sha256, "snapshot-control", grant.port)?;
+            let identity = image.serving_identity(&grant.installation_root, &grant.profile, deadline)?;
+            anyhow::ensure!(identity.account_id == grant.account_id, "snapshot local owner changed");
+            if !identity.local_store_ready { params.material = Some(restore_material(&grant.profile)?); }
             request.args[0] = serde_json::to_string(&params)?;
         }
         let envelope = super::supervise::exchange_snapshot_control(

@@ -7,6 +7,7 @@ fn response() -> ProfileIdentity {
         installation_root: "/synthetic/root".into(),
         profile: "/synthetic/profile".into(),
         account_id: "a".repeat(64),
+        local_store_ready: true,
         helper_pid: 4242,
         helper_birth: "19".into(),
     }
@@ -22,7 +23,7 @@ fn verified_local_owner_is_independent_of_cloud_or_profile_hash() -> Result<()> 
             Path::new("/synthetic/profile"),
             4242,
             "19"
-        )?,
+        )?.account_id,
         "a".repeat(64)
     );
     Ok(())
@@ -57,7 +58,7 @@ fn rejects_scope_helper_schema_and_account_substitution() {
 fn fixed_read_rejects_malformed_truncated_and_oversized_frames() -> Result<()> {
     let bytes = serde_json::to_vec(&serde_json::json!({
         "schema_version": 1, "installation_root": "/synthetic/root", "profile": "/synthetic/profile",
-        "account_id": "a".repeat(64), "helper_pid": 4242, "helper_birth": "19",
+        "account_id": "a".repeat(64), "local_store_ready": true, "helper_pid": 4242, "helper_birth": "19",
     }))?;
     let mut frame = Vec::new();
     crate::exchange::append_request_frame(&mut frame, &bytes)?;

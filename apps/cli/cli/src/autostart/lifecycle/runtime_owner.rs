@@ -303,7 +303,7 @@ fn start_explicit_locked(takeover: &respire_client_host::lock::LibraryLock) -> R
     let root = respire_client_host::paths::main_data_dir();
     super::supervise::offline_keygen::reject_generic_recovery(&root)?;
     prepare_cold_start_locked()?;
-    respire_host_control::lifecycle_io::migrate_legacy_session_under_takeover(takeover)?;
+    super::supervise::migrate_runtime_legacy_session(Some(takeover)).context("prepare explicit Runtime startup custody")?;
     let Some(mut config) = read_registration(&root)? else {
         return crate::rpc::ensure_daemon_locked();
     };

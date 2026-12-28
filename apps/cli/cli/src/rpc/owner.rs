@@ -91,7 +91,7 @@ pub(crate) fn ensure_daemon() -> Result<()> {
         }
     }
     crate::autostart::prepare_cold_start_locked()?;
-    respire_host_control::lifecycle_io::migrate_legacy_session_under_takeover(&takeover)?;
+    crate::autostart::migrate_runtime_legacy_session(Some(&takeover))?;
     ensure_daemon_locked()
 }
 

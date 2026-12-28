@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use respire_commands::output::{ResultEnvelope, Status};
 use respire_protocol::config_control::*;
-use respire_protocol::metadata_control::metadata_identity;
+use super::control::metadata_identity;
 use respire_protocol::RpcRequest;
 
 #[path = "agent_config_control/online.rs"]

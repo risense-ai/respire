@@ -90,8 +90,9 @@ fn startup_errors_propagate_and_cli_cannot_pass_as_runtime() -> Result<()> {
         use sha2::{Digest, Sha256};
         let _takeover = crate::runtime_policy::takeover_lock()?;
         let image = directory.path().join("recovery-runtime");
-        std::fs::write(&image, b"isolated recovery image")?;
+        crate::runtime_fetch::runtime_fetch_tests::compile_identity_fixture(&image)?;
         let image = image.canonicalize()?;
+        let image_digest = hex::encode(Sha256::digest(std::fs::read(&image)?));
         std::env::set_var("RSRS_RUNTIME_BIN", &image);
         let root = directory.path().canonicalize()?;
         let profile = respire_client_host::config::control_roots()?.1.canonicalize()?;
@@ -111,7 +112,7 @@ fn startup_errors_propagate_and_cli_cannot_pass_as_runtime() -> Result<()> {
                 "nonce":instance, "instance_id":instance,
                 "installation_root":root, "installation_id":digest(root.display().to_string().as_bytes()),
                 "profile":profile, "account_id":digest(account.as_bytes()), "sync_generation":0,
-                "image_path":image, "image_sha256":digest(b"isolated recovery image"),
+                "image_path":image, "image_sha256":image_digest,
                 "supervisor_pid":u32::MAX-1, "supervisor_birth":"456", "managed_id":null,
                 "registration_sha256":null, "maintenance":null,
                 "port":crate::net_rpc::rpc_port(), "issued_at_ms":1, "expires_at_ms":2,
@@ -130,7 +131,7 @@ fn startup_errors_propagate_and_cli_cannot_pass_as_runtime() -> Result<()> {
                 "instance_id":instance, "installation_root":root, "data_dir":profile,
                 "installation_id":digest(root.display().to_string().as_bytes()),
                 "account_id":digest(account.as_bytes()), "generation":7,
-                "exe":image, "image_path":image, "image_sha256":digest(b"isolated recovery image"),
+                "exe":image, "image_path":image, "image_sha256":image_digest,
                 "managed_id":null, "launch_receipt_sha256":digest(&receipt),
             });
             for (field, invalid) in [

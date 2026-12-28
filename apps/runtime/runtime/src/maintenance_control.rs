@@ -182,10 +182,14 @@ pub(crate) fn execute_offline(
     let mut result = output(params, status.clone())?;
     match params.action {
         Action::Restore => {
-            let material = params.material.as_ref().context("host snapshot restoration material is required")?;
-            let bytes = crate::startup_identity::read_private_file(&root.join("session.json"))?
-                .context("snapshot session is missing")?;
-            let keys = restore_session_keys(&bytes, material, account)?;
+            let keys = if respire_app::auth::RuntimeLibrary::local_profile_owner(&root)?.is_some() {
+                None
+            } else {
+                let material = params.material.as_ref().context("host snapshot restoration material is required")?;
+                let bytes = crate::startup_identity::read_private_file(&root.join("session.json"))?
+                    .context("snapshot session is missing")?;
+                Some(restore_session_keys(&bytes, material, account)?)
+            };
             if status.is_none() && dispatch == RestoreDispatch::FirstAttempt {
                 authorize(params, Access::StartRestore)?;
                 respire_app::service::ensure_writable()?;
@@ -199,7 +203,7 @@ pub(crate) fn execute_offline(
                 snapshot::restore_operation_locked(
                     &root,
                     account,
-                    Some(&keys),
+                    keys.as_ref(),
                     &params.snapshot_id,
                     &operation,
                     &ownership,

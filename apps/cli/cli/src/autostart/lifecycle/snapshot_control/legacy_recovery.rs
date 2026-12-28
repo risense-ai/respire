@@ -64,8 +64,8 @@ impl Maintenance {
             .map(|config| config.id.as_str());
         let (grant, _) = super::super::supervise::prepare_snapshot_grant(&binary,
             &original.binding.installation_root, &original.binding.profile, managed_id,
-            crate::net_rpc::rpc_port(), original.binding.expected_account_id.as_deref()
-                .context("legacy snapshot account missing")?, Some(binding))?;
+            crate::net_rpc::rpc_port(), Some(original.binding.expected_account_id.as_deref()
+                .context("legacy snapshot account missing")?), Some(binding))?;
         let grant: HostControlLaunchGrant = serde_json::from_value(grant)?;
         anyhow::ensure!(grant.image_sha256.eq_ignore_ascii_case(&digest), "legacy snapshot helper image changed");
         let mut params = original.clone();

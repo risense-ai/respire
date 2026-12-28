@@ -50,6 +50,15 @@ fn launch_context_uses_verified_library_owner_independently_of_cloud_session() -
         assert_ne!(account, hash(user.as_bytes()));
         assert_eq!(current_context(19873)?.account_id, account);
     }
+    fs::write(profile.join("session.json"), b"{malformed-cloud")?;
+    assert_eq!(current_context(19873)?.account_id, account);
+    let metadata = local_metadata_identity(&profile)?;
+    assert_eq!(metadata.account_id.as_ref(), Some(&account));
+    assert!(metadata.session_sha256.is_none());
+    for kind in [respire_protocol::metadata_control::HostOfflineRead::MetadataStatus,
+        respire_protocol::metadata_control::HostOfflineRead::AgentConfigRead] {
+        assert_eq!(offline_read_context(19873, kind)?.account_id, account);
+    }
     fs::remove_file(profile.join("session.json"))?;
     assert_eq!(current_context(19873)?.account_id, account);
     drop(store);

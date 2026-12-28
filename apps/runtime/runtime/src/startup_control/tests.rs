@@ -19,6 +19,7 @@ impl Fixture {
             profile,
             controller_pid: 0,
             controller_birth: String::new(),
+            include_local_store_state: false,
         }
     }
 }
@@ -270,5 +271,20 @@ fn deadline_releases_without_controller_io() -> Result<()> {
         "accepted a late release receipt"
     );
     drop(contender);
+    Ok(())
+}
+
+#[test]
+fn identity_local_state_is_opt_in_for_existing_native_hosts() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut legacy = serde_json::to_value(fixture.request(fixture.0.clone()))?;
+    legacy.as_object_mut().context("fixture request must be an object")?.remove("include_local_store_state");
+    let request: Acquire = serde_json::from_value(legacy)?;
+    assert!(!request.include_local_store_state);
+    let response = wire::ProfileIdentity {
+        schema_version: SCHEMA, installation_root: fixture.0.clone(), profile: fixture.0.clone(),
+        account_id: "a".repeat(64), local_store_ready: None, helper_pid: 1, helper_birth: "1".into(),
+    };
+    assert!(serde_json::to_value(&response)?.get("local_store_ready").is_none());
     Ok(())
 }

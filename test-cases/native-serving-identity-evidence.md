@@ -98,3 +98,102 @@ fresh-keygen path with main's later App changes remain UNTESTED here. They requi
 native CI and a rerun after integration and prerequisite evidence. CRUD/recall,
 packaged releases, GUI, Go handoff and the full Project 5 matrix are outside this
 targeted native run. No issue, gate or overall Project 5 verdict is asserted.
+
+
+## Native follow-up over 88f5d485
+
+This follow-up addresses the CI runtime-resolution regression and the shared
+plaintext identity, automatic historical custody, local control, and recovery
+status paths. The task branch remains an isolated draft for main integration
+through PR414 targeting Preview.
+
+### Shared changes
+
+- The selected verified Runtime resolves local ownership without parsing cloud
+  session bytes. Opt-in local-store state preserves existing native host response
+  shapes. Explicit auth, key, account and unlock paths retain their original cloud
+  identity, session digest, provider and permission checks.
+- Automatic migration checks the verified local parent before historical custody.
+  Both supported database filenames participate in the presence checks. A fresh
+  absent store reaches normal Runtime selection without credential migration.
+- Startup refreshes an earlier readiness snapshot under the same PID, native birth,
+  image, roots, profile, account, instance and generation before accepting local
+  readiness. Local model, metadata and snapshot controls use verified local owner
+  bindings. Snapshot restoration reads historical factors for legacy stores.
+- Fixed recovery status uses an existing binding-only DTO. The old status DTO
+  retains its strict identity verification. Mutating recovery requires the original
+  auth DTO and Paused ownership. Completed recovery journals can be inspected
+  while retained cloud JSON is malformed.
+- Grant construction reuses the verified image digest and captured serving owner.
+  Shared account startup receives the exact issued grant from spawn_serving and
+  checks its account and instance against the launched process.
+
+### Scoped Windows observations
+
+The exact original runtime-resolution test failed first with
+`model control Runtime manifest is missing`. It then completed using an executable
+fixed-read fixture and original native rejection assertions. The executable fixture
+implements the fixed identity method with synthetic account projection. Missing manifest, CLI-image
+substitution, stale receipt and root/profile/image/process fences remain exercised.
+The Linux-only recovery fixture consumer now hashes the executable fixture bytes.
+
+The latest targeted test executables completed the following groups with zero
+failures under disposable E-drive profiles and an isolated loopback port.
+
+| Package | Selected group | Completed tests |
+| --- | --- | --- |
+| CLI | Exact runtime-resolution regression | 1 |
+| CLI | Native launch authorization | 47 |
+| CLI | Offline keygen receipt and recovery | 23 |
+| CLI | Client configuration transactions | 5 |
+| CLI | Local initialization precedes credentials | 1 |
+| Host control | Identity framing and scope | 3 |
+| Host control | Pending startup | 1 |
+| Host control | Launch receipt and arguments | 5 |
+| Host control | Native helper framing and cleanup | 3 |
+| Runtime | Startup exclusion and native receipts | 10 |
+| Runtime | Serving identity and native authority | 8 |
+| Runtime | Read-only recovery versus auth mutation parsing | 1 |
+
+The total is 108 selected parent tests. Two groups also run an isolated child
+assertion. Raw scoped results are in
+`E:/respire-preview-targets/p398native-followup-unit.json`.
+
+The real CLI/Runtime fixture completed start/restart for malformed cloud JSON,
+retained v1 metadata, retained v3 metadata, migrated anonymous metadata, absent
+cloud state and a distinct bound cloud account. Each case kept local readiness
+and owner identity, rejected invalid explicit cloud input, and preserved retained
+session bytes. Full logout retained the ready local library. The positive
+malformed-cloud offline metadata/agent-config and completed-journal recovery
+regression completed again in the final six-case replay. That run also rejected
+the changed persisted database selection and retained original database bytes.
+Raw observations and compiled image digests are in
+`E:/respire-preview-targets/p398native-followup-native.json`.
+
+The readonly reviewer identified missing legacy filename routing and a fixture
+that renamed a persisted database without updating its supported authority. The
+routing now recognizes both filenames. The fixture exercises rename rejection,
+checks database bytes and absence of a replacement file, restores the original
+filename, and then performs its positive local reads. Production receipt checks
+remain in force. The reviewer reported no further concrete shared-boundary
+finding in the revised source. This records source review observations only.
+
+### Remaining combined and platform evidence
+
+Native Linux chmod-600/chmod-644 explicit unlock and keyless restart, macOS/ARM,
+the Linux-only recovery consumer, and a legitimate converted onememory.db
+positive fixture require native CI. The Windows rename fixture covers rejection
+of a changed persisted database selection. The actual CLI/MCP library-create replay on this
+older Commands base still needs main's independent post-creation scope repair.
+
+The two existing Go real-unlock fixtures still supply session metadata without a
+library. Their child stderr was captured as
+`runtime failed to initialize the library: prior library requires recovery`.
+The original missing-store guard remains enforced. Corrected legacy-library Go
+fixtures and their readiness assertions are owned by the Go worker. Raw child
+evidence is in
+`E:/respire-preview-targets/p398native-followup-go-fixtures.json`.
+
+All builds use isolated E-drive targets. Profiles, tokens, accounts and ports are
+synthetic. The source-only branch requires combined integration, native CI and
+PR414 robot review before any project-level conclusion.

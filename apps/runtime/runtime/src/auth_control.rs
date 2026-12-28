@@ -127,7 +127,7 @@ pub(crate) fn verify_ready_target_runtime(target: &std::path::Path, account: &st
     target_identity::verified_target_health(target, account).map(|_| ())
 }
 
-pub(crate) fn recovery_request(request: &RpcRequest) -> Result<respire_protocol::host_control::HostLoginRecoveryParams> {
+pub(crate) fn recovery_request(request: &RpcRequest) -> Result<(respire_protocol::ControlBinding, Option<respire_protocol::HostAuthIdentity>)> {
     use respire_protocol::host_control::{HostLoginRecoveryParams,
         HOST_AUTH_SCHEMA_V, HOST_LOGIN_RECOVERY_METHOD, HOST_LOGIN_RECOVERY_STATUS_METHOD};
     let id = uuid::Uuid::parse_str(&request.id)?;
@@ -138,7 +138,50 @@ pub(crate) fn recovery_request(request: &RpcRequest) -> Result<respire_protocol:
         && request.operation_id.is_none() && request.idempotency_key.is_none()
         && request.parent_operation_id.is_none() && request.queue_wait_ms.is_none()
         && request.lifecycle.is_none(), "invalid fixed login recovery request");
-    let params: HostLoginRecoveryParams = serde_json::from_str(&request.args[0])?;
+    let value: serde_json::Value = serde_json::from_str(&request.args[0])?;
+    if request.method == HOST_LOGIN_RECOVERY_STATUS_METHOD && value.get("identity").is_none() {
+        let params: respire_protocol::HostControlParams = serde_json::from_value(value)?;
+        anyhow::ensure!(params.schema_version == HOST_AUTH_SCHEMA_V, "unsupported login recovery schema");
+        return Ok((params.binding, None));
+    }
+    let params: HostLoginRecoveryParams = serde_json::from_value(value)?;
     anyhow::ensure!(params.schema_version == HOST_AUTH_SCHEMA_V, "unsupported login recovery schema");
-    Ok(params)
+    Ok((params.binding, Some(params.identity)))
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_status_accepts_local_binding_and_mutating_recovery_requires_auth_identity(
+    ) -> Result<()> {
+        let mut request = RpcRequest {
+            v: respire_commands::rpc_worker::PROTOCOL_V,
+            id: uuid::Uuid::new_v4().to_string(),
+            method: HOST_LOGIN_RECOVERY_STATUS_METHOD.into(),
+            args: vec![serde_json::json!({"schema_version":HOST_AUTH_SCHEMA_V, "binding": {
+                "installation_root":"/synthetic/root", "profile":"/synthetic/root",
+                "launch_id":uuid::Uuid::new_v4().to_string(), "expected_account_id":"a".repeat(64)
+            }}).to_string()],
+            scope: None,
+            operation_id: None,
+            idempotency_key: None,
+            parent_operation_id: None,
+            queue_wait_ms: None,
+            lifecycle: None,
+        };
+        let (binding, identity) = recovery_request(&request)?;
+        assert!(identity.is_none());
+        assert_eq!(binding.expected_account_id, Some("a".repeat(64)));
+        request.method = HOST_LOGIN_RECOVERY_METHOD.into();
+        assert!(recovery_request(&request).is_err());
+        let mut legacy: serde_json::Value = serde_json::from_str(&request.args[0])?;
+        legacy["identity"] = serde_json::to_value(respire_protocol::HostAuthIdentity::Absent)?;
+        request.args[0] = legacy.to_string();
+        assert!(recovery_request(&request)?.1.is_some());
+        request.method = HOST_LOGIN_RECOVERY_STATUS_METHOD.into();
+        assert!(recovery_request(&request)?.1.is_some());
+        Ok(())
+    }
 }

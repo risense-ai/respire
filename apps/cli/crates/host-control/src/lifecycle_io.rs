@@ -23,7 +23,27 @@ impl AccountRuntimeExpectation {
         match self {
             Self::Startup if net_rpc::structured_store_ready(health)? => {}
             Self::Startup => {
-                let (_, profile) = respire_client_host::config::control_roots()?;
+                let (root, profile) = respire_client_host::config::control_roots()?;
+                if profile.join("rsrs.db").try_exists()? || profile.join("onememory.db").try_exists()? {
+                    let image = verified_runtime_owner(health)?;
+                    let local = image.serving_identity(&root, &profile, Instant::now() + Duration::from_secs(10))?;
+                    if local.local_store_ready {
+                        // The earlier health snapshot can precede local-store publication.
+                        let current = net_rpc::health()?;
+                        anyhow::ensure!(local.account_id == health.account_id
+                            && current.pid == health.pid
+                            && current.process_start_id == health.process_start_id
+                            && current.image_path == health.image_path
+                            && current.image_sha256 == health.image_sha256
+                            && current.installation_root == health.installation_root
+                            && current.data_dir == health.data_dir
+                            && net_rpc::request_scope(&current)? == net_rpc::request_scope(health)?,
+                            "plaintext Runtime owner changed during local initialization");
+                        anyhow::ensure!(net_rpc::structured_store_ready(&current)?,
+                            "verified plaintext Runtime has not confirmed local readiness");
+                        return Ok(());
+                    }
+                }
                 // Initial startup may remain locked; account restoration still requires Unlock.
                 if matches!(crate::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent) {
                     Self::LockedAfterFullLogout.confirm_credentials(health)
@@ -65,6 +85,21 @@ pub fn probe_runtime() -> Result<Option<Health>> {
             Ok(None)
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Automatic startup touches historical custody only for a legacy library.
+/// The selected Runtime verifies plaintext authority before any cloud session read.
+pub fn migrate_runtime_legacy_session(image: &VerifiedRuntime, takeover: Option<&LibraryLock>) -> Result<bool> {
+    if respire_client_host::settings::off_mode()? { return Ok(false); }
+    let (root, profile) = respire_client_host::config::control_roots()?;
+    if !profile.join("rsrs.db").try_exists()? && !profile.join("onememory.db").try_exists()? { return Ok(false); }
+    let identity = image.serving_identity(&root, &profile, Instant::now() + Duration::from_secs(10))
+        .context("read local ownership before historical custody")?;
+    if identity.local_store_ready { return Ok(false); }
+    match takeover {
+        Some(takeover) => migrate_legacy_session_under_takeover(takeover).context("migrate legacy custody for non-plaintext startup"),
+        None => migrate_legacy_session().context("migrate legacy custody for non-plaintext startup"),
     }
 }
 
@@ -233,13 +268,17 @@ fn supply_verified_runtime_credentials(health: &Health)
         || respire_client_host::settings::off_mode()? {
         return Ok(None);
     }
-    let (installation, profile) = verify_credential_owner(health)?;
+    let (installation, profile, _) = verify_credential_owner(health)?;
     respire_client_host::host_credentials::unlock_runtime(
         &health.url, &installation, &profile, &health.instance_id, health.generation,
     ).map(Some)
 }
 
-fn verify_credential_owner(health: &Health) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+pub fn verified_runtime_owner(health: &Health) -> Result<VerifiedRuntime> {
+    Ok(verify_credential_owner(health)?.2)
+}
+
+fn verify_credential_owner(health: &Health) -> Result<(PathBuf, PathBuf, VerifiedRuntime)> {
     let (installation, profile) = respire_client_host::config::control_roots()?;
     anyhow::ensure!(Path::new(&health.installation_root).canonicalize()? == installation.canonicalize()?
         && Path::new(&health.data_dir).canonicalize()? == profile.canonicalize()?
@@ -250,10 +289,11 @@ fn verify_credential_owner(health: &Health) -> Result<(std::path::PathBuf, std::
     anyhow::ensure!(Path::new(&process.executable).canonicalize()? == executable
         && start_matches(&process.started_at, &health.process_start_id),
         "unlock Runtime process identity changed");
-    use sha2::{Digest, Sha256};
-    anyhow::ensure!(format!("{:x}", Sha256::digest(std::fs::read(executable)?)) == health.image_sha256,
-        "unlock Runtime image changed");
-    Ok((installation, profile))
+    let image = VerifiedRuntime::verify_installed(&executable, &health.image_sha256,
+        &health.runtime_version, net_rpc::rpc_port())?;
+    anyhow::ensure!(net_rpc::runtime_process_identity(health.pid)? == process,
+        "unlock Runtime process changed during image verification");
+    Ok((installation, profile, image))
 }
 
 fn endpoint_pid() -> Result<Option<u32>> {
@@ -328,8 +368,9 @@ pub fn start_account_runtime(context: &LaunchContext, image: &VerifiedRuntime,
         image.port() == net_rpc::rpc_port(),
         "selected Runtime port differs from host transport"
     );
-    let expected_account = image.serving_account(context.installation_root(), context.profile())?;
-    let (mut child, instance_id) = crate::spawn_serving(context, image)?;
+    let (mut child, grant) = crate::spawn_serving(context, image)?;
+    let expected_account = &grant.account_id;
+    let instance_id = &grant.instance_id;
     let result = (|| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
@@ -349,8 +390,8 @@ pub fn start_account_runtime(context: &LaunchContext, image: &VerifiedRuntime,
                     && start_matches(&birth, &health.process_start_id)
                     && health.v == crate::PROTOCOL_V
                     && health.generation > 0
-                    && health.account_id == expected_account
-                    && health.instance_id == instance_id
+                    && health.account_id == *expected_account
+                    && health.instance_id == *instance_id
                     && health.runtime_version == image.version()
                     && Path::new(&health.image_path).canonicalize()? == image.path()
                     && Path::new(&process.executable).canonicalize()? == image.path()
