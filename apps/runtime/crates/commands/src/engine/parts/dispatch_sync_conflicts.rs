@@ -4,12 +4,13 @@
             if let Some(binding) = &binding {
                 if refresh {
                     sync_tracked(binding)?;
-                }
-                let mut after = 0;
-                while let Some(next) =
-                    sync_phase(|| local.classify_conflicts_batch(&binding.keys, false, after))?
-                {
-                    after = next;
+                } else {
+                    let mut after = 0;
+                    while let Some(next) =
+                        sync_phase(|| local.classify_conflicts_batch(&binding.keys, false, after))?
+                    {
+                        after = next;
+                    }
                 }
             }
             let keys = binding.as_ref().map(|binding| &binding.keys);

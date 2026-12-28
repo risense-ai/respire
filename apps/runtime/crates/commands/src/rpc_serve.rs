@@ -559,7 +559,6 @@ static PROFILE_SWITCH_STATE: Mutex<Value> = Mutex::new(Value::Null);
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/profile_state.rs"));
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/model_switch.rs"));
-// The unfinished typed_sync.rs draft is intentionally not wired: it reopens SQLite.
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/parts/job.rs"));
 
