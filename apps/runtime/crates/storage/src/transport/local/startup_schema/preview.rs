@@ -113,13 +113,19 @@ impl LocalStore {
     pub fn open_preview(path: &Path) -> Result<Self> {
         ensure!(Self::preview_ready(path)?, "legacy library requires explicit Preview upgrade");
         let store = Self::open_existing(path)?;
+        store.require_preview_generation()?;
+        store.connection.execute_batch("PRAGMA journal_mode=WAL")?;
+        Ok(store)
+    }
+
+    /// Keep a verified local scope out of legacy-generation connections.
+    pub fn require_preview_generation(&self) -> Result<()> {
         ensure!(
-            schema_version::supported_through(&store.connection, schema_version::PREVIEW)?
+            schema_version::supported_through(&self.connection, schema_version::PREVIEW)?
                 == schema_version::PREVIEW,
             "Preview generation changed"
         );
-        store.connection.execute_batch("PRAGMA journal_mode=WAL")?;
-        Ok(store)
+        Ok(())
     }
 
     /// The caller holds the scope lease and has verified that no prior library

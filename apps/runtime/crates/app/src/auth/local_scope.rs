@@ -146,7 +146,7 @@ impl RuntimeLibrary<'_> {
     /// Retain the verified child receipt and lease through the local callback.
     pub fn with_local_sync_store<T>(profile: &Path, writable: bool,
         run: impl FnOnce(&LocalStore, &StoreScope) -> Result<T>) -> Result<T> {
-        let open = if writable { LocalStore::open_preview } else { LocalStore::open_read_only };
+        let open = if writable { LocalStore::open_existing } else { LocalStore::open_read_only };
         let parent = LocalParent::verified(profile)?.context("missing local authority")?;
         let (_, active) = LocalParent::load(profile)?.context("missing local authority")?;
         if let Some(raw) = active {
@@ -158,6 +158,7 @@ impl RuntimeLibrary<'_> {
                 }, open, false)?.context("active child unavailable")?
         } else {
             let store = open(&parent.scope.database)?;
+            store.require_preview_generation()?;
             store.verified_store_owner(&parent.scope)?;
             run(&store, &parent.scope)
         }

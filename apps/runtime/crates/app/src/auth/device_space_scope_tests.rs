@@ -263,3 +263,104 @@ fn changed_database_owner_and_lost_selection_refuse_admission() -> Result<()> {
     assert!(with_runtime_library(&root, |_, _, _| ()).is_err());
     Ok(())
 }
+
+#[test]
+fn scoped_callbacks_do_not_require_database_staging() -> Result<()> {
+    const CHILD: &str = "RSRS_TEST_SCOPED_NO_STAGING";
+    const TEST: &str = "auth::runtime_library::local_scope::tests::scoped_callbacks_do_not_require_database_staging";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8(output.stdout)?.contains("1 passed"));
+        return Ok(());
+    }
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let store = LocalStore::create_preview(&service::database_path(&root)?)?;
+    let scope = RuntimeLibrary::initialize_local_parent(&lock, &store)?;
+    let id = with_runtime_library(&root, |_, _, lib| create(&lib, &lock, "warm", false))?
+        .context("missing local parent")??;
+    // Admission and creation have completed. Ordinary callbacks need only the
+    // owned library directory, even when system temporary storage is unavailable.
+    let blocked = root.join("not-a-temporary-directory");
+    fs::write(&blocked, b"owned fixture")?;
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        std::env::set_var(key, &blocked);
+    }
+    assert!(tempfile::tempdir().is_err(), "temporary-storage failure control inactive");
+    let parent = RuntimeLibrary::with_local_sync_store(&root, true, |db, owner| {
+        service::local_memory::create(db, &entry("warm-parent", &owner.owner)?, || true)?;
+        Ok(())
+    });
+    let child = with_runtime_library(&root, |owner, _, lib| -> Result<()> {
+        lib.with_device_space_store(&lock, &id, || true, |db| -> Result<()> {
+            service::local_memory::create(db, &entry("warm-child", owner)?, || true)?;
+            Ok(())
+        })?.context("missing child")?
+    });
+    parent?;
+    child?.context("missing local parent")??;
+    assert_eq!(store.read_record("warm-parent")?.context("lost parent write")?.user, scope.owner);
+    with_runtime_library(&root, |_, _, lib| -> Result<()> {
+        lib.with_device_space_store(&lock, &id, || true, |db| -> Result<()> {
+            assert_eq!(db.read_record("warm-child")?.context("lost child write")?.user, scope.owner);
+            Ok(())
+        })?.context("missing child")??;
+        lib.patch_device_space(&lock, &id,
+            DeviceSpacePatch { name: None, active: Some(true) }, || true)?
+            .context("missing selected child")?;
+        Ok(())
+    })?.context("missing local parent")??;
+    RuntimeLibrary::with_local_sync_store(&root, true, |db, owner| {
+        service::local_memory::create(db, &entry("sync-child", &owner.owner)?, || true)?;
+        Ok(())
+    })?;
+    RuntimeLibrary::with_local_sync_store(&root, false, |db, _| {
+        assert!(db.read_record("sync-child")?.is_some());
+        Ok(())
+    })?;
+    assert!(store.read_record("sync-child")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn copied_local_receipt_does_not_admit_legacy_header() -> Result<()> {
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let path = service::database_path(&root)?;
+    let store = LocalStore::create_preview(&path)?;
+    let scope = RuntimeLibrary::initialize_local_parent(&lock, &store)?;
+    let metadata = {
+        let db = rusqlite::Connection::open(&path)?;
+        let mut query = db.prepare("SELECT key,value FROM meta")?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    drop(store);
+    fs::rename(&path, root.join("verified-original.db"))?;
+    drop(LocalStore::open(&path)?);
+    {
+        let db = rusqlite::Connection::open(&path)?;
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 1);
+        db.execute_batch("ALTER TABLE memories ADD COLUMN payload_user TEXT")?;
+        for (key, value) in metadata {
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)", [key, value])?;
+        }
+    }
+    let legacy = LocalStore::open_existing(&path)?;
+    assert!(legacy.has_structured_records()?, "partial-column control inactive");
+    assert_eq!(legacy.verified_store_owner(&scope)?, scope.owner);
+    drop(legacy);
+    let reached = std::cell::Cell::new(false);
+    let result = RuntimeLibrary::with_local_sync_store(&root, true, |_, _| {
+        reached.set(true);
+        Ok(())
+    });
+    assert!(result.is_err(), "legacy header admitted by a copied local receipt");
+    assert!(!reached.get());
+    Ok(())
+}

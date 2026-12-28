@@ -343,11 +343,7 @@ pub(super) fn with_device_space_store_in<T>(
         raw,
         current,
         run,
-        if library.3.is_some() {
-            LocalStore::open_preview
-        } else {
-            LocalStore::open_existing_device_space
-        },
+        LocalStore::open_existing_device_space,
         exclusive,
     )
 }
@@ -397,6 +393,7 @@ pub(super) fn with_device_space_reader<T>(
             respire_core_sdk::with_index_root(Some(path), || {
                 let store = open(&path.join("onememory.db"))?;
                 if let Some(parent) = library.3 {
+                    store.require_preview_generation()?;
                     store.verified_store_owner(&parent.child(raw, path))?;
                 }
                 if !current() {
