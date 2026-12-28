@@ -12,6 +12,7 @@ import {withRuntime} from '../../targets.mjs';
 import {legacyRoundTrip} from './sync-monolith.mjs';
 
 import {migratedDevice} from './preview-device.mjs';
+import {privacyRecord} from './preview-privacy.mjs';
 
 const [, , binary, port, ...args] = process.argv;
 const {values: {preview, capture}, positionals} = parseArgs({
@@ -98,7 +99,9 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         };
         appendFileSync(join(capture, 'http', 'sync.jsonl'), JSON.stringify(request) + '\n');
       }
-      assert(!bytes.includes(marker), 'Plaintext body reached sync');
+      for (const value of markers) {
+        assert(!bytes.includes(value), 'Plaintext field reached sync');
+      }
       if ((route === '/sync/capabilities' && push !== '/v2/push/batch') ||
           (route === '/push/batch' && push === '/push')) {
         res.writeHead(404).end('{}');
@@ -128,12 +131,15 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
       await baseline();
       if (preview) {
         await migratedDevice(binary, preview, syncAccount, marker, async (candidate, checkPending) => {
+          const checkPrivacy = await privacyRecord(candidate, markers);
           await device(async old => {
             await sync(candidate);
             await sync(old.target);
             await checkPending(old.target);
+            await checkPrivacy(old.target);
             await exercise(old.target, candidate);
             await exercise(candidate, old.target);
+            await checkPrivacy(candidate);
           });
         }, capture);
         await baseline();

@@ -25,7 +25,7 @@ This ledger records draft observations. Issue acceptance follows acceptance.md.
 | M23 | Independent #387 review on db08852 passed 37 targeted checks and three transport modes against fb370b2. Later combined egress suite passed 21 cases. | Actual Runtime switching during single-record fallback, packaged matrix, prerequisite and deployment qualification. |
 | M24 | Frozen #359 comparison and Windows storage recovery receipts described below. Independent #397 found no loss in its synthetic ledger but its exact test build failed. | Corrected import is present in 7b3c2ce. Exact-head native audit, multi-store admission and supported-platform coverage remain open. |
 | M25 | Actual isolated CLI and MCP CRUD, mutual reads and recall; failed explicit sync preserved local reads. Bilingual Client2 and detached snapshot drafts exercised. | Draft fixes for coordinated structured backup restore, keyless shadow/non-shadow model switching and explicit native fixture creation are integrated through a6a50da. Independent review, child-binding follow-up and final UI/runtime integration remain open. |
-| M26 | Three #359/Preview transport rehearsals and three dual-client recovery tests. Five captured server sinks and separate Client2 telemetry fixture had zero body-tail marker matches. | Field-complete privacy captures, package/platform qualification, all frozen resource caps, independent #411 and recommendation #412. |
+| M26 | Three #359/Preview transport rehearsals and three dual-client recovery tests. Refreshed basic-field capture and six exported-sink controls are described below. | Field-complete privacy captures, package/platform qualification, all frozen resource caps, independent #411 and recommendation #412. |
 
 ## Native CI checkpoint
 
@@ -78,3 +78,27 @@ immutable image/package identity and applied effective configuration. The last
 successful packaging source matches fb370b2, but its expired artifact and absent
 deployment receipt cannot prove the active deployment. No live query is planned.
 Continue isolated candidate work while this baseline acceptance remains open.
+
+## Refreshed Windows privacy receipt
+
+The three real #359/Preview modes passed again with Runtime SHA-256
+498e635f66f4fb869847ab10098ae0db4af63a0fbb297c1bcae0b3049c4c0376.
+The production tree was bde8fa9, with later test-only declarations. Old-only
+before/after and both mixed directions passed create, read, edit, reparent and
+delete. Migration retained the pre-upgrade pending record and keyless cold reads.
+
+Capture E:/respire-preview-targets/candidate/scan409-04 contains 18 distinct
+markers for content tails and basic REST title, tags and project values. The
+scan saw 57 nonempty requests, 727 rows across 20 tables, 401 history rows,
+15 log lines, one actual Client2 telemetry POST and an independent 727-row
+COPY data snapshot. All six sinks had zero marker hits. Independently exposing
+a marker in each exported sink returned failure for that sink only, six of six.
+Actual Client2 telemetry emitted one 511-byte POST and none after opt-out.
+
+Extended metadata is UNTESTED in this loopback capture because its existing
+write gate is disabled. An exploratory extended write returned the expected
+memory_metadata_v1_disabled conflict, before data creation. The independent
+COPY export is data-only and has no whole-cluster restore receipt. Client2
+telemetry uses a separate synthetic test in the same checkout. These limitations,
+full field coverage, package identity, native platforms and #363 remain open.
+The scanner correctly retains HOLD even when its process exits zero.
