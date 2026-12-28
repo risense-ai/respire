@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::{capture_run, with_isolated_profile, with_isolated_session};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::path::Path;
