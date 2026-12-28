@@ -195,12 +195,14 @@ writes. These extended delivery participants were both Preview clients. Actual
 old-client rich rewrite qualification remains separate and in progress.
 
 All 453 business markers were absent from six exported sinks. Scanner coverage
-was 67 nonempty requests, 891 rows over 20 tables, 750 history/head/resolution
+was 67 nonempty requests, 891 rows over 20 tables, 750 blobs/head/version/resolution
 rows, 42 logs, one actual Client2 telemetry POST and an independent 891-row COPY
 snapshot. All six separately exposed controls failed for their own sink only.
 Telemetry emitted one 511-byte POST and none after opt-out. The backup is data-only
-and has no whole-cluster restore receipt. The scanner still records HOLD pending
-independent qualification and deployment/package evidence.
+and has no whole-cluster restore receipt. Fresh independent offline review reran
+the scanner and all six exposed controls, reconciled the 891 SELECT/COPY row
+values and all 20 table counts, and verified retained file hashes. The scanner
+still records HOLD for deployment/package and remaining qualification evidence.
 
 Artifacts are E:/respire-preview-targets/candidate/scan409-06 and the separate
 scan409-06-controls. Server exports use independent repeatable-read SELECT and
@@ -244,9 +246,67 @@ The author observed a 30.797-second pass, preserving all 15 store generations,
 beta selection, aliases, claims, queues, payloads and receipts. Pending Runtime
 admission and corrupted active/inactive claim refusals passed, followed by exact
 recovery. Fresh independent source/evidence review found no P0/P1/P2.
-Main extension replay remains pending. Packaged Windows, Linux/macOS and an actual
-packaged Runtime interrupted during publication remain UNTESTED. #411 and #412 are
+Main repeated all five native boundaries and keyless handoff using the clean
+ebd3610 App artifact and the 8420ad83 Runtime. The retained receipt is
+E:/respire-preview-targets/candidate/handoff411-ebd2/receipt.json. Initial replay
+selected an older test executable and correctly failed for a missing seed marker.
+The passing replay selected the executable from Cargo JSON compiler artifacts.
+Packaged Windows, Linux/macOS and an actual packaged Runtime interrupted during
+publication remain UNTESTED. #411 and #412 are
 In Progress with acceptance HOLD. A 52-task reconciliation draft exists locally.
+
+## Lean implementation and canonical ABI follow-up
+
+Commit 2825c64 removes four uncalled internal crypto helpers and two re-exports,
+net 46 lines removed. Main Crypto tests passed 8/8 and Runtime cargo check
+passed. Fresh independent caller tracing approved the exact deletion.
+Commit fc35263 integrates e0442a3, reusing canonical rich capture bytes within
+the existing writer transaction. Independent review verified omitted fields,
+noncanonical overlays, identical output bytes and the retained 7/5-query budgets.
+Author paired 1-MiB debug samples measured 12.14% and 13.40% lower capture time.
+Main replay passed both rich-capture cases, including the explicit ignored
+cost sample. Median capture cost was 21,903 versus 18,930 us/op with identical
+bytes. Log is cargo-2026-12-28T15-22-24-719Z.log. An initial file-name test filter
+matched zero tests and supplies no pass evidence. These measurements cover
+capture-phase costs on the recorded Windows host.
+
+Commit 660e4c4 declares the already emitted metadata_code in the canonical
+Core ABI response schema, limited to unsupported_metadata or invalid_metadata
+with engine status 6. Actual NativeCore fail-first replay rejected the old
+schema. All four native schema-parity tests passed after the correction.
+Fresh independent review verified the source, logs and 28 schema truth-table
+cases. Generic legacy envelopes remain valid. Cloud transport is unaffected.
+Repository verification after these changes passed 94 checks with one platform
+skip. Full-suite and artifact results from older heads retain their named scope.
+
+Commit 5ea8893 retires the sealed review writer and dispatcher after confirming
+that only tests and historical probes called them. Production reviews continue
+through the existing structured writer. Fixture-owned SQL creates historical
+sealed review evidence, preserving real triggers and negative rollback checks.
+Fresh independent source/evidence review passed. Production review.rs is 27
+lines shorter. Main rebuilt both historical probes against candidate 5ea8893.
+Populated upgrade/reopen retained exactly two memories, two pending operations,
+one review, one grant and one query. Portable snapshot retained source evidence.
+The native upgrade probe passed integrity, wrong account/key rejection, future
+marker refusal with exact live bytes and authenticated restore/reopen. Logs are
+review-populated-5ea8893.log and review-upgrade-5ea8893.log under the candidate
+artifact directory. The frozen input database was not modified.
+
+Main combined five-library suite at 5ea8893 passed 846 tests with zero failures.
+App 301, Commands 299, Storage 225, Crypto 8 and Protocol 13 passed. Eleven
+ignored cases remain separate, including two App rehearsals, one Commands
+benchmark and eight Storage cases. Rich-capture's ignored cost case was run
+explicitly as recorded above. Raw combined log is
+E:/respire-preview-targets/candidate/cargo-2026-12-28T15-25-04-537Z.log.
+Initial unversioned protocol selection was ambiguous and ran no tests. The
+passing command selected respire_protocol@2.0.0-dev.17. The unchanged native
+panic guard passed 416 changed Rust files, the line ratchet passed and repository
+checks passed 94 with one platform skip.
+
+Regular CI run 52320116594 at ebd3610 passed all relevant jobs and ci-gate.
+Compiled run 52320026005 passed Windows and Linux. macOS was cancelled before
+runner acquisition, with annotations recording hosted-runner capacity constraints.
+These older-head results do not qualify later commits or the macOS artifact.
 
 ## External evidence and completion limits
 
