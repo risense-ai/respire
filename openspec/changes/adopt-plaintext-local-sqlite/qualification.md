@@ -57,7 +57,9 @@ Mac ARM owner jobs were cancelled and have no passing receipt from this run.
 Guard classification and included-test compilation are corrected through f78bf77.
 Its Windows Commands selection passed 147 with zero failures and one fixture case
 ignored. HTTP and explicit local business fixtures are corrected through 3d7c1a8.
-Six metadata/review fixtures still need explicit local initialization. Native CLI
+Commit 9c2b5b3 explicitly initializes the remaining six metadata/review fixtures.
+Full Windows Commands passed 293 with zero failures and one performance case
+ignored, both at 9c2b5b3 and after the reset/admission changes at fc9e047. Native CLI
 selected-image and retained-session readiness defects remain under correction.
 
 Compiled E2E run 52290791222 at 2ccbc34 also failed. Linux and Windows passed
@@ -69,14 +71,51 @@ No failure is waived by a targeted receipt.
 
 ## Open independent reset findings
 
-Read-only audit at 0a49c92 found that reset can use the current session keys
-without queue-binding validation, can select the parent while a child is active,
-and retains the V1 cursor after explicit reset. These findings block reset
-acceptance and are assigned to the shared selected-sync admission owner.
-Independent SQLite probes passed 22 transactional assertions with synthetic
-sealed bytes. They establish transaction behavior only, without Rust or native
-cryptographic execution. The shared storage reset transaction itself showed no
-partial publication in the reviewed cases.
+Read-only audit at 0a49c92 found missing key/binding authority, ignored child
+selection and a retained V1 reset cursor. Commits 04a43f9 and fc9e047 reuse
+selected-sync admission and short local identity fences, validate BoundSync before
+reset sealing and invalidate the V1 cursor. Fresh independent source review
+closed all three original findings with no new P0/P1. Two P2 follow-ups remain
+assigned to the same owner. Bound conflict classification and remote-history
+capability discovery need logout revalidation, and a retained V1 refetch obligation
+needs explicit reconciliation when a restored backup lacks the rejected object.
+Rejection evidence must remain intact. Four exact storage reset tests passed on
+the combined candidate.
+
+Actual Windows Runtime replay at fc9e047 passed all eight isolated scenarios.
+Automatic, manual-child and captured-boundary uploads changed only alpha.
+Logout during delayed pull rejected stale replies and preserved local reads.
+Child and parent reset sealed selected work without requests or sibling changes.
+Bob could not reset Alice-bound edits, and explicit V1 reset accepted cursor 3
+after 77 while retaining ciphertext evidence. Runtime SHA-256 was
+62dc3a6ea73eed75f55811d09ca7dc2d1af95db31c50069983dd3e58c4000ef8.
+These are development-binary receipts, with native platform/package gates open.
+
+Independent earlier SQLite probes passed 22 transactional assertions with
+synthetic sealed bytes. They establish transaction behavior only, without native
+cryptographic execution. An early worker-wide test run attempted public model
+fallback URLs. Its final scenarios and the combined replay used owned loopback
+services only, and no successful public model download was reported.
+
+## Queue capacity and raw metadata follow-up
+
+The unchanged explicit sendable queue test failed first at 9c2b5b3 with
+26,368,467 live queue bytes against the frozen 25,165,824 cap. Commit 2ad02b4
+reuses dependency-aware maintenance after V2 acknowledgement and before echo
+pull. All three resource cohorts passed, with peak 13,187,899 bytes, 100 receipts,
+zero eligible inbox/outbox payload after cleanup and one retained canonical head.
+Oversized edits retained all 100 operations and visible refusal. Unbound edits
+created no cloud operations. Three ordinary offline recovery scenarios and 15 App
+sync cases passed. Fresh independent source review found no P0/P1/P2 in this
+three-line delta and inspected the raw resource log without native execution.
+Final matched-host timings and platform qualifications remain open.
+
+Independent #374 audit at 9c2b5b3 reproduced a P2 preservation defect where a
+title-only edit adds null members to an untouched minimal artifact object.
+The complete original remains in the structured column before the edit. Shared
+edit-origin preservation is under correction, with no second metadata authority.
+The audit replayed all frozen stock-SQLite comparators successfully. Scope PASS
+is held until a fail-first native regression and corrected delta are reviewed.
 
 ## Frozen conversion receipt
 
