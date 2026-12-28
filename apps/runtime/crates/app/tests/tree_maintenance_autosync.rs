@@ -3,9 +3,10 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use respire_app::service::{self, DeepenPlan, DeepenSubRoot, SplitOp, SplitSpec};
-use respire_app::transport::local::LocalStore;
+use respire_app::transport::local::{LocalStore, StoreScope};
+use respire_app::{MemoryEngine, SessionKeys};
 use respire_protocol::MemoryEntry;
 use serde_json::json;
 
@@ -13,11 +14,12 @@ static NOTIFICATIONS: Mutex<Vec<std::result::Result<Vec<String>, String>>> =
     Mutex::new(Vec::new());
 
 fn pending_ids(path: &Path) -> Result<Vec<String>> {
-    Ok(LocalStore::open_existing(path)?
-        .outgoing()?
+    LocalStore::open_preview(path)?
+        .local_history(None)?
         .into_iter()
-        .map(|operation| operation.op_id)
-        .collect())
+        .filter(|version| matches!(version["status"].as_str(), Some("unsealed" | "pending")))
+        .map(|version| version["op_id"].as_str().map(str::to_owned).context("pending operation ID"))
+        .collect()
 }
 
 // Observe from another SQLite connection, deliberately without running a
@@ -47,8 +49,13 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
     std::env::set_var("no_proxy", "*");
 
     let path = service::database_path(temp.path())?;
-    let store = LocalStore::open(&path)?;
-    store.install_structured_source()?;
+    let store = LocalStore::create_preview(&path)?;
+    let profile = temp.path().canonicalize()?;
+    store.install_store_scope(&StoreScope {
+        installation: profile.clone(), profile, database: path.canonicalize()?,
+        generation: "synthetic-tree-generation".into(), space: "parent".into(),
+        owner: "fixture".into(),
+    }, Some(&std::env::var("RSRS_ADDR")?))?;
     let root: MemoryEntry = serde_json::from_value(json!({
         "id":"fixture-root","kind":"Context","title":"Root","content":"Synthetic root",
         "tags":[],"user":"fixture","computer":"","project":"",
@@ -58,9 +65,13 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
     let mut member = root.clone();
     member.id = "fixture-member".into();
     member.parent_id = root.id.clone();
-    for entry in [&root, &member] {
-        service::local_memory::create(&store, entry, || true)?;
-    }
+    // Seed an already-synced baseline, then discard the synthetic fixture key.
+    let keys = SessionKeys::from_urk([77; 32])?;
+    let baseline = [&root, &member].into_iter()
+        .map(|entry| MemoryEngine::seal_for_indexing(&keys, entry, "fixture"))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(store.apply_legacy(&keys, baseline, 1)?, 2);
+    drop(keys);
     assert!(pending_ids(&path)?.is_empty());
 
     let spec = SplitSpec {
