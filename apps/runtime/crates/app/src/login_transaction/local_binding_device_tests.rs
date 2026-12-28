@@ -234,5 +234,18 @@ fn migrated_active_child_binding_reopens_and_fences_late_work() -> Result<()> {
         );
         Ok(())
     })?;
+    login(&profile, "alice", &server)?;
+    selected(&profile, &lock, &parent, &published, |s| {
+        let binding = BoundSync::open(s.store)?;
+        let before = s.store.local_history(None)?;
+        s.store.meta_set("snapshot_sync_quarantine_v1",
+            r#"{"snapshot":"synthetic-child","before_restore":"private-copy"}"#)?;
+        let failure = binding.local(|| s.store.reset_sync_snapshot(&binding.keys))
+            .expect_err("quarantined child reset must be refused");
+        assert!(failure.to_string().contains("quarantined"));
+        assert!(BoundSync::open(s.store).is_err());
+        assert_eq!(s.store.local_history(None)?, before);
+        Ok(())
+    })?;
     Ok(())
 }

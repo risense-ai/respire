@@ -195,9 +195,19 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
         Command::SyncHistory { id, remote, local_conflicts, after } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync_history.rs")),
         Command::SyncRestore { op_id, rev, epoch } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync_restore.rs")),
         Command::SyncReset => {
-            let local = sync_phase(build_local)?;
-            let keys = sync_phase(auth::load_local_session)?;
-            sync_phase(|| local.reset_sync_snapshot(&keys))?;
+            // The writer already owns the identity and execution fences. Do not
+            // re-enter sync_phase, which would wait on the caller's own gate.
+            let profile = service::data_dir().canonicalize()?;
+            if auth::RuntimeLibrary::has_local_parent(&profile)? {
+                auth::RuntimeLibrary::with_local_sync_store(&profile, true, |local, _| {
+                    let binding = BoundSync::open(local)?;
+                    binding.local(|| local.reset_sync_snapshot(&binding.keys))
+                })?;
+            } else {
+                let local = build_local()?;
+                let keys = auth::load_local_session()?;
+                local.reset_sync_snapshot(&keys)?;
+            }
             let mut result = ResultEnvelope::new(
                 "sync-reset",
                 OutputStatus::Ok,

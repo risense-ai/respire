@@ -116,6 +116,16 @@ inside the same immediate writer transaction as ancestry replacement and cursor
 reset. It preserves the binding receipt and already sealed bytes, and never
 contacts the server. Replacement operations stay beyond earlier captured upload
 boundaries; concurrent captures resume after commit.
+The command resolves the active parent or child through the existing local
+selection receipt and lease while its writer owns the identity and execution
+fences. Reset does not reacquire those fences. Before sealing a bound local queue,
+the shared `BoundSync` check validates its selected scope, destination, cloud
+session epoch and keys, including the selected store's snapshot quarantine.
+An Alice-bound queue refuses reset under Bob's session without changing bytes.
+Explicit reset invalidates both V1 and V2 cursors while retaining remote wire
+evidence and current content; a restored lower V1 cursor can then be fetched.
+The admission fixture's `child-reset` and `parent-reset` cases verify deferred
+sealing, sibling isolation and zero network requests through the owned binary.
 
 The isolated Preview [inbound compatibility draft](../../apps/runtime/crates/storage/src/transport/local/sync/compatibility.rs)
 preserves a complete structured original in the existing encrypted conflict inbox

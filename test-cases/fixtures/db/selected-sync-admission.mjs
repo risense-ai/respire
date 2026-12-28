@@ -14,7 +14,7 @@ import {prepareModernReady, unlockBody} from '../../modern-ready.mjs';
 
 const binary = resolve(process.argv[2]);
 const scenario = process.argv[3];
-assert(['automatic', 'manual-child', 'manual-boundary', 'manual-logout'].includes(scenario));
+assert(['automatic', 'manual-child', 'manual-boundary', 'manual-logout', 'child-reset', 'parent-reset', 'wrong-account-reset', 'v1-reset'].includes(scenario));
 const root = await mkdtemp(join(tmpdir(), 'respire-sync-admission-'));
 const token = 'synthetic-' + randomUUID();
 const port = await loopbackPort();
@@ -22,7 +22,9 @@ const base = 'http://127.0.0.1:' + port;
 const env = isolatedEnv(root, port, token);
 let runtime, cloudError, blocked, release, alphaMemory;
 let mode = 'normal';
+let cloudCursor = scenario === 'v1-reset' ? 77 : 0;
 const sent = [];
+const pulls = [];
 const cloud = createServer(async (req, res) => {
   try {
     const bytes = await buffer(req);
@@ -32,12 +34,13 @@ const cloud = createServer(async (req, res) => {
     assert(!bytes.includes(Buffer.from('synthetic local content')));
     if (path === '/sync/capabilities') { res.writeHead(404).end('{}'); return; }
     if (path === '/pull') {
+      pulls.push(req.url);
       if (mode === 'blocked') {
         blocked?.();
         await new Promise(resolve => { release = resolve; });
       }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({blobs:[], total:0})); return;
+      res.end(JSON.stringify({blobs:[], total:0, cursor:cloudCursor})); return;
     }
     assert.equal(path, '/push/batch');
     const {items} = JSON.parse(bytes);
@@ -158,6 +161,11 @@ try {
     try { return db.prepare('SELECT * FROM sync_outbox ORDER BY seq').all(); }
     finally { db.close(); }
   }
+  function cursor(index) {
+    const db = new DatabaseSync(join(env.RSRS_DATA_DIR, stores[index]), {readOnly:true});
+    try { return db.prepare("SELECT value FROM meta WHERE key='sync_cursor'").get()?.value; }
+    finally { db.close(); }
+  }
   await writeFile(join(env.RSRS_DATA_DIR, 'session.json'), session, {mode:0o600});
   const h = await health();
   await call('/api/runtime/unlock', unlockBody(h.data_dir, h, fixture));
@@ -165,7 +173,70 @@ try {
   await operation(await sync({space_id:alpha, bind_account_id:account}));
   const history = inspect().map(store => store.history);
   const pushed = sent.filter(path => path === '/push/batch').length;
-  if (scenario !== 'manual-logout') {
+  if (['child-reset', 'parent-reset', 'wrong-account-reset', 'v1-reset'].includes(scenario)) {
+    const index = scenario === 'parent-reset' ? 0 : 1;
+    const resetSpace = index === 1 ? alpha : 'main';
+    if (index === 0) {
+      await select('main');
+      alphaMemory = parentMemory;
+      await operation(await sync({space_id:'main', bind_account_id:account}));
+    }
+    await call('/v1/memories/' + alphaMemory, {space_id:resetSpace,
+      content:'synthetic local content deferred reset edit'}, 200, 'PATCH');
+    assert(outbox(index).some(row => row.state === 'unsealed'));
+    const others = [0, 1, 2].filter(value => value !== index);
+    const siblings = others.map(outbox);
+    const requests = sent.length;
+    const preserved = outbox(index).filter(row => ['device_pending', 'legacy'].includes(row.state));
+    const original = [0, 1, 2].map(outbox);
+    if (scenario === 'v1-reset') assert.equal(cursor(index), '77');
+    if (scenario === 'wrong-account-reset') {
+      const bobRoot = join(root, 'bob-source');
+      const bobProfile = join(bobRoot, 'profile');
+      await mkdir(bobProfile, {recursive:true});
+      const bob = await prepareModernReady(bobRoot, {...env, RSRS_DATA_DIR:bobProfile}, token,
+        {syncAccount:{addr:address, user:'bob', token:'synthetic-cloud'}});
+      await writeFile(join(env.RSRS_DATA_DIR, 'session.json'), await readFile(join(bobProfile, 'session.json')));
+      const h = await health();
+      await call('/api/runtime/unlock', unlockBody(h.data_dir, h, bob));
+    }
+    const h = await health();
+    const scope = {account_id:h.account_id, instance_id:h.instance_id, generation:h.generation};
+    const result = await call('/api/rpc', {v:1, id:randomUUID(), method:'cli.exec', args:['--json','sync-reset'], scope});
+    if (scenario === 'wrong-account-reset') {
+      assert.notEqual(result.exit, 0, 'wrong-account reset must refuse before sealing');
+      assert.equal(result.envelope?.status, 'fail', JSON.stringify(result));
+      assert(result.envelope.errors.some(error => /destination changed|explicit binding required/.test(error)),
+        'reset did not report its binding authority refusal');
+      assert.deepEqual([0, 1, 2].map(outbox), original, 'wrong-account reset changed queue bytes');
+      assert.equal(sent.length, requests, 'wrong-account reset contacted cloud');
+      await stable();
+      await call('/v1/memories/' + alphaMemory);
+      console.log('PASS wrong-account-reset: Bob cannot seal or requeue Alice-bound edits; exact queues and local readiness preserved');
+    } else {
+    assert.equal(result.envelope?.command, 'sync-reset', JSON.stringify(result));
+    assert.equal(result.envelope.status, 'ok', JSON.stringify(result));
+    assert.equal(outbox(index).filter(row => row.state === 'unsealed').length, 0,
+      'explicit reset left the selected edit unsealed');
+    assert(outbox(index).some(row => row.state === 'pending'));
+    assert.deepEqual(others.map(outbox), siblings, 'reset touched a sibling queue');
+    assert.deepEqual(inspect().map(store => store.history), history);
+    assert.equal(sent.length, requests, 'reset contacted cloud');
+    assert.deepEqual(outbox(index).filter(row => preserved.some(old => old.op_id === row.op_id)), preserved,
+      'reset rewrote pre-existing ciphertext or device evidence');
+    if (scenario === 'v1-reset') {
+      cloudCursor = 3;
+      const before = pulls.length;
+      await operation(await sync({space_id:alpha}));
+      assert.equal(pulls[before], '/pull', 'reset reused the previous V1 cursor');
+      assert.equal(cursor(index), '3');
+    }
+    await call('/v1/memories/' + alphaMemory);
+    console.log(scenario === 'v1-reset'
+      ? 'PASS v1-reset: reset sent zero requests; lower cursor 3 completed after 77; ciphertext evidence and siblings preserved'
+      : 'PASS ' + scenario + ': selected edit sealed and requeued; sibling queues and device history unchanged; reset sent zero requests');
+    }
+  } else if (scenario !== 'manual-logout') {
     if (scenario === 'automatic') {
       await runtime.stop();
       delete env.RSRS_NO_AUTOSYNC;

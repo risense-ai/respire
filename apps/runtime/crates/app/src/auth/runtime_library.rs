@@ -146,12 +146,12 @@ pub(crate) fn sync_keys(profile: &std::path::Path, epoch: uuid::Uuid) -> Result<
     Ok(session.keys.clone())
 }
 
-pub(crate) fn sync_parent(profile: &std::path::Path) -> Result<crate::transport::local::StoreScope> {
-    LocalParent::selected_parent(profile)
+pub(crate) fn sync_scope(profile: &std::path::Path) -> Result<crate::transport::local::StoreScope> {
+    RuntimeLibrary::with_local_sync_store(profile, false, |_, scope| Ok(scope.clone()))
 }
 
 pub fn sync_readiness(profile: &std::path::Path) -> Result<&'static str> {
-    RuntimeLibrary::with_local_sync_store(profile, |store, scope| {
+    RuntimeLibrary::with_local_sync_store(profile, false, |store, scope| {
         let Some((account, address)) = store.sync_destination(scope)? else { return Ok("unbound") };
         if sync_session(profile).is_ok_and(|(_, owner, config)| owner == account && config.address == address) {
             Ok("ready")

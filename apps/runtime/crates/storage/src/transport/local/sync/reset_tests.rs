@@ -47,6 +47,7 @@ fn raw_queue(store: &LocalStore) -> Result<Vec<Value>> {
 #[test]
 fn sync_reset_failure_rolls_back_seals_lineage_and_epoch() -> Result<()> {
     let (_dir, store, keys, _) = fixture()?;
+    store.meta_set("sync_cursor", "77")?;
     let before = raw_queue(&store)?;
     let revision = store.memory_revision()?;
     store.connection.execute_batch(
@@ -60,10 +61,44 @@ fn sync_reset_failure_rolls_back_seals_lineage_and_epoch() -> Result<()> {
     );
     assert_eq!(raw_queue(&store)?, before);
     assert_eq!(store.meta_get("sync_v2_epoch")?.as_deref(), Some("old"));
+    assert_eq!(store.meta_get("sync_cursor")?.as_deref(), Some("77"));
     assert_eq!(store.memory_revision()?, revision);
     store.connection.execute_batch("DROP TRIGGER abort_reset")?;
     store.reset_sync_snapshot(&keys)?;
+    assert_eq!(store.meta_get("sync_cursor")?, None);
     assert_eq!(store.outgoing()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn sync_reset_accepts_lower_v1_cursor_and_retains_remote_ciphertext_evidence() -> Result<()> {
+    let (_dir, store, keys, mut record) = fixture()?;
+    record.id = "remote".into();
+    record.payload.content = "remote evidence must survive reset".into();
+    let blob = crate::MemoryEngine::seal_record(&keys, record)?;
+    let page = Page {
+        epoch: "old".into(), cursor: 77, until: 77, has_more: false, total: 1, alive: 1,
+        changes: vec![Change { rev: 77, blob, status: "applied".into(), op_id: Some("remote-op".into()) }],
+    };
+    store.apply_page(&keys, &page, false)?;
+    store.meta_set("sync_cursor", "77")?;
+    let evidence = || -> Result<(String, Option<String>, String)> {
+        Ok(store.connection.query_row(
+            "SELECT wire,op_id,decode_error FROM sync_inbox WHERE epoch='old' AND rev=77",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    };
+    let original = evidence()?;
+    assert_eq!(original.0, serde_json::to_string(&page.changes[0].blob)?);
+    let body = serde_json::to_value(store.read_record("remote")?.unwrap().payload)?;
+    store.reset_sync_snapshot(&keys)?;
+    assert_eq!(store.legacy_fetch_cursor()?, None);
+    assert_eq!(evidence()?, original);
+    assert_eq!(serde_json::to_value(store.read_record("remote")?.unwrap().payload)?, body);
+    store.apply_legacy(&keys, Vec::new(), 3)?;
+    assert_eq!(store.legacy_fetch_cursor()?, Some(3));
+    assert_eq!(evidence()?, original);
+    assert_eq!(serde_json::to_value(store.read_record("remote")?.unwrap().payload)?, body);
     Ok(())
 }
 

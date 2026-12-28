@@ -509,7 +509,7 @@ impl LocalStore {
         self.connection
             .execute("DELETE FROM sync_remote_heads", [])?;
         self.connection
-            .execute("DELETE FROM meta WHERE key LIKE 'sync_v2_%'", [])?;
+            .execute("DELETE FROM meta WHERE key LIKE 'sync_v2_%' OR key='sync_cursor'", [])?;
         tx.commit()?;
         Ok(())
     }

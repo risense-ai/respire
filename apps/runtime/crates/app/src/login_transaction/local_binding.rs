@@ -73,7 +73,7 @@ impl<'a> BoundSync<'a> {
     fn checked<T>(store: &LocalStore, action: impl FnOnce(StoreScope, Uuid, RemoteConfig) -> Result<T>) -> Result<T> {
         let (_journal, profile) = active_profile()?;
         store.ensure_snapshot_sync_allowed()?;
-        let scope = auth::sync_parent(&profile)?;
+        let scope = auth::sync_scope(&profile)?;
         let (epoch, account, config) = auth::sync_session(&profile)?;
         ensure!(store.bound_to(&scope, &account, &config.address)?, "explicit binding required");
         action(scope, epoch, config)

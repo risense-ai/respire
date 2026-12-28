@@ -216,7 +216,7 @@ mod deepen;
 pub use deepen::PlannedOutline;
 #[path = "auth/runtime_library.rs"]
 mod runtime_library;
-pub(crate) use runtime_library::{sync_keys, sync_session, sync_parent};
+pub(crate) use runtime_library::{sync_keys, sync_session, sync_scope};
 pub use runtime_library::{open_runtime_library, runtime_vault_available, sync_readiness, RuntimeStartup};
 pub use runtime_library::{open_runtime_model_switch_row, with_runtime_library, ModelSwitchVault, RuntimeLibrary};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

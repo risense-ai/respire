@@ -80,12 +80,6 @@ impl LocalParent {
         Ok(Some((parent, active)))
     }
 
-    pub(super) fn selected_parent(profile: &Path) -> Result<StoreScope> {
-        let (parent, active) = Self::load(profile)?.context("no verified parent")?;
-        ensure!(active.is_none(), "active device-only space");
-        Ok(parent.scope)
-    }
-
     pub(super) fn selected(profile: &Path) -> Result<Option<Self>> {
         service::validate_client_config()?;
         if service::data_dir().canonicalize()? != profile {
@@ -148,8 +142,11 @@ impl RuntimeLibrary<'_> {
         Ok(LocalParent::verified(profile)?.map(|parent| parent.scope.owner))
     }
 
-    pub(crate) fn with_local_sync_store<T>(profile: &Path,
+    /// Writable callers already hold the Runtime identity and execution fences.
+    /// Retain the verified child receipt and lease through the local callback.
+    pub fn with_local_sync_store<T>(profile: &Path, writable: bool,
         run: impl FnOnce(&LocalStore, &StoreScope) -> Result<T>) -> Result<T> {
+        let open = if writable { LocalStore::open_preview } else { LocalStore::open_read_only };
         let parent = LocalParent::verified(profile)?.context("missing local authority")?;
         let (_, active) = LocalParent::load(profile)?.context("missing local authority")?;
         if let Some(raw) = active {
@@ -158,9 +155,10 @@ impl RuntimeLibrary<'_> {
                     let database = store.database_path().context("missing child database")?;
                     let scope = parent.child(&raw, database.parent().context("missing child directory")?);
                     run(store, &scope)
-                }, LocalStore::open_read_only, false)?.context("active child unavailable")?
+                }, open, false)?.context("active child unavailable")?
         } else {
-            let store = LocalStore::open_read_only(&parent.scope.database)?;
+            let store = open(&parent.scope.database)?;
+            store.verified_store_owner(&parent.scope)?;
             run(&store, &parent.scope)
         }
     }
