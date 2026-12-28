@@ -50,7 +50,7 @@ framing, the request-driven cancellation fixture, large MCP message serializatio
 and a normal OS temp directory with spaces and a UTF-8 name. These checks
 require no TCP connection or installed Respire.
 On a host with TCP loopback access, run the full mock/prototype suite
-with `node --test test-cases/runner.test.mjs prototypes/mock-api/*.test.mjs`.
+with `node --test test-cases/runner.test.mjs test-cases/targets.test.mjs prototypes/mock-api/*.test.mjs`.
 The loopback walkthrough uses an actual TCP socket and a Mock Runtime.
 
 ## Compiled Runtime and Windows transport

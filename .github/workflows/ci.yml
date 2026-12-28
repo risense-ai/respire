@@ -309,7 +309,7 @@ jobs:
       - name: Validate documentation and test fixtures
         run: |
           node --test prototypes/mock-api/*.test.mjs
-          node --test test-cases/runner.test.mjs
+          node --test test-cases/runner.test.mjs test-cases/targets.test.mjs
           node --test scripts/e2e/cli-free-plugins.test.mjs
           node --test packages/plugin-runtime-clients/js/respire-runtime-client.test.mjs
           python3 -m unittest discover -s packages/plugin-runtime-clients/py -p "test_*.py"
