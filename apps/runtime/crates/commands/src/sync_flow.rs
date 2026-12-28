@@ -10,9 +10,7 @@ use std::sync::Mutex;
 use anyhow::{anyhow, Result};
 
 use respire_app::sync::SyncStats;
-use respire_app::transport::local::LocalStore;
-use respire_app::transport::remote::RemoteTransport;
-use respire_app::SessionKeys;
+use respire_app::login_transaction::local_binding::BoundSync;
 
 use crate::progress;
 // The worker face keeps its `rpc::` call spelling from the extraction source.
@@ -146,10 +144,11 @@ pub fn run_sync_attempts<T>(mut once: impl FnMut() -> Result<T>) -> Result<T> {
     Err(last.unwrap_or_else(|| anyhow!("sync failed")))
 }
 
-struct RuntimeSyncControl {
+struct RuntimeSyncControl<'a> {
+    binding: &'a BoundSync<'a>,
     generation: usize,
 }
-impl respire_app::sync::SyncControl for RuntimeSyncControl {
+impl respire_app::sync::SyncControl for RuntimeSyncControl<'_> {
     fn progress(&self, phase: &str) {
         match phase {
             "capabilities" => progress::phase("\u{534f}\u{5546}\u{540c}\u{6b65}\u{534f}\u{8bae}\u{ff1b}\u{7b49}\u{5f85}\u{670d}\u{52a1}\u{5668}", "Negotiating sync protocol; waiting for server"),
@@ -170,15 +169,13 @@ impl respire_app::sync::SyncControl for RuntimeSyncControl {
     }
     fn local<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
         if rpc::worker_active() {
-            rpc::sync_local(self.generation, action)
+            rpc::sync_local(self.generation, || self.binding.local(action))
         } else {
-            action()
+            self.binding.local(action)
         }
     }
     fn remote<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
-        if rpc::worker_active() {
-            rpc::check_sync_context(self.generation)?;
-        }
+        self.local(|| Ok(()))?;
         action()
     }
 }
@@ -189,28 +186,37 @@ pub fn sync_phase<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
         action()
     }
 }
+/// Offline inspection can show local versions and locked remote metadata.
+/// Requests that contact the server must have a verified binding.
+pub fn inspection_binding(
+    local: &respire_app::transport::local::LocalStore,
+    remote: bool,
+) -> Result<Option<BoundSync<'_>>> {
+    sync_phase(|| match BoundSync::open(local) {
+        Ok(binding) => Ok(Some(binding)),
+        Err(error) if remote => Err(error),
+        Err(_) => Ok(None),
+    })
+}
+
 pub fn sync_with_retry(
-    session: &SessionKeys,
-    local: &LocalStore,
-    remote: &RemoteTransport,
+    binding: &BoundSync<'_>,
 ) -> Result<SyncStats> {
-    let boundary = sync_phase(|| local.outgoing_boundary())?;
+    let boundary = sync_phase(|| binding.store.outgoing_boundary())?;
     let boundary = rpc::sync_boundary().unwrap_or(boundary);
-    run_sync_attempts(|| sync_tracked_boundary(session, local, remote, boundary))
+    run_sync_attempts(|| sync_tracked_boundary(binding, boundary))
 }
 
 pub fn sync_tracked(
-    session: &SessionKeys,
-    local: &LocalStore,
-    remote: &RemoteTransport,
+    binding: &BoundSync<'_>,
 ) -> Result<SyncStats> {
-    let boundary = sync_phase(|| local.outgoing_boundary())?;
+    let boundary = sync_phase(|| binding.store.outgoing_boundary())?;
     let boundary = rpc::sync_boundary().unwrap_or(boundary);
-    sync_tracked_boundary(session, local, remote, boundary)
+    sync_tracked_boundary(binding, boundary)
 }
 
 pub fn read_remote_sync_history(
-    transport: &impl respire_app::transport::MemoryTransport,
+    binding: &BoundSync<'_>,
     epoch: &str,
     id: Option<&str>,
     op_id: Option<&str>,
@@ -220,7 +226,9 @@ pub fn read_remote_sync_history(
     let mut after = 0;
     let mut until = None;
     loop {
-        let page = transport.pull_v2(epoch, after, until, false)?;
+        use respire_app::transport::MemoryTransport;
+        sync_phase(|| binding.local(|| Ok(())))?;
+        let page = binding.remote.pull_v2(epoch, after, until, false)?;
         if page.epoch != epoch
             || page.cursor < after
             || page.cursor > page.until
@@ -258,9 +266,7 @@ pub fn read_remote_sync_history(
     Ok(history.into_iter().rev().collect())
 }
 pub fn sync_tracked_boundary(
-    session: &SessionKeys,
-    local: &LocalStore,
-    remote: &RemoteTransport,
+    binding: &BoundSync<'_>,
     boundary: i64,
 ) -> Result<SyncStats> {
     let generation = rpc::sync_generation();
@@ -272,9 +278,12 @@ pub fn sync_tracked_boundary(
             guard.generation = Some(generation);
         }
     }
-    let control = RuntimeSyncControl { generation };
-    let result = respire_app::sync::sync_controlled(session, local, remote, &control,
+    let control = RuntimeSyncControl { generation, binding };
+    let result = respire_app::sync::sync_controlled(&binding.keys, binding.store, &binding.remote, &control,
         rpc::worker_active().then_some(boundary));
+    if result.as_ref().is_err_and(|error| error.is::<respire_app::transport::remote::SyncExpired>()) {
+        sync_phase(|| binding.expire())?;
+    }
     record_sync_result(generation, Some(&result));
     result
 }

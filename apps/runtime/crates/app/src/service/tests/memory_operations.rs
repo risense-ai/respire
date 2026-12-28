@@ -1,8 +1,15 @@
+    struct TestIndex;
+    impl crate::memory::search::Embedder for TestIndex {
+        fn model_name(&self) -> &str { "m3" }
+        fn dims(&self) -> usize { 256 }
+        fn prepare(&self, entry: &MemoryEntry) -> Result<crate::core_sdk::Prepared> {
+            crate::memory::search::HashingEmbedder::default().prepare(entry)
+        }
+    }
+
     fn test_app(dir: &std::path::Path) -> anyhow::Result<App> {
-        let keys = crate::memory::SessionKeys::from_urk([7u8; 32])?;
-        let store = LocalStore::open(&dir.join("t.db"))?;
+        let store = crate::test_store::create(&dir.join("t.db"), "test")?;
         Ok(App {
-            keys,
             store,
             embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
         })
@@ -22,29 +29,25 @@
     fn recall_keeps_indexed_memories_available_during_sync() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let app = test_app(dir.path())?;
-        let (empty, pending) = recall_candidates(&app.store)?;
-        assert!(empty.is_empty());
+        let (empty, pending) = CandidateSource::recall(&app.store)?;
+        assert!(empty.eligible.is_empty());
         assert_eq!(pending, 0);
         let indexed = app.create(&important("indexed", "rust memory"))?;
         let mut incoming = app.create(&important("incoming", "rust memory"))?;
         incoming.updated_at = "2099-01-01T00:00:00Z".into();
         incoming.content = "synchronized rust memory".into();
-        let mut source = MemoryEngine::seal(&app.keys,
-            &crate::memory::search::HashingEmbedder::default(), &incoming, "fixture")?;
-        source.local_artifact.clear();
-        app.store.put_synced(&source)?;
-        let (ready, pending) = recall_candidates(&app.store)?;
+        app.store.index_record(&indexed.id, &TestIndex)?;
+        app.store.put_record(&crate::memory::model::LocalRecord::from_entry(&incoming, "fixture"))?;
+        let (ready, pending) = CandidateSource::recall(&app.store)?;
         assert_eq!(pending, 1);
-        assert_eq!(ready.len(), 1);
-        assert_eq!(ready[0].id, indexed.id);
+        assert_eq!(ready.eligible.len(), 1);
+        assert_eq!(ready.eligible[0].id, indexed.id);
         let hits = app.search("rust memory", 10, None)?;
         assert!(hits.iter().any(|hit| hit.entry.id == indexed.id));
         assert!(hits.iter().all(|hit| hit.entry.id != incoming.id));
-        assert_eq!(app.store.rebuild_index_with_progress(
-            &app.keys, &crate::memory::search::HashingEmbedder::default(), "m3", |_, _| Ok(())
-        )?, 1);
-        let (ready, pending) = recall_candidates(&app.store)?;
-        assert_eq!(ready.len(), 2);
+        app.store.index_record(&incoming.id, &TestIndex)?;
+        let (ready, pending) = CandidateSource::recall(&app.store)?;
+        assert_eq!(ready.eligible.len(), 2);
         assert_eq!(pending, 0);
         Ok(())
     }
@@ -55,16 +58,14 @@
         let app = test_app(dir.path())?;
         let mut memory = app.create(&important("source", "rust memory"))?;
         memory.updated_at = "2099-01-01T00:00:00Z".into();
-        let mut source = MemoryEngine::seal(&app.keys,
-            &crate::memory::search::HashingEmbedder::default(), &memory, "fixture")?;
-        source.local_artifact.clear();
-        app.store.put_synced(&source)?;
-        let error = recall_candidates(&app.store).err()
+        app.store.put_record(&crate::memory::model::LocalRecord::from_entry(&memory, "fixture"))?;
+        let error = CandidateSource::recall(&app.store).err()
             .ok_or_else(|| anyhow!("all-pending recall succeeded"))?;
         assert!(error.downcast_ref::<IndexPending>().is_some());
-        source.local_artifact = b"invalid artifact".to_vec();
-        app.store.put_inner(&source, false)?;
-        assert!(recall_candidates(&app.store).is_err());
+        app.store.index_record(&memory.id, &TestIndex)?;
+        let db = rusqlite::Connection::open(app.store.library_identity()?)?;
+        assert_eq!(db.execute("UPDATE core_artifacts SET artifact=x'01'", [])?, 1);
+        assert!(CandidateSource::recall(&app.store).is_err());
         Ok(())
     }
 
@@ -79,6 +80,8 @@
         })?;
         let status = app.status()?;
         assert_eq!(status.local_alive, 2);
+        app.store.index_record(&parent.id, &TestIndex)?;
+        app.store.index_record(&child.id, &TestIndex)?;
         let listed = app.list(10)?;
         assert!(!listed.is_empty());
         let found = app.search("rust memory", 5, None)?;
@@ -105,6 +108,7 @@
         assert!(app.delete(&child.id)?);
         let restored = app.restore(&child.id)?;
         assert_eq!(restored.id, child.id);
+        app.store.index_record(&child.id, &TestIndex)?;
         let _ = app.candidates("rust memory ownership")?;
         let members = subtree_members(&app.store.all(true)?, &parent.id);
         assert!(members.contains(&parent.id));
@@ -130,9 +134,10 @@
             assert!(error.downcast_ref::<crate::input_error::InputError>().is_some(), "{error:#}");
         }
         assert_eq!(serde_json::to_value(app.store.all(true)?)?, before);
-        // A cryptographic failure is still a runtime error, not malformed command input.
-        let wrong = App { keys: crate::memory::SessionKeys::from_urk([9; 32])?, store: app.store, embedder: app.embedder };
-        let error = wrong.restore(&child.id).err().ok_or_else(|| anyhow!("wrong key was accepted"))?;
+        // Storage failures are runtime errors even when input is valid.
+        let db = rusqlite::Connection::open(app.store.library_identity()?)?;
+        db.execute_batch("DROP TABLE memories")?;
+        let error = app.show(&child.id).err().context("malformed source was accepted")?;
         assert!(error.downcast_ref::<crate::input_error::InputError>().is_none());
         Ok(())
     }
@@ -140,13 +145,12 @@
     #[test]
     fn status_light_and_titles() -> anyhow::Result<()> {
         let _isolate = crate::test_lock::Isolate::new()?;
-        open_store()?.refresh_status_snapshot()?;
+        crate::test_store::create(&database_path(&data_dir())?, "local")?.refresh_status_snapshot()?;
         let info = status_light()?;
         assert_eq!(info.local_total, 0);
         assert_eq!(derive_title("\u{3010}\u{7ecf}\u{9a8c}\u{3011}first line\nsecond"), "first line");
         assert_eq!(derive_title(""), "(untitled)");
         assert!(diary_mode() == "concise" || diary_mode() == "verbose");
-        open_store()?.install_structured_source()?;
         let _deferred = respire_core_sdk::defer_indexing();
         let snapshot = r#"[{"id":"parent","content":"unique parent","title":"parent"},{"id":"child","content":"unique child","parent_id":"parent"},{"id":"parent-copy","content":"unique parent"},{"id":"new-child","content":"third body","parent_id":"parent-copy","see_also":["parent","parent-copy"]},{"id":"parent","content":"unique parent"}]"#;
         let first = import_json_text(snapshot)?;
@@ -173,5 +177,23 @@
         let replacement = entries.iter().find(|entry| entry.content == "fourth body").ok_or_else(|| anyhow!("replacement missing"))?;
         assert_eq!(parent.superseded_by, replacement.id);
         assert!(parent.see_also.contains(&replacement.id));
+        Ok(())
+    }
+
+    #[test]
+    fn import_preserves_ordered_links_and_rejects_conflicting_replacements() -> anyhow::Result<()> {
+        let _isolate = crate::test_lock::Isolate::new()?;
+        let store = crate::test_store::create(&database_path(&data_dir())?, "local")?;
+        let _deferred = respire_core_sdk::defer_indexing();
+        let invalid = r#"[{"id":"a","content":"one","superseded_by":"b"},{"id":"b","content":"two"}]"#;
+        assert!(import_json_text(invalid).is_err());
+        assert!(store.all(true)?.is_empty());
+        let snapshot = r#"[{"id":"a","content":"one","see_also":["c","b","c"]},{"id":"b","content":"two"},{"id":"c","content":"three"}]"#;
+        assert_eq!(import_json_text(snapshot)?.imported, 3);
+        let rows = export_json_from_store(&store)?;
+        let find = |body| rows.iter().find(|row| row.content == body).context("missing imported row");
+        let b = find("two")?.id.clone();
+        let c = find("three")?.id.clone();
+        assert_eq!(find("one")?.see_also, [c.clone(), b, c]);
         Ok(())
     }

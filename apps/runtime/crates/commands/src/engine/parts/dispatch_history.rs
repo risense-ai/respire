@@ -1,10 +1,7 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             let full = match id.as_deref() {
-                Some(i) => {
-                    let all = store.all(true)?;
-                    Some(respire_app::service::resolve_prefix(&all, i)?)
-                }
+                Some(i) => Some(service::resolve_local_id(&store, i)?),
                 None => None,
             };
             let rows = store.entry_audit(full.as_deref(), limit)?;

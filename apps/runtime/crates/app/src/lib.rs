@@ -47,3 +47,9 @@ pub use transport::MemoryTransport;
 
 /// Compatibility version exported for server health responses.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+use crate::transport::local as fixture_local;
+#[cfg(test)]
+#[path = "../../test_store.rs"]
+mod test_store;

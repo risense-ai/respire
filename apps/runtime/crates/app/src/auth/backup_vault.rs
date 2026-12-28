@@ -4,7 +4,21 @@ use crate::snapshot::{
     backup_archive::{self, AuthenticatedBackupHeader, BackupArchiveHeader},
     Manifest,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
+
+impl RuntimeLibrary<'_> {
+    // Only an explicit encrypted archive operation may borrow a supplied
+    // session for an upgraded owner. Local readiness never consults it.
+    fn backup_keys(&self) -> Result<std::borrow::Cow<'_, super::SessionKeys>> {
+        if let Some(keys) = self.0 {
+            return Ok(std::borrow::Cow::Borrowed(keys));
+        }
+        let session = super::verified_session(self.2)?
+            .filter(|session| session.owner.as_deref() == Some(self.1))
+            .context("matching backup Vault required")?;
+        Ok(std::borrow::Cow::Owned(session.keys))
+    }
+}
 
 impl RuntimeLibrary<'_> {
     /// Use only the selected Runtime Vault. The request cannot supply an
@@ -13,13 +27,13 @@ impl RuntimeLibrary<'_> {
         &self,
         header: BackupArchiveHeader,
     ) -> Result<AuthenticatedBackupHeader> {
-        header.authenticate(self.0, self.1)
+        header.authenticate(self.backup_keys()?.as_ref(), self.1)
     }
 
     /// Seal a manifest produced by the selected local backup workflow.
     /// Does not sign arbitrary challenges or export a Vault key.
     pub fn seal_backup_manifest_header(&self, manifest: &Manifest) -> Result<Vec<u8>> {
-        backup_archive::encode_header(self.0, self.1, manifest)
+        backup_archive::encode_header(self.backup_keys()?.as_ref(), self.1, manifest)
     }
 
     /// Copy, strip local grants from, and seal one selected database into `stage_path`.
@@ -28,7 +42,7 @@ impl RuntimeLibrary<'_> {
         live_database: &std::path::Path,
         stage_path: &std::path::Path,
     ) -> Result<Vec<u8>> {
-        backup_archive::seal_database_header(self.0, self.1, live_database, stage_path)
+        backup_archive::seal_database_header(self.backup_keys()?.as_ref(), self.1, live_database, stage_path)
     }
 
     /// Re-verify a staged archive against the active Vault and atomically apply it to `store`.
@@ -39,7 +53,7 @@ impl RuntimeLibrary<'_> {
         manifest: &Manifest,
         store: &crate::transport::local::LocalStore,
     ) -> Result<crate::transport::local::RestoreOutcome> {
-        backup_archive::restore_verified_stage(self.0, self.1, live_database, staged, manifest, store)
+        backup_archive::restore_verified_stage(self.backup_keys()?.as_ref(), self.1, live_database, staged, manifest, store)
     }
 }
 
@@ -51,7 +65,7 @@ impl RuntimeLibrary<'_> {
         &self,
         draft: &backup_archive::BackupExportDraft,
     ) -> Result<backup_archive::BackupSnapshotProof> {
-        draft.prove(self.0, self.1)
+        draft.prove(self.backup_keys()?.as_ref(), self.1)
     }
 
     /// Enforce the same Vault lineage between detached processing and wire
@@ -60,11 +74,12 @@ impl RuntimeLibrary<'_> {
         &self,
         ready: &backup_archive::BackupExportReady,
     ) -> Result<backup_archive::SealedBackupExportHeader> {
-        ready.verify_lineage(self.0)?;
+        let keys = self.backup_keys()?;
+        ready.verify_lineage(keys.as_ref())?;
         let manifest = ready.manifest();
         backup_archive::SealedBackupExportHeader::for_manifest(
             manifest,
-            self.seal_backup_manifest_header(manifest)?,
+            backup_archive::encode_header(keys.as_ref(), self.1, manifest)?,
         )
     }
 }
@@ -103,10 +118,10 @@ mod tests {
         let legacy = SessionKeys::from_legacy_urk([7; 32])?;
         let wrong = SessionKeys::from_urk([8; 32])?;
         let profile = Path::new("synthetic-profile");
-        let source = RuntimeLibrary(&current, "alice", profile);
-        let reader = RuntimeLibrary(&legacy, "alice", profile);
-        let wrong_account = RuntimeLibrary(&current, "other", profile);
-        let wrong_vault = RuntimeLibrary(&wrong, "alice", profile);
+        let source = RuntimeLibrary::legacy(&current, "alice", profile);
+        let reader = RuntimeLibrary::legacy(&legacy, "alice", profile);
+        let wrong_account = RuntimeLibrary::legacy(&current, "other", profile);
+        let wrong_vault = RuntimeLibrary::legacy(&wrong, "alice", profile);
         assert!(wrong_account.seal_backup_manifest_header(&manifest).is_err());
 
         let mut wire = source.seal_backup_manifest_header(&manifest)?;
@@ -137,9 +152,9 @@ mod tests {
         db.execute_batch("INSERT INTO meta(key,value) VALUES ('backup-fixture','selected');")?;
         let keys = SessionKeys::from_urk([7; 32])?;
         let other = SessionKeys::from_urk([8; 32])?;
-        let authority = RuntimeLibrary(&keys, "alice", &profile);
-        let wrong_key = RuntimeLibrary(&other, "alice", &profile);
-        let wrong_account = RuntimeLibrary(&keys, "bob", &profile);
+        let authority = RuntimeLibrary::legacy(&keys, "alice", &profile);
+        let wrong_key = RuntimeLibrary::legacy(&other, "alice", &profile);
+        let wrong_account = RuntimeLibrary::legacy(&keys, "bob", &profile);
         let make_ready = || -> Result<_> {
             let copy = store.prepare_backup_export(&profile)?.copy(|| Ok(()))?;
             let draft = backup_archive::BackupExportDraft::new(copy)?;

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 
 use respire_app::auth;
+use respire_app::login_transaction::local_binding::BoundSync;
 use respire_app::env;
 use respire_app::service;
 use respire_app::transport::local::LocalStore;
@@ -29,6 +30,20 @@ pub fn build_transport() -> Result<Arc<dyn MemoryTransport>> {
 
 pub fn build_local() -> Result<LocalStore> {
     respire_app::service::open_store()
+}
+
+fn selected_store() -> Result<LocalStore> {
+    let store = build_local()?;
+    store.local_owner()?;
+    Ok(store)
+}
+
+fn selected_app() -> Result<service::App> {
+    // Tree and material commands use App's store operations without inference.
+    let _deferred = respire_app::core_sdk::defer_indexing();
+    let app = service::App::open()?;
+    app.store.local_owner()?;
+    Ok(app)
 }
 
 /// Remote config: session.json first (addr/token written by client login), then env vars.
@@ -142,10 +157,9 @@ use crate::rpc_worker as rpc;
 use crate::runtime_policy;
 use crate::skill;
 use crate::sync_flow::{
-    read_remote_sync_history, run_sync_attempts, sync_live, sync_phase, sync_tracked,
-    sync_tracked_boundary, sync_with_retry,
+    read_remote_sync_history, sync_live, sync_phase, sync_tracked, sync_with_retry,
 };
-use crate::util::{current_user, dev_label, list_since_bound, local_day_of, now_stamp, short_id};
+use crate::util::{dev_label, list_since_bound, local_day_of, now_stamp, short_id};
 
 pub static DIRECT_MODE: AtomicBool = AtomicBool::new(false);
 
@@ -338,7 +352,7 @@ pub fn run_resort(
         }
     }
     let spec = spec.ok_or_else(|| respire_app::input_error::InputError("need --spec (or --status to inspect the counter / --reset to zero it / --threshold to set it)".into()))?;
-    let store = build_local()?;
+    let store = selected_store()?;
     let v: serde_json::Value = serde_json::from_str(spec).map_err(|e| {
         respire_app::input_error::InputError(format!("spec JSON failed to parse: {e} (shape {{\"ops\":[{{\"id\":\"child\",\"parent\":\"parent\"}}]}})"))
     })?;
@@ -476,8 +490,7 @@ mod dedup_candidates_ready_tests {
     #[test]
     fn dedup_candidates_ready_ignores_unindexed_trivial_and_fails_closed_for_important() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("test.db"))?;
-        store.install_structured_source()?;
+        let store = crate::test_store::create(&dir.path().join("test.db"), "test")?;
 
         let imp_entry = respire_app::MemoryEntry {
             id: "imp-1".into(),
@@ -520,3 +533,7 @@ mod dedup_candidates_ready_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "engine/parts/keyless_tests.rs"]
+mod keyless_tests;

@@ -1,5 +1,5 @@
 //! Discovery uses the same identity and profile as the serving Runtime.
-use super::{owner_control, transport, Problem, V1Result, V1State};
+use super::{owner_control, transport, V1Result, V1State};
 use axum::{
     extract::{ConnectInfo, Request},
     http::StatusCode,
@@ -7,7 +7,6 @@ use axum::{
     Extension,
 };
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 pub(super) static HEALTH_BUDGET: Semaphore = Semaphore::const_new(16);
@@ -18,64 +17,94 @@ pub(super) async fn get(
     request: Request,
 ) -> V1Result<Response> {
     let (parts, _) = request.into_parts();
-    let authenticated = match transport::require_local_bearer_on(
+    let generation = crate::rpc_worker::wire_generation();
+    let credential = match transport::require_local_bearer_on(
         &parts, peer, state.bound, &HEALTH_BUDGET,
     ).await {
-        Ok(_) => true,
-        Err(problem) if problem.body()["code"] == "unauthorized" => false,
+        Ok(credential) => Some(credential),
+        Err(problem) if peer.ip().is_loopback() && problem.body()["code"] == "unauthorized" => None,
         Err(problem) => return Err(problem),
     };
     let value = owner_control::bounded_on(&HEALTH_BUDGET, move || {
         let Some((status, instance)) = crate::rpc_serve::v1_health_identity() else {
             return Err(transport::unavailable());
         };
+        let store = crate::rpc_serve::store_state();
         let mut value = json!({"pid": std::process::id(),
-            "generation":crate::rpc_worker::wire_generation(),
-            "store_ready":crate::rpc_serve::store_ready()});
+            "generation":generation, "store_ready":store.ready()});
         let ready = status == "ready";
-        let capabilities = capabilities(
+        let mut capabilities = capabilities(
             status,
             ready && owner_control::capable(),
             ready && owner_control::dispatch_live()
                 && transport::has_live_scope_for(peer.ip().is_loopback(), state.allow_lan),
         );
+        let supports_readiness = peer.ip().is_loopback() && status != "starting";
+        if supports_readiness {
+            capabilities.push("readiness.v1");
+            if owner_control::dispatch_live() {
+                capabilities.push("library.create.v1");
+                capabilities.push("library.migrate.v1");
+                capabilities.push("sync.bind.v1");
+            }
+        }
         value["status"] = json!(status);
         value["instance_id"] = json!(instance);
         value["capabilities"] = json!(capabilities);
-        if !authenticated {
+        let Some(credential) = credential else {
             return Ok(value);
-        }
+        };
         value["inference"] = crate::rpc_serve::inference_health_status();
         let configured = respire_app::service::data_dir();
         let profile = match configured.canonicalize() {
             Ok(profile) => profile,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && status != "ready" => configured,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && status != "ready" => configured.clone(),
             Err(_) => return Err(transport::unavailable()),
         };
         value["data_dir"] = json!(&profile);
         value["workspace_mode"] = json!(respire_app::service::workspace_mode());
-        let session = match std::fs::read(profile.join("session.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Problem::new(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable", "Session unavailable"))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
-            Err(_) => return Err(Problem::new(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable", "Session unavailable")),
-        };
-        let user = session.get("user").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-        let account = match user {
-            Some(user) => Some(hex::encode(Sha256::digest(user.as_bytes()))),
-            None => match profile.canonicalize() {
-                Ok(path) => Some(hex::encode(Sha256::digest(path.display().to_string().as_bytes()))),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(_) => return Err(transport::unavailable()),
-            },
-        };
-        value["account_id"] = json!(account);
+        value["account_id"] = json!(crate::rpc_serve::profile_identity(&profile));
         value["local_total"] = if status == "ready" && value["store_ready"] == true {
-            let path = respire_app::service::database_path(&respire_app::service::data_dir()).map_err(|_| transport::unavailable())?;
+            let path = respire_app::service::database_path(&configured).map_err(|_| transport::unavailable())?;
             local_total(&path)?
         } else { serde_json::Value::Null };
+        if supports_readiness && matches!(credential, transport::AuthCred::LocalBearer(_)) {
+            if crate::rpc_serve::verified_health_profile().as_ref() != Some(&profile) {
+                return Err(transport::unavailable());
+            }
+            if !transport::bearer_is_current(&credential) {
+                return Err(transport::unauthorized());
+            }
+            let disabled = respire_app::service::off_mode() || crate::host_hooks::background_paused();
+            let _scope = crate::rpc_serve::SCOPE_EXECUTION.try_read().map_err(|_| transport::unavailable())?;
+            if generation != crate::rpc_worker::wire_generation()
+                || store != crate::rpc_serve::store_state()
+                || crate::rpc_serve::v1_health_identity() != Some((status, instance))
+            {
+                return Err(transport::unavailable());
+            }
+            let sync = if !disabled && store == crate::rpc_serve::StoreState::Structured {
+                respire_app::auth::sync_readiness(&profile).unwrap_or("unavailable")
+            } else {
+                "unavailable"
+            };
+            value["readiness"] = readiness(store, disabled, sync);
+        }
         Ok(value)
     }).await?;
     transport::json_response(StatusCode::OK, value)
+}
+
+fn readiness(store: crate::rpc_serve::StoreState, disabled: bool, sync: &str) -> serde_json::Value {
+    use crate::rpc_serve::StoreState;
+    let (local, migration) = match store {
+        _ if disabled => ("unavailable", "unknown"),
+        StoreState::Unavailable => ("unavailable", "unknown"),
+        StoreState::Uninitialized => ("uninitialized", "unknown"),
+        StoreState::LockedLegacy => ("locked", "required"),
+        StoreState::Structured => ("ready", "none"),
+    };
+    json!({"local": local, "migration": migration, "sync": sync})
 }
 
 fn local_total(path: &std::path::Path) -> V1Result<serde_json::Value> {

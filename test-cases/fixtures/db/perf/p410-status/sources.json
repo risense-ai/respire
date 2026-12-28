@@ -1,0 +1,22 @@
+{
+  "parent": "db088521767dc9398e00fe73100de7a18fa8aa37",
+  "branch": "task/p410status",
+  "sources": [
+    {
+      "path": "apps/runtime/crates/commands/src/rpc_serve/parts/endpoint_identity.rs",
+      "sha256": "fbf7769419630b6a007d0f08fe75f672f2aabf692ba02d2f7f9cd2c57b48e619"
+    },
+    {
+      "path": "apps/runtime/crates/commands/src/runtime_http/v1/light_snapshot.rs",
+      "sha256": "16a9b7a494b6d64902572b690043b21a14380c85a7d118b4a241540e9aba2d2f"
+    },
+    {
+      "path": "apps/runtime/crates/commands/src/runtime_http/v1/light_snapshot/benchmark.rs",
+      "sha256": "98044e86545f658f0b4c127b936e3b56ff80e80b4ce5fc88b44a6068320a69d1"
+    }
+  ],
+  "controlPublisherSha256": "015c064003d3046d4e291bcd39fbe2236b6e379a379ff2e860ec92c46cc7cc99",
+  "nativeBinary": "target/p410/debug/deps/respire_commands-5f6a848bebc202f3.exe",
+  "nativeBinarySha256": "f1e65585a8ecb96b139eab4598025b48e6a8a29b0024db021f0600c106da3fae",
+  "measuredUtc": "2026-12-28T09:25:27.4920412Z"
+}

@@ -17,6 +17,12 @@ use serde_json::{json, Value};
 mod lan_token;
 pub use lan_token::{has_persistent_lan_token, local_lan_token_source, reset_lan_token, revoke_lan_token};
 
+mod library;
+pub use library::create_library;
+
+mod readiness;
+pub use readiness::{scoped_health, structured_store_ready};
+
 mod api;
 pub use api::command_roundtrip;
 pub use api::{openapi_client, openapi_health, openapi_optional};
@@ -231,14 +237,19 @@ pub fn pid_is_respire(pid: u32) -> bool {
 pub fn load_or_create_token() -> Result<String> {
     crate::runtime_policy::require_host("creating runtime credentials")?;
     if let Some(existing) = read_token()? {
-        if respire_client_host::env::var("RSRS_RPC_TOKEN").is_ok() {
-            return Ok(existing);
-        }
         return Ok(existing);
     }
     let generated = respire_client_host::credential::generate_runtime_token()?;
-    persist_token(&generated)?;
-    Ok(generated)
+    let path = token_path();
+    match publish_token(&path, &generated, respire_spawn::durable::publish_new_file) {
+        Ok(()) => Ok(generated),
+        Err(error) if error.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists) => {
+            check_token_paths(path.parent().context("missing token parent")?, &path)?;
+            read_token_file(&path)?.context("concurrent Runtime token disappeared")
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn persist_token(token: &str) -> Result<()> {
@@ -246,6 +257,14 @@ pub fn persist_token(token: &str) -> Result<()> {
 }
 
 fn persist_token_file(path: &Path, token: &str) -> Result<()> {
+    publish_token(path, token, respire_spawn::durable::replace_file)
+}
+
+fn publish_token(
+    path: &Path,
+    token: &str,
+    publish: fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
     let parent = path.parent().context("token path has no parent")?;
     fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
     check_token_paths(parent, path)?;
@@ -270,8 +289,7 @@ fn persist_token_file(path: &Path, token: &str) -> Result<()> {
         .with_context(|| format!("cannot write and sync {}", staging.display()))
         .and_then(|()| check_token_paths(parent, path))
         .and_then(|()| {
-            respire_spawn::durable::replace_file(&staging, path)
-                .with_context(|| format!("cannot replace {}", path.display()))
+            publish(&staging, path).with_context(|| format!("cannot publish {}", path.display()))
         });
     if let Err(error) = result {
         return match fs::remove_file(&staging) {
@@ -337,6 +355,7 @@ pub use respire_client_host::version_cmp;
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
         .timeout_connect(Duration::from_secs(2))
         .timeout(HTTP_TIMEOUT)
         .redirects(0)

@@ -42,6 +42,28 @@ The JavaScript tests execute production frontend code with synthetic DOM and
 backend fixtures. They do not validate a real browser or native Wails window.
 Native Runtime integration tests require separately supplied fixture artifacts.
 
+## Preview local library and first sync
+
+The selected library owner and the cloud account are separate identities.
+Client2 confirms both, plus the server, selected profile, space and Runtime
+generation, before requesting first sync. Runtime authorizes binding and owns
+the initial pull, collision handling and queue admission. A fresh local owner
+must not be replaced with the cloud user hash in the library selection check.
+
+Login and registration use Runtime's host-control transaction. Runtime may
+select another account directory; the authentication dialog discloses this
+before submission. The original library stays on the device. Inspect the
+selected directory after login before confirming Link library to sync. Client2
+does not move databases or override Runtime's selection to attach a session.
+
+`scripts/test-sync-bind-e2e.mjs` covers fresh and migrated owner shapes in English
+and Chinese, including disclosure, cancellation, stale confirmation and restart.
+`TestExplicitSyncBinding` checks the host request against synthetic loopback
+responses. These checks do not qualify actual conversion, native credential
+custody or a real login-to-binding transaction. Rerun real-binary evidence after
+the #405 prerequisites independently pass; the Preview draft grants no gate
+approval or integration authorization.
+
 ## macOS signing and notarization
 
 `scripts/macos-signing.sh` owns Developer ID signing and notarization for the

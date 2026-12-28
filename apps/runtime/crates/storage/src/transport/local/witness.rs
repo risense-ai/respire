@@ -5,6 +5,9 @@ use anyhow::Result;
 use rusqlite::{functions::FunctionFlags, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+#[path = "structured_source.rs"]
+mod structured_source;
+
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 fn hash(domain: &[u8], payload: &[u8]) -> String {
     let mut digest = Sha256::new();
@@ -44,6 +47,11 @@ pub fn register_witness_functions(connection: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
+    connection.create_scalar_function("rsrs_witness_source_v2", 1, flags, |context| {
+        let input = context.get_raw(0).as_str()?;
+        let digest = hash(b"rsrs:witness:source:v2\0", input.as_bytes());
+        Ok(format!("v2:{digest}"))
+    })?;
     connection.create_scalar_function("rsrs_witness_source_v1", 18, flags, |context| {
         let fields = (0..18)
             .map(|index| context.get::<Option<String>>(index))
@@ -90,22 +98,26 @@ impl LocalStore {
     /// Pure local verification. A rewritten whole chain, removed tail or database
     /// rollback is not detectable without an independently retained checkpoint.
     pub fn witness_verify(&self) -> Result<WitnessReport> {
-        let transaction = self
-            .connection
+        WitnessReport::verify(&self.connection)
+    }
+}
+
+impl WitnessReport {
+    pub(super) fn verify(connection: &Connection) -> Result<Self> {
+        let transaction = connection
             .is_autocommit()
-            .then(|| self.connection.unchecked_transaction())
+            .then(|| connection.unchecked_transaction())
             .transpose()?;
-        let library: Option<String> = self
-            .connection
+        let library: Option<String> = connection
             .query_row(
-                "SELECT value FROM meta WHERE key='witness_library_id_v1'",
+                "SELECT value FROM main.meta WHERE key='witness_library_id_v1'",
                 [],
                 |row| row.get(0),
             )
             .optional()?;
         let library =
             library.ok_or_else(|| anyhow::anyhow!("witness schema is not initialized"))?;
-        let mut statement=self.connection.prepare("SELECT schema_version,library_id,seq,ts,action,entry_id,previous_entry_id,before_digest,after_digest,prev,hash FROM witness_log ORDER BY seq")?;
+        let mut statement=connection.prepare("SELECT schema_version,library_id,seq,ts,action,entry_id,previous_entry_id,before_digest,after_digest,prev,hash FROM main.witness_log ORDER BY seq")?;
         let mut rows = statement.query([])?;
         let mut report = WitnessReport {
             count: 0,

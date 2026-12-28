@@ -8,7 +8,7 @@ use axum::{
     http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
 };
-use respire_app::{memory::search::Embedder, transport::local::LocalStore, MemoryTransport};
+use respire_app::{memory::search::Embedder, transport::local::LocalStore};
 use serde_json::json;
 
 fn json_headers() -> HeaderMap {
@@ -238,7 +238,7 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
 
     use sha2::{Digest, Sha256};
     let root = respire_app::service::data_dir();
-    let (password, urk, salt, wrapped, nonce) = respire_app::auth::new_vault_v4()?;
+    let (password, _urk, salt, wrapped, nonce) = respire_app::auth::new_vault_v4()?;
     std::env::set_var("RSRS_SUPER", &password);
     let session_data = json!({
         "user": "sse-fixture",
@@ -259,17 +259,17 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
         legacy_secret: None,
         provider_credentials: Vec::new(),
     })?;
+    crate::runtime_http::migrate_fixture_library()?;
     let lock = respire_app::lock::LibraryLock::acquire(&root, std::time::Duration::from_secs(5))?;
-    let (target, vault, stored, selection) =
+    let (target, vault, record, selection) =
         respire_app::auth::with_runtime_library(&root, |_, _, lib| -> anyhow::Result<_> {
             let created = lib.create_device_space(&lock, "rebuild-local".into(), || true, || true)?;
             let val = serde_json::to_value(&created)?;
             let id = val["id"].as_str().ok_or_else(|| anyhow::anyhow!("missing id"))?.to_owned();
             let target = lib.device_space_target(&lock, &id)?;
             let vault = lib.model_switch_vault();
-            let store = LocalStore::open(&root.join("onememory.db"))?;
+            let store = LocalStore::open_existing(&respire_app::service::database_path(&root)?)?;
             let selection = store.active_selection()?;
-            let keys = respire_app::SessionKeys::from_urk(urk)?;
             let entry = respire_app::MemoryEntry {
                 metadata: Default::default(), unknown_fields: Default::default(),
                 id: "device-rebuild-mem".into(), kind: respire_app::Kind::Context, tags: vec![],
@@ -280,13 +280,8 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
                 device: "fixture".into(), modified_by: "fixture".into(),
                 supersedes: String::new(), superseded_by: String::new(), see_also: vec![],
             };
-            let stored = respire_app::MemoryEngine::seal(
-                &keys,
-                &respire_app::core_sdk::search::HashingEmbedder::new(8),
-                &entry,
-                "fixture",
-            )?;
-            Ok((target, vault, stored, selection))
+            let record = respire_protocol::LocalRecord::from_entry(&entry, "fixture");
+            Ok((target, vault, record, selection))
         })?
         .ok_or_else(|| anyhow::anyhow!("runtime library unavailable"))??;
     drop(lock);
@@ -306,11 +301,21 @@ fn device_local_rebuild_uses_scoped_index_root_and_ownership_lock() -> anyhow::R
 
     std::thread::spawn(move || -> anyhow::Result<()> {
         respire_app::core_sdk::profiles::scoped(selection, || -> anyhow::Result<()> {
-            let put_ok = vault
-                .with_device_space_store(&target, || true, |store| store.put(&stored))?
+            vault
+                .with_device_space_store(&target, || true, |store| {
+                    assert!(store.has_structured_records()?);
+                    store.put_record(&record)
+                })?
                 .ok_or_else(|| anyhow::anyhow!("missing device space"))??;
-            assert!(put_ok);
-            let embedder = respire_app::core_sdk::search::HashingEmbedder::new(16);
+            struct FixtureIndex;
+            impl Embedder for FixtureIndex {
+                fn model_name(&self) -> &str { "m3" }
+                fn dims(&self) -> usize { 16 }
+                fn prepare(&self, entry: &respire_app::MemoryEntry) -> anyhow::Result<respire_app::core_sdk::Prepared> {
+                    respire_app::core_sdk::search::HashingEmbedder::new(self.dims()).prepare(entry)
+                }
+            }
+            let embedder = FixtureIndex;
             let (reembedded, device_dir) = vault
                 .with_device_space_store(&target, || true, |store| {
                     let count = vault.rebuild_index_with_progress(

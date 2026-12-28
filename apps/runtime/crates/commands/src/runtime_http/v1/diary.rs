@@ -150,18 +150,27 @@ fn diary_append_preserves_structured_body_and_legacy_evidence() -> anyhow::Resul
     let path = dir.path().join("memories.db");
     let date = "2026-12-17";
     let created = "2026-12-17T12:00:00.000Z";
-    let store = LocalStore::open(&path)?;
-    store.install_structured_source()?;
+    let store = LocalStore::create_preview(&path)?;
+    let root = dir.path().canonicalize()?;
+    let scope = respire_app::transport::local::StoreScope {
+        installation: root.clone(),
+        profile: root,
+        database: path.canonicalize()?,
+        generation: uuid::Uuid::new_v4().to_string(),
+        space: "fixture".into(),
+        owner: "alice".into(),
+    };
+    store.install_store_scope(&scope, None)?;
     let body = "long entry ".repeat(60);
     let first = append("alice", &store, date, body.clone(), created.into(), || true)?;
     // Simulate retained evidence on a converted row without requiring a Vault.
-    let mut row = store.active_memory_exact(&first.id)?.expect("daily track");
-    row.ciphertext = "legacy".into();
-    row.nonce = "nonce".into();
-    assert!(store.put_synced(&row)?);
+    rusqlite::Connection::open(&path)?.execute(
+        "UPDATE memories SET ciphertext='legacy',nonce='nonce' WHERE id=?1",
+        [&first.id],
+    )?;
     drop(store);
 
-    let store = LocalStore::open_existing(&path)?;
+    let store = LocalStore::open_preview(&path)?;
     assert!(append(
         "alice",
         &store,
@@ -181,11 +190,21 @@ fn diary_append_preserves_structured_body_and_legacy_evidence() -> anyhow::Resul
     )?;
     assert_eq!(next.id, first.id);
     drop(store);
-    let store = LocalStore::open_existing(&path)?;
+    let store = LocalStore::open_preview(&path)?;
     let saved = local_memory::read(&store, &first.id)?.expect("daily track");
     assert_eq!(saved.content, format!("{body}\nafter restart"));
-    let row = store.active_memory_exact(&first.id)?.expect("daily track");
-    assert_eq!(row.ciphertext, "legacy");
-    assert_eq!(row.nonce, "nonce");
+    let hits = respire_app::diary::search(&store, None, "after restart", 5, 4000, false)?;
+    let hit = hits.items.first().expect("converted diary hit");
+    assert_eq!(hit.source_id, first.id);
+    let fragment = respire_app::diary::read_fragment(
+        &store, None, &first.id, &hit.fragment_id, 0, 4000,
+    )?;
+    assert!(fragment.items[0].text.contains("after restart"));
+    let evidence: (String, String) = rusqlite::Connection::open(&path)?.query_row(
+        "SELECT ciphertext,nonce FROM memories WHERE id=?1",
+        [&first.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(evidence, ("legacy".into(), "nonce".into()));
     Ok(())
 }

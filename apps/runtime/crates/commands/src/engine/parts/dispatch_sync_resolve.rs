@@ -1,11 +1,10 @@
 {
-            let session = sync_phase(build_session)?;
             let local = sync_phase(build_local)?;
-            let remote = sync_phase(build_remote)?;
-            sync_tracked(&session, &local, &remote)?;
+            let binding = sync_phase(|| BoundSync::open(&local))?;
+            sync_tracked(&binding)?;
             sync_phase(|| {
                 local.queue_conflict_resolution(
-                    &session,
+                    &binding.keys,
                     &epoch,
                     rev,
                     head_rev,
@@ -13,7 +12,7 @@
                     content.as_deref(),
                 )
             })?;
-            let stats = sync_tracked(&session, &local, &remote)?;
+            let stats = sync_tracked(&binding)?;
             let processed = sync_phase(|| local.processed_conflict_action(&epoch, rev))?;
             emit_result(ResultEnvelope::new(
                 "sync-resolve",

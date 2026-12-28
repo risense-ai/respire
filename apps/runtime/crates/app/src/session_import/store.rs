@@ -177,11 +177,9 @@ mod tests {
     fn fixture(count: usize) -> Result<(crate::test_lock::Isolate, App, Vec<MemoryEntry>)> {
         let isolate = crate::test_lock::Isolate::new()?;
         let app = App {
-            keys: crate::memory::SessionKeys::from_urk([7; 32])?,
-            store: crate::transport::local::LocalStore::open(&isolate.path().join("fixture.db"))?,
+            store: crate::test_store::create(&isolate.path().join("fixture.db"), "test")?,
             embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
         };
-        app.store.install_structured_source()?;
         let entries = (0..count)
             .map(|index| {
                 let mut entry = session_entry(

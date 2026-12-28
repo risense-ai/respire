@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 mod compatibility;
 #[path = "v1/health.rs"]
 mod health;
+mod library;
 #[path = "v1/diagnostics.rs"]
 mod diagnostics;
 #[path = "v1/materials.rs"]
@@ -93,6 +94,12 @@ pub(super) fn router_with_lan(bound: SocketAddr, allow_lan: bool) -> Router {
         .method_not_allowed_fallback(method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), admit))
         .with_state(state.clone())
+        .merge(bind(Router::new(), RouteSpec::new(Verb::Post, "/v1/library/create", "createLocalLibrary"),
+            move |ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>, request: Request|
+                library::initialize(library::Action::Create, request, peer, bound)))
+        .merge(bind(Router::new(), RouteSpec::new(Verb::Post, "/v1/library/migrate", "migrateLocalLibrary"),
+            move |ConnectInfo(crate::network::Peer(peer)): ConnectInfo<crate::network::Peer>, request: Request|
+                library::initialize(library::Action::Migrate, request, peer, bound)))
         .merge(owner_handshake::routes(bound))
         .merge(owner_routes::routes(state.clone()))
         .merge(bind(Router::new(), RouteSpec::new(Verb::Post, "/v1/host/transactions/logout", "executeLogoutTransaction"),

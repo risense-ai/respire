@@ -5,7 +5,71 @@ Hosts the CLI, TUI, `rsrs mcp` stdio bridge, IDE injection, and independent Runt
 - Owns an independent `Cargo.toml` and `Cargo.lock`;
 - Does not link `apps/runtime`, `apps/core`, `storage`, `core-sdk`, `app`, or `axum`;
 - Still retains the legacy host HTTP boundary and host safety mechanisms described in the migration status. The import is not ready for final acceptance;
-- Uses the frozen legacy protocol and HTTP transport. Frozen operation inspection uses the generated Rust SDK. Other commands retain their legacy transports.
+- Uses the frozen legacy protocol and HTTP transport. Operation inspection and explicit library creation use the generated Rust SDK.
+
+### Create a local library in Preview
+
+Run `rsrs --json library-create --profile <absolute-profile-directory>` to
+confirm the selected profile. Memories are stored in plaintext. Anyone with
+read access to the library or a portable backup can read them.
+
+The running local Runtime must publish its endpoint, accept the existing
+loopback bearer and report an uninitialized library with `readiness.v1` and
+`library.create.v1`. After an uncertain reply the CLI checks health once.
+Review `summary.local` and the selected profile before issuing another write.
+
+### Preview backups and external SQLite readers
+
+Use `rsrs --client-only backup portable.db` against a verified owned Runtime,
+with an unused path in a private directory.
+Runtime includes committed WAL changes. Anyone with file access can read
+plaintext, including retained history. The standalone copy excludes access
+grants and the original store handoff. Keep the original database, private
+rollback image and ownership records together for recovery.
+
+An external agent can read a complete snapshot with stock Python and SQLite.
+Pass the backup path as the first argument to this script.
+
+```python
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+uri = Path(sys.argv[1]).resolve(strict=True).as_uri() + "?mode=ro"
+with closing(sqlite3.connect(uri, uri=True)) as db:
+    for row in db.execute("""
+        SELECT id, title, content, kind, tags, project, importance, parent_id,
+               created_at, updated_at
+        FROM memory_entries ORDER BY id
+    """):
+        print(row)
+```
+
+The view returns active rows with full content. A live reader needs access
+to the WAL and shared memory. Reopen to see later commits. If access fails,
+use a fresh Runtime backup. Copying the live main file alone can miss writes.
+
+To keep a named snapshot, run these client-only commands against a verified
+owned Runtime with the original Preview library selected. Use the full ID
+from `details.snapshots` and an absolute
+path to a new directory under a private parent.
+
+```sh
+rsrs --client-only --json snapshot create --note "Before import"
+rsrs --client-only --json snapshot list
+rsrs --client-only --json snapshot restore-detached <id> --destination <absolute-directory>
+```
+
+Runtime checks the owner, source and manifest and returns `details.path`.
+Read the recovered `detached.db` with the script above. The directory must
+be unused. The active library keeps later edits and the copy stays offline
+with its pending history detached. For a writable transfer of active
+memories, run `rsrs --client-only export entries.json` on the
+source and `rsrs --client-only import entries.json` against a verified owned
+Runtime in a separately selected, unbound
+Preview profile. Import remaps IDs and deduplicates content. Use Runtime for
+all writes. First-party clients communicate through Runtime APIs.
 
 ### Inspect a Runtime operation
 

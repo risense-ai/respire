@@ -41,6 +41,17 @@ pub(super) fn copy_and_check(source: &Connection, destination: &mut Connection) 
 }
 
 impl super::LocalStore {
+    /// Keep Preview databases out of the legacy profile and page installers.
+    pub fn require_legacy_generation(db: &Connection) -> Result<i64> {
+        let version = super::schema_version::require_supported(db)?;
+        let mut structured = db.prepare(
+            "SELECT 1 FROM pragma_table_info('sync_outbox') WHERE name='local_payload'
+             UNION ALL SELECT 1 FROM pragma_table_info('memories') WHERE name='payload_updated_at'",
+        )?;
+        ensure!(!structured.exists([])?, "structured database requires detached recovery");
+        Ok(version)
+    }
+
     /// Resolve the canonical SQLite database path open on the selected owner dispatcher.
     pub fn backup_target(&self) -> Result<std::path::PathBuf> {
         use anyhow::Context;
@@ -59,12 +70,25 @@ impl super::LocalStore {
     /// backup stage. Pre-commit failures return Err with live pages intact;
     /// post-commit hygiene failures surface a warning without failing the restore.
     pub fn restore_from_verified_stage(&self, staged: &std::path::Path) -> Result<RestoreOutcome> {
-        self.restore_from_verified_stage_with(staged, || Ok(()))
+        Self::require_legacy_generation(&self.connection)?;
+        self.restore_from_verified_stage_with(staged, |_| Ok(()), || Ok(()))
+    }
+
+    /// Consume the quiesced conversion connection. The journal must authenticate
+    /// both generations, including the exact backup read transaction we copy.
+    pub fn rollback_preview_stage(
+        self,
+        staged: &std::path::Path,
+        verify: impl FnOnce(&Connection, &Connection) -> Result<()>,
+    ) -> Result<RestoreOutcome> {
+        ensure!(super::startup_schema::preview_current(&self.connection)?, "expected Preview generation");
+        self.restore_from_verified_stage_with(staged, |source| verify(&self.connection, source), || Ok(()))
     }
 
     fn restore_from_verified_stage_with(
         &self,
         staged: &std::path::Path,
+        verify_source: impl FnOnce(&Connection) -> Result<()>,
         post_check: impl FnOnce() -> Result<()>,
     ) -> Result<RestoreOutcome> {
         use rusqlite::OpenFlags;
@@ -73,11 +97,14 @@ impl super::LocalStore {
         let mode: String = self
             .connection
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let source = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_ONLY | flags)?;
+        source.execute_batch("BEGIN")?;
+        Self::require_legacy_generation(&source)?;
+        verify_source(&source)?;
         let source_check: String = source.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         ensure!(source_check == "ok", "staged backup failed SQLite quick_check");
+        self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let mut destination =
             Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_WRITE | flags)?;
         destination.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -112,6 +139,65 @@ pub(super) fn publish_before_ddl(
     database: &std::path::Path,
     next_version: i64,
     name_suffix: &str,
+) -> Result<std::path::PathBuf> {
+    publish_checked(database, next_version, name_suffix, |_| Ok(()))
+}
+
+/// Preview conversion owns the migration lease and keeps this transaction through DDL.
+/// Supply the admitted generation's ordered manifest (including schema and version)
+/// and the remaining backup budget after reserving conversion and journal space.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(super) fn publish_verified_before_ddl<M: PartialEq>(
+    writer: &rusqlite::Transaction<'_>,
+    next_version: i64,
+    name_suffix: &str,
+    backup_budget: u64,
+    expected: &M,
+    read_manifest: impl Fn(&Connection) -> Result<M>,
+) -> Result<std::path::PathBuf> {
+    use rusqlite::{DatabaseName, OpenFlags, TransactionState};
+    ensure!(
+        writer.transaction_state(Some(DatabaseName::Main))? == TransactionState::Write,
+        "migration backup requires main writer exclusion"
+    );
+    let path = writer
+        .path()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("migration requires an on-disk database"))?;
+    let pages: u64 = writer.query_row("PRAGMA main.page_count", [], |row| row.get(0))?;
+    let size: u64 = writer.query_row("PRAGMA main.page_size", [], |row| row.get(0))?;
+    ensure!(
+        pages
+            .checked_mul(size)
+            .is_some_and(|bytes| bytes <= backup_budget),
+        "insufficient space for migration backup"
+    );
+    ensure!(
+        &read_manifest(writer)? == expected,
+        "migration source generation changed"
+    );
+    publish_checked(path.as_ref(), next_version, name_suffix, |pending| {
+        let snapshot = Connection::open_with_flags(
+            pending,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let check: String = snapshot.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        ensure!(check == "ok", "reopened migration backup failed quick_check");
+        ensure!(
+            &read_manifest(&snapshot)? == expected,
+            "migration backup manifest mismatch"
+        );
+        snapshot.close().map_err(|(_, error)| error)?;
+        Ok(())
+    })
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn publish_checked(
+    database: &std::path::Path,
+    next_version: i64,
+    name_suffix: &str,
+    verify: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<std::path::PathBuf> {
     use respire_spawn::owner_credential::MigrationCopy;
     use rusqlite::OpenFlags;
@@ -167,6 +253,7 @@ pub(super) fn publish_before_ddl(
         );
         copy.close().map_err(|(_, error)| error)?;
     }
+    verify(stage.path())?;
     ensure!(
         stage.source_identity(leaf)? == source_identity,
         "migration source changed during backup"
@@ -194,6 +281,9 @@ fn guarded_schema_edit(
     tx.commit()?;
     Ok(backup)
 }
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
+mod verified_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,7 +575,7 @@ mod tests {
         let intact: String = Connection::open(&live_path)?.query_row("SELECT val FROM items", [], |r| r.get(0))?;
         assert_eq!(intact, "before");
 
-        let outcome = store.restore_from_verified_stage_with(&staged_path, || {
+        let outcome = store.restore_from_verified_stage_with(&staged_path, |_| Ok(()), || {
             anyhow::bail!("simulated post-commit hygiene warning")
         })?;
         assert!(outcome.post_commit_warning.is_some());

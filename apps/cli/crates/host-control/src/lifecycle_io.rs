@@ -19,6 +19,7 @@ impl AccountRuntimeExpectation {
     /// Call only after verifying the Runtime owner, image and launch instance.
     pub fn confirm_credentials(self, health: &Health) -> Result<()> {
         match self {
+            Self::Startup if net_rpc::structured_store_ready(health)? => {}
             Self::Startup => {
                 let (_, profile) = respire_client_host::config::control_roots()?;
                 // Initial startup may remain locked; account restoration still requires Unlock.
@@ -176,7 +177,10 @@ fn verify_migration_owner(original: Option<&Health>) -> Result<()> {
 pub fn unlock_if_needed(health: &Health) -> Result<bool> {
     if health.store_ready {
         let (_, profile) = respire_client_host::config::control_roots()?;
-        if respire_client_host::settings::off_mode()? || !legacy_session_pending(&profile)? { return Ok(true); }
+        if respire_client_host::settings::off_mode()? || net_rpc::structured_store_ready(health)?
+            || !legacy_session_pending(&profile)? {
+            return Ok(true);
+        }
     }
     Ok(supply_runtime_credentials(health)?.is_some())
 }

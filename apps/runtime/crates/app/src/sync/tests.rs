@@ -314,3 +314,6 @@
             self.cloud.count()
         }
     }
+
+#[path = "legacy_tests.rs"]
+mod legacy;

@@ -11,17 +11,13 @@ fn dispatch_loop_inner(
     respire_app::core_sdk::worker::enable();
     // Keep WAL open across requests: closing the last connection can briefly lock
     // a concurrent opener during checkpoint/cleanup, even for read-only status.
-    let mut _store = if respire_app::service::off_mode() || respire_app::auth::load_local_session().is_err() {
+    use respire_app::auth::open_runtime_library;
+    let mut was_off = respire_app::service::off_mode();
+    let mut _store = if was_off {
         None
     } else {
-        Some(match respire_app::service::open_runtime_store(&_lock) {
-            Ok((store, snapshot_id)) => {
-                if let Ok(mut slot) = SNAPSHOT_BOOT_ID.lock() {
-                    *slot = snapshot_id;
-                }
-                STORE_READY.store(true, Ordering::Release);
-                store
-            }
+        match open_runtime_library(&_lock) {
+            Ok(startup) => store_state::publish(startup),
             Err(error) => {
                 respire_logging::error(format_args!("runtime failed to initialize the library"));
                 eprintln!("runtime failed to initialize the library: {error:#}");
@@ -30,7 +26,7 @@ fn dispatch_loop_inner(
                 }
                 stop_process(1);
             }
-        })
+        }
     };
     respire_app::service::install_runtime_profile(respire_app::service::data_dir());
     if let Err(error) = respire_app::read_heat::reload() {
@@ -225,21 +221,21 @@ fn dispatch_loop_inner(
         if STOPPING.load(Ordering::Acquire) {
             break;
         }
-        if _store.is_none() && !respire_app::service::off_mode()
-            && respire_app::auth::load_local_session().is_ok()
-        {
-            match respire_app::service::open_runtime_store(&_lock) {
-                Ok((store, snapshot_id)) => {
-                    if let Ok(mut slot) = SNAPSHOT_BOOT_ID.lock() { *slot = snapshot_id; }
-                    _store = Some(store);
-                    STORE_READY.store(true, Ordering::Release);
-                    context_changed();
+        let off = _store.is_none() && respire_app::service::off_mode();
+        let resumed = was_off && !off;
+        was_off = off;
+        if resumed {
+            match open_runtime_library(&_lock) {
+                Ok(startup) => {
+                    _store = store_state::publish(startup);
+                    if _store.is_some() { context_changed(); }
                 }
                 Err(error) => {
-                    eprintln!("runtime library initialization after unlock failed: {error:#}");
+                    StoreState::Unavailable.publish();
+                    eprintln!("runtime library initialization after resume failed: {error:#}");
                     let _ = std::io::Write::flush(&mut std::io::stderr());
                     respire_logging::error(format_args!(
-                        "runtime library initialization after unlock failed: {error:#}"
+                        "runtime library initialization after resume failed: {error:#}"
                     ));
                     let _ = respire_app::auth::clear_runtime_session();
                 }
@@ -247,8 +243,14 @@ fn dispatch_loop_inner(
         }
         if let Some(dispatch) = owner_dispatch.as_mut() {
             if let Some(work) = dispatch.tick(_store.as_ref(), &_lock) {
-                logout = Some(work);
-                break;
+                use crate::runtime_http::OwnerTransition;
+                match work {
+                    OwnerTransition::Library(request) => request.run(&mut _store, &_lock),
+                    OwnerTransition::Logout(work) => {
+                        logout = Some(work);
+                        break;
+                    }
+                }
             }
         }
         match receive_dispatch_job(&rx, Duration::from_millis(10)) {
@@ -302,26 +304,6 @@ fn dispatch_loop_inner(
                         let captured = capture_authorized_locked(&job.scope, job.args, job.mcp.as_ref());
                         let _ = job.reply.send(captured);
                         continue;
-                    }
-                } else if _store.is_none() && !is_status(&job.args) && respire_app::auth::load_local_session().is_ok()
-                    && !matches!(
-                        command_name(&job.args),
-                        Some("agent-config" | "memory-revision")
-                    )
-                {
-                    let gate = shared_exclusive();
-                    let _held = gate.acquire(true);
-                    let opened = if !respire_app::service::service_paused() {
-                        respire_app::service::initialize_runtime_store()
-                    } else {
-                        respire_app::service::open_store()
-                    };
-                    match opened {
-                        Ok(store) => _store = Some(store),
-                        Err(error) => {
-                            let _ = job.reply.send(Err(format!("{error:#}")));
-                            continue;
-                        }
                     }
                 }
                 if matches!(
@@ -524,7 +506,7 @@ fn dispatch_loop_inner(
         let _admitted = ADMISSIONS.lock().unwrap_or_else(|error| error.into_inner());
         set_control_state("resources_closing");
     }
-    STORE_READY.store(false, Ordering::Release);
+    StoreState::Unavailable.publish();
     if let Err(error) = respire_app::auth::clear_runtime_session() {
         eprintln!("runtime session cleanup failed: {error:#}");
         clean = false;

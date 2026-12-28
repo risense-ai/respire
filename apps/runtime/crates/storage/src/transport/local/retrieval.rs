@@ -21,10 +21,55 @@ impl std::fmt::Display for IndexSourceChanged {
 
 impl std::error::Error for IndexSourceChanged {}
 
+// Bind only derived features to the exact Core input, including the full tail.
+// Stream into the digest so no second body buffer or wire record is created.
+pub(super) fn record_source(entry: &respire_protocol::MemoryEntry) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, entry)?;
+    Ok(format!("entry-v1:{:x}", digest.finalize()))
+}
+
 impl LocalStore {
+    pub(super) fn record_artifact(
+        &self,
+        entry: &respire_protocol::MemoryEntry,
+        generation: &str,
+    ) -> Result<Vec<u8>> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT source,artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2
+             AND source GLOB 'entry-v1:*'",
+        )?;
+        let mut rows = query.query(params![entry.id, generation])?;
+        if let Some(row) = rows.next()? {
+            if row.get_ref(0)?.as_str()? == record_source(entry)? {
+                return Ok(row.get(1)?);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Index one pending local source. No SQLite lock spans Core preparation.
+    pub fn index_record<E: crate::memory::search::Embedder>(&self, id: &str, embedder: &E) -> Result<()> {
+        let active = self.meta_get(respire_core_sdk::profiles::ACTIVE_SELECTION_KEY)?;
+        anyhow::ensure!(self.retrieval_model()? == embedder.model_name(), "unexpected resident model");
+        let generation = self.active_generation_key()?;
+        self.prepare_record_index(id, embedder, &generation, active.as_deref(), || {
+            if generation != self.active_generation_key()? { return Err(super::MemorySourceChanged.into()); }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Read an exact live source and its current-generation artifact together.
     pub fn active_indexed_memory_exact(&self, id: &str, generation: &str) -> Result<Option<crate::StoredMemory>> {
         use rusqlite::OptionalExtension;
+        if self.has_structured_records()? {
+            let mut query = self.connection.prepare_cached(&format!(
+                "SELECT {},recall_count FROM memories WHERE id=?1 AND deleted=0", super::structured_record::FIELDS))?;
+            let mut rows = query.query([id])?;
+            return rows.next()?.map(|row| self.resident_entry(row, generation).map(|pair| pair.0)).transpose();
+        }
         let Some(mut memory) = self.active_memory_exact(id)? else { return Ok(None); };
         memory.local_artifact = self.connection.query_row(
             "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
@@ -60,9 +105,9 @@ impl LocalStore {
         &self, mut visit: impl FnMut(&str, &str, &[u8]),
     ) -> Result<()> {
         let mut stmt = self.connection.prepare(
-            "SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a
-             JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source
-             WHERE a.model=?1 AND m.deleted=0",
+            &format!("SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a
+             JOIN memories m ON m.id=a.memory_id AND {}
+             WHERE a.model=?1 AND m.deleted=0", self.artifact_match()?),
         )?;
         let mut rows = stmt.query(params![self.active_generation_key()?])?;
         while let Some(row) = rows.next()? {
@@ -136,35 +181,45 @@ impl LocalStore {
     /// This query does not materialize ciphertext or retrieval vectors.
     pub fn light_status_counts(&self, generation: &str) -> Result<(u64, u64, u64, Option<String>)> {
         Ok(self.connection.query_row(
-            "SELECT count(*), count(CASE WHEN m.importance = 'trivial' THEN 1 END),
+            &format!("SELECT count(*), count(CASE WHEN m.importance = 'trivial' THEN 1 END),
                     count(CASE WHEN EXISTS (
                         SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id
-                        AND a.model=?1 AND a.source=m.ciphertext
+                        AND a.model=?1 AND {}
                     ) THEN 1 END), max(m.updated_at)
-             FROM memories m WHERE m.deleted=0",
+             FROM memories m WHERE m.deleted=0", self.artifact_match()?),
             [generation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?)
     }
 
     pub fn index_missing(&self, model: &str) -> Result<bool> {
+        if self.has_structured_records()? && self.retrieval_model()? == model {
+            return self.index_missing_in_generation(&self.active_generation_key()?);
+        }
         self.index_missing_in_generation(&generation_key(model)?)
     }
 
     pub(super) fn index_missing_in_generation(&self, generation: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.deleted=0 AND NOT EXISTS
-             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext))",
-            params![generation], |row| row.get(0))?)
+        let (range, revision) = self.pending_sql(generation)?;
+        Ok(self.connection.query_row(&format!("SELECT EXISTS(SELECT 1 {range})"),
+            params![generation, revision], |row| row.get(0))?)
     }
 
     pub fn index_pending(&self, model: &str) -> Result<bool> {
+        if self.has_structured_records()? && self.retrieval_model()? == model {
+            return self.index_pending_in_generation(&self.active_generation_key()?);
+        }
         self.index_pending_by(|| generation_key(model))
+    }
+
+    pub fn index_pending_in_generation(&self, generation: &str) -> Result<bool> {
+        self.index_pending_by(|| Ok(generation))
     }
 
     fn index_pending_by<Key: AsRef<str>>(&self, resolve: impl Fn() -> Result<Key>) -> Result<bool> {
         if self.index_missing_in_generation(resolve()?.as_ref())? { return Ok(true); }
-        let mut statement = self.connection.prepare("SELECT a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source WHERE a.model=?1 AND m.deleted=0")?;
+        let mut statement = self.connection.prepare(&format!("SELECT a.artifact FROM core_artifacts a
+            JOIN memories m ON m.id=a.memory_id AND {} WHERE a.model=?1 AND m.deleted=0", self.artifact_match()?))?;
         let artifacts = statement.query_map([resolve()?.as_ref()], |row| row.get::<_, Vec<u8>>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(!respire_core_sdk::index_ready(&artifacts)?)
     }
@@ -224,6 +279,9 @@ impl LocalStore {
         activate: bool, candidate: Option<&respire_core_sdk::profiles::Selection>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
+        if self.has_structured_records()? {
+            return self.build_record_index(embedder, model, activate, candidate, progress);
+        }
         progress(0, 0)?;
         if let Some(selection) = candidate {
             anyhow::ensure!(embedder.model_name() == selection.model, "candidate embedder does not match the immutable target");
@@ -357,8 +415,11 @@ impl LocalStore {
         let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         let revision: String = tx.query_row("SELECT value FROM meta WHERE key='memory_revision_v1'", [], |r| r.get(0))?;
         anyhow::ensure!(revision == source_revision, "library sources changed before model activation; resume the switch");
-        let missing: i64 = tx.query_row("SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id AND a.model=?1 AND a.source=m.ciphertext)",[&selection.generation],|row|row.get(0))?;
+        let missing = self.pending_count(&selection.generation)?;
         anyhow::ensure!(missing == 0,"candidate main index is incomplete");
+        if self.has_structured_records()? {
+            self.checkpoint_record_index(&selection.generation)?;
+        }
         write_active_selection(&tx, selection, &serde_json::to_string(selection)?)?;
         tx.commit()?;
         Ok(())

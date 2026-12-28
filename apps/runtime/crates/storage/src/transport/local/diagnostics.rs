@@ -371,7 +371,7 @@ impl LocalStore {
                 params![key],
                 |row| row.get(0),
             )
-            .ok())
+            .optional()?)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
@@ -391,6 +391,7 @@ impl LocalStore {
         artifact: &[u8],
         source_ciphertext: &str,
     ) -> Result<bool> {
+        anyhow::ensure!(!self.has_structured_records()?, "structured index requires a record source");
         let n = self.connection.execute(
             "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
              SELECT id,?2,ciphertext,?4 FROM memories WHERE id=?1 AND ciphertext=?3 AND deleted=0",

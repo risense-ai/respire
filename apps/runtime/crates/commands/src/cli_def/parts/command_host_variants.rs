@@ -187,9 +187,9 @@ $($first)*
         #[arg(long)]
         importance: Option<String>,
     },
-    /// Export the whole store as plaintext JSON (local backup)
+    /// Export active memories as plaintext JSON for import
     Export { file: String },
-    /// Back up the local store file (whole SQLite copy, ciphertext and index)
+    /// Create a standalone SQLite backup at a new path (Preview includes plaintext)
     Backup { file: String },
     /// Candidate metadata gate; defaults off and does not establish verification.
     Metadata {

@@ -162,6 +162,7 @@ async fn post_classify(
         rest_dispatch::submit(scope.clone(), Access::Read, move |ctx| {
             let selection = ctx.store.active_selection().map_err(write_failure)?;
             reads::with_memory_store(ctx, read_space, |store, _| {
+                let source_revision = store.memory_revision().map_err(write_failure)?;
                 let memories = store.all(false).map_err(write_failure)?;
                 let selected_root = root_arg
                     .as_deref()
@@ -180,7 +181,6 @@ async fn post_classify(
                         }
                         write_failure(err)
                     })?;
-                let source_revision = crate::engine::classify_source_revision(&memories);
                 let backend = respire_app::core_sdk::profiles::scoped(selection, || {
                     crate::engine::build_classify_backend(
                         None,
@@ -228,6 +228,7 @@ async fn post_classify(
         }
         allowed
     });
+    let ids = auto.then(|| memories.iter().map(|row| row.id.clone()).collect());
     let result = tokio::task::spawn_blocking(move || {
         crate::classify::execute(
             &memories,
@@ -254,6 +255,7 @@ async fn post_classify(
     let mut applied = 0usize;
     if auto && !actions_to_apply.is_empty() {
         if (!all && actions_to_apply.len() > limit)
+            || ids.as_ref().is_none_or(|ids| !crate::engine::valid_classification(ids, &actions_to_apply))
             || scope_ids.as_ref().is_some_and(|allowed| {
                 actions_to_apply.iter().any(|action| {
                     !allowed.contains(&action.id)
@@ -271,40 +273,18 @@ async fn post_classify(
             scope,
             move |ctx, admission| {
                 reads::with_memory_store(ctx, space, |store, _| {
-                    let current = store.all(false).map_err(write_failure)?;
-                    if crate::engine::classify_source_revision(&current) != source_revision {
-                        return Err(Problem::new(
-                            StatusCode::CONFLICT,
-                            "library_changed",
-                            "Memory data changed during classification; retry against current library",
-                        ));
-                    }
-                    let ids: HashSet<&str> = current.iter().map(|m| m.id.as_str()).collect();
-                    let mut changed = HashSet::new();
-                    for action in &actions_to_apply {
-                        if !ids.contains(action.id.as_str())
-                            || (!action.parent_id.is_empty() && !ids.contains(action.parent_id.as_str()))
-                            || !changed.insert(action.id.as_str())
-                            || action.id == action.parent_id
-                        {
-                            return Err(Problem::new(
-                                StatusCode::CONFLICT,
-                                "invalid_classify_actions",
-                                "Classification returned invalid reparenting actions",
-                            ));
-                        }
-                    }
                     if !(ctx.may_commit() && admission.admit()) {
                         return Err(transport::unavailable());
                     }
-                    store
-                        .write_transaction(|| {
-                            for action in &actions_to_apply {
-                                respire_app::service::reparent(store, &action.id, &action.parent_id)?;
+                    crate::engine::apply_classification(store, &source_revision, &actions_to_apply)
+                        .map_err(|error| {
+                            if error.is::<respire_app::transport::local::MemorySourceChanged>() {
+                                Problem::new(StatusCode::CONFLICT, "library_changed",
+                                    "Memory data changed during classification; retry against current library")
+                            } else {
+                                write_failure(error)
                             }
-                            Ok(())
-                        })
-                        .map_err(write_failure)?;
+                        })?;
                     let mut reset_warning = None;
                     if !actions_to_apply.is_empty() {
                         if let Err(err) = respire_app::service::counter_reset(

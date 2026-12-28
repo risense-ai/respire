@@ -1,25 +1,28 @@
 {
+            let (profile, store) = service::open_store_with_profile()?;
+            let user = store.local_owner()?;
+            let (local_total, local_alive, max_updated_at) = match respire_app::transport::local::cached_status_snapshot(
+                &service::database_path(&profile)?,
+            ) {
+                Some(snapshot) => (snapshot.local_total, snapshot.local_alive, snapshot.max_updated_at),
+                None => store.status_summary()?,
+            };
             if json_mode() {
                 // Lightweight status (no session unlock, no embedder) - the client calls this often at start; must be fast
-                let app_status = respire_app::service::status_light()?;
                 let si = respire_app::service::session_info();
-                // "local store is readable" = this machine has a key wrap (wrapped_urk) and can unwrap it - unrelated to "logged into the cloud".
-                // Old code used has_token: offline local mode has no token, always showed locked, the client kept popping login
-                // asking to "join the memory store" (user report 2026-09-16). Rule: a key wrap means the local store is joined;
-                // an empty nominal user (offline keygen with no name) still counts as joined.
-                let unlocked = si.has_local_keys;
+                let remote = remote_configured();
                 let mut v = serde_json::json!({
-                    "unlocked": unlocked,
-                    "offline": !remote_configured() && si.has_local_keys,
-                    "data_dir": app_status.data_dir,
+                    "unlocked": true,
+                    "offline": !remote,
+                    "data_dir": profile.to_string_lossy(),
                     "session": si,
                     "server_addr": respire_app::service::server_addr(),
                     "autosync": respire_app::service::autosync_enabled(),
-                    "remote_configured": remote_configured(),
+                    "remote_configured": remote,
                 });
-                v["local_total"] = serde_json::json!(app_status.local_total);
-                v["local_alive"] = serde_json::json!(app_status.local_alive);
-                v["max_updated_at"] = serde_json::json!(app_status.max_updated_at);
+                v["local_total"] = serde_json::json!(local_total);
+                v["local_alive"] = serde_json::json!(local_alive);
+                v["max_updated_at"] = serde_json::json!(max_updated_at);
                 v["workspace"] = serde_json::json!(respire_app::service::workspace_mode());
                 let live = sync_live();
                 v["sync_scheduler"] = crate::rpc_serve::sync_scheduler_status();
@@ -43,12 +46,7 @@
                 ))?;
                 return Ok(());
             }
-            let app_status = respire_app::service::status_light()?;
-            let count = app_status.local_alive;
-            let user = read_session_json()
-                .ok()
-                .and_then(|d| d["user"].as_str().map(|s| s.to_owned()))
-                .unwrap_or_else(|| "local".to_owned());
+            let count = local_alive;
             let (mode, server) = match remote_config_from_session_or_env()? {
                 Some((addr, _)) => {
                     let mode = if respire_app::service::autosync_enabled() {
@@ -67,12 +65,12 @@
                 OutputItem::new(
                     "local_total",
                     OutputStatus::Ok,
-                    app_status.local_total.to_string(),
+                    local_total.to_string(),
                 ),
                 OutputItem::new(
                     "max_updated_at",
                     OutputStatus::Ok,
-                    app_status.max_updated_at.clone().unwrap_or_default(),
+                    max_updated_at.clone().unwrap_or_default(),
                 ),
             ];
             if let Some(addr) = server.as_ref() {
@@ -84,10 +82,10 @@
                 serde_json::json!({
                     "remote_configured": server.is_some(),
                     "local_alive": count,
-                    "local_total": app_status.local_total,
+                    "local_total": local_total,
                     "retrieval_index": rpc::index_status(),
                     "model_operation": crate::model_progress::status()?,
-                    "max_updated_at": app_status.max_updated_at,
+                    "max_updated_at": max_updated_at,
                 }),
                 items,
             ))?;

@@ -15,8 +15,17 @@
     }
 
     fn fixture() -> Result<(tempfile::TempDir, LocalStore, SessionKeys)> {
+        build_fixture(false)
+    }
+
+    fn build_fixture(structured: bool) -> Result<(tempfile::TempDir, LocalStore, SessionKeys)> {
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("local.db"))?;
+        let path = dir.path().join("local.db");
+        let store = if structured {
+            LocalStore::create_preview(&path)?
+        } else {
+            LocalStore::open(&path)?
+        };
         store.begin_sync_epoch("epoch")?;
         store.meta_set("sync_v2_resolution_support", "1")?;
         let keys = SessionKeys::from_urk([7; 32])?;
@@ -94,6 +103,9 @@
         store.maintain_sync_storage()?;
         assert_eq!(store.sync_counts()?.1, 1);
         assert_eq!(store.conflict_metrics()?, (2, 1, 0, 0));
+        let locked = store.list_conflicts(None, None, true)?;
+        assert_eq!(locked[0]["candidate"]["locked"], true);
+        assert!(locked[0]["candidate"].get("entry").is_none());
         let all = store.list_conflicts(&keys, None, true)?;
         assert!(all
             .iter()
@@ -234,3 +246,6 @@
         Ok(())
     }
     include!("../conflict_recovery_tests.rs");
+
+#[path = "preview.rs"]
+mod preview;

@@ -131,8 +131,7 @@ mod tests {
     fn keyless_edits_survive_reopen_and_purge_is_final() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("library.db");
-        let store = LocalStore::open(&path)?;
-        store.install_structured_source()?;
+        let store = crate::test_store::create(&path, "route")?;
         let mut raw = LocalRecord {
             id: "future".into(),
             user: "route".into(),

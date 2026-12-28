@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { startModelsFixture } from "./models-e2e-fixture.mjs";
+import { loadPlaywright, findChromium } from "./test-models-e2e.mjs";
+import { libraryCopy } from "../internal/desktop/frontend/ui/i18n/library.js";
+
+const screenshots = resolve(process.env.RESPIRE_LIBRARY_SCREENSHOT_DIR || "output/issue402/screenshots");
+for (const language of ["en", "zh"]) {
+  test("Explicit local library creation (" + language + ")", async t => {
+    const copy = libraryCopy[language];
+    const target = { instance_id: "fixture", generation: 1, data_dir: "E:/fixture/Local & Private" };
+    const status = { data_dir: target.data_dir, account_id: "account", library_destination: target,
+      store_ready: false, unlocked: false, readiness: { local: "uninitialized", migration: "unknown", sync: "unavailable" } };
+    const fixture = await startModelsFixture({ scenario: { status } });
+    t.after(() => fixture.close());
+    fixture.health.capabilities.push("readiness.v1");
+    Object.assign(fixture.preferences, { language, onboardingCompleted: false });
+    const { chromium } = loadPlaywright();
+    const executablePath = findChromium(chromium);
+    assert.ok(executablePath);
+    const browser = await chromium.launch({ executablePath, headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(6000);
+    const errors = [], writes = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", async route => {
+      const request = route.request();
+      if (!request.url().startsWith(fixture.url)) return route.abort();
+      if (new URL(request.url()).pathname !== "/api/library-create") return route.continue();
+      writes.push([request.method(), request.headers()["x-respire-client"], request.postDataJSON()]);
+      if (writes.length === 1) return route.abort();
+      Object.assign(status, { store_ready: true, unlocked: true,
+        readiness: { local: "ready", migration: "none", sync: "unbound" } });
+      delete status.library_destination;
+      return route.fulfill({ json: { ok: true, result: { local: "ready" } } });
+    });
+    const notice = page.locator("[data-library-notice]");
+    const button = name => notice.getByRole("button", { name, exact: true });
+    mkdirSync(screenshots, { recursive: true });
+    const shot = name => notice.screenshot({ path: join(screenshots, language + "-create-" + name + ".png") });
+    await page.goto(fixture.url);
+    await notice.getByText(copy.unknown).waitFor();
+    assert.equal(await button(copy.create).count(), 0);
+    fixture.health.capabilities.push("library.create.v1");
+    fixture.setHealth({ generation: 2 });
+    await page.reload();
+    await notice.getByText(copy.unknown).waitFor();
+    assert.equal(await button(copy.create).count(), 0);
+    fixture.setHealth({ generation: 1, lan_enabled: true });
+    await page.reload();
+    await notice.getByText(copy.unknown).waitFor();
+    assert.equal(await button(copy.create).count(), 0);
+    fixture.setHealth({ lan_enabled: false, account_id: "other" });
+    await page.reload();
+    await notice.getByText(copy.unknown).waitFor();
+    assert.equal(await button(copy.create).count(), 0);
+    fixture.setHealth({ account_id: status.account_id });
+    await page.reload();
+    await button(copy.create).waitFor();
+    for (const text of [copy.privacy, target.data_dir]) assert.ok((await notice.innerText()).includes(text));
+    await shot("review");
+    await button(copy.later).click();
+    await button(copy.resume).click();
+    assert.deepEqual(writes, []);
+    const refreshed = page.waitForResponse(r => r.url().endsWith("/api/runtime-status"));
+    await button(copy.create).click();
+    await refreshed;
+    await notice.getByText(copy.check).waitFor();
+    await shot("uncertain");
+    await button(copy.retry).click();
+    await button(copy.create).waitFor();
+    assert.deepEqual(writes, [["POST", "1", target]]);
+    await button(copy.create).click();
+    await button(copy.open).waitFor();
+    await shot("ready");
+    assert.deepEqual(writes, [["POST", "1", target], ["POST", "1", target]]);
+    assert.deepEqual([...errors, ...fixture.errors.map(String)], []);
+  });
+}

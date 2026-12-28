@@ -4,6 +4,9 @@
 #[path = "migration_readiness_tests.rs"]
 mod readiness_tests;
 
+mod memory_receipt;
+pub use memory_receipt::convert_v1_memory_receipts;
+
 #[cfg(test)]
 pub(crate) fn memory_keyring_for_test() -> impl Drop {
     readiness_tests::memory_keyring()
@@ -34,6 +37,10 @@ mod intent;
 
 #[path = "migration_material.rs"]
 mod host_material;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) mod preview;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use preview::PreviewMigration;
 use respire_protocol::migration_control::HostMigrationMaterial;
 
 

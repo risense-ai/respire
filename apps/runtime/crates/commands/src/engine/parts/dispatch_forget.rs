@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             let full = respire_app::service::resolve_local_id(&store, &id)?;
             let deleted = store.forget_memory_exact(&full)?;
             report_orphans(&store, "forget");

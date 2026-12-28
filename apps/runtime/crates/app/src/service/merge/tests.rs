@@ -29,7 +29,6 @@ fn entry(id: &str, parent: &str) -> MemoryEntry {
 }
 
 fn seed(store: &LocalStore, rows: &[(&str, &str)]) -> Result<()> {
-    store.install_structured_source()?;
     for &(id, parent) in rows {
         store.put_record(&LocalRecord::from_entry(&entry(id, parent), "test"))?;
     }
@@ -61,7 +60,7 @@ fn merge_parent_child_orders_roots_and_deep_chains() -> Result<()> {
             vec!["b", "a", "c"],
         ] {
             let dir = tempfile::tempdir()?;
-            let store = LocalStore::open(&dir.path().join("merge.db"))?;
+            let store = crate::test_store::create(&dir.path().join("merge.db"), "test")?;
             let parent = if root { "" } else { "p" };
             seed(
                 &store,
@@ -119,7 +118,7 @@ fn merge_parent_child_orders_roots_and_deep_chains() -> Result<()> {
 #[test]
 fn merge_siblings_aliases_duplicates_and_explicit_parent() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = LocalStore::open(&dir.path().join("merge.db"))?;
+    let store = crate::test_store::create(&dir.path().join("merge.db"), "test")?;
     let a = "aaaaaaaa-0000-4000-8000-000000000001";
     let b = "bbbbbbbb-0000-4000-8000-000000000002";
     seed(
@@ -156,7 +155,7 @@ fn merge_rejects_invalid_targets_parents_and_cycles_without_changes() -> Result<
         (vec![("a", "b"), ("b", "a")], vec!["a"], ""),
     ] {
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("merge.db"))?;
+        let store = crate::test_store::create(&dir.path().join("merge.db"), "test")?;
         seed(&store, &rows)?;
         let before = serde_json::to_value(store.all(true)?)?;
         let ids: Vec<String> = ids.iter().map(|s| (*s).into()).collect();
@@ -172,7 +171,7 @@ fn merge_rejects_invalid_targets_parents_and_cycles_without_changes() -> Result<
 fn merge_rolls_back_replacement_reparents_and_tombstones_on_write_failure() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("merge.db");
-    let store = LocalStore::open(&path)?;
+    let store = crate::test_store::create(&path, "test")?;
     seed(&store, &[("p", ""), ("a", "p"), ("b", "a"), ("leaf", "b")])?;
     let connection = rusqlite::Connection::open(&path)?;
     connection.execute_batch("CREATE TRIGGER fail_merge BEFORE UPDATE OF deleted ON memories WHEN NEW.id = 'b' AND NEW.deleted = 1 BEGIN SELECT RAISE(ABORT, 'injected merge failure'); END;")?;
@@ -191,7 +190,7 @@ fn merge_rolls_back_replacement_reparents_and_tombstones_on_write_failure() -> R
 fn merge_restores_context_and_matches_correct_tree_ranking() -> Result<()> {
     let _guard = crate::test_lock::guard();
     let dir = tempfile::tempdir()?;
-    let store = LocalStore::open(&dir.path().join("merge.db"))?;
+    let store = crate::test_store::create(&dir.path().join("merge.db"), "test")?;
     seed(&store, &[("p", ""), ("a", "p"), ("b", "a"), ("other", "p")])?;
     let embedder = HashingEmbedder::default();
     let mut merged = entry("merged", "");
@@ -248,8 +247,7 @@ fn merge_restores_context_and_matches_correct_tree_ranking() -> Result<()> {
 fn app_create_uses_atomic_merge_and_keeps_requested_importance() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let app = super::super::App {
-        keys: SessionKeys::from_urk([7; 32])?,
-        store: LocalStore::open(&isolate.path().join("merge.db"))?,
+        store: crate::test_store::create(&isolate.path().join("merge.db"), "test")?,
         embedder: Box::new(HashingEmbedder::default()),
     };
     seed(&app.store, &[("a", ""), ("b", "a"), ("leaf", "b")])?;
@@ -270,7 +268,7 @@ fn app_create_uses_atomic_merge_and_keeps_requested_importance() -> Result<()> {
 #[test]
 fn merge_redirects_asymmetric_legacy_links() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = LocalStore::open(&dir.path().join("merge.db"))?;
+    let store = crate::test_store::create(&dir.path().join("merge.db"), "test")?;
     seed(
         &store,
         &[("source", ""), ("incoming", ""), ("successor", "")],

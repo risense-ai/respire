@@ -194,8 +194,6 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
         let mut fresh: Vec<MemoryEntry> = retained.into_iter().map(|index| entries[index].clone()).collect();
         remap_relations(&mut fresh, &ids)?;
         for entry in &mut fresh {
-            entry.see_also.sort();
-            entry.see_also.dedup();
             if entry.parent_id.is_empty() { continue; }
             match ids.get(&entry.parent_id) {
                 Some(id) if id != &entry.id => {

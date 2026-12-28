@@ -110,32 +110,30 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         })
     };
     unlock()?;
+    crate::runtime_http::migrate_fixture_library()?;
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let (ready, started) = std::sync::mpsc::channel();
     let profile = root.clone();
     let dispatcher = thread::spawn(move || -> Result<()> {
         let lock = respire_app::lock::LibraryLock::acquire(&profile, WAIT)?;
-        if test != TEST {
-            respire_app::transport::local::LocalStore::open(&profile.join("onememory.db"))?;
-        }
         let (store, _) = service::open_runtime_store(&lock)?;
         if test == DEEPEN_TEST {
-            seed_deepen(&store, urk)?;
+            seed_deepen(&store)?;
         }
         if test == model_switch_tests::TEST {
             model_switch_tests::seed(&store, urk)?;
         }
         if test == memory_candidates_tests::TEST {
-            memory_candidates_tests::seed(&store, urk)?;
+            memory_candidates_tests::seed(&store)?;
         }
         if test == memory_diary_parity_tests::TEST {
-            memory_diary_parity_tests::seed(&store, urk)?;
+            memory_diary_parity_tests::seed(&store)?;
         }
         if test == memory_review_gate_tests::TEST {
-            memory_review_gate_tests::seed(&store, urk)?;
+            memory_review_gate_tests::seed(&store)?;
         }
         if test == memory_governance_regression_tests::TEST {
-            memory_governance_regression_tests::seed(&store, urk)?;
+            memory_governance_regression_tests::seed(&store)?;
         }
         let mut dispatch =
             crate::runtime_http::start_owner_dispatch().context("fixture dispatcher")?;
@@ -146,8 +144,8 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             dispatch.tick(Some(&store), &lock);
         }
         if test == DEEPEN_TEST {
-            let foreign = store.active_memory_exact("foreign-child")?.context("foreign fixture child")?;
-            assert_eq!(foreign.local_parent_id, OUTLINE);
+            let foreign = store.read_record("foreign-child")?.context("foreign fixture child")?;
+            assert_eq!(foreign.payload.parent_id, OUTLINE);
         }
         if test == model_switch_tests::TEST {
             model_switch_tests::check_store(&store)?;
@@ -269,7 +267,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             .await?;
             assert_eq!(status["state"], "failed");
 
-            let _hold = crate::rpc_serve::hold_sync_fixture()?;
+            let mut hold = Some(crate::rpc_serve::hold_sync_fixture()?);
             let pending = trigger(&app, TOKEN).await?;
             let mut cancelled = events(&app, &pending, TOKEN)
                 .await?
@@ -327,20 +325,25 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 .context("pending event")?
                 .is_ok());
             auth::clear_runtime_session()?;
-            assert_eq!(request(&app, "GET", "/v1/spaces/main/members", Some(NEXT_TOKEN)).await?.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(request(&app, "GET", "/v1/spaces/main/members", Some(NEXT_TOKEN)).await?.status(), StatusCode::OK);
             let account = request(&app, "GET", "/v1/host/account", Some(NEXT_TOKEN)).await?;
             assert_eq!(
                 json_response(account, StatusCode::OK).await?,
                 json!({"signed_in":true, "account_id":"sse-fixture", "transaction_state":"none"})
             );
             unlock()?;
-            assert!(tokio::time::timeout(WAIT, revoked.next()).await?.is_none());
-            assert_eq!(
-                request(&app, "GET", &pending, Some(NEXT_TOKEN))
-                    .await?
-                    .status(),
-                StatusCode::NOT_FOUND
-            );
+            // Cloud expiry invalidates the queued worker, while local receipts remain readable.
+            drop(hold.take());
+            while let Some(frame) = tokio::time::timeout(WAIT, revoked.next()).await? {
+                let frame = frame?;
+                let text = std::str::from_utf8(&frame)?;
+                assert!(!text.contains("event: completed"));
+            }
+            let expired = json_response(
+                request(&app, "GET", &pending, Some(NEXT_TOKEN)).await?, StatusCode::OK,
+            ).await?;
+            assert!(matches!(expired["state"].as_str(), Some("failed" | "cancelled")));
+            let _hold = crate::rpc_serve::hold_sync_fixture()?;
 
             let pending = trigger(&app, NEXT_TOKEN).await?;
             let mut revoked = events(&app, &pending, NEXT_TOKEN)
@@ -464,15 +467,26 @@ async fn check_organize_suggestions(app: &Router) -> Result<()> {
 
 const OUTLINE: &str = "fixture-outline-root";
 
-fn seed_deepen(store: &respire_app::transport::local::LocalStore, urk: [u8; 32]) -> Result<()> {
-    use respire_app::{memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys};
-    let keys = SessionKeys::from_urk(urk)?;
-    let embedder = HashingEmbedder::default();
+fn seed_deepen(store: &respire_app::transport::local::LocalStore) -> Result<()> {
+    use respire_app::memory::search::{Embedder, HashingEmbedder};
+    struct FixtureIndex;
+    impl Embedder for FixtureIndex {
+        fn model_name(&self) -> &str { "m3" }
+        fn dims(&self) -> usize { 256 }
+        fn prepare(&self, entry: &respire_app::MemoryEntry) -> Result<respire_app::core_sdk::Prepared> {
+            HashingEmbedder::default().prepare(entry)
+        }
+    }
+    // Keep this clustering fixture on its historical m3 generation.
+    let db = rusqlite::Connection::open(service::database_path(&service::data_dir())?)?;
+    db.execute("DELETE FROM meta WHERE key=?1", [respire_app::core_sdk::profiles::ACTIVE_SELECTION_KEY])?;
+    respire_app::core_sdk::profiles::set_active(None);
     let put = |id: &str, owner: &str, parent: &str, text: &str| -> Result<()> {
         let mut entry = super::super::writes::new_entry(owner.to_owned(), text.to_owned(), text.to_owned());
         entry.id = id.to_owned();
         entry.parent_id = parent.to_owned();
-        assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &entry, owner)?)?);
+        store.put_record(&respire_protocol::LocalRecord::from_entry(&entry, owner))?;
+        store.index_record(id, &FixtureIndex)?;
         Ok(())
     };
     put(OUTLINE, "sse-fixture", "", "Owner outline")?;
@@ -541,7 +555,8 @@ async fn check_deepen_routes(app: &Router, token_path: &std::path::Path) -> Resu
         assert_eq!(json_response(row, StatusCode::OK).await?["parent_id"], OUTLINE);
     }
     let status = request(app, "GET", "/v1/status/light", Some(NEXT_TOKEN)).await?;
-    assert_eq!(json_response(status, StatusCode::OK).await?["indexed_count"], 19);
+    // Changed parents invalidate their previous-generation artifacts.
+    assert_eq!(json_response(status, StatusCode::OK).await?["indexed_count"], 3);
     Ok(())
 }
 

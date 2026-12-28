@@ -1,9 +1,14 @@
-use super::catalog::MEMORY_SELECT;
 use super::retrieval::write_active_selection;
 use super::{LocalStore, StoredMemory};
 use anyhow::{ensure, Context, Result};
 use respire_core_sdk::profiles::Selection;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+
+pub struct RecordCandidateBatch {
+    generation: String,
+    revision: String,
+    rows: Vec<(String, String, Vec<u8>)>,
+}
 
 pub struct ModelSwitchArtifact<'a> {
     pub id: &'a str,
@@ -61,17 +66,67 @@ impl LocalStore {
         generation: &str,
         limit: usize,
     ) -> Result<Vec<StoredMemory>> {
+        let (range, revision) = self.pending_sql(generation)?;
         let mut statement = self.connection.prepare(&format!(
-            "{MEMORY_SELECT} m WHERE m.deleted=0 AND NOT EXISTS (
-                SELECT 1 FROM core_artifacts a
-                WHERE a.memory_id=m.id AND a.model=?1 AND a.source=m.ciphertext
-             ) ORDER BY m.dirty DESC, m.updated_at DESC LIMIT ?2"
+            "{} WHERE id IN (SELECT m.id {range} ORDER BY m.dirty DESC,m.updated_at DESC LIMIT ?3)
+             ORDER BY dirty DESC, updated_at DESC",
+            self.memory_select()?
         ))?;
         let rows = statement.query_map(
-            params![generation, i64::try_from(limit)?],
+            params![generation, revision, i64::try_from(limit)?],
             Self::row_to_memory,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Read and release one body at a time before invoking the candidate worker.
+    pub fn prepare_record_candidates(
+        &self,
+        target: &Selection,
+        rows: &[StoredMemory],
+        mut prepare: impl FnMut(&respire_protocol::MemoryEntry) -> Result<Vec<u8>>,
+    ) -> Result<RecordCandidateBatch> {
+        let revision = self.memory_revision()?;
+        let mut artifacts = Vec::with_capacity(rows.len());
+        for row in rows {
+            let entry = self.index_entry(&row.id)?;
+            let source = super::retrieval::record_source(&entry)?;
+            let opaque = prepare(&entry)?;
+            validate_inline_artifact(&opaque)?;
+            artifacts.push((entry.id, source, opaque));
+        }
+        Ok(RecordCandidateBatch {
+            generation: target.generation.clone(),
+            revision,
+            rows: artifacts,
+        })
+    }
+
+    pub fn checkpoint_record_candidates(
+        &self,
+        target: &Selection,
+        task_id: &str,
+        batch: &RecordCandidateBatch,
+    ) -> Result<()> {
+        let (tx, _) = self.shadow_transaction(target, task_id)?;
+        ensure!(
+            batch.generation == target.generation,
+            "candidate generation changed"
+        );
+        if self.memory_revision()? != batch.revision {
+            // The existing shadow loop refetches outstanding IDs after a concurrent edit.
+            return Ok(());
+        }
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact) VALUES(?1,?2,?3,?4)",
+            )?;
+            for (id, source, opaque) in &batch.rows {
+                insert.execute(params![id, target.generation, source, opaque])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn checkpoint_candidate_artifacts(
@@ -80,8 +135,11 @@ impl LocalStore {
         task_id: &str,
         batch: &[ModelSwitchArtifact<'_>],
     ) -> Result<usize> {
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        self.check_shadow_admission(&tx, target, task_id)?;
+        let (tx, _) = self.shadow_transaction(target, task_id)?;
+        ensure!(
+            !self.has_structured_records()?,
+            "expected structured candidate batch"
+        );
         let mut indexed = 0;
         {
             let mut insert = tx.prepare(INSERT_INLINE_ARTIFACT)?;
@@ -100,12 +158,14 @@ impl LocalStore {
     }
 
     pub fn activate_shadow_selection(&self, target: &Selection, task_id: &str) -> Result<()> {
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let wire = self.check_shadow_admission(&tx, target, task_id)?;
+        let (tx, wire) = self.shadow_transaction(target, task_id)?;
         ensure!(
             !self.index_missing_in_generation(&target.generation)?,
             "candidate main index is incomplete"
         );
+        if self.has_structured_records()? {
+            self.checkpoint_record_index(&target.generation)?;
+        }
         write_active_selection(&tx, target, &wire)?;
         tx.commit()?;
         Ok(())
@@ -121,26 +181,32 @@ impl LocalStore {
         self.active_generation_key()
     }
 
-    fn check_shadow_admission(
+    fn shadow_transaction(
         &self,
-        tx: &Transaction<'_>,
         target: &Selection,
         task_id: &str,
-    ) -> Result<String> {
+    ) -> Result<(Transaction<'_>, String)> {
+        // Resolving an unpinned profile may call Core. Fence the selection
+        // again after acquiring SQLite's writer.
+        let active_key = respire_core_sdk::profiles::ACTIVE_SELECTION_KEY;
+        let active = self.meta_get(active_key)?;
+        let foreground = self.model_switch_foreground_generation()?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        ensure!(self.meta_get(active_key)? == active, "active selection changed");
         ensure!(
-            pending_task_id(tx)? == task_id,
+            pending_task_id(&tx)? == task_id,
             "model build admission changed; resume the switch"
         );
-        let wire = pending_target(tx)?;
+        let wire = pending_target(&tx)?;
         ensure!(
             wire == serde_json::to_string(target)?,
             "model build target changed"
         );
         ensure!(
-            self.model_switch_foreground_generation()? != target.generation,
+            foreground != target.generation,
             "model build cannot modify the active generation"
         );
-        Ok(wire)
+        Ok((tx, wire))
     }
 }
 

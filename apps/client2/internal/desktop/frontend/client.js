@@ -19,6 +19,7 @@ currentLanguage,
 setLanguage,
 t,
 } from "./ui/i18n.js";
+import { hasLibraryReadiness, syncStatus } from "./ui/readiness.js";
 import { createWizard } from "./onboarding/wizard.js";
 import { openFeedbackDialog } from "./ui/feedback.js";
 import { telemetryView } from "./ui/telemetry.js";
@@ -191,7 +192,8 @@ setRefreshText($("#connection-label"), ctx.desktop.connected
 : t(i18nMessages.mcef1537a814bdc68));
 setRefreshText($("#client-version"), t(i18nMessages.m477581b84e505d10) + " " + ctx.desktop.version);
 setRefreshText($("#client-platform"), ctx.desktop.platform);
-const s = ctx.status?.summary || {}, sync = s.sync_live || {};
+const availability = syncStatus(ctx);
+const s = availability?.unknown ? {} : ctx.status?.summary || {}, sync = s.sync_live || {};
 setRefreshText($("#nav-memory-count"), number(s.local_alive));
 setRefreshText($("#status-summary"), ctx.desktop.connected
 ? currentLanguage() === "zh"
@@ -200,6 +202,7 @@ setRefreshText($("#status-summary"), ctx.desktop.connected
 : t(i18nMessages.mcef1537a814bdc68));
 setRefreshText($("#sync-summary"), ctx.statusError
 ? i18nMessages.m23dfe4404e8a5ebe
+: availability?.blocked ? t(availability.label)
 : currentLanguage() === "zh"
 ? `${i18nMessages.me0a0d9df9e272b07}${sync.phase || "—"}${i18nMessages.mbcf32fee8dea4af8}${number(sync.pending)}${i18nMessages.m49025184d9da0006}${number(sync.conflicts)}`
 : `Sync ${sync.phase || "—"} · pending ${number(sync.pending)} · conflicts ${number(sync.conflicts)}`);
@@ -242,6 +245,10 @@ ctx.statusError = ctx.desktop.connectionError || t(i18nMessages.mcef1537a814bdc6
 }
 renderChrome(false);
 } catch (error) {
+if (hasLibraryReadiness(ctx)) {
+ctx.statusError = error.message;
+renderChrome(false);
+}
 notify(error.message, true);
 }
 refreshNavCounts();
@@ -480,6 +487,6 @@ notify(error.message, true);
 }
 if (!ctx.desktop || ctx.desktop.preferences?.onboardingCompleted) return;
 await firstPoll;
-if (ctx.status?.summary?.session?.has_token) return;
+if (ctx.status?.summary?.session?.has_token || hasLibraryReadiness(ctx)) return;
 wizard.show();
 })();

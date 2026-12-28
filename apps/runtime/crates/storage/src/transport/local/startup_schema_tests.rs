@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rusqlite::types::Value;
 use sha2::{Digest, Sha256};
 
-fn golden_db() -> Result<Vec<u8>> {
+pub(super) fn golden_db() -> Result<Vec<u8>> {
     let encoded = include_str!("../../../fixtures/legacy-1x.db.b64");
     Ok(STANDARD.decode(encoded.lines().collect::<String>())?)
 }

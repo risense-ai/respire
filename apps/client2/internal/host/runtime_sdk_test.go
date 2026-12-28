@@ -182,6 +182,12 @@ func TestRuntimeSDKSpacesSyncAndBackupHandlers(t *testing.T) {
 				io.WriteString(w, `{"id":"space-id","name":"work","role":"owner","active":true}`)
 			}
 		case "/v1/sync/trigger", "/v1/backups/import":
+			if r.URL.Path == "/v1/sync/trigger" {
+				var body map[string]any
+				if json.NewDecoder(r.Body).Decode(&body) != nil || body == nil || len(body) != 0 {
+					t.Error("ordinary sync must send an empty request object")
+				}
+			}
 			if r.URL.Path == "/v1/backups/import" {
 				body, _ := io.ReadAll(r.Body)
 				if string(body) != "opaque archive" || r.Header.Get("Content-Type") != "application/octet-stream" {

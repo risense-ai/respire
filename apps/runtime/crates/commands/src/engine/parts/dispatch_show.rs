@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             let hits = store.matching_active_ids(id.trim_start_matches('#'))?;
             match hits.as_slice() {
                 [full_id] => {

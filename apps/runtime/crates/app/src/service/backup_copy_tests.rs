@@ -1,6 +1,7 @@
 use super::{backup_database, backup_database_policy, sanitize_detached_backup};
+use crate::transport::local::{LocalStore, StoreScope};
 use rusqlite::{params, Connection};
-use std::fs;
+use std::{fs, path::Path};
 
 const GRANT: &[u8] = b"synthetic-no-authority-grant-page-marker";
 const HISTORIC: &[u8] = b"synthetic-no-authority-retired-grant-page";
@@ -136,4 +137,194 @@ fn subtree_preorder_breaks_cycles() {
     let members = std::collections::HashSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()]);
     let children_of = std::collections::HashMap::from([("a", vec!["b", "c"]), ("b", vec!["a"])]);
     assert_eq!(super::subtree_preorder("a", &members, &children_of), vec!["a", "b", "c"]);
+}
+
+fn profile_fixture(
+    path: &Path,
+    destination: Option<&str>,
+) -> anyhow::Result<(LocalStore, StoreScope)> {
+    let store = LocalStore::create_preview(path)?;
+    let root = path.parent().unwrap().canonicalize()?;
+    let scope = StoreScope {
+        installation: root.clone(),
+        profile: root,
+        database: path.canonicalize()?,
+        generation: uuid::Uuid::new_v4().to_string(),
+        space: "fixture".into(),
+        owner: "synthetic-owner".into(),
+    };
+    store.install_store_scope(&scope, destination)?;
+    Ok((store, scope))
+}
+
+#[test]
+fn preview_portable_wal_and_offline_import() -> anyhow::Result<()> {
+    let _isolate = crate::test_lock::Isolate::new()?;
+    let _deferred = respire_core_sdk::defer_indexing();
+    let root = super::data_dir();
+    fs::create_dir_all(&root)?;
+    let source = root.join("rsrs.db");
+    let destination = "synthetic-cloud-destination";
+    let (store, scope) = profile_fixture(&source, Some(destination))?;
+    let writer = Connection::open(&source)?;
+    writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let before = fs::read(&source)?;
+    let content = "Unicode \u{1f331} long row\n".repeat(1024);
+    let input = serde_json::json!([{
+        "id":"original", "content":content, "title":"Preview", "kind":"context",
+        "tags":["one","two"], "project":"demo", "importance":"important",
+        "created_at":"2026-01-01T00:00:00Z", "updated_at":"2026-01-02T00:00:00Z"
+    }]);
+    assert_eq!(super::import_json_text(&input.to_string())?.imported, 1);
+    writer.execute_batch("INSERT INTO access_grants SELECT 'grant','reader',id,'synthetic-grant-hash','today',0 FROM memory_entries")?;
+    assert_eq!(fs::read(&source)?, before);
+    assert!(fs::metadata(root.join("rsrs.db-wal"))?.len() > 32);
+    let operation = |db: &Connection| {
+        db.query_row("SELECT op_id, state, local_payload FROM sync_outbox", [], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, rusqlite::types::Value>(2)?,
+            ))
+        })
+    };
+    let pending = operation(&writer)?;
+    assert_eq!(pending.1, "unsealed");
+    let portable = root.join("portable.db");
+    writer.execute_batch(
+        "BEGIN IMMEDIATE; INSERT INTO meta VALUES('in_flight','uncommitted-marker')",
+    )?;
+    super::backup_db(&portable)?;
+    writer.execute_batch("ROLLBACK")?;
+    let bytes = fs::read(&portable)?;
+    assert!(super::backup_db(&portable).is_err());
+    assert!(super::backup_db(&source).is_err());
+    assert!(!contains(&bytes, b"uncommitted-marker"));
+    assert!(!contains(&bytes, b"synthetic-grant-hash"));
+    assert!(!contains(&bytes, destination.as_bytes()));
+    assert!(!contains(&bytes, scope.generation.as_bytes()));
+    let rollback = root.join("rollback.db");
+    backup_database_policy(&source, &rollback, false)?;
+    let recovery = fs::read(&rollback)?;
+    assert!(contains(&recovery, scope.generation.as_bytes()));
+    let grant_sql = "SELECT id,label,root_id,token_hash,created_at,revoked FROM access_grants";
+    let grant = |db: &Connection| {
+        db.query_row(grant_sql, [], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })
+    };
+    let original = grant(&writer)?;
+    assert_eq!(grant(&Connection::open(&rollback)?)?, original);
+    let offline = root.join("offline");
+    assert!(super::restore_portable_offline(&rollback, &offline).is_err());
+    assert!(!offline.exists());
+    let restored = super::restore_portable_offline(&portable, &offline)?;
+    assert!(super::restore_portable_offline(&portable, &offline).is_err());
+    assert_eq!(fs::read(&restored)?, bytes);
+    assert_eq!(fs::read_dir(&offline)?.count(), 1);
+    let expected = read_agent(&source)?;
+    assert_eq!(expected[2], content);
+    assert_eq!(expected[0], original.2);
+    assert_eq!(read_agent(&portable)?, expected);
+    assert_eq!(read_agent(&restored)?, expected);
+    let detached_db = Connection::open_with_flags(&restored, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    assert_eq!(operation(&detached_db)?, pending);
+    let detached = LocalStore::open_read_only(&restored)?;
+    assert!(detached.verified_store_owner(&scope).is_err());
+    let entries = super::export_json_from_store(&detached)?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].content, content);
+    let json = root.join("export.json");
+    assert_eq!(super::export_json(&json)?, 1);
+    let exported: serde_json::Value = serde_json::from_slice(&fs::read(&json)?)?;
+    assert_eq!(serde_json::to_value(&entries)?, exported);
+    let imported = tempfile::tempdir()?;
+    let target = imported.path().join("rsrs.db");
+    let (device, local) = profile_fixture(&target, None)?;
+    std::env::set_var("RSRS_DATA_DIR", imported.path());
+    assert_eq!(super::import_json(&json)?.imported, 1);
+    assert_eq!(super::import_json(&json)?.duplicates, 1);
+    assert_eq!(read_agent(&target)?[1..], expected[1..]);
+    assert!(!device.bound_to(&local, &local.owner, destination)?);
+    let db = Connection::open(&target)?;
+    assert!(!db.prepare("SELECT 1 FROM sync_outbox")?.exists([])?);
+    assert!(!db.prepare("SELECT 1 FROM access_grants")?.exists([])?);
+    assert!(store.bound_to(&scope, &scope.owner, destination)?);
+    assert_eq!(grant(&writer)?, original);
+    assert_eq!(operation(&writer)?, pending);
+    assert_eq!(read_agent(&source)?, expected);
+    assert_eq!(fs::read_dir(&offline)?.count(), 1);
+    assert!(!offline.join("session.json").exists());
+    assert_eq!(fs::read(&source)?, before);
+    assert_eq!(fs::read(&rollback)?, recovery);
+    assert_eq!(fs::read(&portable)?, bytes);
+    assert!(device.forget_memory_exact(&read_agent(&target)?[0])?);
+    let reopened =
+        Connection::open_with_flags(&target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    assert!(!reopened
+        .prepare("SELECT 1 FROM memory_entries")?
+        .exists([])?);
+    Ok(())
+}
+
+fn read_agent(path: &Path) -> anyhow::Result<Vec<String>> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = db.prepare("SELECT * FROM memory_entries")?;
+    assert_eq!(
+        query.column_names(),
+        [
+            "id",
+            "title",
+            "content",
+            "kind",
+            "tags",
+            "project",
+            "importance",
+            "parent_id",
+            "created_at",
+            "updated_at"
+        ]
+    );
+    let mut rows = query.query([])?;
+    let row = rows.next()?.unwrap();
+    let result = (0..10)
+        .map(|i| row.get(i))
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    assert!(rows.next()?.is_none());
+    drop(rows);
+    assert!(db.execute("DELETE FROM access_grants", []).is_err());
+    Ok(result)
+}
+
+#[test]
+fn portable_rejects_incomplete_generations_and_preserves_evidence() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("source.db");
+    let dest = root.path().join("portable.db");
+    let profile = root.path().join("offline");
+    let sidecar = root.path().join("portable.db-wal");
+    let (store, _) = profile_fixture(&source, None)?;
+    fs::write(&sidecar, b"prior generation")?;
+    assert!(crate::transport::local::export_portable(&source, &dest).is_err());
+    assert!(!dest.exists());
+    assert_eq!(fs::read(&sidecar)?, b"prior generation");
+    fs::remove_file(&sidecar)?;
+    crate::transport::local::export_portable(&source, &dest)?;
+    fs::write(&sidecar, b"prior generation")?;
+    assert!(super::restore_portable_offline(&dest, &profile).is_err());
+    assert!(!profile.exists());
+    fs::remove_file(sidecar)?;
+    let image = fs::read(&dest)?;
+    fs::write(&dest, &image[..image.len() / 2])?;
+    assert!(super::restore_portable_offline(&dest, &profile).is_err());
+    assert!(!profile.exists());
+    drop(store);
+    Ok(())
 }

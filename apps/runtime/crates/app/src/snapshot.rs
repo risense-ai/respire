@@ -74,7 +74,7 @@ pub(crate) fn private_new(path: &Path) -> Result<fs::File> {
     Ok(options.open(path)?)
 }
 
-pub(crate) fn digest_file(path: &Path) -> Result<String> {
+fn check_snapshot_file(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     anyhow::ensure!(
         meta.is_file() && !meta.file_type().is_symlink(),
@@ -88,6 +88,11 @@ pub(crate) fn digest_file(path: &Path) -> Result<String> {
             "snapshot file is not private"
         );
     }
+    Ok(())
+}
+
+pub(crate) fn digest_file(path: &Path) -> Result<String> {
+    check_snapshot_file(path)?;
     let mut file = fs::File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 65536];
@@ -217,35 +222,63 @@ pub fn create(
     note: &str,
     keys: &crate::SessionKeys,
 ) -> Result<Manifest> {
+    let source = crate::service::database_path(root)?;
+    reject_live_symlink(&source)?;
+    create_snapshot(root, &source, account, note, Some(keys))
+}
+
+/// The command dispatcher holds library ownership throughout selection and export.
+pub fn create_for_command(
+    root: &Path,
+    note: &str,
+    legacy_keys: impl FnOnce() -> Result<crate::SessionKeys>,
+) -> Result<Manifest> {
+    let source = crate::service::database_path(root)?;
+    reject_live_symlink(&source)?;
+    let store = crate::transport::local::LocalStore::open_read_only(&source)?;
+    if store.has_structured_records()? {
+        return create_snapshot(root, &source, &store.local_owner()?, note, None);
+    }
+    let account = crate::service::session_user_of_dir(root);
+    create_snapshot(root, &source, &account, note, Some(&legacy_keys()?))
+}
+
+fn create_snapshot(
+    root: &Path,
+    source: &Path,
+    account: &str,
+    note: &str,
+    keys: Option<&crate::SessionKeys>,
+) -> Result<Manifest> {
     anyhow::ensure!(
         note.chars().count() <= 1000,
         "snapshot note exceeds 1000 characters"
     );
-    let source = crate::service::database_path(root)?;
-    reject_live_symlink(&source)?;
-    anyhow::ensure!(source.is_file(), "snapshot requires an existing library");
     let directory = root.join("snapshots");
     private_dir(&directory)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let database = directory.join(format!("{id}.db"));
     let temporary = directory.join(format!(".{id}.json.tmp"));
     let published = directory.join(format!("{id}.json"));
-    // backup_database owns cleanup if its exclusive creation fails; never
-    // remove a file that was present before our successful backup operation.
-    crate::service::backup_database(&source, &database)?;
+    // Each exporter owns cleanup until it publishes a new file exclusively.
+    if keys.is_some() {
+        crate::service::backup_database(source, &database)?;
+    } else {
+        crate::transport::local::export_portable(source, &database)?;
+    }
     let result = (|| -> Result<Manifest> {
         let (entries, sqlite_user_version) = inventory(&database)?;
         let sdk_version = crate::core_sdk::CORE_VERSION.to_owned();
         let source_library = format!(
             "{:x}",
-            Sha256::digest(fs::canonicalize(&source)?.to_string_lossy().as_bytes())
+            Sha256::digest(fs::canonicalize(source)?.to_string_lossy().as_bytes())
         );
         let account_fingerprint = format!("{:x}", Sha256::digest(account.as_bytes()));
         let database_schema_sha256 = schema_digest(&database)?;
-        let challenge =
-            format!("snapshot-key-check:v1:{id}:{source_library}:{account_fingerprint}");
-        let (nonce, ciphertext) = keys.encrypt_content(&challenge)?;
-        {
+        if let Some(keys) = keys {
+            let challenge =
+                format!("snapshot-key-check:v1:{id}:{source_library}:{account_fingerprint}");
+            let (nonce, ciphertext) = keys.encrypt_content(&challenge)?;
             let copy = Connection::open(&database)?;
             copy.execute_batch("DROP TABLE IF EXISTS snapshot_key_check; CREATE TABLE snapshot_key_check(singleton INTEGER PRIMARY KEY CHECK(singleton=1),nonce TEXT NOT NULL,ciphertext TEXT NOT NULL);")?;
             copy.execute(
@@ -328,6 +361,12 @@ pub struct SnapshotInventory {
 }
 
 fn read_manifest(root: &Path, id: &str) -> Result<Manifest> {
+    let manifest = read_manifest_file(root, id)?;
+    verify_manifest_database(&root.join("snapshots").join(format!("{id}.db")), &manifest)?;
+    Ok(manifest)
+}
+
+fn read_manifest_file(root: &Path, id: &str) -> Result<Manifest> {
     anyhow::ensure!(valid_id(id), "snapshot requires a full snapshot ID");
     let directory = root.join("snapshots");
     private_dir(&directory)?;
@@ -344,23 +383,26 @@ fn read_manifest(root: &Path, id: &str) -> Result<Manifest> {
     );
     chrono::DateTime::parse_from_rfc3339(&manifest.created_at)
         .context("invalid snapshot timestamp")?;
-    let database = directory.join(format!("{id}.db"));
+    Ok(manifest)
+}
+
+fn verify_manifest_database(database: &Path, manifest: &Manifest) -> Result<()> {
     anyhow::ensure!(
-        manifest.bytes == fs::metadata(&database)?.len()
-            && manifest.database_sha256 == digest_file(&database)?,
+        manifest.bytes == fs::metadata(database)?.len()
+            && manifest.database_sha256 == digest_file(database)?,
         "snapshot digest mismatch"
     );
     anyhow::ensure!(
-        schema_digest(&database)? == manifest.database_schema_sha256,
+        schema_digest(database)? == manifest.database_schema_sha256,
         "snapshot schema digest mismatch"
     );
-    verify_witness(&database, &manifest)?;
-    let (entries, version) = inventory(&database)?;
+    verify_witness(database, manifest)?;
+    let (entries, version) = inventory(database)?;
     anyhow::ensure!(
         entries == manifest.entries && version == manifest.sqlite_user_version,
         "snapshot inventory mismatch"
     );
-    Ok(manifest)
+    Ok(())
 }
 
 fn verify_witness(database: &Path, manifest: &Manifest) -> Result<()> {
@@ -445,6 +487,8 @@ pub fn list(root: &Path) -> Result<Vec<Manifest>> {
 }
 
 pub mod backup_archive;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod preview_recovery;
 
 include!("snapshot/journal.rs");
 include!("snapshot/legacy_recovery.rs");

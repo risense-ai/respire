@@ -2,6 +2,7 @@ import { messages as i18nMessages } from "../ui/i18n/messages.js";
 import {
   $,
   h,
+  number,
   rows,
   api,
   execute,
@@ -13,10 +14,11 @@ import {
   confirm,
   resultView,
 } from "../ui/core.js";
+import { syncBindingTarget, syncStatus } from "../ui/readiness.js";
 import { t } from "../ui/i18n.js";
 import { heading } from "./overview.js";
 import { invitationDialog, membersDialog } from "./space-members.js";
-import { authenticationPanel, executeAuthentication, recoveryMaterialDialog } from "./authentication.js";
+import { authenticationPanel, executeAuthentication, recoveryMaterialDialog, libraryLoginDisclosure } from "./authentication.js";
 
 // Routes replace the page, but an account action still belongs to the same app.
 const accountActionStates = new WeakMap();
@@ -53,34 +55,67 @@ export function accounts(root, ctx) {
         )
         .join("") +
       "</div>" +
+      '<div class="panel-body" data-sync-status role="status" hidden></div>' +
+      `<div class="panel-body" data-bind-panel hidden><button class="primary" data-account="bind">${h(t("Link library to sync"))}</button></div>` +
       `${i18nMessages.mb9c67a8667d12b22}` +
       `<div class="panel-body actions"><button data-auth="login">${h(t("Password login"))}</button><button data-auth="register">${h(t("Register account"))}</button></div>` +
-      `<form data-sync class="panel-body actions"><label class="checkbox-label"><input name="autosync" type="checkbox">${h(t("Auto sync"))}</label><button type="submit">${h(t("Save"))}</button><button type="button" data-account="sync">${h(t("Sync now"))}</button></form>` +
+      `<form data-sync class="panel-body actions"><label class="checkbox-label"><input name="autosync" type="checkbox">${h(t("Auto sync"))}</label><button data-save-sync type="submit">${h(t("Save"))}</button><button type="button" data-account="sync">${h(t("Sync now"))}</button></form>` +
       `<div class="panel-body stack"><p class="hint">${h(t("Export plaintext JSON from the active account and space. Switch account or space, then import to transfer memories. Diary source files are not included. Keep this file private."))}</p><div class="actions"><button data-account="export">${h(t("Export Memories"))}</button><button data-account="import">${h(t("Import Memories"))}</button></div></div>` +
-      `<details class="panel-body"><summary>${h(t("Advanced"))}</summary><form data-server class="stack section-gap">${input("addr", t("Custom Server URL"), "https://api.rsrs.rs", { required: true })}<button type="submit">${h(t("Save"))}</button></form><div class="actions section-gap"><button data-auth="reset">${h(t("Change Master Password"))}</button><button data-account="conflicts">${h(t("View sync conflicts"))}</button><button data-auth="forget" class="danger">${h(t("Forget Local Identity"))}</button></div></details>`,
+      `<details class="panel-body"><summary>${h(t("Advanced"))}</summary><form data-server class="stack section-gap">${input("addr", t("Custom Server URL"), "https://api.rsrs.rs", { required: true })}<button data-save-server type="submit">${h(t("Save"))}</button></form><div class="actions section-gap"><button data-auth="reset">${h(t("Change Master Password"))}</button><button data-account="conflicts">${h(t("View sync conflicts"))}</button><button data-auth="forget" class="danger">${h(t("Forget Local Identity"))}</button></div></details>`,
   );
+  const syncNotice = $("[data-sync-status]", root);
+  const logout = $('[data-account="logout"]', root);
+  const legacyLogout = logout.textContent;
+  const signOut = t("Sign out of sync");
+  const retention = t("Signing out keeps this library and pending changes on this device. Removing a local library is a separate action.");
+  let syncScope;
   function update() {
-    const s = ctx.status?.summary || {},
+    const availability = syncStatus(ctx);
+    const blocked = Boolean(availability?.blocked);
+    const s = availability?.unknown ? {} : ctx.status?.summary || {},
       session = s.session || {},
       hasToken = session.has_token || ctx.desktop?.localSessionHasToken === true;
+    syncNotice.hidden = !availability;
+    const binding = syncBindingTarget(ctx);
+    $("[data-bind-panel]", root).hidden = !binding;
+    const label = availability ? signOut : legacyLogout;
+    if (logout.textContent !== label) logout.textContent = label;
+    $('[data-account="keygen"]', root).hidden = Boolean(availability);
+    if (availability) {
+      const pending = blocked ? undefined : s.sync_live?.pending;
+      const local = s.readiness?.local === "ready" && s.space_id ? s.local_alive : undefined;
+      const text = [t(availability.label), s.space_id, t("Local memories") + " · " + number(local),
+        t("Pending changes") + " · " + number(pending)].filter(Boolean).join(" / ");
+      if (syncNotice.textContent !== text) syncNotice.textContent = text;
+    }
+    const scope = JSON.stringify([s.account_id, s.space_id, s.autosync, blocked]);
+    if (scope !== syncScope) {
+      syncScope = scope;
+      $("[name=autosync]", root).checked = !blocked && s.autosync === true;
+    }
+    $("[name=autosync]", root).disabled = blocked;
+    $("[data-save-sync]", root).disabled = blocked;
+    $("[data-save-server]", root).disabled = blocked;
     const values = {
       user: session.user || i18nMessages.m54392fa24b359913,
-      token: hasToken ? i18nMessages.m0a01eee1cd371a58 : i18nMessages.mc1f65837307903eb,
+      token: blocked && hasToken ? t("Session saved") : hasToken ? i18nMessages.m0a01eee1cd371a58 : i18nMessages.mc1f65837307903eb,
       keys: session.has_local_keys ? i18nMessages.m1bd91a7d0c53c936 : i18nMessages.m07564e6524ba73ad,
       dir: s.data_dir ?? "—",
     };
     for (const [field, value] of Object.entries(values)) {
       const target = $(`[data-session-field="${field}"]`, sessionRoot);
-      if (target.textContent !== String(value)) target.textContent = value;
+      const display = availability?.unknown ? "—" : String(value);
+      if (target.textContent !== display) target.textContent = display;
     }
     const disabled = {
       login: false,
       dashboard: false,
       keygen: Boolean(session.has_local_keys),
       keys: !session.has_local_keys,
-      logout: !hasToken,
-      sync: false,
-      conflicts: false,
+      logout: !hasToken || Boolean(availability?.unknown),
+      bind: !binding,
+      sync: blocked,
+      conflicts: blocked,
       export: false,
       import: false,
     };
@@ -129,7 +164,6 @@ export function accounts(root, ctx) {
           : i18nMessages.m28b00c1b72e7fbc1;
       } else $("[data-spaces]", root).textContent = spaceResult.reason.message;
       $("[name=addr]", root).value = ctx.desktop?.serverAddress || "";
-      $("[name=autosync]", root).checked = ctx.status?.summary?.autosync === true;
       if (ctx.desktop?.serverAddressError) notify(ctx.desktop.serverAddressError, true);
     } catch (error) {
       if (root.isConnected) {
@@ -212,6 +246,27 @@ export function accounts(root, ctx) {
     if (button.dataset.account)
       accountAction(button, async () => {
         const kind = button.dataset.account;
+        if (kind === "bind") {
+          const offered = syncBindingTarget(ctx);
+          if (!offered) return;
+          const target = { ...offered };
+          const label = t("Link library to sync");
+          const message = [t("Pull cloud changes first, then upload eligible local memories to this account?"),
+            target.user, target.server, target.data_dir, target.space_id].join(" · ");
+          if (!(await confirm(label, message, label))) return;
+          await ctx.refresh();
+          const current = syncBindingTarget(ctx);
+          if (!root.isConnected || !current || Object.keys(target).some(key => current[key] !== target[key])) {
+            throw new Error(t("Sync target changed. Review the account and library again."));
+          }
+          try {
+            const result = await execute("sync_bind", target);
+            if (root.isConnected) $("[data-result]", root).innerHTML = resultView(label, result);
+          } finally {
+            await ctx.refresh();
+          }
+          return;
+        }
         if (commands[kind]) {
           const result = await execute(commands[kind]);
           if (root.isConnected) $("[data-result]", root).innerHTML = resultView(button.textContent, result);
@@ -223,6 +278,8 @@ export function accounts(root, ctx) {
           return;
         }
         if (kind === "login") {
+          const disclosure = libraryLoginDisclosure(ctx);
+          if (disclosure && !(await confirm(button.textContent, disclosure, button.textContent))) return;
           notify(i18nMessages.m26d75de37bbed271);
           const result = await executeAuthentication("login");
           if (!recoveryMaterialDialog(result)) notify(i18nMessages.m389103d033d82ba2);
@@ -261,14 +318,17 @@ export function accounts(root, ctx) {
           return;
         }
         if (kind === "logout") {
+          const preview = syncStatus(ctx);
+          const account = ctx.status?.summary?.account_id;
           if (
             !(await confirm(
-              i18nMessages.mcb2ee9707e992d59,
-              i18nMessages.m8ccd30facc109584,
-              i18nMessages.m498e1d59b4d787ee,
+              preview ? signOut : i18nMessages.mcb2ee9707e992d59,
+              preview ? retention : i18nMessages.m8ccd30facc109584,
+              preview ? signOut : i18nMessages.m498e1d59b4d787ee,
             ))
           )
             return;
+          if (preview && (syncStatus(ctx)?.unknown || ctx.status?.summary?.account_id !== account)) return;
           await execute("logout");
           await ctx.refresh();
           await load();
@@ -287,6 +347,7 @@ export function accounts(root, ctx) {
   });
   $("[data-server]", root).addEventListener("submit", (event) => {
     event.preventDefault();
+    if (syncStatus(ctx)?.blocked) return;
     action($("[type=submit]", event.target), async () => {
       const value = Object.fromEntries(new FormData(event.target));
       await api("account-server-save", { addr: value.addr.trim(), autosync: $("[name=autosync]", root).checked });
@@ -296,6 +357,7 @@ export function accounts(root, ctx) {
   });
   $("[data-sync]", root).addEventListener("submit", (event) => {
     event.preventDefault();
+    if (syncStatus(ctx)?.blocked) return;
     action($("[type=submit]", event.target), async () => {
       await execute("autosync_set", { enabled: $("[name=autosync]", root).checked });
       notify(i18nMessages.m203fe077b567bad5);

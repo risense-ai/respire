@@ -74,6 +74,12 @@ type runtimeProviderCredential struct {
 }
 
 func (m *Manager) unlockNativeRuntime(ctx context.Context, health HealthInfo, store hostCredentialStore) error {
+	return m.withVerifiedUnlockOwner(ctx, health, func(held context.Context) error {
+		return m.unlockVerifiedRuntime(held, health, store, "", false)
+	})
+}
+
+func (m *Manager) withVerifiedUnlockOwner(ctx context.Context, health HealthInfo, deliver func(context.Context) error) error {
 	if _, _, err := m.runtimeAccountEndpoint(); err != nil {
 		return err
 	}
@@ -82,7 +88,7 @@ func (m *Manager) unlockNativeRuntime(ctx context.Context, health HealthInfo, st
 		return errors.New("Runtime unlock scope is invalid")
 	}
 	if m.hostAuthority == nil && m.startupControl != nil {
-		return m.unlockWithRuntimeExclusion(ctx, health, store)
+		return m.unlockWithRuntimeExclusion(ctx, health, deliver)
 	}
 	takeover, err := m.lockRuntimeTakeover(ctx)
 	if err != nil {
@@ -102,12 +108,12 @@ func (m *Manager) unlockNativeRuntime(ctx context.Context, health HealthInfo, st
 	if health.ImageSHA256 != info.SHA256 {
 		return errors.New("Running Runtime image differs from the verified installation")
 	}
-	return m.unlockVerifiedRuntime(ctx, health, store, "", false)
+	return deliver(ctx)
 }
 
 // The Runtime helper retains the installation exclusion only. The serving
 // process still separately verifies the authenticated unlock and its scope.
-func (m *Manager) unlockWithRuntimeExclusion(ctx context.Context, health HealthInfo, store hostCredentialStore) error {
+func (m *Manager) unlockWithRuntimeExclusion(ctx context.Context, health HealthInfo, deliver func(context.Context) error) error {
 	info, err := m.Installed()
 	if err != nil {
 		return err
@@ -121,7 +127,7 @@ func (m *Manager) unlockWithRuntimeExclusion(ctx context.Context, health HealthI
 	if err := m.verifyScopedRuntimeOwner(guard.workCtx, health, info, held.Profile, held.AccountID); err != nil {
 		return err
 	}
-	if err := m.unlockVerifiedRuntime(guard.workCtx, health, store, "", false); err != nil {
+	if err := deliver(guard.workCtx); err != nil {
 		return err
 	}
 	_, err = guard.Finish(nil)
@@ -233,12 +239,10 @@ func (m *Manager) unlockVerifiedRuntime(ctx context.Context, health HealthInfo, 
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]any{
-		"schema_version": 2, "profile": profile, "session_sha256": fmt.Sprintf("%x", sha256.Sum256(original)),
-		"instance_id": health.InstanceID, "generation": health.Generation,
-		"super_password": super, "login_password": pass, "legacy_secret": legacy,
-		"provider_update": providerUpdate,
-	})
+	frame := sessionUnlockFrame(health, profile, original, super, pass, legacy)
+	frame["schema_version"] = 2
+	frame["provider_update"] = providerUpdate
+	body, err := json.Marshal(frame)
 	if err != nil || len(body) > 65536 {
 		return errors.New("Runtime unlock frame exceeds its protocol limit")
 	}
@@ -530,4 +534,12 @@ func providerHost(base string) string {
 		base = base[:index]
 	}
 	return base
+}
+
+func sessionUnlockFrame(health HealthInfo, profile string, original []byte, super, pass, legacy *string) map[string]any {
+	return map[string]any{
+		"profile": profile, "session_sha256": fmt.Sprintf("%x", sha256.Sum256(original)),
+		"instance_id": health.InstanceID, "generation": health.Generation,
+		"super_password": super, "login_password": pass, "legacy_secret": legacy,
+	}
 }

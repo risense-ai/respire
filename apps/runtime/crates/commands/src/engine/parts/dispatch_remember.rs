@@ -24,6 +24,7 @@
                 }
             }
             let store = build_local()?;
+            let owner = store.local_owner()?;
             if metadata_patch.is_some() || new_kind {
                 anyhow::ensure!(store.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
             }
@@ -200,7 +201,7 @@
                         .collect(),
                     title,
                     content,
-                    user: current_user(),
+                    user: owner,
                     computer,
                     project,
                     created_at: stamp.clone(),
@@ -283,7 +284,7 @@
                     .collect(),
                 title,
                 content,
-                user: current_user(),
+                user: owner.clone(),
                 computer,
                 project,
                 created_at: stamp.clone(),
@@ -295,8 +296,8 @@
                 modified_by: respire_app::service::device_tag(),
             };
             metadata.apply(&mut entry);
-            let diary = memory_write::prepare_create_diary(
-                &store, &current_user(), explicit_title, metadata_patch.is_some(),
+            let diary = memory_write::prepare_diary_for_user(
+                &store, &owner, &owner, explicit_title, metadata_patch.is_some(),
                 &mut entry, chrono::Local::now(),
             )?;
             let metadata_receipt = metadata::prepare(&store, &entry)?;

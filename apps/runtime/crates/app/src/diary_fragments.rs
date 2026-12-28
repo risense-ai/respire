@@ -24,7 +24,7 @@ fn starts_record(line: &str) -> bool {
 }
 
 /// Half-open Unicode scalar ranges; never byte offsets or UTF-16 positions.
-pub fn ranges(content: &str) -> Vec<(usize, usize)> {
+pub fn ranges(content: &str, chars: &[char]) -> Vec<(usize, usize)> {
     let mut boundaries = vec![0];
     let mut offset = 0;
     for line in content.split_inclusive('\n') {
@@ -34,7 +34,6 @@ pub fn ranges(content: &str) -> Vec<(usize, usize)> {
         offset += line.chars().count();
     }
     boundaries.push(offset);
-    let chars: Vec<char> = content.chars().collect();
     let mut result = Vec::new();
     for pair in boundaries.windows(2) {
         let (mut start, end) = (pair[0], pair[1]);

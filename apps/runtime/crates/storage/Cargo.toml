@@ -8,6 +8,7 @@ description = "SQLite persistence, compatible schema, revisions and sync bookkee
 publish = false
 
 [dependencies]
+tempfile = "3.15"
 respire_spawn = { path = "../../spawn" }
 respire_protocol = { path = "../protocol" }
 respire_crypto = { path = "../crypto" }
@@ -27,7 +28,6 @@ same-file = "1.0.6"
 [dev-dependencies]
 base64.workspace = true
 respire_spawn = { path = "../../spawn", features = ["test-private-space-root"] }
-tempfile = "3.15"
 
 [lints.rust]
 unsafe_code = "forbid"

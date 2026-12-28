@@ -99,9 +99,13 @@ export async function unlockModernReady(base, pid, profile, fixture, token, asse
     "Synthetic modern health must be degraded before unlock");
   const unlocked = await call("/api/runtime/unlock", {method: "POST",
     headers: {authorization: "Bearer " + token, "content-type": "application/json"},
-    body: JSON.stringify({schema_version: 1, profile, session_sha256: fixture.sessionSha256,
-      instance_id: locked.instance_id, generation: locked.generation,
-      super_password: fixture.superPassword, login_password: null})});
+    body: JSON.stringify(unlockBody(profile, locked, fixture))});
   assert(unlocked.store_ready === true, "Synthetic host unlock did not open the store");
   return locked.instance_id;
+}
+
+export function unlockBody(profile, locked, fixture) {
+  return {schema_version: 1, profile, session_sha256: fixture.sessionSha256,
+      instance_id: locked.instance_id, generation: locked.generation,
+      super_password: fixture.superPassword, login_password: null};
 }

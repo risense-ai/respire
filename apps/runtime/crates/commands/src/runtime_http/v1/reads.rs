@@ -455,9 +455,8 @@ impl Call {
                 Ok(json!({"suggestions": suggestions}))
             }),
             Self::Diary(date) => with_memory_store(ctx, requested, |store, _| {
-                let entries = ctx
-                    .library
-                    .diary_entries(store, date.as_deref(), crate::util::local_day_of)
+                let entries = store
+                    .diary_entries(date.as_deref(), crate::util::local_day_of)
                     .map_err(|_| unavailable())?
                     .into_iter()
                     .map(super::diary::item)

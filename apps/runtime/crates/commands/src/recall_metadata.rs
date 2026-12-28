@@ -241,7 +241,8 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
 )> {
     let mode = "fast";
     anyhow::ensure!(matches!(intent, "auto" | "fact" | "howto"), "unknown recall intent");
-    let settings = respire_app::feedback::query_settings(store, query, source.memories())?;
+    let _scope = source.enter();
+    let settings = respire_app::feedback::query_settings_for_ids(store, query, source.active_ids())?;
     let now = settings["now"]
         .as_str()
         .context("SDK query_settings omitted now")?;
@@ -258,18 +259,12 @@ pub fn recall_metadata<E: respire_app::memory::search::Embedder>(
         .as_ref()
         .map(|layout| brief_request(layout, source, &evaluations))
         .transpose()?;
-    let ids: Vec<String> = source
-        .memories()
-        .iter()
-        .filter(|memory| !memory.deleted)
-        .map(|memory| memory.id.clone())
-        .collect();
     let runs: std::collections::HashMap<String, Value> = store
-        .skill_run_stats(&ids)?
+        .skill_run_stats(source.skill_ids())?
         .into_iter()
         .map(|(id, stats)| (id, json!({"ok":stats.ok,"fail":stats.fail})))
         .collect();
-    let mut payload = json!({"model":embedder.model_name(),"snapshots":source.snapshots(),"query":query,"mode":mode,
+    let mut payload = json!({"model":embedder.model_name(),"query":query,"mode":mode,
         "query_settings":settings,"evidence_context":context,"intent":intent,"skill_runs":runs,
         "provider":null});
     if let Some(budget) = &budget {

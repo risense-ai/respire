@@ -71,16 +71,15 @@ fn fixture_selection() -> Result<respire_app::core_sdk::profiles::Selection> {
     Ok(selection)
 }
 
-pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 32]) -> Result<()> {
+pub(super) fn seed(store: &respire_app::transport::local::LocalStore) -> Result<()> {
     use respire_app::{
-        core_sdk::profiles, memory::bge::BgeEmbedder, MemoryEngine, MemoryTransport, SessionKeys,
+        core_sdk::profiles, memory::bge::BgeEmbedder,
     };
     profiles::set_transport(fixture_hash_transport)?;
     let selection = fixture_selection()?;
     let rev = store.memory_revision()?;
     store.activate_selection(&selection, &rev)?;
     profiles::set_active(Some(selection.clone()));
-    let keys = SessionKeys::from_urk(urk)?;
     let embedder = BgeEmbedder::load_model(&selection.model)?;
 
     let mut cand = crate::runtime_http::v1::writes::new_entry(
@@ -90,7 +89,8 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 
     );
     cand.id = "rev-cand-a".into();
     cand.importance = "important".into();
-    assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &cand, "sse-fixture")?)?);
+    store.put_record(&respire_protocol::LocalRecord::from_entry(&cand, "local"))?;
+    store.index_record(&cand.id, &embedder)?;
 
     let mut parent = crate::runtime_http::v1::writes::new_entry(
         "sse-fixture".into(),
@@ -99,7 +99,8 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 
     );
     parent.id = "rev-parent-1".into();
     parent.importance = "important".into();
-    assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &parent, "sse-fixture")?)?);
+    store.put_record(&respire_protocol::LocalRecord::from_entry(&parent, "local"))?;
+    store.index_record(&parent.id, &embedder)?;
     Ok(())
 }
 

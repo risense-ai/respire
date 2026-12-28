@@ -1,8 +1,7 @@
 {
             let from = from.as_str();
-            let session = build_session()?;
-            let store = build_local()?;
-            let all = store.all(true)?;
+            let store = selected_store()?;
+            let all = store.all(false)?;
             let by_id: std::collections::HashMap<String, &respire_app::StoredMemory> =
                 all.iter().map(|m| (m.id.clone(), m)).collect();
             let children_of = |pid: &str| -> Vec<String> {
@@ -16,15 +15,14 @@
                     .get(id)
                     .map(|m| {
                         if m.local_title.is_empty() {
-                            id[..id.len().min(8)].to_owned()
+                            short_id(id)
                         } else {
                             m.local_title.clone()
                         }
                     })
-                    .unwrap_or_else(|| id[..id.len().min(8)].to_owned())
+                    .unwrap_or_else(|| short_id(id))
             };
             fn render(
-                store: &LocalStore,
                 by_id: &std::collections::HashMap<String, &respire_app::StoredMemory>,
                 children_of: &dyn Fn(&str) -> Vec<String>,
                 label: &dyn Fn(&str) -> String,
@@ -40,7 +38,7 @@
                 let level = prefix.chars().filter(|c| *c == '|').count();
                 out.push(format!(
                     "id={} title={} kind={} level={} leaf={}",
-                    node[..node.len().min(8)].to_owned(),
+                    short_id(node),
                     title,
                     meta,
                     level,
@@ -59,7 +57,6 @@
                     // `let _ = next_prefix;` silencing the unused warning - that line hid the bug.
                     let next_prefix = format!("{prefix}{}", if last { "   " } else { "|  " });
                     render(
-                        store,
                         by_id,
                         children_of,
                         label,
@@ -70,7 +67,6 @@
                     );
                 }
             }
-            let _ = &session;
             let mut out = Vec::new();
             if from.is_empty() {
                 let roots: Vec<String> = by_id
@@ -90,17 +86,17 @@
                 for r in roots {
                     out.push(format!(
                         "id={} title={} kind=root level=0 leaf={}",
-                        r[..r.len().min(8)].to_owned(),
+                        short_id(&r),
                         label(&r),
                         children_of(&r).is_empty()
                     ));
+                    if depth == 0 { continue; }
                     let kids = children_of(&r);
                     let n = kids.len();
                     for (i, kid) in kids.iter().enumerate() {
                         let last = i == n - 1;
                         let branch = if last { "`-- " } else { "|-- " };
                         render(
-                            &store,
                             &by_id,
                             &children_of,
                             &label,
@@ -119,7 +115,6 @@
                     depth
                 ));
                 render(
-                    &store,
                     &by_id,
                     &children_of,
                     &label,

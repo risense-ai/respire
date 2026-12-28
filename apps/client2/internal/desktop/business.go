@@ -35,6 +35,35 @@ func (d *desktop) businessRoute(w http.ResponseWriter, r *http.Request) bool {
 			w.WriteHeader(http.StatusGone)
 		}
 		result = task
+	case r.URL.Path == "/api/library-create" || r.URL.Path == "/api/library-migrate":
+		var target host.LibraryDestination
+		if err = decodeClientJSON(w, r, 8192, &target); err != nil || r.URL.RawQuery != "" {
+			if errors.Is(err, errClientForbidden) {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			err = errors.New("invalid library destination")
+			break
+		}
+		if r.URL.Path == "/api/library-migrate" {
+			err = d.m.MigrateLocalLibrary(r.Context(), target)
+			if err != nil {
+				var problem *host.RuntimeHTTPError
+				if errors.As(err, &problem) && problem.Status == http.StatusConflict {
+					w.WriteHeader(http.StatusConflict)
+				}
+				// Keep native factor errors and session paths inside the host.
+				err = errors.New("library migration unconfirmed")
+			}
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+			defer cancel()
+			err = d.m.CreateLocalLibrary(ctx, target)
+		}
+		if err == nil {
+			result = map[string]string{"local": "ready"}
+		}
 	case r.Method == "GET" && r.URL.Path == "/api/runtime-status":
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()

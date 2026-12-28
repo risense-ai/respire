@@ -12,15 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth;
 use crate::memory::bge::BgeEmbedder;
-use crate::memory::engine::MemoryEngine;
 use crate::memory::model::{Kind, MemoryEntry, MemoryQuery};
 use crate::memory::search::Embedder;
-use crate::memory::SessionKeys;
 use crate::sync::{remote_configured, sync_all};
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
 
 pub mod local_memory;
+pub use respire_protocol::v1_memory;
 mod host_config_transaction;
 pub use host_config_transaction::{recover_host_config, HostConfigTransaction};
 mod deepen;
@@ -113,24 +112,6 @@ pub fn require_candidates_ready(store: &LocalStore, candidates: &[crate::StoredM
     Ok(())
 }
 
-/// Recall stays available while synchronized sources await background indexing.
-/// Only current, source-checked artifacts may participate in semantic retrieval.
-pub fn recall_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>, usize)> {
-    let candidates = store.all(false)?;
-    let (ready, pending): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .partition(|memory| !memory.local_artifact.is_empty());
-    let pending_count = pending.len();
-    if pending_count > 0 {
-        notify_index();
-        if ready.is_empty() {
-            return Err(IndexPending.into());
-        }
-    }
-    require_candidates_ready(store, &ready)?;
-    Ok((ready, pending_count))
-}
-
 /// The resident runtime installs its single durable-outbox worker notifier.
 pub fn install_autosync_notifier(notify: fn()) {
     let _ = AUTO_SYNC_NOTIFY.set(notify);
@@ -143,10 +124,9 @@ pub fn notify_autosync() {
     }
 }
 
-/// Unlocked session + local authoritative store + embedder, as one unit.
+/// The selected local store and its retrieval provider.
 /// Production `open()` always loads BGE (no hashing fallback). Tests inject `HashingEmbedder`.
 pub struct App {
-    pub keys: crate::memory::SessionKeys,
     pub store: LocalStore,
     pub embedder: Box<dyn Embedder>,
 }

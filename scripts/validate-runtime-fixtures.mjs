@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const fixtures = {
-  ProblemDetails: "problem-details.json",
-  OperationEvent: "operation-event.json",
-  MemoryItem: "memory-item.json",
-  ModelCatalogResponse: "model-catalog-response.json",
-};
+const fixtures = [
+  ["ProblemDetails", "problem-details.json"],
+  ["OperationEvent", "operation-event.json"],
+  ["MemoryItem", "memory-item.json"],
+  ["ModelCatalogResponse", "model-catalog-response.json"],
+  ["HealthResponse", "health-legacy.json"],
+  ["HealthResponse", "health-readiness.json"],
+];
 assert.ok(process.argv[2], "Pass an OpenAPI JSON document produced by oasdiff flatten.");
 const schemas = JSON.parse(readFileSync(process.argv[2], "utf8")).components.schemas;
 
@@ -56,8 +58,8 @@ function check(value, schema, path) {
 }
 
 const dir = new URL("../contracts/runtime-api/fixtures/", import.meta.url);
-for (const [name, file] of Object.entries(fixtures)) {
+for (const [name, file] of fixtures) {
   const json = JSON.parse(readFileSync(new URL(file, dir), "utf8"));
   check(json, schemas[name], file);
 }
-console.log("Validated " + Object.keys(fixtures).length + " Runtime golden JSON fixtures against OpenAPI.");
+console.log("Validated " + fixtures.length + " Runtime golden JSON fixtures against OpenAPI.");

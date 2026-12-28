@@ -6,31 +6,22 @@
             if brief { recall_select::require_metadata(true,render_min_score)?; }
             if render_budget.is_some() { recall_select::require_render_budget(render_min_score)?; }
             let recall_generation = rpc::sync_generation();
-            let (session,owner) = build_session_with_owner()?;
-            let owner=owner.unwrap_or_else(||"local".to_owned());
             let store = build_local()?;
-            let review=respire_app::review::ReviewService::new(&session,&store,&owner)?;
+            let owner = store.local_owner()?;
+            let review=respire_app::review::ReviewService::new(&store,&owner)?;
             let source=review.recall_source()?;
             let metadata_aware=brief || source.has_metadata();
             // Dynamic blocks from new records need complete qualified variants.
             // Legacy-only title budgets retain their original WP3a bytes.
             let brief_render=brief || (metadata_aware && render_budget.is_some());
             if metadata_aware {recall_select::require_metadata(brief_render,render_min_score)?;}
-            let (candidates,index_pending,resident)=if metadata_aware {
-                let rows:Vec<_>=source.memories().iter().filter(|row|!row.deleted).cloned().collect();
-                let pending=rows.iter().filter(|row|row.local_artifact.is_empty()).count();
-                let lease=respire_app::resident::recall_authorized_lease(&session,&store,&owner,&source)?;
-                (Arc::new(rows),pending,Some(lease))
-            } else {
-                let (rows,pending,lease)=respire_app::resident::recall_catalog(&session,&store)?;
-                (rows,pending,Some(lease))
-            };
-            let _resident_scope=resident.as_ref().map(|lease|lease.enter());
+            let index_pending = source.pending();
+            let _resident_scope = source.enter();
             if index_pending > 0 { rpc::kick_index(); }
             if trace {
-                let preview = &candidates;
-                let primary = candidates_count_primary(&preview);
-                let normals = candidates_count_normal(&preview);
+                let preview = source.active_ids();
+                let primary = source.entries().filter(|entry| entry.importance == "important").count();
+                let normals = source.entries().filter(|entry| entry.importance == "normal").count();
                 eprintln!(
                     "[trace] {} active candidates | important {} / normal {} / trivia {} | retrieval policy is Core-owned",
                     preview.len(),
@@ -52,7 +43,7 @@
             let (mut ranked, recall_mode, selection_fallback, routing, retrieval, budget) = if metadata_aware {
                 recall_select::recall_metadata(&review,&source,embedder!(),&q,&store,render_budget,render_min_score,&intent,None)?
             } else {
-                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(&session, embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent)?;
+                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(&source, embedder!(), &q, &store, render_budget, render_min_score, core_intent)?;
                 (ranked,recall_mode,selection_fallback,routing,retrieval,budget.map(serde_json::to_value).transpose()?)
             };
             // Procedural-memory routing (P1/P2): a how-to question gets a second,
@@ -74,16 +65,14 @@
             if core_intent.is_none() && howto && r#type.is_none() {
                 let mut q_skill = q.clone().of_kind(Kind::Skill);
                 q_skill.limit = limit;
-                let (skills, _, _, _, _, _) = recall_select::recall_with_mode(
-                    &session,
+                let (skills, _, _, _, _, _) = recall_select::recall(
+                    &source,
                     embedder!(),
-                    &candidates,
                     &q_skill,
                     &store,
                     None,
                     None,
                     None,
-                    &recall_mode,
                 )?;
                 procedure_pass = skills.len();
                 if !skills.is_empty() {
@@ -121,7 +110,7 @@
             } else if no_related {
                 Default::default()
             } else { respire_app::core_sdk::execute("related_business",serde_json::json!({
-                "model":embedder!().model_name(), "snapshots":respire_app::memory::engine::snapshots(&session,&candidates)?,
+                "model":embedder!().model_name(),
                 "query":q,"ids":hit_ids,"pairs":store.recall_pairs(&hit_ids)?
             }))? };
             let query_log_id=if respire_app::service::workspace_mode()=="normal" {Some(uuid::Uuid::new_v4().to_string())}else{None};
@@ -170,7 +159,7 @@
                         "selection_fallback":selection_fallback,"embedding_model":store.retrieval_model()?,"routing":routing,"best_cos":retrieval["best_cos"],"best_pre_floor":retrieval["best_pre_floor"],
                         "dropped_by_floor":retrieval["dropped_by_floor"],"cos_gate":retrieval["cos_gate"],"retrieval":retrieval,"filtered_by_score":retrieval["filtered_by_score"],
                         "intent": intent_label,"procedure_pass":procedure_pass,"procedure_promoted":procedure_promoted,
-                        "index_pending":index_pending,"indexed_candidates":candidates.len().saturating_sub(index_pending),"lexical_candidates":index_pending}),
+                        "index_pending":index_pending,"indexed_candidates":source.active_ids().len().saturating_sub(index_pending),"lexical_candidates":index_pending}),
                     vec![OutputItem::new("results", OutputStatus::Skip, "0")],
                 );
                 if metadata_aware {
@@ -211,7 +200,7 @@
                     "recall_mode":recall_mode,"selection_fallback":selection_fallback,"embedding_model":store.retrieval_model()?,"related":associations.related.len(),"routing":routing,"best_cos":retrieval["best_cos"],"best_pre_floor":retrieval["best_pre_floor"],
                         "dropped_by_floor":retrieval["dropped_by_floor"],"cos_gate":retrieval["cos_gate"],"retrieval":retrieval,"filtered_by_score":retrieval["filtered_by_score"],
                     "intent": intent_label,"procedure_pass":procedure_pass,"procedure_promoted":procedure_promoted,
-                    "index_pending":index_pending,"indexed_candidates":candidates.len().saturating_sub(index_pending),"lexical_candidates":index_pending}),
+                    "index_pending":index_pending,"indexed_candidates":source.active_ids().len().saturating_sub(index_pending),"lexical_candidates":index_pending}),
                 items,
             );
             result.related = associations.related;

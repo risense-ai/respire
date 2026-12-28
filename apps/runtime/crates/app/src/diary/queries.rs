@@ -1,7 +1,7 @@
 /// Explicit diary search. Queries never prepare a whole year's embeddings on the foreground path.
-pub fn search(
+pub fn search<'a>(
     store: &LocalStore,
-    keys: &SessionKeys,
+    keys: impl Into<Option<&'a SessionKeys>>,
     query: &str,
     limit: usize,
     max_chars: usize,
@@ -36,10 +36,11 @@ pub fn search(
     let mut artifacts = db.as_ref().and_then(|db| db.prepare_cached(
         "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
     ).ok());
-    for source in diaries(store)? {
-        let entry = MemoryEngine::open(keys, &source)
+    let keys = keys.into();
+    for source in diaries(store, None)? {
+        let entry = source.open(store, keys)
             .with_context(|| format!("cannot decode diary {}", source.id))?;
-        let revision = version(&source);
+        let revision = source.version();
         let (lexical_hits, more) = lexical(&entry, &revision, &terms);
         omitted |= more;
         hits.extend(lexical_hits);
@@ -64,12 +65,13 @@ pub fn search(
             };
             if let Some(artifact) = artifact.filter(|value| !value.is_empty()) {
                 let indexed = indexed_entry(&entry, &hit);
+                all.insert(indexed.id.clone(), hit);
                 snapshots.push(Snapshot {
                     id: indexed.id.clone(),
                     deleted: false,
                     updated_at: indexed.updated_at.clone(),
-                    kind: source.local_kind.clone(),
-                    tags: source.local_tags.clone(),
+                    kind: indexed.kind.as_str().into(),
+                    tags: indexed.tags.join(","),
                     title: indexed.title.clone(),
                     project: indexed.project.clone(),
                     computer: indexed.computer.clone(),
@@ -78,10 +80,9 @@ pub fn search(
                     content_head: indexed.content.clone(),
                     recall_count: 0,
                     importance: indexed.importance.clone(),
-                    entry: Some(indexed.clone()),
+                    entry: Some(indexed),
                     features: Some(core_sdk::Prepared { artifact }),
                 });
-                all.insert(indexed.id, hit);
             } else {
                 pending += 1;
             }
@@ -140,21 +141,19 @@ impl std::fmt::Display for FragmentSourceChanged {
 }
 impl std::error::Error for FragmentSourceChanged {}
 
-pub fn read_fragment(
+pub fn read_fragment<'a>(
     store: &LocalStore,
-    keys: &SessionKeys,
+    keys: impl Into<Option<&'a SessionKeys>>,
     source_id: &str,
     fragment_id: &str,
     neighbors: usize,
     max_chars: usize,
 ) -> Result<FragmentResult> {
     anyhow::ensure!(neighbors <= 1, "neighbors must be 0 or 1");
-    let source = diaries(store)?
-        .into_iter()
-        .find(|m| m.id == source_id)
-        .ok_or(FragmentSourceChanged)?;
-    let entry = MemoryEngine::open(keys, &source)?;
-    let revision = version(&source);
+    let keys = keys.into();
+    let source = sources::exact(store, source_id)?;
+    let entry = source.open(store, keys)?;
+    let revision = source.version();
     let mut locator = fragment_id.split('.');
     anyhow::ensure!(
         locator.next() == Some("d1"),
@@ -180,16 +179,16 @@ pub fn read_fragment(
     );
     let mut selected = vec![target];
     if neighbors == 1 {
-        let pieces = split(&entry, &revision);
+        let pieces = fragments::ranges(&entry.content, &chars);
         if let Some(previous) = pieces
             .iter()
-            .filter(|f| f.start < start)
-            .max_by_key(|f| f.start)
+            .filter(|range| range.0 < start)
+            .max_by_key(|range| range.0)
         {
-            selected.push(previous.clone());
+            selected.push(piece(&entry, &revision, &chars, previous.0, previous.1));
         }
-        if let Some(next) = pieces.iter().filter(|f| f.end > end).min_by_key(|f| f.end) {
-            selected.push(next.clone());
+        if let Some(next) = pieces.iter().filter(|range| range.1 > end).min_by_key(|range| range.1) {
+            selected.push(piece(&entry, &revision, &chars, next.0, next.1));
         }
     }
     let mut result = budget(selected, 3, max_chars, false, 0)?;

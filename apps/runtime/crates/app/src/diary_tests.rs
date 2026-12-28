@@ -1,5 +1,16 @@
 use super::*;
 
+pub(super) fn selection(model: &str, generation: &str) -> Result<core_sdk::profiles::Selection> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "model": model, "backend": "remote", "engine": "cpu", "generation": generation,
+        "profile": {"id": model, "embedding": {
+            "model_id": model, "revision": "r1", "dimensions": 8, "max_tokens": 32,
+            "pooling": "sentence_embedding", "normalize": true, "query_prefix": "", "document_prefix": ""
+        }},
+        "backend_profile": {"id": "remote", "backend": "host_transport", "provider": "fixture", "protocol": "openai_embeddings"}
+    }))?)
+}
+
 fn fixture(content: String) -> Result<(crate::test_lock::Isolate, LocalStore, SessionKeys)> {
     let isolate = crate::test_lock::Isolate::new()?;
     let store = LocalStore::open(&isolate.path().join("diary.db"))?;
@@ -469,7 +480,7 @@ fn promoting_the_final_diary_cleans_derived_cache_and_excludes_the_source() -> R
 #[test]
 fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
     let text = "synthetic diary content ".repeat(100);
-    let expected_total = fragments::ranges(&text).len();
+    let expected_total = fragments::ranges(&text, &text.chars().collect::<Vec<_>>()).len();
     assert!(expected_total > 1);
     let (_isolate, store, keys) = fixture(text)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);

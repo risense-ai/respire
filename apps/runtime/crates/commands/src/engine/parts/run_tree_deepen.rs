@@ -5,7 +5,7 @@ pub fn run_tree_deepen(
     auto: bool,
     min: f32,
 ) -> Result<()> {
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     match (root, auto) {
         (_, true) => {
             let (roots, mut batch) = respire_app::service::DeepenAuto::open(&app.store)?;
@@ -344,7 +344,7 @@ pub fn run_extract(
         kind: respire_app::Kind::try_from_str(&kind.trim().to_lowercase()).ok_or_else(|| anyhow!("unsupported_metadata: unknown memory kind"))?,
         importance: importance.to_owned(),
         parent: String::new(),
-        user: respire_app::service::current_user(),
+        user: build_local()?.local_owner()?,
         device: respire_app::service::device_tag(),
         project: String::new(),
     };
@@ -429,7 +429,7 @@ pub fn run_extract(
 /// Inject-source distribution: no args injects every detected host; --targets lists status; --id injects/uninstalls.
 
 pub fn run_split(id: &str, go: bool, spec_json: Option<&str>) -> Result<()> {
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     let detail = app.show(id)?;
     if !go {
         let m = respire_app::service::split_material(&detail.entry, &detail.ancestors);
@@ -473,18 +473,17 @@ pub fn run_split(id: &str, go: bool, spec_json: Option<&str>) -> Result<()> {
     emit_result(result)
 }
 
-/// Post-op orphan check: report, do not fix - CLI detects, the model decides; the AI patches with resort after reading.
-/// purge resolver: **do not filter deleted entries** - purge's point is to clear tombstone ciphertext.
+/// Include forgotten and permanently cleared IDs so purge is idempotent.
 /// Exact id -> 8-char prefix (including deleted); multiple hits report "prefix not unique" so we do not delete the wrong one.
 pub fn resolve_prefix_incl_deleted(
     store: &respire_app::transport::local::LocalStore,
     prefix: &str,
 ) -> Result<String> {
     let prefix = prefix.trim_start_matches('#');
-    let all = store.all(true)?;
-    if let Some(m) = all.iter().find(|s| s.id == prefix) {
-        return Ok(m.id.clone());
+    if store.updated_at_of(prefix)?.is_some() {
+        return Ok(prefix.to_owned());
     }
+    let all = store.all(true)?;
     let chars: Vec<char> = prefix.chars().collect();
     let p8: String = chars.iter().take(8).collect();
     let hits: Vec<String> = all

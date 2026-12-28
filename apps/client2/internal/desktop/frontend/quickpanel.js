@@ -9,6 +9,7 @@ notify,
 metric,
 } from "./ui/core.js";
 import { applyTranslations, setLanguage, currentLanguage } from "./ui/i18n.js";
+import { syncStatus } from "./ui/readiness.js";
 import { telemetryView } from "./ui/telemetry.js";
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -68,8 +69,9 @@ year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-d
 }
 
 function render() {
-const s = state.status?.summary || {},
-sync = s.sync_live || {},
+const availability = syncStatus(state);
+const s = availability?.unknown ? {} : state.status?.summary || {},
+sync = availability?.blocked ? {} : s.sync_live || {},
 index = s.retrieval_index || {},
 inference = s.inference || state.desktop?.health?.inference || {};
 const connected = Boolean(state.desktop?.connected);
@@ -88,7 +90,7 @@ metric(i18nMessages.qpIndexStatus, phase(index.state)),
 timeMetric(i18nMessages.qpLastInference, time(inference.last_inference_unix, true)),
 timeMetric(i18nMessages.qpLastSync, lastSync),
 ].join("")}</div>`;
-$("#qp-sync").disabled = state.syncing || !connected;
+$("#qp-sync").disabled = state.syncing || !connected || Boolean(availability?.blocked);
 $("#qp-sync").textContent = state.syncing ? i18nMessages.m4e2238b74ec75987 : i18nMessages.m36e7a43a1c674e50;
 applyTranslations();
 for (const node of document.querySelectorAll(".qp-metrics .metric strong")) {
@@ -123,7 +125,7 @@ state.desktop = await api("state");
 appearance();
 state.status = state.desktop.connected ? await api("runtime-status") : null;
 } catch {
-// a failed poll keeps the last rendered values; the next poll corrects them
+if (syncStatus(state)) state.status = null;
 }
 render();
 }

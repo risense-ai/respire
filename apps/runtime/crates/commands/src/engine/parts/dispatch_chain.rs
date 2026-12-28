@@ -1,10 +1,8 @@
 {
-            let session = build_session()?;
-            let store = build_local()?;
-            let all = store.all(false)?;
-            let full = match respire_app::service::resolve_prefix(&all, id.as_str()) {
+            let store = selected_store()?;
+            let full = match service::resolve_local_id(&store, &id) {
                 Ok(v) => v,
-                Err(e) => {
+                Err(e) if e.is::<respire_app::input_error::InputError>() => {
                     emit_result(ResultEnvelope::new(
                         "chain",
                         OutputStatus::Fail,
@@ -17,35 +15,20 @@
                     ))?;
                     return Ok(());
                 }
+                Err(e) => return Err(e),
             };
-            let by_id: std::collections::HashMap<String, &respire_app::StoredMemory> =
-                all.iter().map(|m| (m.id.clone(), m)).collect();
-            let title_of = |pid: &str| -> String {
-                by_id
-                    .get(pid)
-                    .map(|m| {
-                        if m.local_title.is_empty() {
-                            short_id(pid)
-                        } else {
-                            m.local_title.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| short_id(pid))
+            let read = |id: &str| -> Result<_> {
+                service::local_memory::read(&store, id)?
+                    .ok_or_else(|| respire_app::transport::local::MemorySourceChanged.into())
             };
-            // 1. Cause chain: root -> direct parent, full body per layer (no truncate - chain is an explicit "I want the whole picture")
-            let anc_ids = store.ancestor_chain(&full).unwrap_or_default();
-            let mut ancestors: Vec<respire_app::MemoryEntry> = Vec::new();
-            for pid in &anc_ids {
-                if let Some(s) = by_id.get(pid) {
-                    if let Ok(e) = MemoryEngine::open(&session, s) {
-                        ancestors.push(e);
-                    }
+            let mut ancestors = Vec::new();
+            for pid in store.ancestor_chain(&full)? {
+                if let Some(entry) = service::local_memory::read(&store, &pid)? {
+                    ancestors.push(entry);
                 }
             }
-            let entry = by_id
-                .get(&full)
-                .and_then(|s| MemoryEngine::open(&session, s).ok());
-            // 2. Effect chain: BFS down `depth` layers
+            let entry = read(&full)?;
+            // Walk the active descendants up to the requested depth.
             let mut descendants: Vec<(usize, respire_app::MemoryEntry)> = Vec::new();
             let mut frontier: Vec<(String, usize)> = vec![(full.clone(), 1)];
             let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -53,15 +36,12 @@
                 if lv > depth {
                     continue;
                 }
-                for c in store.children(&cur).unwrap_or_default() {
+                for c in store.children(&cur)? {
                     if !seen.insert(c.id.clone()) {
                         continue;
                     }
-                    if let Ok(e) = MemoryEngine::open(&session, &c) {
-                        let next = e.id.clone();
-                        descendants.push((lv, e));
-                        frontier.push((next, lv + 1));
-                    }
+                    descendants.push((lv, read(&c.id)?));
+                    frontier.push((c.id, lv + 1));
                 }
             }
             let anc_json: Vec<serde_json::Value> = ancestors
@@ -77,16 +57,14 @@
                 items.push(OutputItem::new(
                     format!("cause-{}", short_id(&a.id)),
                     OutputStatus::Ok,
-                    title_of(&a.id),
+                    if a.title.is_empty() { short_id(&a.id) } else { a.title.clone() },
                 ));
             }
-            if let Some(e) = &entry {
-                items.push(OutputItem::new(
-                    "entry",
-                    OutputStatus::Ok,
-                    format!("{} {}", short_id(&e.id), e.title),
-                ));
-            }
+            items.push(OutputItem::new(
+                "entry",
+                OutputStatus::Ok,
+                format!("{} {}", short_id(&entry.id), entry.title),
+            ));
             for (lv, d) in &descendants {
                 items.push(OutputItem::new(
                     format!("effect-{lv}-{}", short_id(&d.id)),

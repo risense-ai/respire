@@ -61,6 +61,61 @@ fn binding_loopback_health_and_probe_mode_mismatch() -> Result<()> {
 }
 
 #[test]
+fn readiness_requires_current_loopback_bearer() -> Result<()> {
+    use crate::rpc_serve::StoreState;
+    isolated(module_path!(), "readiness_requires_current_loopback_bearer", || {
+        run_http(async {
+            crate::rpc_serve::mark_http_fixture_ready();
+            std::env::set_var(TOKEN_ENV, ENV_TOKEN);
+            let app = app(LOOPBACK, true);
+            let route = ("GET", "/v1/health");
+            let auth = format!("Bearer {ENV_TOKEN}");
+            let headers = [("authorization", auth.as_str())];
+            for (state, local, migration, sync) in [
+                (StoreState::Uninitialized, "uninitialized", "unknown", "unavailable"),
+                (StoreState::LockedLegacy, "locked", "required", "unavailable"),
+                (StoreState::Unavailable, "unavailable", "unknown", "unavailable"),
+                (StoreState::Structured, "ready", "none", "unbound"),
+            ] {
+                if state == StoreState::Structured {
+                    let lock = respire_app::lock::LibraryLock::try_acquire(&respire_app::service::data_dir())?;
+                    respire_app::service::create_local_library(&lock)?;
+                }
+                state.publish();
+                let public = payload(send(&app, route, LOOPBACK, &[], Body::empty()).await?, 200).await?;
+                assert!(public["capabilities"].as_array().context("flags")?.iter().any(|v| v == "readiness.v1"));
+                assert!(public.get("readiness").is_none());
+                let health = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
+                assert_eq!(health["readiness"], json!({"local":local,"migration":migration,"sync":sync}));
+                assert_eq!(health["store_ready"], local == "ready");
+            }
+            let root = respire_app::service::data_dir();
+            assert!(!root.join("session.json").try_exists()?);
+            fs::write(root.join("session.json"), br#"{"user":"other"}"#)?;
+            let changed = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
+            assert_eq!(changed["readiness"]["sync"], "unbound");
+            for malformed in ["{", "null", "[]"] {
+                fs::write(root.join("session.json"), malformed)?;
+                let offline = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
+                assert_eq!(offline["readiness"]["local"], "ready");
+                assert_eq!(offline["readiness"]["sync"], "unbound");
+                assert_ne!(offline["account_id"], changed["account_id"]);
+            }
+            fs::remove_file(root.join("session.json"))?;
+            respire_app::service::install_runtime_profile(root.join("different-owner"));
+            let mismatch = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 503).await?;
+            assert!(mismatch.get("readiness").is_none());
+            assert!(mismatch.get("account_id").is_none());
+            std::env::set_var(TOKEN_ENV, WRONG);
+            let stale = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
+            assert!(stale.get("readiness").is_none());
+            assert!(stale.get("account_id").is_none());
+            Ok(())
+        })
+    })
+}
+
+#[test]
 fn remote_credentials_and_connection_headers() -> Result<()> {
     isolated(module_path!(), "remote_credentials_and_connection_headers", || {
         run_http(async {
@@ -69,6 +124,7 @@ fn remote_credentials_and_connection_headers() -> Result<()> {
                 mcp_http_response: Some(crate::runtime_mcp::http_response),
                 ..Default::default()
             }));
+            crate::rpc_serve::mark_http_fixture_ready();
             let app = app(SocketAddr::from(([0, 0, 0, 0], LAN.port())), true);
             let auth = format!("Bearer {ENV_TOKEN}");
             let wrong = format!("Bearer {WRONG}");
@@ -120,7 +176,13 @@ fn remote_credentials_and_connection_headers() -> Result<()> {
                         format!("event: endpoint\ndata: {origin}/mcp\n\n").as_bytes()
                     );
                 }
-                let status = send(&app, ("GET", "/v1/health"), LAN, &headers, Body::empty()).await?.status();
+                let response = send(&app, ("GET", "/v1/health"), LAN, &headers, Body::empty()).await?;
+                let status = response.status();
+                if status == StatusCode::OK {
+                    let health = payload(response, 200).await?;
+                    assert!(health.get("readiness").is_none());
+                    assert!(!health["capabilities"].as_array().context("flags")?.iter().any(|v| v == "readiness.v1"));
+                }
                 if status != StatusCode::OK {
                     mismatches.push((headers.iter().map(|(name, _)| *name).collect::<Vec<_>>(), status));
                 }

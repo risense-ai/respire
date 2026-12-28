@@ -9,7 +9,7 @@ fn diary_and_recall_parity_on_production_router() -> Result<()> {
     production_router_fixture(TEST)
 }
 
-pub(super) fn seed(store: &respire_app::transport::local::LocalStore, _urk: [u8; 32]) -> Result<()> {
+pub(super) fn seed(store: &respire_app::transport::local::LocalStore) -> Result<()> {
     store.meta_set("memory_metadata_v1_enabled", "1")?;
     Ok(())
 }

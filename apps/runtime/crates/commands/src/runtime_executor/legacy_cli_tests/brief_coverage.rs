@@ -1,6 +1,5 @@
 use super::with_isolated_session;
 use anyhow::{Context, Result};
-use respire_app::MemoryTransport;
 use serde_json::{json, Value};
 
 struct DirectGuard {
@@ -49,9 +48,20 @@ fn command(args: &[&str], exit: i32) -> Result<crate::output::ResultEnvelope> {
 }
 
 fn seed(metadata: bool) -> Result<respire_app::MemoryEntry> {
+    use respire_app::transport::local::{LocalStore, StoreScope};
+    let root = respire_app::service::data_dir().canonicalize()?;
+    let path = root.join("rsrs.db");
+    let store = LocalStore::create_preview(&path)?;
+    store.install_store_scope(&StoreScope {
+        installation: root.clone(),
+        profile: root,
+        database: path.canonicalize()?,
+        generation: uuid::Uuid::new_v4().to_string(),
+        space: "brief".into(),
+        owner: "test".into(),
+    }, None)?;
     let app = respire_app::service::App {
-        keys: crate::engine::build_session()?,
-        store: crate::engine::build_local()?,
+        store,
         embedder: Box::new(NoPrepare),
     };
     app.store.meta_set("memory_metadata_v1_enabled", "1")?;
@@ -70,12 +80,7 @@ fn seed(metadata: bool) -> Result<respire_app::MemoryEntry> {
     // Bind the synthetic row to the capture session owner, preserving LWW ordering.
     entry.user = "test".into();
     entry.updated_at = app.store.edit_stamp(&entry.id)?;
-    anyhow::ensure!(
-        app.store.put(&respire_app::MemoryEngine::seal(
-            &app.keys, &NoPrepare, &entry, "test"
-        )?)?,
-        "fixture owner reseal was refused"
-    );
+    app.store.put_record(&respire_app::memory::model::LocalRecord::from_entry(&entry, "test"))?;
     app.store.meta_set("memory_metadata_v1_enabled", "0")?;
     Ok(entry)
 }
@@ -325,11 +330,10 @@ fn recall_scope_shares_sdk_time_and_stored_human_claim_is_not_authority() -> Res
         let _direct = DirectGuard::enter();
         let mut entry = seed(true)?;
         let store = crate::engine::build_local()?;
-        let keys = crate::engine::build_session()?;
-        let service = respire_app::review::ReviewService::new(&keys, &store, "test")?;
+        let service = respire_app::review::ReviewService::new(&store, "test")?;
         let source = service.recall_source()?;
         let query = respire_app::MemoryQuery::new("briefneedle").of_project("fixture-project");
-        let settings = respire_app::feedback::query_settings(&store, &query, source.memories())?;
+        let settings = respire_app::feedback::query_settings_for_ids(&store, &query, source.active_ids())?;
         let now = settings["now"].as_str().context("SDK now")?;
         let scope =
             serde_json::from_value(json!({"project":"fixture-project","device":"fixture-device"}))?;
@@ -355,12 +359,7 @@ fn recall_scope_shares_sdk_time_and_stored_human_claim_is_not_authority() -> Res
         let _defer = respire_app::core_sdk::defer_indexing();
         entry.updated_at = store.edit_stamp(&entry.id)?;
         store.meta_set("memory_metadata_v1_enabled", "1")?;
-        anyhow::ensure!(
-            store.put(&respire_app::MemoryEngine::seal(
-                &keys, &NoPrepare, &entry, "test"
-            )?)?,
-            "self-report fixture reseal refused"
-        );
+        store.put_record(&respire_app::memory::model::LocalRecord::from_entry(&entry, "test"))?;
         store.meta_set("memory_metadata_v1_enabled", "0")?;
         let result = command(
             &[

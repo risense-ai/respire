@@ -152,11 +152,10 @@ pub fn index_loop_inner() -> Result<()> {
             if !pending && !diary_pending {
                 return Ok(true);
             }
-            let keys = crate::engine::build_session()?;
             let embedder = respire_app::memory::bge::BgeEmbedder::load_model(&model)?;
             while pending {
                 let rebuilt =
-                    store.rebuild_index_with_progress(&keys, &embedder, &model, |done, total| {
+                    store.rebuild_local_index(crate::engine::build_session, &embedder, &model, |done, total| {
                         index_yield_to_foreground(generation)?;
                         crate::model_progress::update(
                             "index",
@@ -193,7 +192,7 @@ pub fn index_loop_inner() -> Result<()> {
             if let Some(token) = repair_token {
                 respire_app::diary::rebuild_with_progress(
                     &store,
-                    &keys,
+                    None,
                     &embedder,
                     || {
                         index_yield_to_foreground(generation)?;
@@ -213,7 +212,7 @@ pub fn index_loop_inner() -> Result<()> {
             } else if diary_pending || respire_app::diary::index_missing(&store)? {
                 respire_app::diary::rebuild_incremental_with_progress(
                     &store,
-                    &keys,
+                    None,
                     &embedder,
                     || {
                         index_yield_to_foreground(generation)?;

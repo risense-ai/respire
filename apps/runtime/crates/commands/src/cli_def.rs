@@ -119,6 +119,13 @@ pub enum SnapshotCmd {
     },
     /// List snapshots after validating file digests and SQLite integrity
     List,
+    /// Verify a Preview snapshot and recover detached.db in a new offline directory
+    RestoreDetached {
+        id: String,
+        /// Absolute path to a new directory under a private parent
+        #[arg(long)]
+        destination: std::path::PathBuf,
+    },
     /// Restore one local snapshot after a mandatory pre-backup; cloud state is unchanged
     Restore {
         id: String,

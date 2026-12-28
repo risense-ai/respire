@@ -52,6 +52,12 @@ try {
   env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = executable;
   run(process.execPath, ["scripts/test-models-e2e.mjs"]);
   run(process.execPath, ["scripts/test-local-recall-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-library-readiness-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-library-create-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-library-migrate-e2e.mjs"]);
+  run(process.execPath, ["scripts/test-sync-readiness-e2e.mjs"]);
+  // Fresh/migrated library owners, login disclosure and explicit binding in en/zh.
+  run(process.execPath, ["scripts/test-sync-bind-e2e.mjs"]);
   run(process.execPath, ["scripts/test-accounts-migration-e2e.mjs"]);
   run(process.execPath, ["scripts/test-ui-retirement-e2e.mjs"]);
   run(process.execPath, ["scripts/test-quickpanel-e2e.mjs"]);

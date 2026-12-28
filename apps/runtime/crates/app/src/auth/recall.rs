@@ -11,13 +11,9 @@ impl RuntimeLibrary<'_> {
         owner: &str,
         run: impl FnOnce(&ReviewService<'_>, &AuthorizedRecallSource) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        let review = ReviewService::new(self.0, store, owner)?;
+        let review = ReviewService::new(store, owner)?;
         let source = review.recall_source()?;
-        if source.entries().next().is_none() {
-            return run(&review, &source);
-        }
-        let lease = crate::resident::recall_authorized_lease(self.0, store, owner, &source)?;
-        let _scope = lease.enter();
+        let _scope = source.enter();
         run(&review, &source)
     }
 }

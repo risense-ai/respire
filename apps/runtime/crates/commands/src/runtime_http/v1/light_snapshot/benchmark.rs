@@ -143,7 +143,10 @@ fn check_status(base: &std::path::Path) -> Result<()> {
             Ok(())
         })?;
         previous = count;
-        refresh(Some(&store), &lock);
+        let publication = measure(|| {
+            refresh(Some(&store), &lock);
+            Ok(())
+        })?;
         let read = || -> Result<()> {
             assert_eq!(read_now(&scope, None, false)?["memory_count"], count);
             Ok(())
@@ -172,12 +175,31 @@ fn check_status(base: &std::path::Path) -> Result<()> {
             Ok(())
         })?;
         assert_eq!(authenticated, authority, "additional warm snapshot I/O");
-        let mut stale = scope.clone();
-        stale.generation += 1;
-        assert_eq!(
-            read_now(&stale, None, false).unwrap_err().body()["status"],
-            401
-        );
+        fs::write(&token, "rotated-status")?;
+        let revoked = read_now(&scope, None, false).unwrap_err();
+        assert_eq!(revoked.body()["status"], 401);
+        fs::write(&token, "synthetic-status")?;
+        let other = profile.join("accounts").join("other");
+        fs::create_dir_all(&other)?;
+        let config = service::client_config_path();
+        serde_json::to_writer(fs::File::create_new(&config)?, &json!({"data_dir": other}))?;
+        let switched = read_now(&scope, None, false).unwrap_err();
+        assert_eq!(switched.body()["status"], 503);
+        fs::remove_file(config)?;
+        read()?;
+        let mut rejected_scopes = serde_json::Map::new();
+        for mismatch in ["generation", "instance", "account", "vault_epoch"] {
+            let mut stale = scope.clone();
+            match mismatch {
+                "generation" => stale.generation += 1,
+                "instance" => stale.instance = uuid::Uuid::new_v4(),
+                "account" => stale.account.push_str("-other"),
+                _ => stale.vault_epoch = uuid::Uuid::new_v4(),
+            }
+            let status = read_now(&stale, None, false).unwrap_err().body()["status"].clone();
+            assert_eq!(status, 401);
+            rejected_scopes.insert(mismatch.to_owned(), status);
+        }
         local::invalidate_status_snapshot();
         let problem = read_now(&scope, None, false).unwrap_err();
         let phases = || crate::runtime_http::v1::problem::diagnostics()["problem_phases"].clone();
@@ -193,9 +215,24 @@ fn check_status(base: &std::path::Path) -> Result<()> {
             body,
             json!({"status":503,"type":"about:blank","title":"Runtime unavailable","detail":"Runtime unavailable","code":"runtime_unavailable","retryable":true,"phase":"store_not_ready"})
         );
+        refresh(Some(&store), &lock);
+        read()?;
         println!(
             "PERF365 {}",
-            json!({"rows":count,"cached_io":cached,"authority_io":authority,"authenticated_io":authenticated,"problem":body,"phases":expected,"sha256":hex::encode(hash.clone().finalize())})
+            json!({
+                "rows": count,
+                "publication_io": publication,
+                "cached_io": cached,
+                "authority_io": authority,
+                "authenticated_io": authenticated,
+                "rejected_scopes": rejected_scopes,
+                "revoked_token_status": revoked.body()["status"],
+                "changed_profile_status": switched.body()["status"],
+                "republished_memory_count": count,
+                "problem": body,
+                "phases": expected,
+                "sha256": hex::encode(hash.clone().finalize())
+            })
         );
     }
     clear();

@@ -1,14 +1,25 @@
 //! Preview #369. The caller owns the transaction, lifecycle and sync policy.
 use anyhow::{ensure, Result};
 use respire_protocol::{LocalRecord, MemoryMeta, PayloadV2};
-use rusqlite::{named_params, Connection, Row, Transaction};
+use rusqlite::{named_params, Connection, Row};
 
+#[cfg(test)]
 #[path = "structured_record_tests.rs"]
 mod tests;
 
 /// Supply the new dirty flag for a store, or None to preserve it on an existing row.
 /// The conversion caller reconciles legacy projections before supplying the record.
-pub(super) fn write(tx: &Transaction<'_>, record: &LocalRecord, dirty: Option<bool>) -> Result<()> {
+pub(super) fn write(db: &Connection, record: &LocalRecord, dirty: Option<bool>) -> Result<()> {
+    // Legacy conversion runs before queue installation. Only clean writes
+    // can encounter an existing offline edit that must remain protected.
+    if dirty == Some(false) && db.prepare_cached(
+        "SELECT 1 FROM memories WHERE id=?1 AND dirty=1"
+    )?.exists([&record.id])? {
+        let device = db.prepare_cached(
+            "SELECT state='device_pending' FROM sync_outbox WHERE id=?1 ORDER BY seq DESC LIMIT 1"
+        )?.query_row([&record.id], |row| row.get::<_, bool>(0))?;
+        ensure!(device, "pending record cannot be replaced");
+    }
     let payload = &record.payload;
     let meta = &payload.metadata;
     ensure!(payload.emotion.is_finite(), "non-finite emotion");
@@ -17,16 +28,19 @@ pub(super) fn write(tx: &Transaction<'_>, record: &LocalRecord, dirty: Option<bo
         .char_indices()
         .nth(500)
         .map_or(payload.content.len(), |(offset, _)| offset);
-    let changed = tx.prepare_cached(
+    // Historical NOT NULL evidence columns have no defaults. SQLite checks
+    // the insert before ON CONFLICT, whose update preserves the original tuple.
+    let changed = db.prepare_cached(
         "INSERT INTO memories (
             id, user, updated_at, deleted, dirty, kind, tags, title, content, payload_user,
+            ciphertext, nonce, embedding_enc,
             payload_updated_at, computer, project, created_at, parent_id, importance, device,
             modified_by, emotion, supersedes, superseded_by, see_also, content_head,
             memory_contract, summary, source_refs, valid_until, review_at, artifact,
             verification, extensions)
          SELECT
             :id, :user, :updated_at, :deleted, coalesce(:dirty,0), :kind, :tags, :title, :content,
-            :payload_user, :payload_updated_at, :computer, :project, :created_at, :parent_id,
+            :payload_user, '', '', '', :payload_updated_at, :computer, :project, :created_at, :parent_id,
             :importance, :device, :modified_by, :emotion, :supersedes, :superseded_by,
             :see_also, :content_head, :memory_contract, :summary, :source_refs, :valid_until,
             :review_at, :artifact, :verification, :extensions
@@ -40,7 +54,8 @@ pub(super) fn write(tx: &Transaction<'_>, record: &LocalRecord, dirty: Option<bo
             superseded_by=:superseded_by, see_also=:see_also, content_head=:content_head,
             memory_contract=:memory_contract, summary=:summary, source_refs=:source_refs,
             valid_until=:valid_until, review_at=:review_at, artifact=:artifact,
-            verification=:verification, extensions=:extensions",
+            verification=:verification, extensions=:extensions
+         WHERE :dirty IS NULL OR memories.content IS NOT NULL",
     )?.execute(named_params! {
         ":id": record.id,
         ":user": record.user,
@@ -74,7 +89,7 @@ pub(super) fn write(tx: &Transaction<'_>, record: &LocalRecord, dirty: Option<bo
         ":verification": meta.verification.as_ref().map(serde_json::to_string).transpose()?,
         ":extensions": serde_json::to_string(&payload.unknown_fields)?,
     })?;
-    ensure!(changed == 1, "missing record for update");
+    ensure!(changed == 1, "missing, pending or purged record for update");
     Ok(())
 }
 
@@ -82,7 +97,8 @@ fn json<'a>(row: &'a Row<'_>, name: &str) -> Result<&'a str> {
     Ok(row.get_ref(name)?.as_str()?)
 }
 
-pub(super) const FIELDS: &str = "id, user, updated_at, deleted, kind, tags, title, content, payload_user, payload_updated_at,
+pub(super) const FIELDS: &str =
+    "id, user, updated_at, deleted, kind, tags, title, content, payload_user, payload_updated_at,
             computer, project, created_at, parent_id, importance, device, modified_by, emotion,
             supersedes, superseded_by, see_also, memory_contract, summary, source_refs,
             valid_until, review_at, artifact, verification, extensions";
@@ -162,3 +178,6 @@ pub(super) fn decode(row: &Row<'_>) -> Result<Option<LocalRecord>> {
         payload,
     }))
 }
+
+#[path = "sync/structured_capture.rs"]
+mod structured_capture;

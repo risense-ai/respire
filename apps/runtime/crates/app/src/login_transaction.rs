@@ -9,6 +9,7 @@ use respire_protocol::{HostAuthIdentity, HostAuthOutcome, HostAuthResult};
 use respire_protocol::host_control::{HostAuthAccountOutcome, HostAuthAccountResult,
     HostAuthAuthorization, HostAuthLoginParams, HostAuthRegisterParams};
 
+pub mod local_binding;
 mod pending_login;
 pub use pending_login::{request_login, LoginAdmission, LoginIntent};
 mod cold_keygen;
@@ -26,6 +27,49 @@ mod profile;
 pub use profile::control_profile_remove;
 
 mod recovery_credentials;
+
+/// Keep account, profile and login recovery publication fenced during Preview handoff.
+pub(crate) fn preview_auth_guard() -> Result<std::fs::File> {
+    let guard = auth_journal_lock_with_wait(std::time::Duration::ZERO)?;
+    ensure!(load_journal_metadata()?.active.is_none(), "login recovery is pending");
+    Ok(guard)
+}
+
+pub(crate) fn preview_identity(root: &Path, profile: &Path, bytes: &[u8]) -> Result<HostAuthIdentity> {
+    let data: Value = serde_json::from_slice(bytes)?;
+    let session_sha256 = digest(bytes);
+    let identity = if let Some(user) = data.get("user") {
+        HostAuthIdentity::Bound {
+            account_id: digest(user.as_str().context("invalid session owner")?.as_bytes()),
+            session_sha256,
+        }
+    } else {
+        let journal = load_journal_metadata()?;
+        let mut owners = journal.operations.iter().filter(|op| {
+            op.root == root && op.profile == profile && op.phase == AuthPhase::Committed
+                && op.candidate.as_deref() == Some(bytes)
+        });
+        let operation_id = owners.next().context("missing offline session receipt")?.operation_id.clone();
+        ensure!(owners.next().is_none(), "ambiguous offline session receipt");
+        HostAuthIdentity::Unbound { operation_id, session_sha256 }
+    };
+    verify_locked_auth_identity(root, profile, &identity)?;
+    Ok(identity)
+}
+
+#[cfg(test)]
+impl AuthOwnership {
+    pub(crate) fn legacy_source(&self, identity: &HostAuthIdentity)
+        -> Result<(&Path, &Path, &crate::lock::LibraryLock)> {
+        let config = crate::service::read_client_config_for_write()?;
+        ensure!(self.root == crate::service::main_data_dir().canonicalize()?
+            && self.profile == crate::service::data_dir_from_config(Some(&config)).canonicalize()?,
+            "legacy selection changed");
+        ensure!(load_journal_metadata()?.active.is_none(), "login recovery is pending");
+        verify_auth_identity(&self.root, &self.profile, identity)?;
+        Ok((&self.root, &self.profile, self._profile_lock.as_ref().unwrap_or(&self._root_lock)))
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct OriginalBackup {

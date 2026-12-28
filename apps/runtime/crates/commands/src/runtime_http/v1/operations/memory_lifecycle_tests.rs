@@ -98,12 +98,10 @@ pub(super) async fn check(app: &Router, id: &str) -> Result<()> {
     // Unique prefix and %23-prefixed identifiers must not match or mutate the existing memory.
     let prefix = &id[..id.len().min(8)];
     for bad in [prefix.to_owned(), format!("%23{id}")] {
-        assert_eq!(
-            send(app, "POST", &format!("/v1/memories/{bad}/purge"), Some(TOKEN), None)
-                .await?
-                .status(),
-            StatusCode::NOT_FOUND
-        );
+        let response = send(app, "POST", &format!("/v1/memories/{bad}/purge"), Some(TOKEN), None).await?;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 8192).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{}", String::from_utf8_lossy(&body));
     }
     assert_eq!(
         request(app, "GET", &path, Some(TOKEN)).await?.status(),

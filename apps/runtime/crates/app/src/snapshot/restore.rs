@@ -82,6 +82,9 @@ fn restore_operation_with_hook(
         "snapshot belongs to another account or library"
     );
     let source = root.join("snapshots").join(format!("{id}.db"));
+    crate::transport::local::LocalStore::require_legacy_generation(
+        &Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+    )?;
     let live_schema = schema_digest(&live)?;
     let schemas_match = live_schema == selected.database_schema_sha256;
     let legacy_columns = if schemas_match {

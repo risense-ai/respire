@@ -267,7 +267,11 @@
                 Ok(())
             })
             .is_err());
+            // The child must acquire the library to exercise the restore gate.
+            drop(ownership);
             assert_normal_open_is_blocked_in_fresh_process(root)?;
+            let ownership =
+                crate::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
             rollback_locked(root, &receipt, &ownership)?;
             let original = Connection::open(root.join("rsrs.db"))?;
             assert_eq!(

@@ -29,7 +29,13 @@ const WORK_LIMIT: usize = 16;
 const WORK_DEADLINE: Duration = Duration::from_secs(2);
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
+pub(crate) enum OwnerTransition {
+    Logout(SoftLogout),
+    Library(super::library::Transition),
+}
+
 enum DispatchWork {
+    Library(super::library::Transition),
     SoftLogout(SoftLogout),
     Scoped(Work),
     Local(PendingLocal),
@@ -117,7 +123,7 @@ pub(crate) fn start_dispatch() -> Option<OwnerDispatch> {
 }
 
 impl OwnerDispatch {
-    pub(crate) fn tick(&mut self, store: Option<&LocalStore>, ownership: &LibraryLock) -> Option<SoftLogout> {
+    pub(crate) fn tick(&mut self, store: Option<&LocalStore>, ownership: &LibraryLock) -> Option<OwnerTransition> {
         if !self.startup_swept {
             self.startup_swept = true;
             if let Ok(dir) = respire_app::service::data_dir().canonicalize() {
@@ -139,8 +145,9 @@ impl OwnerDispatch {
         super::light_snapshot::refresh(store, ownership);
         for _ in 0..WORK_LIMIT {
             match self.receiver.try_recv() {
+                Ok(DispatchWork::Library(work)) => return Some(OwnerTransition::Library(work)),
                 Ok(DispatchWork::SoftLogout(work)) => {
-                    if work.begin_drain(ownership) { return Some(work); }
+                    if work.begin_drain(ownership) { return Some(OwnerTransition::Logout(work)); }
                 }
                 Ok(DispatchWork::Scoped(work)) => service_work(work, store, ownership),
                 Ok(DispatchWork::Local(work)) => self.pending_local.push_back(work),
@@ -348,6 +355,10 @@ pub(super) async fn bounded_on<T: Send + 'static>(
         Ok(Err(_)) => Err(super::transport::unavailable()),
         Err(_) => Err(busy().with_phase_since("check_timeout", started)),
     }
+}
+
+pub(super) fn transition_library(work: super::library::Transition) -> V1Result<()> {
+    send_dispatch(DispatchWork::Library(work))
 }
 
 fn send_dispatch(work: DispatchWork) -> V1Result<()> {

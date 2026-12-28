@@ -7,7 +7,7 @@ use rusqlite::{Row, Statement};
 use super::LocalStore;
 use crate::memory::model::StoredMemory;
 
-pub(super) const MEMORY_SELECT: &str = "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
+const CATALOG_FIELDS: &str = "updated_at, deleted,
     kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
     memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
     FROM memories";
@@ -133,6 +133,11 @@ pub struct ActiveTreeCatalog {
 }
 
 impl LocalStore {
+    pub(super) fn memory_select(&self) -> Result<String> {
+        let evidence = if self.has_structured_records()? { "'', '', ''" } else { "ciphertext, nonce, embedding_enc" };
+        Ok(format!("SELECT id, user, {evidence}, {CATALOG_FIELDS}"))
+    }
+
     pub(super) fn row_to_memory(row: &Row<'_>) -> rusqlite::Result<StoredMemory> {
         MemoryColumns::<String>::read(row).map(Into::into)
     }
@@ -192,10 +197,9 @@ impl LocalStore {
     pub(super) fn catalog_statement(
         &self,
         include_deleted: bool,
-    ) -> rusqlite::Result<Statement<'_>> {
+    ) -> Result<Statement<'_>> {
         let filter = if include_deleted { "" } else { " WHERE deleted = 0" };
-        self.connection
-            .prepare(&format!("{MEMORY_SELECT}{filter}"))
+        Ok(self.connection.prepare(&format!("{}{filter}", self.memory_select()?))?)
     }
 }
 

@@ -114,6 +114,17 @@ func (m *Manager) unlockIfNeededUsing(ctx context.Context, health HealthInfo, un
 	if health.StoreReady || health.CredentialState != "required" {
 		return nil
 	}
+	// A readiness-aware Runtime owns local admission. Never supply factors
+	// from startup, restart or installation before an explicit migration.
+	if !localRuntimeEndpoint(m.Endpoint) {
+		return errors.New("local Runtime required")
+	}
+	probe, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+	deferred, err := m.deferAutomaticUnlock(probe, health)
+	cancelProbe()
+	if err != nil || deferred {
+		return err
+	}
 	if samePath(health.InstallationRoot, m.DataRoot) && filepath.IsAbs(health.DataDir) {
 		// Runtime may publish a DOS path for an installation that Client2
 		// opened using its extended Windows spelling.

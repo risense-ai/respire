@@ -21,4 +21,8 @@ var runtimeCommands = map[string]commandSpec{
 	"model_probe":        {words: []string{"model", "probe"}, args: []argument{opt("text", "--text")}},
 	"index_prepare":      {method: "index.prepare", write: true},
 	"index_rebuild":      {words: []string{"reembed"}, write: true},
+	"sync_bind": {method: "desktop.sync-bind", write: true, args: []argument{
+		pos("account_id"), pos("sync_account_id"), pos("user"), pos("server"), pos("space_id"), pos("data_dir"), pos("instance_id"),
+		{key: "generation", kind: "int", required: true, max: 1<<53 - 1},
+	}},
 }

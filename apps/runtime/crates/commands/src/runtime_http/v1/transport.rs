@@ -90,16 +90,6 @@ pub(super) async fn authorize(
     super::owner_control::bounded_blocking(move || capture_scope(bearer)).await
 }
 
-/// Clone only the already supplied Vault, then recheck the captured epoch.
-/// The dispatcher checks that epoch again before using these keys.
-pub(super) async fn session_keys(scope: RestScope) -> V1Result<respire_app::SessionKeys> {
-    super::owner_control::bounded_blocking(move || {
-        let keys = respire_app::auth::load_local_session().map_err(|_| unavailable())?;
-        with_scope(&scope, || Ok(keys))
-    })
-    .await
-}
-
 fn capture_scope(bearer: AuthCred) -> V1Result<RestScope> {
     crate::rpc_serve::with_verified_owner_scope(|account, profile, instance, generation, vault_epoch| {
         if !bearer_is_current(&bearer) {
@@ -143,6 +133,10 @@ pub(super) fn with_scope<T>(scope: &RestScope, run: impl FnOnce() -> V1Result<T>
 }
 
 impl RestScope {
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self.bearer, AuthCred::LocalBearer(_))
+    }
+
     pub(super) fn bearer_is_current(&self) -> bool {
         bearer_is_current(&self.bearer)
     }

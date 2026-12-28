@@ -98,6 +98,12 @@ pub trait MemoryTransport {
         Ok(replaced)
     }
 
+    /// A remote batch 404 returns None so sync can authorize each single request.
+    /// Local stores and existing batch implementations complete in one call.
+    fn put_batch_once(&self, memories: &[StoredMemory]) -> Result<Option<Vec<bool>>> {
+        self.put_batch(memories).map(Some)
+    }
+
     /// Full fetch (sync/mirror). include_deleted=true includes tombstones.
     fn all(&self, include_deleted: bool) -> Result<Vec<StoredMemory>>;
 

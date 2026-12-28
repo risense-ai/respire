@@ -1,7 +1,6 @@
 use super::{
     registration::{bind, RouteSpec, Verb},
     rest_dispatch,
-    recall_dispatch::RecallContext,
     transport, V1Result,
 };
 use axum::{
@@ -13,7 +12,7 @@ use axum::{
 use respire_app::{
     core_sdk::profiles,
     memory::bge::BgeEmbedder,
-    MemoryEntry, MemoryQuery, SessionKeys,
+    MemoryEntry, MemoryQuery,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -61,13 +60,14 @@ async fn handle(
     }
     query.project = input.project;
     let include_related = input.related.unwrap_or(true);
-    let keys = transport::session_keys(scope.clone()).await?;
     let log_text = query.text.clone();
     let log_project = query.project.clone().unwrap_or_default();
     let (mut hits, ids, scores, log_space) = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
         let effective_space = ctx.memory_space(input.space_id.clone())?;
         ctx.with_memory_store(input.space_id, |store, device_local| {
-            let (hits, related) = rank(ctx, &keys, store, &query, device_local, include_related)
+            let (hits, related) = rank(
+                &ctx.library, &ctx.scope.account, store, &query, device_local, include_related,
+            )
                 .map_err(super::writes::write_failure)?;
             let items = hits.iter().map(|(score, entry)| {
                 let memory = super::writes::memory_fields::item(entry)?;
@@ -116,8 +116,8 @@ async fn handle(
 }
 
 fn rank(
-    ctx: &RecallContext<'_>,
-    keys: &SessionKeys,
+    library: &respire_app::auth::RuntimeLibrary<'_>,
+    account: &str,
     store: &respire_app::transport::local::LocalStore,
     query: &MemoryQuery,
     device_local: bool,
@@ -131,19 +131,14 @@ fn rank(
             }),
             "recall requires a local embedding backend"
         );
-        ctx.library
-            .with_recall_review(store, &ctx.scope.account, |review, source| {
+        library
+            .with_recall_review(store, account, |review, source| {
                 if source.entries().next().is_none() {
                     return Ok((Vec::new(), json!([])));
                 }
                 // The ordinary worker owns only the serving profile. Never
                 // send it work from a separately locked device-local space.
-                if !device_local
-                    && source
-                        .memories()
-                        .iter()
-                        .any(|row| !row.deleted && row.local_artifact.is_empty())
-                {
+                if !device_local && source.pending() > 0 {
                     crate::rpc_worker::kick_index();
                 }
                 let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
@@ -165,22 +160,14 @@ fn rank(
                         .map(|item| (item.score, item.entry))
                         .collect()
                 } else {
-                    let active_rows: Vec<_> = source
-                        .memories()
-                        .iter()
-                        .filter(|row| !row.deleted)
-                        .cloned()
-                        .collect();
-                    let (items, ..) = crate::recall_select::recall_with_mode(
-                        keys,
+                    let (items, ..) = crate::recall_select::recall(
+                        source,
                         &embedder,
-                        &active_rows,
                         query,
                         store,
                         None,
                         None,
                         Some("auto"),
-                        "fast",
                     )?;
                     items
                         .into_iter()
@@ -193,7 +180,6 @@ fn rank(
                         "related_business",
                         json!({
                             "model": store.retrieval_model()?,
-                            "snapshots": source.snapshots(),
                             "query": query,
                             "ids": ids,
                             "pairs": store.recall_pairs(&ids)?,
@@ -207,4 +193,42 @@ fn rank(
             })
     };
     profiles::scoped(selection, run)
+}
+
+#[test]
+fn http_rank_reuses_authorized_source_across_readers() -> anyhow::Result<()> {
+    use respire_app::transport::local::LocalStore;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("http-recall.db");
+    let store = LocalStore::create_preview(&path)?;
+    let root = dir.path().canonicalize()?;
+    store.install_store_scope(&respire_app::transport::local::StoreScope {
+        installation: root.clone(),
+        profile: root,
+        database: path.canonicalize()?,
+        generation: uuid::Uuid::new_v4().to_string(),
+        space: "http".into(),
+        owner: "alice".into(),
+    }, None)?;
+    let entry: MemoryEntry = serde_json::from_value(json!({
+        "id":"owned","kind":"Context","tags":[],"title":"quartzneedle","content":"quartzneedle",
+        "user":"alice","computer":"test","project":"","parent_id":"","emotion":0,
+        "importance":"important","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"
+    }))?;
+    store.put_record(&respire_app::memory::model::LocalRecord::from_entry(&entry, "alice"))?;
+    let query = MemoryQuery::new("quartzneedle");
+    let vault = respire_app::auth::ModelSwitchVault::from_session(respire_app::SessionKeys::from_urk([7; 32])?);
+    vault.with_library("alice", dir.path(), |library| -> anyhow::Result<()> {
+        let (cold, _) = rank(&library, "alice", &store, &query, true, true)?;
+        assert_eq!(cold[0].1.id, entry.id);
+        let review = respire_app::review::ReviewService::new(&store, "alice")?;
+        let first = review.recall_source()?;
+        let reader = LocalStore::open_preview(&path)?;
+        let (warm, _) = rank(&library, "alice", &reader, &query, true, true)?;
+        assert_eq!(warm[0].1.content, entry.content);
+        assert!(std::sync::Arc::ptr_eq(&first, &review.recall_source()?));
+        store.forget_memory_exact(&entry.id)?;
+        assert!(rank(&library, "alice", &reader, &query, true, true)?.0.is_empty());
+        Ok(())
+    })
 }

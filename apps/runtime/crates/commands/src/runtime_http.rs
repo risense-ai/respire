@@ -12,7 +12,7 @@ pub(crate) use lan_token_api::authorize_headers_parts;
 mod legacy_rpc;
 mod v1;
 pub(crate) use v1::operations::PendingSync;
-pub(crate) use v1::owner_control::start_dispatch as start_owner_dispatch;
+pub(crate) use v1::owner_control::{start_dispatch as start_owner_dispatch, OwnerTransition};
 #[cfg(test)]
 mod tests;
 
@@ -178,7 +178,7 @@ fn handle_request(req: &mut HttpRequest, path: &str, lan_fp: Option<[u8; 32]>) -
             .and_then(crate::rpc_serve::unlock_runtime);
         return match result {
             Ok(receipt) if receipt.schema_version == 1 => {
-                reply(200, br#"{"store_ready":true}"#.to_vec())
+                reply(200, json!({"store_ready":receipt.store_ready}).to_string().into_bytes())
             }
             Ok(receipt) => match serde_json::to_vec(&receipt) {
                 Ok(bytes) => reply(200, bytes),
@@ -505,4 +505,20 @@ fn http_error(status: u16, message: &str) -> Response {
         "application/json; charset=utf-8",
         json!({"error":message}).to_string().into_bytes(),
     )
+}
+
+#[cfg(test)]
+fn migrate_fixture_library() -> anyhow::Result<()> {
+    let root = respire_app::service::data_dir();
+    let lock = respire_app::lock::LibraryLock::try_acquire(&root)?;
+    respire_app::transport::local::LocalStore::open_with_model_default(
+        &root.join("onememory.db"),
+        || {
+            let mut model = respire_app::embedding::default_selection()?;
+            model.generation = respire_app::core_sdk::profiles::generation_key_for_profile(&model)?;
+            Ok(Some(model))
+        },
+    )?;
+    lock.migrate_selected_preview(|| false)?;
+    Ok(())
 }

@@ -93,8 +93,12 @@ pub(crate) fn rpc_method_with_timeout(
     ) {
         None
     } else {
-        let scope = request_scope(&health()?)?;
+        let owner = health()?;
+        let scope = request_scope(&owner)?;
         if method == "cli.exec" {
+            if owner.store_ready || owner.credential_state == "required" {
+                readiness::verify_store(&owner, &scope)?;
+            }
             let progress_id = args.iter().take_while(|arg| arg.as_str() != "--")
                 .enumerate().find_map(|(index, arg)| {
                     if arg == "--progress-id" {

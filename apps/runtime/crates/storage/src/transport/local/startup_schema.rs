@@ -3,6 +3,12 @@ use anyhow::{ensure, Context};
 use rusqlite::TransactionBehavior;
 use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
+mod admission;
+mod preview;
+pub(super) use preview::current as preview_current;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(super) mod upgrade;
+
 #[cfg(test)]
 #[path = "startup_schema_tests.rs"]
 mod startup_schema_tests;
@@ -47,8 +53,12 @@ fn catalog(db: &Connection) -> Result<Shape> {
 }
 
 fn all_steps(db: &Connection) -> Result<()> {
+    apply_steps(db, include_str!("sync_schema.sql"))
+}
+
+fn apply_steps(db: &Connection, sync_sql: &str) -> Result<()> {
     schema::apply_schema_steps(db)?;
-    db.execute_batch(include_str!("sync_schema.sql"))?;
+    db.execute_batch(sync_sql)?;
     db.execute_batch(include_str!("resident_schema.sql"))?;
     LocalStore::initialize_sync_schema(db)?;
     Ok(())
@@ -106,11 +116,22 @@ pub(super) fn open(
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .with_context(|| format!("failed to open local memory db: {}", path.display()))?;
-    schema_version::require_supported(&db)?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
     witness::register_witness_functions(&db)?;
+    if !preview::current(&db)? {
+        initialize_legacy(&mut db, path, initial_model)?;
+    }
+    db.execute_batch("PRAGMA journal_mode=WAL;")?;
+    Ok(db)
+}
+
+fn initialize_legacy(
+    db: &mut Connection,
+    path: &Path,
+    initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
+) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let old = schema_version::require_supported(&tx)?;
+    let old = LocalStore::require_legacy_generation(&tx)?;
     let existing = tx
         .prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?
         .exists([])?;
@@ -156,14 +177,17 @@ pub(super) fn open(
         LocalStore::backfill_sync_heads(&tx)?;
     }
     tx.commit()?;
-    db.execute_batch("PRAGMA journal_mode=WAL;")?;
-    Ok(db)
+    Ok(())
 }
 
 // The caller has custody of an authenticated detached file. No live-library
 // marker transition or pre-upgrade original authority is carried in this copy.
 pub(super) fn validate_detached(mut db: Connection) -> Result<()> {
-    let approved = schema_version::require_supported(&db)?;
+    let approved = schema_version::supported_through(&db, schema_version::PREVIEW)?;
+    if approved == schema_version::PREVIEW {
+        admission::inspect(&db, preview::references()?)?;
+        return preview::check_foreign_keys(&db);
+    }
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
     witness::register_witness_functions(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

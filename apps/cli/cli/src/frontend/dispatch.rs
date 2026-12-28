@@ -33,6 +33,10 @@ fn run_classify_config(
 }
 
 pub(super) fn run(args: Cli) -> Result<()> {
+    if let Some(Command::LibraryCreate { profile }) = args.command.as_ref() {
+        respire_client_host::roots::validate_client_environment()?;
+        return emit_result(net_rpc::create_library(&rpc::endpoint_path(), profile)?);
+    }
     if let Some(Command::UpdateCheck { force, clear }) = args.command.as_ref() {
         set_json_mode(args.json || respire::env::var("RSRS_JSON")
             .is_ok_and(|value| value == "1" || value == "true"));

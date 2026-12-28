@@ -400,3 +400,95 @@ fn hybrid_search_requests_deep_repair_when_on_disk_diary_artifact_is_missing() -
     assert!(!needs_rebuild(&store)?);
     Ok(())
 }
+
+#[test]
+fn preview_diary_restart_tail_edit_and_removal() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let path = isolate.path().join("preview.db");
+    let store = LocalStore::create_preview(&path)?;
+    let root = isolate.path().canonicalize()?;
+    let scope = crate::transport::local::StoreScope {
+        installation: root.clone(),
+        profile: root,
+        database: path.canonicalize()?,
+        generation: uuid::Uuid::new_v4().to_string(),
+        space: "fixture".into(),
+        owner: "synthetic".into(),
+    };
+    store.install_store_scope(&scope, None)?;
+    let provider = CountingEmbedder::new();
+    let generation = core_sdk::generation_key(provider.model_name())?;
+    let selection = super::tests::selection(provider.model_name(), &generation)?;
+    store.meta_set(core_sdk::profiles::ACTIVE_SELECTION_KEY, &serde_json::to_string(&selection)?)?;
+    let stamp = "2026-10-27T09:00:00Z";
+    let prefix = "a".repeat(2500);
+    let mut diary = make_diary_entry("day-a", format!("{prefix} oldtail"), stamp);
+    let other = make_diary_entry("day-b", "stable".into(), stamp);
+    for entry in [&diary, &other] {
+        store.put_record(&respire_protocol::LocalRecord::from_entry(entry, "synthetic"))?;
+    }
+    let refresh = |store: &LocalStore| {
+        rebuild_incremental_with_progress(
+            store, None, &provider, || Ok(()), |action| action(), |_| Ok(()),
+        )
+    };
+    let fallback = search(&store, None, "oldtail", 5, 4000, true)?;
+    assert!(fallback.pending_fragments > 0);
+    assert_eq!(fallback.items[0].source_id, diary.id);
+    refresh(&store)?;
+    let find = |store: &LocalStore, text| search(store, None, text, 5, 4000, false);
+    let before = find(&store, "oldtail")?;
+    assert_eq!(before.items.len(), 1);
+    let hit = &before.items[0];
+    assert_eq!(hit.source_id, diary.id);
+    let hybrid_ids = |store: &LocalStore| -> Result<Vec<String>> {
+        let result = search(store, None, "oldtail", 5, 4000, true)?;
+        assert!(result.semantic_ready);
+        Ok(result.items.into_iter().map(|item| item.source_id).collect())
+    };
+    let ids = hybrid_ids(&store)?;
+    assert_eq!(ids[0], diary.id);
+    drop(store);
+    let store = LocalStore::open_preview(&path)?;
+    provider.reset();
+    refresh(&store)?;
+    assert_eq!(provider.count(), 0);
+    assert!(!index_missing(&store)?);
+    assert_eq!(hybrid_ids(&store)?, ids);
+    assert_eq!(find(&store, "oldtail")?.items[0].fragment_id, hit.fragment_id);
+    let read = || read_fragment(&store, None, &diary.id, &hit.fragment_id, 0, 4000);
+    assert!(read()?.items[0].text.contains("oldtail"));
+    diary.content = format!("{prefix} newtail");
+    store.put_record(&respire_protocol::LocalRecord::from_entry(&diary, "synthetic"))?;
+    assert!(index_missing(&store)?);
+    assert!(read().err().context("stale locator accepted")?.is::<FragmentSourceChanged>());
+    take_rebuild_work_counts();
+    refresh(&store)?;
+    assert_eq!(take_rebuild_work_counts().1, 1);
+    assert_eq!(provider.count(), 1);
+    assert!(find(&store, "oldtail")?.items.is_empty());
+    assert_eq!(find(&store, "newtail")?.items[0].source_id, diary.id);
+    assert!(store.forget_memory_exact(&diary.id)?);
+    assert!(index_missing(&store)?);
+    refresh(&store)?;
+    assert!(!index_missing(&store)?);
+    assert!(find(&store, "newtail")?.items.is_empty());
+    assert!(!hybrid_ids(&store)?.contains(&diary.id));
+    assert!(read().err().context("removed locator accepted")?.is::<FragmentSourceChanged>());
+    assert_eq!(find(&store, "stable")?.items[0].source_id, other.id);
+    let db = cache(false)?.context("missing cache")?;
+    for table in ["diary_sources", "diary_artifacts"] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        assert_eq!(db.query_row(&sql, [], |row| row.get::<_, i64>(0))?, 1);
+    }
+    // An interrupted cache replacement invalidates the metadata baseline.
+    db.execute("DELETE FROM diary_sources", [])?;
+    drop(db);
+    assert!(index_missing(&store)?);
+    refresh(&store)?;
+    assert!(!index_missing(&store)?);
+    assert!(store.forget_memory_exact(&other.id)?);
+    assert!(clear_if_empty(&store, |action| action())?);
+    assert!(!index_missing(&store)?);
+    Ok(())
+}

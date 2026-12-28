@@ -2139,6 +2139,7 @@ dependencies = [
  "respire_spawn",
  "respire_storage",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

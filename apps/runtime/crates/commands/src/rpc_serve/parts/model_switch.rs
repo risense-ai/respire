@@ -224,7 +224,7 @@ pub(crate) fn run_model_switch(
                 )?;
                 checkpoint()?;
                 anyhow::ensure!(
-                    !store.index_pending(&target.model)?
+                    !store.index_pending_in_generation(&target.generation)?
                         && !respire_app::diary::needs_rebuild(store)?,
                     "candidate index/source validation failed"
                 );

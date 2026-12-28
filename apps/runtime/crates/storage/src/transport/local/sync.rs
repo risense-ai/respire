@@ -3,7 +3,15 @@ use super::LocalStore;
 use crate::transport::protocol::*;
 use crate::{hydrate_local, SessionKeys, StoredMemory};
 use anyhow::{bail, Result};
-use rusqlite::{params, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+
+// Include terminal versions in the head seek. After pruning a newer head,
+// a clean memory must never promote an older pending ancestor.
+// An orphan must return NULL even for an older operation (NULL AND false is false).
+const RECEIPT_LOOKUP: &str = "SELECT o.seq, o.id=?2, CASE WHEN m.id IS NOT NULL THEN m.dirty=1 AND o.seq=(
+    SELECT h.seq FROM sync_outbox h WHERE h.id=o.id ORDER BY h.seq DESC LIMIT 1
+) END FROM sync_outbox o LEFT JOIN memories m ON m.id=o.id
+WHERE o.op_id=?1 AND o.state='pending'";
 
 #[derive(Debug)]
 pub struct SyncVersionNotFound;
@@ -93,53 +101,6 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Reclaim completed payloads, keeping immutable unconfirmed operations and their dependencies.
-    fn prune_sync_history(&self) -> Result<usize> {
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let outgoing = self.connection.execute(
-            "DELETE FROM sync_outbox WHERE seq IN (
-                SELECT o.seq FROM sync_outbox o WHERE
-                (o.state='applied' OR o.state LIKE 'rebased:%'
-                    OR (o.state='conflict_saved' AND EXISTS(
-                        SELECT 1 FROM sync_inbox i WHERE i.op_id=o.op_id))
-                    OR (o.state='legacy' AND EXISTS(
-                        SELECT 1 FROM memories m WHERE m.id=o.id AND m.ciphertext=o.ciphertext
-                        AND m.nonce=o.nonce AND m.updated_at=o.updated_at AND m.deleted=o.deleted)))
-                AND NOT EXISTS(SELECT 1 FROM sync_outbox c
-                    WHERE c.state='pending' AND c.parent_op_id=o.op_id)
-                AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox r WHERE r.restore_op_id=o.op_id)
-                LIMIT 1000
-            )",
-            [],
-        )?;
-        let incoming = self.connection.execute(
-            "DELETE FROM sync_inbox WHERE rowid IN (
-                SELECT i.rowid FROM sync_inbox i WHERE
-                ((i.status='applied' AND i.decode_error='' AND NOT EXISTS(
-                    SELECT 1 FROM sync_remote_heads h WHERE h.id=i.id AND h.rev=i.rev AND h.wire=''))
-                    OR (i.status='reset_saved' AND EXISTS(
-                        SELECT 1 FROM sync_remote_heads h WHERE h.id=i.id AND h.wire=i.wire))
-                    OR EXISTS(SELECT 1 FROM sync_resolutions r
-                        WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev))
-                AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox r
-                    WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev)
-                AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.op_id=i.op_id)
-                LIMIT 1000
-            )",
-            [],
-        )?;
-        let analysis = self.connection.execute(
-            "DELETE FROM sync_conflict_analysis WHERE rowid IN (
-                SELECT a.rowid FROM sync_conflict_analysis a WHERE NOT EXISTS(
-                    SELECT 1 FROM sync_inbox i WHERE i.epoch=a.epoch AND i.rev=a.rev)
-                LIMIT 1000
-            )",
-            [],
-        )?;
-        tx.commit()?;
-        Ok(outgoing + incoming + analysis)
-    }
-
     /// Run outside a transaction under the runtime's local write gate.
     pub fn maintain_sync_storage(&self) -> Result<()> {
         while self.prune_sync_history()? != 0 {}
@@ -186,15 +147,30 @@ impl LocalStore {
 
     pub fn outgoing_boundary(&self) -> Result<i64> {
         Ok(self.connection.query_row(
-            "SELECT coalesce(max(seq),0) FROM sync_outbox WHERE state='pending'",
+            "SELECT coalesce(max(seq),0) FROM sync_outbox WHERE state IN ('pending','unsealed')",
             [],
             |r| r.get(0),
         )?)
     }
 
     pub fn outgoing_through(&self, boundary: i64) -> Result<Vec<Operation>> {
+        // Preserve the legacy allowance (256 framing bytes and a trailing comma).
+        self.outgoing_batch(boundary, PUSH_ITEMS, BATCH_BYTES - 257)
+    }
+
+    /// Select a pending prefix within the byte budget inside the items array.
+    pub fn outgoing_batch(
+        &self,
+        boundary: i64,
+        item_limit: usize,
+        item_bytes: usize,
+    ) -> Result<Vec<Operation>> {
+        anyhow::ensure!(
+            item_limit > 0,
+            "server batch limit allows zero items (kept locally)"
+        );
         let mut stmt=self.connection.prepare("SELECT op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted FROM sync_outbox WHERE state='pending' AND seq<=?2 ORDER BY seq LIMIT ?1")?;
-        let rows = stmt.query_map([PUSH_ITEMS as i64, boundary], |r| {
+        let rows = stmt.query_map([item_limit.min(PUSH_ITEMS) as i64, boundary], |r| {
             Ok(Operation {
                 op_id: r.get(0)?,
                 base_rev: r.get(2)?,
@@ -212,14 +188,14 @@ impl LocalStore {
             })
         })?;
         let mut batch = Vec::new();
-        let mut bytes = 256;
+        let mut bytes = 0;
         for row in rows {
             let op = row?;
-            let size = serde_json::to_vec(&op)?.len() + 1;
-            if !batch.is_empty() && bytes + size > BATCH_BYTES {
-                break;
-            }
-            if bytes + size > BATCH_BYTES {
+            let size = serde_json::to_vec(&op)?.len() + usize::from(!batch.is_empty());
+            if bytes + size > item_bytes {
+                if !batch.is_empty() {
+                    break;
+                }
                 bail!(
                     "single sync item exceeds server batch limit: {} (kept locally)",
                     op.blob.id
@@ -247,7 +223,12 @@ impl LocalStore {
             }
         } else {
             let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-            let legacy_parent:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox p JOIN sync_outbox c ON c.parent_op_id=p.op_id WHERE p.state='legacy' AND c.state='pending')",[],|r|r.get(0))?;
+            let legacy_parent: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_outbox p JOIN sync_outbox c ON c.parent_op_id=p.op_id
+                 WHERE p.state IN ('legacy','legacy_rejected') AND c.state IN ('pending','unsealed'))",
+                [],
+                |row| row.get(0),
+            )?;
             if legacy_parent {
                 self.requeue_pending()?;
                 requeued = true;
@@ -265,32 +246,92 @@ impl LocalStore {
         receipts: &[Receipt],
         legacy: bool,
     ) -> Result<usize> {
-        if sent.len() != receipts.len() {
-            bail!("sync ack count mismatch");
-        }
-        let tx = self.connection.unchecked_transaction()?;
-        let mut applied = 0;
-        for (op, r) in sent.iter().zip(receipts) {
-            if r.op_id != op.op_id
-                || !matches!(
-                    r.status.as_str(),
-                    "applied" | "conflict_saved" | "legacy_rejected"
-                )
-            {
+        self.acknowledge_batch(sent, receipts, legacy, |op, receipt| {
+            if receipt.op_id != op.op_id {
                 bail!("sync ack does not match operations");
             }
-            self.connection.execute(
-                "UPDATE sync_outbox SET state=?2 WHERE op_id=?1 AND state='pending'",
-                params![op.op_id, if legacy { "legacy" } else { r.status.as_str() }],
-            )?;
-            self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1 AND ciphertext=?2 AND nonce=?3 AND updated_at=?4 AND deleted=?5",
-                params![op.blob.id,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,i64::from(op.blob.deleted)])?;
-            if r.status == "applied" {
-                applied += 1;
+            match (legacy, receipt.status.as_str()) {
+                (true, "applied") => Ok("legacy"),
+                (true, "legacy_rejected") => Ok("legacy_rejected"),
+                (false, "applied") => Ok("applied"),
+                (false, "conflict_saved") => Ok("conflict_saved"),
+                _ => bail!("invalid sync receipt status"),
+            }
+        })
+    }
+
+    /// V1 returns only ordered flags. The identity comes from the local batch.
+    pub fn acknowledge_legacy(&self, sent: &[Operation], replaced: &[bool]) -> Result<usize> {
+        self.acknowledge_batch(sent, replaced, true, |_, &accepted| {
+            Ok(if accepted { "legacy" } else { "legacy_rejected" })
+        })
+    }
+
+    fn acknowledge_batch<T>(
+        &self,
+        sent: &[Operation],
+        replies: &[T],
+        legacy: bool,
+        classify: impl Fn(&Operation, &T) -> Result<&'static str>,
+    ) -> Result<usize> {
+        if sent.len() != replies.len() {
+            bail!("sync ack count mismatch");
+        }
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        if legacy {
+            self.require_legacy()?;
+        }
+        let mut applied = 0;
+        for (op, reply) in sent.iter().zip(replies) {
+            let state = classify(op, reply)?;
+            if Self::retire_pending(&tx, &op.op_id, &op.blob.id, state)? {
+                if state == "legacy_rejected" {
+                    // A winner may predate the incremental cursor. Keep the obligation
+                    // in the same transaction as rejection, including across restart.
+                    self.meta_set(&format!("sync_v1_refetch:{}", op.blob.id), &op.op_id)?;
+                }
+                applied += usize::from(matches!(state, "legacy" | "applied"));
             }
         }
         tx.commit()?;
         Ok(applied)
+    }
+
+    fn retire_pending(tx: &Transaction<'_>, op_id: &str, id: &str, state: &str) -> Result<bool> {
+        let pending = tx
+            .query_row(RECEIPT_LOOKUP, params![op_id, id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<bool>>(2)?,
+                ))
+            })
+            .optional()?;
+        let Some((seq, same_object, current)) = pending else {
+            return Ok(false); // Already retired, replaced or pruned.
+        };
+        if !same_object {
+            bail!("sync ack object mismatch");
+        }
+        let Some(current) = current else {
+            bail!("sync ack failed: missing memory for pending operation");
+        };
+        let changed = tx.execute(
+            "UPDATE sync_outbox SET state=?2 WHERE seq=?1 AND state='pending'",
+            params![seq, state],
+        )?;
+        if changed != 1 {
+            bail!("sync ack failed to retire pending operation");
+        }
+        if current
+            && tx.execute(
+                "UPDATE memories SET dirty=0 WHERE id=?1 AND dirty=1",
+                [id],
+            )? != 1
+        {
+            bail!("sync ack failed to clear current edit");
+        }
+        Ok(true)
     }
 
     /// Raw ciphertext and cursor commit together, even if local keys cannot decode it.
@@ -300,9 +341,15 @@ impl LocalStore {
         } else {
             "sync_v2_cursor"
         };
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let structured = self.has_structured_records()?;
+        if structured && self.meta_get("sync_v2_epoch")?.as_deref() != Some(&page.epoch) {
+            bail!("inactive sync epoch");
+        }
         let previous = self
             .meta_get(key)?
-            .and_then(|v| v.parse::<i64>().ok())
+            .map(|value| value.parse::<i64>())
+            .transpose()?
             .unwrap_or(0);
         if page.cursor < previous
             || page.cursor > page.until
@@ -310,39 +357,54 @@ impl LocalStore {
         {
             bail!("server returned an invalid page cursor");
         }
-        let mut last = previous;
-        let tx = self.connection.unchecked_transaction()?;
+        let replay = structured && previous == page.cursor && !page.changes.is_empty();
+        if !replay && page.changes.iter().any(|change| change.status == "applied") {
+            self.retain_reviewed_heads(&page.epoch)?;
+        }
+        let mut last = if replay { 0 } else { previous };
         for change in &page.changes {
             if change.rev <= last || change.rev > page.cursor {
                 bail!("server page version order is wrong");
             }
             last = change.rev;
-            let wire = serde_json::to_string(&change.blob)?;
-            let mut b = change.blob.clone();
-            // Vectors are device-local derived state, not a legacy encrypted cache.
-            b.embedding_enc.clear();
-            let error = if b.deleted && b.ciphertext.is_empty() {
-                String::new()
-            } else {
-                hydrate_local(keys, &mut b)
-                    .err()
-                    .map(|e| e.to_string())
-                    .unwrap_or_default()
-            };
-            self.connection.execute("INSERT INTO sync_inbox(epoch,rev,id,status,op_id,wire,decode_error) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(epoch,rev) DO UPDATE SET decode_error=excluded.decode_error",
-                params![page.epoch,change.rev,b.id,change.status,change.op_id,wire,error])?;
+            let blob = &change.blob;
+            if structured && (blob.id.is_empty() || !matches!(
+                change.status.as_str(), "applied" | "conflict_saved" | "legacy_rejected"
+            )) {
+                bail!("invalid sync event");
+            }
+            let wire = serde_json::to_string(blob)?;
+            if replay && !self.retry_received(&page.epoch, change, &wire)? {
+                continue;
+            }
+            let decoded = received::Received::decode(keys, blob, structured);
+            let error = decoded.as_ref().err().map(ToString::to_string).unwrap_or_default();
+            let saved = tx.execute(
+                "INSERT INTO sync_inbox(epoch,rev,id,status,op_id,wire,decode_error)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(epoch,rev) DO UPDATE SET
+                 decode_error=excluded.decode_error WHERE sync_inbox.wire=excluded.wire
+                 AND sync_inbox.op_id IS excluded.op_id AND (sync_inbox.status=excluded.status
+                 OR (sync_inbox.status='reset_saved' AND excluded.status='applied'))",
+                params![page.epoch,change.rev,blob.id,change.status,change.op_id,wire,error],
+            )?;
+            anyhow::ensure!(saved == 1, "inconsistent sync event");
             if change.status == "applied" {
-                self.connection.execute("INSERT INTO sync_remote_heads(id,rev,wire,op_id,decode_error) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,wire=excluded.wire,op_id=excluded.op_id,decode_error=excluded.decode_error WHERE excluded.rev>=sync_remote_heads.rev",params![b.id,change.rev,wire,change.op_id,error])?;
-                let pending: bool = self.connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE id=?1 AND state='pending')",
-                    [&b.id],
-                    |r| r.get(0),
+                let current = tx.execute(
+                    "INSERT INTO sync_remote_heads(id,rev,wire,op_id,decode_error) VALUES (?1,?2,?3,?4,?5)
+                     ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,wire=excluded.wire,
+                     op_id=excluded.op_id,decode_error=excluded.decode_error
+                     WHERE excluded.rev>=sync_remote_heads.rev",
+                    params![blob.id,change.rev,wire,change.op_id,error],
                 )?;
-                if !pending && error.is_empty() && !self.protects_diary_working_copy(&b)? {
-                    self.put_inner_policy(&b, false, true)?;
-                    self.connection.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![b.id,change.rev])?;
+                if let (1, Ok(received)) = (current, decoded) {
+                    self.publish_received(blob, received, change.rev)?;
                 }
             }
+        }
+        if replay {
+            // Retrying evidence cannot rewind a completed snapshot's live cursor.
+            tx.commit()?;
+            return Ok(0);
         }
         self.meta_set(key, &page.cursor.to_string())?;
         if snapshot {
@@ -373,12 +435,15 @@ impl LocalStore {
     ) -> Result<Option<String>> {
         // Materialization reads before writing; reserve the writer before establishing its snapshot.
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let structured = self.has_structured_records()?;
         let mut stmt = self.connection.prepare(
             "SELECT h.id,h.wire,h.rev FROM sync_remote_heads h
             LEFT JOIN sync_base e ON e.id=h.id
             WHERE h.id>?1 AND h.wire<>'' AND h.decode_error='' AND (e.rev IS NULL OR e.rev<>h.rev)
             AND NOT EXISTS (SELECT 1 FROM sync_outbox o INDEXED BY sync_outbox_unconfirmed
-                WHERE o.id=h.id AND o.state='pending') ORDER BY h.id LIMIT ?2",
+                WHERE o.id=h.id AND o.state='pending')
+            AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o.id=h.id AND o.state='unsealed')
+            ORDER BY h.id LIMIT ?2",
         )?;
         let wires = stmt
             .query_map(params![after, PUSH_ITEMS as i64], |r| {
@@ -391,28 +456,17 @@ impl LocalStore {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let next = wires.last().map(|row| row.0.clone());
         for (id, wire, rev) in wires {
-            let pending: bool = self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE id=?1 AND state='pending')",
-                [&id],
-                |r| r.get(0),
-            )?;
-            if pending {
+            let blob: StoredMemory = serde_json::from_str(&wire)?;
+            anyhow::ensure!(blob.id == id, "inconsistent remote head");
+            if !structured && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND ciphertext=?2 AND updated_at=?3 AND deleted=?4)",
+                params![id,blob.ciphertext,blob.updated_at,blob.deleted], |row| row.get::<_,bool>(0),
+            )? {
+                tx.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![id,rev])?;
                 continue;
             }
-            let mut b: StoredMemory = serde_json::from_str(&wire)?;
-            let unchanged:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND ciphertext=?2 AND updated_at=?3 AND deleted=?4)",
-                params![b.id,b.ciphertext,b.updated_at,i64::from(b.deleted)],|r|r.get(0))?;
-            if !unchanged {
-                b.embedding_enc.clear();
-                if !(b.deleted && b.ciphertext.is_empty()) {
-                    hydrate_local(keys, &mut b)?;
-                }
-                if self.protects_diary_working_copy(&b)? {
-                    continue;
-                }
-                self.put_inner_policy(&b, false, true)?;
-            }
-            self.connection.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![b.id,rev])?;
+            let received = received::Received::decode(keys, &blob, structured)?;
+            self.publish_received(&blob, received, rev)?;
         }
         tx.commit()?;
         Ok(next)
@@ -422,7 +476,7 @@ impl LocalStore {
     pub fn sync_counts(&self) -> Result<(i64, i64, i64)> {
         Ok((
             self.connection.query_row(
-                "SELECT count(*) FROM sync_outbox WHERE state='pending'",
+                "SELECT count(*) FROM sync_outbox WHERE state IN ('pending','unsealed')",
                 [],
                 |r| r.get(0),
             )?,
@@ -445,11 +499,12 @@ impl LocalStore {
     pub fn reset_sync_snapshot(&self) -> Result<()> {
         let tx = self.connection.unchecked_transaction()?;
         self.requeue_pending()?;
-        // A reset invalidates unconfirmed recovery decisions even when their
-        // content was already acknowledged. Keep operation/history and intent
-        // identities, but never resend or reuse their old resolution binding.
+        // Ordinary restores and merges can reference a replaced operation without
+        // a recovery intent. Reset also invalidates acknowledged recovery bindings.
         self.connection.execute(
             "DELETE FROM sync_resolution_outbox AS r WHERE EXISTS(
+                SELECT 1 FROM sync_outbox o WHERE o.op_id=r.restore_op_id AND o.state LIKE 'rebased:%')
+             OR EXISTS(
                 SELECT 1 FROM sync_recovery_intents i WHERE i.epoch=r.epoch
                 AND i.conflict_rev=r.conflict_rev AND i.op_id=r.restore_op_id)",
             [],
@@ -474,6 +529,12 @@ impl LocalStore {
     }
 
     fn requeue_pending(&self) -> Result<()> {
+        if self.connection
+            .prepare("SELECT 1 FROM sync_outbox WHERE state='unsealed'")?
+            .exists([])?
+        {
+            bail!("cannot rebuild pending ancestry before sealing structured edits");
+        }
         let archived = format!("rebased:{}", uuid::Uuid::new_v4());
         self.connection.execute(
             "UPDATE sync_outbox SET state=?1 WHERE state='pending'",
@@ -488,7 +549,16 @@ impl LocalStore {
 }
 
 mod history;
+mod legacy;
+mod received;
+mod seal_outbox;
 
 #[cfg(test)]
 #[path = "sync/tests.rs"]
 mod tests;
+
+#[path = "sync/pending_conversion.rs"]
+pub(super) mod pending_conversion;
+
+#[cfg(test)]
+mod edit_identity;

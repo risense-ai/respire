@@ -1,7 +1,7 @@
 /// Heat float: high-hit memories move up the cause chain (reattach to grandparent); the tree self-organizes by recall heat.
 /// Dry-run prints a report (hot entry -> new cause); --go applies.
 pub fn run_tree_float(go: bool, min: i64) -> Result<()> {
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     let report = app.tree_float(go, min)?;
     if json_mode() {
         let mut result = ResultEnvelope::new(
@@ -78,7 +78,7 @@ pub fn run_tree_float(go: bool, min: i64) -> Result<()> {
 /// Orphans after the drop (parent was trivia) count as promoted-to-root, same as `tree`.
 pub fn run_defrag(min: f32, top: usize) -> Result<()> {
     use respire_app::memory::defrag;
-    let store = build_local()?;
+    let store = selected_store()?;
     let list = respire_app::service::tree_scope_list(&store.all(false)?);
     respire_app::service::require_candidates_ready(&store, &list)?;
     let report = defrag::analyze(&list, min)?;
@@ -303,9 +303,9 @@ pub fn background_sync_once() -> Result<bool> {
     if !configured {
         return Ok(false);
     }
-    let (session, local, remote) =
-        sync_phase(|| Ok((build_session()?, build_local()?, build_remote()?)))?;
-    let stats = sync_with_retry(&session, &local, &remote)?;
+    let local = sync_phase(build_local)?;
+    let binding = sync_phase(|| BoundSync::open(&local))?;
+    let stats = sync_with_retry(&binding)?;
     crate::rpc_serve::deliver_post_sync(stats.pulled, stats.pushed)?;
     eprintln!(
         "command=sync status=ok mode=auto pulled={} pushed={}",
@@ -324,53 +324,10 @@ pub fn schedule_autosync() {
 
 
 pub fn run_passport() -> Result<()> {
-    if rpc::worker_active() {
-        let store = respire_app::service::open_store()?;
-        let si = respire_app::service::session_info();
-        let user = match si.user.trim() {
-            "" => "local".to_owned(),
-            user => user.to_owned(),
-        };
-        let alive = store.count()?;
-        let devices = store.devices_count()?;
-        let items = vec![
-            OutputItem::new("user", OutputStatus::Ok, user.clone()),
-            OutputItem::new("memories", OutputStatus::Ok, alive.to_string()),
-            OutputItem::new("agents", OutputStatus::Skip, "host_owned"),
-            OutputItem::new("devices", OutputStatus::Ok, devices.to_string()),
-        ];
-        let mut result = ResultEnvelope::new(
-            "passport",
-            OutputStatus::Ok,
-            serde_json::json!({
-                "user": user,
-                "memories": alive,
-                "agents": null,
-                "devices": devices,
-            }),
-            items,
-        );
-        result.details = serde_json::json!({
-            "local_first": true,
-            "encrypted_sync": true,
-            "user_owned": true,
-        });
-        return emit_result(result);
-    }
-    let si = respire_app::service::session_info();
-    let st = respire_app::service::status_light().ok();
-    let alive = st.as_ref().map(|s| s.local_alive).unwrap_or(0);
-    let devices = respire_app::service::open_store()
-        .and_then(|s| s.devices_count())
-        .unwrap_or(0);
-    let user = {
-        let u = si.user.trim();
-        if u.is_empty() {
-            "local".to_owned()
-        } else {
-            u.to_owned()
-        }
-    };
+    let store = build_local()?;
+    let user = store.local_owner()?;
+    let alive = store.count()?;
+    let devices = store.devices_count()?;
     let items = vec![
         OutputItem::new("user", OutputStatus::Ok, user.clone()),
         OutputItem::new("memories", OutputStatus::Ok, alive.to_string()),
@@ -398,16 +355,15 @@ pub fn run_passport() -> Result<()> {
 
 /// App::open success -> StatusInfo (unlocked); not unlocked -> None.
 pub fn open_app_status() -> Option<respire_app::service::StatusInfo> {
-    let app = respire_app::service::App::open().ok()?;
+    let app = selected_app().ok()?;
     app.status().ok()
 }
 
 /// Subtree material: export this node's subtree as Markdown (for an external AI/App to install).
 /// 2026-09-21: moved here from `scope --material` (local-subtree feature dropped; material export stays for install).
 pub fn run_tree_material(prefix: &str) -> Result<()> {
-    let session = build_session()?;
-    let store = build_local()?;
-    let tm = respire_app::service::tree_material_from_store(&store, &session, prefix)?;
+    let store = selected_store()?;
+    let tm = respire_app::service::tree_material_from_store(&store, prefix)?;
     let mut result = ResultEnvelope::new(
         "tree-material",
         OutputStatus::Ok,
@@ -455,7 +411,7 @@ pub fn run_backup(file: &str) -> Result<()> {
 /// Under v3, Account Secret is no longer a decrypt key - export the v3 three-piece; old v1 material is listed as a side note.
 
 pub fn run_book_material(root: &str) -> Result<()> {
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     let m = app.book_material(root)?;
     let mut result = ResultEnvelope::new(
         "book-material",
@@ -473,7 +429,7 @@ pub fn run_book_material(root: &str) -> Result<()> {
 }
 
 pub fn run_portrait_material(limit: usize) -> Result<()> {
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     let m = app.portrait_material(limit)?;
     let count = m
         .get("entries")
@@ -506,7 +462,7 @@ pub fn run_share(root: Option<&str>, raw: bool, out: Option<&str>) -> Result<()>
             ));
         }
     };
-    let (payload, encoded) = respire_app::service::export_subtree_payload(&root_id)?;
+    let (payload, encoded) = service::export_subtree_payload_from_store(&selected_store()?, &root_id)?;
     let prompt = respire_app::share::build_prompt(&payload, &encoded);
 
     if let Some(path) = out.map(|s| s.trim()).filter(|s| !s.is_empty()) {

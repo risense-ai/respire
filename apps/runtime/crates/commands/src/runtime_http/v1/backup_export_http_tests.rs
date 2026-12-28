@@ -30,7 +30,7 @@ fn scoped_archive_over_loopback() -> Result<()> {
         #[cfg(not(windows))]
         let data_dir = {
             fs::create_dir_all(base_dir.join("runtime"))?;
-            base_dir
+            base_dir.clone()
         };
         let mut child = Command::new(std::env::current_exe()?)
             .args(["--exact", TEST, "--nocapture"])
@@ -38,6 +38,10 @@ fn scoped_archive_over_loopback() -> Result<()> {
             .env(FINISHED, &witness)
             .env("RSRS_CORE_TEST_MODE", "1")
             .env("RSRS_DATA_DIR", &data_dir)
+            .env("HOME", &base_dir)
+            .env("USERPROFILE", &base_dir)
+            .env("APPDATA", base_dir.join("config"))
+            .env("LOCALAPPDATA", base_dir.join("local"))
             .env_remove("RSRS_DEFAULT_DATA_DIR")
             .env_remove("RSRS_RPC_TOKEN")
             .env_remove("RSRS_ADDR")
@@ -83,6 +87,7 @@ fn scoped_archive_over_loopback() -> Result<()> {
         provider_credentials: Vec::new(),
     })?;
 
+    crate::runtime_http::migrate_fixture_library()?;
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let (ready, started) = std::sync::mpsc::channel();
     let orphan_file = root.join(".backup-archive-0123456789abcdef0123456789abcdef.pending");
@@ -95,9 +100,8 @@ fn scoped_archive_over_loopback() -> Result<()> {
     let profile = root.clone();
     let dispatch = thread::spawn(move || -> Result<()> {
         let lock = respire_app::lock::LibraryLock::acquire(&profile, WAIT)?;
-        respire_app::transport::local::LocalStore::open(&profile.join("onememory.db"))?;
-        rusqlite::Connection::open(profile.join("onememory.db"))?.execute_batch(
-            "CREATE TABLE fixture_payload(data BLOB); INSERT INTO fixture_payload VALUES(zeroblob(2300000));",
+        rusqlite::Connection::open(service::database_path(&profile)?)?.execute_batch(
+            "INSERT INTO meta(key,value) VALUES('fixture_payload',hex(zeroblob(1150000)));",
         )?;
         let (store, _) = service::open_runtime_store(&lock)?;
         let mut dispatcher = crate::runtime_http::start_owner_dispatch().context("fixture dispatcher unavailable")?;
@@ -478,7 +482,8 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
         let retry_op = retry_receipt["operation_id"].as_str().context("retry operation_id missing")?;
         let retry_uuid = uuid::Uuid::parse_str(retry_op)?;
         let retry_proof = sign_confirm(retry_uuid, child_digest, child_target)?;
-        let retry_confirm = call_confirm(retry_uuid, child_digest, child_target, &retry_proof)?;
+        let retry_confirm = call_confirm(retry_uuid, child_digest, child_target, &retry_proof)
+            .map_err(confirmation_failure)?;
         assert_eq!(retry_confirm.status(), 200);
         wait_completed(retry_op)?;
     }
@@ -570,6 +575,16 @@ fn backup_stage_count(root: &Path) -> Result<usize> {
 struct SplitArchive<'a> {
     rest: &'a [u8],
     first: bool,
+}
+
+fn confirmation_failure(error: ureq::Error) -> anyhow::Error {
+    match error {
+        ureq::Error::Status(status, response) => anyhow::anyhow!(
+            "synthetic backup confirmation returned {status}: {}",
+            response.into_string().unwrap_or_else(|_| "unreadable problem response".into())
+        ),
+        other => other.into(),
+    }
 }
 
 impl Read for SplitArchive<'_> {

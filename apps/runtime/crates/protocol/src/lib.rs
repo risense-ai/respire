@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 mod local;
+pub mod v1_memory;
 pub use local::LocalRecord;
 
 pub mod maintenance_control;

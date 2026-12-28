@@ -22,6 +22,8 @@ import {
 import { overviewModelsPanel, overviewModelStatus } from "./overview-models.js";
 import { modelOperationProgress, runtimeDownloadOperation } from "./models-view.js";
 
+import { syncStatus } from "../ui/readiness.js";
+import { libraryNotice } from "../onboarding/library.js";
 import { stats } from "./stats.js";
 
 const phases = {
@@ -54,6 +56,7 @@ export function overview(root, ctx) {
       '<span class="badge" role="status" data-runtime-connection></span>' +
         i18nMessages.mdea3a195d4b5e4d1,
     ) +
+    '<div data-library-notice></div>' +
     '<div class="metrics" data-overview-metrics></div>' +
     '<div data-overview-status-error></div></div>' +
     '<section class="section-gap" data-overview-stats></section>' +
@@ -76,6 +79,7 @@ export function overview(root, ctx) {
   const runtimeError = $("[data-runtime-error]", root);
   const startButton = $('[data-host="start"]', root);
   const stopButton = $('[data-host="stop"]', root);
+  const updateLibrary = libraryNotice($("[data-library-notice]", root), ctx);
   const onboarding = $("[data-overview-onboarding]", root);
   runtimeStatus.closest(".panel").classList.add("section-gap");
   // Onboarding: prompt/plugin readiness is checked once per page visit.
@@ -114,9 +118,10 @@ export function overview(root, ctx) {
       ? `${i18nMessages.m0bb307125afa6949}${h(ctx.statusError)}</p>`
       : "";
     const state = ctx.desktop || {},
-      s = ctx.status?.summary || {},
+      availability = syncStatus(ctx),
+      s = availability?.unknown ? {} : ctx.status?.summary || {},
       health = state.health || {},
-      sync = s.sync_live || {},
+      sync = availability?.blocked ? {} : s.sync_live || {},
       op = runtimeDownloadOperation() || s.model_operation || {},
       session = s.session || {};
     const nowTask = state.task || {};
@@ -140,7 +145,7 @@ export function overview(root, ctx) {
     modelRoot.innerHTML = modelStatus.details;
     syncRoot.innerHTML =
       pairs([
-        [i18nMessages.m6320b4a8722a851f, phase(sync.phase)],
+        [i18nMessages.m6320b4a8722a851f, availability?.blocked ? t(availability.label) : phase(sync.phase)],
         [
           i18nMessages.m6e9adb42a28942eb,
           s.autosync === undefined ? "—" : s.autosync ? i18nMessages.m8a4ef3e48e4e8a5a : i18nMessages.m6744b4c6a9aa0038,
@@ -158,7 +163,7 @@ export function overview(root, ctx) {
         [i18nMessages.m061246bd31e084a7, session.user || i18nMessages.m54392fa24b359913],
         [i18nMessages.m02739d1bae8bd996, s.server_addr],
       ]) +
-        `<div class="panel-body"><button data-command="sync" ${isPending("sync") ? "disabled" : ""}>${isPending("sync") ? i18nMessages.m4e2238b74ec75987 : i18nMessages.m36e7a43a1c674e50}</button>${sync.error ? `<p class="form-error section-gap">${h(sync.error)}</p>` : ""}</div>`;
+        `<div class="panel-body"><button data-command="sync" ${availability?.blocked || isPending("sync") ? "disabled" : ""}>${isPending("sync") ? i18nMessages.m4e2238b74ec75987 : i18nMessages.m36e7a43a1c674e50}</button>${sync.error ? `<p class="form-error section-gap">${h(sync.error)}</p>` : ""}</div>`;
     runtimeStatus.innerHTML =
       pairs([
         [i18nMessages.ma5574109f0208e89, state.connected ? i18nMessages.m5be0323e8adcaeae : i18nMessages.m3d52574ce1500561],
@@ -183,6 +188,12 @@ export function overview(root, ctx) {
     runtimeError.innerHTML = nowTask.error
       ? `<div class="panel-body form-error">${h(nowTask.error)}</div>`
       : "";
+    const showingLibrary = updateLibrary();
+    metricsRoot.classList.toggle("section-gap", showingLibrary);
+    if (showingLibrary) {
+      onboarding.replaceChildren();
+      return;
+    }
     // First-run checklist: each step clears by real state, and the whole card
     // disappears once everything is done.
     const steps = [

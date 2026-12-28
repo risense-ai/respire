@@ -1,5 +1,8 @@
 // Frozen writer qualification. Start a disposable respire-server and PostgreSQL first.
 import assert from 'node:assert/strict';
+import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {parseArgs} from 'node:util';
 import {randomBytes, randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
@@ -8,11 +11,25 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {withRuntime} from '../../targets.mjs';
 import {legacyRoundTrip} from './sync-monolith.mjs';
 
-const [, , binary, port, model] = process.argv;
+import {migratedDevice} from './preview-device.mjs';
+
+const [, , binary, port, ...args] = process.argv;
+const {values: {preview, capture}, positionals} = parseArgs({
+  args, allowPositionals: true,
+  options: {preview: {type: 'string'}, capture: {type: 'string'}}
+});
+assert(positionals.length <= 1, 'Supply at most one legacy model path');
+const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
 const origin = 'http://127.0.0.1:' + Number(port);
 const health = await (await fetch(origin + '/health', {redirect: 'error'})).json();
 assert.equal(health.source_revision, 'fb370b2a49193db64d2530c9af9a2a3895fd231c');
+
+const markers = [];
+if (capture) {
+  mkdirSync(capture);
+  for (const name of ['http', 'logs']) mkdirSync(join(capture, name));
+}
 
 async function sync(target) {
   const accepted = await target.request({method: 'POST', path: '/v1/sync/trigger', body: {}});
@@ -67,12 +84,20 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
   const {token} = await registration.json();
   assert(token);
   const marker = randomUUID();
+  markers.push(marker);
   const paths = new Set();
   let failure;
   const proxy = createServer(async (req, res) => {
     try {
       const route = req.url.split('?')[0];
       const bytes = await buffer(req);
+      if (capture) {
+        const request = {
+          method: req.method, path: req.url, type: req.headers['content-type'],
+          encoding: req.headers['content-encoding'] ?? 'identity', body_base64: bytes.toString('base64')
+        };
+        appendFileSync(join(capture, 'http', 'sync.jsonl'), JSON.stringify(request) + '\n');
+      }
       assert(!bytes.includes(marker), 'Plaintext body reached sync');
       if ((route === '/sync/capabilities' && push !== '/v2/push/batch') ||
           (route === '/push/batch' && push === '/push')) {
@@ -96,9 +121,24 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
     const syncAccount = {user, token, urk: randomBytes(32), addr: 'http://127.0.0.1:' + proxy.address().port};
     const device = run => withRuntime(binary, {syntheticReady: true}, run, {syncAccount});
     try {
-      const content = 'x'.repeat(501) + marker;
-      if (model) await legacyRoundTrip(binary, model, syncAccount, content);
-      else await device(a => device(b => roundTrip(a.target, b.target, content)));
+      const exercise = (a, b) => roundTrip(a, b, 'x'.repeat(501) + marker);
+      const baseline = () => model
+        ? legacyRoundTrip(binary, model, syncAccount, 'x'.repeat(501) + marker)
+        : device(a => device(b => exercise(a.target, b.target)));
+      await baseline();
+      if (preview) {
+        await migratedDevice(binary, preview, syncAccount, marker, async (candidate, checkPending) => {
+          await device(async old => {
+            await sync(candidate);
+            await sync(old.target);
+            await checkPending(old.target);
+            await exercise(old.target, candidate);
+            await exercise(candidate, old.target);
+          });
+        }, capture);
+        await baseline();
+        console.log('PASS', push, 'old-only before/after and mixed directions');
+      }
     } catch (error) {
       throw failure ?? error;
     }
@@ -109,3 +149,5 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
     await new Promise(resolve => proxy.close(resolve));
   }
 }
+
+if (capture) writeFileSync(join(capture, 'markers.json'), JSON.stringify(markers));

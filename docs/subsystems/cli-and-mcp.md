@@ -27,10 +27,31 @@ scope, and dispatches through the supported client transport. Results retain
 the command's exit status and JSON envelope. Long operations follow Runtime
 receipts and progress rather than transferring state machines into the CLI.
 
+For a ready store the host checks authenticated loopback `/v1/health` before
+accepting keyless startup. With `readiness.v1` the process, account, instance,
+generation and selected profile must match. Only local `ready` with migration
+`none` permits session-free startup. Sync readiness stays independent and
+Runtime returns the outcome of explicit sync. A missing advertised state
+stops admission. On first use, a host with no local bearer verifies public
+owner identity, creates the local token without replacing a concurrent
+winner, then checks private health. Client-only callers need an existing
+bearer. Older owners retain legacy session and unlock checks.
+MCP checks discovery and policy together on the first frame for each owner
+and rechecks after an error or endpoint change.
+
 `rsrs mcp` reads framed JSON-RPC on stdio. Tool discovery and calls share the
 same policy; calls reach the existing Runtime client path without spawning
 another CLI process. HTTP integrations send JSON bodies. Installation and
 autostart use verified host-control operations, separately from business requests.
+
+In the Preview draft, `snapshot restore-detached <id> --destination <absolute-directory>`
+uses the selected Runtime's owner and source identity to verify a native snapshot.
+Runtime creates `detached.db` in an unused directory; it leaves the active library
+and binding selected. Existing destinations, relative paths and invalid snapshots
+fail. The [isolated snapshot scenario](../../apps/runtime/scripts/preview-library-e2e.py)
+exercises create, list, recovery and import through an owned client-only CLI,
+then compares full rows with stock read-only SQLite. See the
+[CLI instructions](../../apps/cli/README.md) for offline inspection.
 
 ## Local recall
 

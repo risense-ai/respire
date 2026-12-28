@@ -195,6 +195,7 @@ fn main_body() -> i32 {
                         cli.command,
                         Some(
                             Command::AgentConfig { set: None }
+                                | Command::LibraryCreate { .. }
                                 | Command::MemoryRevision
                                 | Command::Capabilities
                                 | Command::Runtime { .. }

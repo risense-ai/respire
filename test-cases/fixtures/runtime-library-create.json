@@ -1,0 +1,17 @@
+{
+  "health": {
+    "status": "degraded",
+    "capabilities": ["readiness.v1", "library.create.v1"],
+    "instance_id": "fixture",
+    "generation": 7,
+    "data_dir": "/fixture/Local & Private",
+    "store_ready": false,
+    "readiness": {"local": "uninitialized", "migration": "unknown", "sync": "unavailable"}
+  },
+  "destination": {
+    "instance_id": "fixture",
+    "generation": 7,
+    "data_dir": "/fixture/Local & Private"
+  },
+  "created": {"local": "ready"}
+}

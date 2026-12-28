@@ -2,6 +2,13 @@ use super::LocalStore;
 use anyhow::Result;
 use rusqlite::params;
 
+const DIARY_DELTA: &str = "SELECT c.memory_id, CASE WHEN m.deleted=0 AND m.importance='trivial' THEN c.revision END
+    FROM retrieval_changes c INDEXED BY retrieval_changes_by_revision
+    LEFT JOIN memories m ON m.id=c.memory_id WHERE c.revision>?1";
+const DIARY_EXACT: &str = "SELECT coalesce(c.revision,0) FROM memories m
+    LEFT JOIN retrieval_changes c ON c.memory_id=m.id
+    WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'";
+
 const MATCH_TITLE: &str = "SELECT id FROM memories WHERE deleted=0 AND title=?1 LIMIT 2";
 const MATCH_SHORT: &str = "SELECT id FROM memories WHERE deleted=0 AND substr(id,1,8)=?1";
 
@@ -91,14 +98,57 @@ impl LocalStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Cold enumeration includes converted rows predating the change log. Warm
+    /// reads include removals and promotions so the caller can prune its cache.
+    pub fn diary_revisions(&self, since: Option<i64>) -> Result<Vec<(String, Option<i64>)>> {
+        let sql = if since.is_some() {
+            DIARY_DELTA
+        } else {
+            "SELECT m.id, coalesce(c.revision,0) FROM memories m
+             LEFT JOIN retrieval_changes c ON c.memory_id=m.id
+             WHERE ?1 IS NULL AND m.deleted=0 AND m.importance='trivial'"
+        };
+        let mut statement = self.connection.prepare_cached(sql)?;
+        let rows = statement.query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn diary_revision(&self, id: &str) -> Result<Option<i64>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.connection.prepare_cached(DIARY_EXACT)?
+            .query_row([id], |row| row.get(0)).optional()?)
+    }
+
     pub fn active_diary_tracks(&self, id: &str, title: &str) -> Result<Vec<crate::memory::model::StoredMemory>> {
         let sql = format!(
             "{} WHERE deleted = 0 AND (id = ?1 OR title = ?2)",
-            super::catalog::MEMORY_SELECT
+            self.memory_select()?
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(params![id, title], Self::row_to_memory)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn diary_entries(
+        &self,
+        date: Option<&str>,
+        day_of: impl Fn(&str) -> String,
+    ) -> Result<Vec<respire_protocol::MemoryEntry>> {
+        use super::structured_record::{decode, FIELDS};
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {FIELDS} FROM memories WHERE deleted=0 AND importance='trivial'
+             ORDER BY created_at DESC, id"
+        ))?;
+        let mut rows = statement.query([])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(date) = date {
+                if day_of(row.get_ref("created_at")?.as_str()?) != date { continue; }
+            }
+            let record = decode(row)?.ok_or_else(|| anyhow::anyhow!("missing active diary body"))?;
+            entries.push(record.payload.into_entry(record.id).map_err(anyhow::Error::msg)?);
+        }
+        Ok(entries)
     }
 
     pub fn active_diary_entries(
@@ -108,7 +158,7 @@ impl LocalStore {
     ) -> Result<Vec<crate::memory::model::StoredMemory>> {
         let sql = format!(
             "{} WHERE deleted = 0 AND importance = 'trivial' ORDER BY created_at DESC, id",
-            super::catalog::MEMORY_SELECT
+            self.memory_select()?
         );
         let mut statement = self.connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
@@ -130,7 +180,7 @@ impl LocalStore {
         use rusqlite::OptionalExtension;
         let sql = format!(
             "{} WHERE deleted = 0 AND id = ?1",
-            super::catalog::MEMORY_SELECT
+            self.memory_select()?
         );
         Ok(self.connection.query_row(&sql, [full_id], Self::row_to_memory).optional()?)
     }
@@ -154,7 +204,7 @@ impl LocalStore {
         full_id: &str,
     ) -> Result<Option<crate::memory::model::StoredMemory>> {
         use rusqlite::OptionalExtension;
-        let sql = format!("{} WHERE id = ?1", super::catalog::MEMORY_SELECT);
+        let sql = format!("{} WHERE id = ?1", self.memory_select()?);
         Ok(self.connection.query_row(&sql, [full_id], Self::row_to_memory).optional()?)
     }
 
@@ -296,6 +346,35 @@ impl LocalStore {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn diary_delta_and_fragment_lookup_use_indexed_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = LocalStore::open(&dir.path().join("library.db"))?;
+        store.install_structured_source()?;
+        store.connection.execute_batch(LocalStore::RESIDENT_INDEX_SQL)?;
+        store.connection.execute_batch(
+            "INSERT INTO memories(id,importance,deleted,dirty) VALUES
+             ('a','trivial',0,0),('b','trivial',0,0),('other','important',0,0)"
+        )?;
+        let cursor = store.retrieval_revision()?;
+        store.connection.execute("UPDATE memories SET content='tail' WHERE id='a'", [])?;
+        let revision = store.diary_revision("a")?.expect("edited diary");
+        assert!(revision > cursor);
+        assert_eq!(store.diary_revisions(Some(cursor))?, [("a".into(), Some(revision))]);
+        for (sql, arg) in [(DIARY_DELTA, cursor.to_string()), (DIARY_EXACT, "a".into())] {
+            let mut statement = store.connection.prepare(sql)?;
+            let mut rows = statement.query([arg])?;
+            assert!(rows.next()?.is_some());
+            assert!(rows.next()?.is_none());
+            drop(rows);
+            assert_eq!(statement.get_status(rusqlite::StatementStatus::FullscanStep), 0);
+        }
+        store.connection.execute("UPDATE memories SET importance='important' WHERE id='a'", [])?;
+        assert_eq!(store.diary_revisions(Some(revision))?, [("a".into(), None)]);
+        assert_eq!(store.diary_revision("a")?, None);
+        Ok(())
+    }
 
     #[test]
     fn one_way_links_use_scoped_indexes_and_follow_tombstones() -> Result<()> {

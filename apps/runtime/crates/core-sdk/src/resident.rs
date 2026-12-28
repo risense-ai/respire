@@ -23,6 +23,13 @@ impl ResidentLease {
         Ok(Arc::new(Self { key, generation, lexical_only:result["indexed"].as_u64() == Some(0) }))
     }
 
+    pub fn evaluate_evidence<T: serde::de::DeserializeOwned>(&self, model: &str, context: &Value) -> Result<T> {
+        anyhow::ensure!(self.current(), "Core worker changed during evidence evaluation");
+        crate::execute("memory_evidence_evaluate", json!({
+            "model": model, "resident_key": self.key, "evidence_context": context,
+        }))
+    }
+
     pub fn current(&self) -> bool { self.generation == crate::worker::generation() }
 
     pub fn enter(&self) -> ResidentScope {

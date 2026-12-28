@@ -1,5 +1,6 @@
 use super::RuntimeLibrary;
-use crate::{service, transport::local::LocalStore, MemoryEngine, MemoryTransport};
+use crate::{service, transport::local::LocalStore};
+use respire_protocol::LocalRecord;
 use anyhow::{ensure, Context, Result};
 
 pub struct PlannedOutline {
@@ -10,7 +11,7 @@ pub struct PlannedOutline {
 }
 
 impl RuntimeLibrary<'_> {
-    /// Apply the exact preview as one local edit, preserving legacy ciphertext and sync writes.
+    /// Apply the exact preview as one local edit, preserving scoped delivery and revision checks.
     pub fn apply_deepen(
         &self,
         store: &LocalStore,
@@ -44,27 +45,17 @@ impl RuntimeLibrary<'_> {
                     &stamp,
                 );
                 crate::metadata_gate::ensure_write(store, &node)?;
-                let sealed = MemoryEngine::seal_for_indexing(self.0, &node, owner)?;
-                ensure!(store.put(&sealed)?, "planned outline was not written");
+                store.put_record(&LocalRecord::from_entry(&node, owner))?;
                 for id in &group.members {
-                    let child = store
-                        .active_indexed_memory_exact(id, generation)?
-                        .filter(|row| {
-                            row.user == owner
-                                && row.local_parent_id == root.id
-                                && row.local_importance != "trivial"
-                                && row.id != root.id
-                        })
-                        .context("planned member is no longer in scope")?;
-                    let entry = MemoryEngine::open(self.0, &child)?;
-                    ensure!(
-                        entry.parent_id == root.id,
-                        "planned member has inconsistent parent data"
-                    );
-                    crate::metadata_gate::ensure_write(store, &entry)?;
-                    let stamp = store.edit_stamp(id)?;
-                    let sealed = MemoryEngine::reseal_parent(self.0, &child, &group.id, &stamp)?;
-                    ensure!(store.put(&sealed)?, "planned member was not moved");
+                    service::local_memory::update(store, id, |entry| {
+                        ensure!(
+                            entry.user == owner && entry.parent_id == root.id
+                                && entry.importance != "trivial" && entry.id != root.id,
+                            "planned member is no longer in scope"
+                        );
+                        entry.parent_id.clone_from(&group.id);
+                        Ok(())
+                    })?.context("planned member is no longer active")?;
                 }
             }
             authorize_commit()

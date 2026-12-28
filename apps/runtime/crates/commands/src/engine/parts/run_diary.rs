@@ -32,7 +32,7 @@ pub fn run_diary(
     let to_s = to_day.map(|d| d.format("%Y-%m-%d").to_string());
     let needle = contains.map(|s| s.to_lowercase());
 
-    let store = build_local()?;
+    let store = selected_store()?;
     let mut all: Vec<respire_app::StoredMemory> = store
         .all(false)?
         .into_iter()
@@ -200,7 +200,7 @@ pub fn run_taxonomy(list: bool, ensure: Option<&str>) -> Result<()> {
             items,
         ));
     }
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     match ensure {
         Some(names) => {
             let mut built: Vec<(String, String)> = Vec::new();
@@ -296,9 +296,9 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         emit_result(result)?;
         return Ok(());
     }
-    let app = respire_app::service::App::open()?;
-    let clash = app
-        .store
+    let store = build_local()?;
+    let owner = store.local_owner()?;
+    let clash = store
         .all(false)?
         .into_iter()
         .any(|m| m.local_title == title);
@@ -318,7 +318,7 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         tags: vec!["catalog root".to_owned(), "custom".to_owned()],
         title: title.to_owned(),
         content: content.unwrap_or(title).to_owned(),
-        user: current_user(),
+        user: owner,
         computer: respire_app::service::device_tag(),
         device: respire_app::service::device_tag(),
         modified_by: respire_app::service::device_tag(),
@@ -329,7 +329,7 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         parent_id: String::new(),
         importance: "important".to_owned(),
     };
-    respire_app::service::local_memory::create(&app.store, &entry, || true)?;
+    respire_app::service::local_memory::create(&store, &entry, || true)?;
     schedule_autosync();
     let mut result = ResultEnvelope::new(
         "root-create",
@@ -358,7 +358,7 @@ pub fn run_tree_cure(
     min: f32,
 ) -> Result<()> {
     if auto {
-        let app = respire_app::service::App::open()?;
+        let app = selected_app()?;
         let revision = app.store.memory_revision()?;
         let candidates = app.store.all(false)?;
         respire_app::service::require_candidates_ready(&app.store, &candidates)?;
@@ -407,7 +407,7 @@ pub fn run_tree_cure(
         emit_result(result)?;
         return Ok(());
     }
-    let app = respire_app::service::App::open()?;
+    let app = selected_app()?;
     if let (Some(id), Some(parent)) = (id, parent) {
         let (child, parent_full) = app.attach(id, parent)?;
         emit_result(ResultEnvelope::new(

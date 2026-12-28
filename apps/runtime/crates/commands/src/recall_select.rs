@@ -5,7 +5,6 @@ pub use metadata::{brief_layout, recall_metadata, require_metadata};
 use anyhow::{Context, Result};
 use respire_app::memory::model::{RenderBudget, RenderBudgetReceipt, RenderItem, RecallRepresentation};
 use respire_app::memory::engine::RecalledWithContext;
-use respire_app::transport::MemoryTransport;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -64,45 +63,26 @@ pub fn require_render_budget(render_min_score: Option<f32>) -> Result<()> {
 }
 
 pub fn recall<E: respire_app::memory::search::Embedder>(
-    keys: &respire_app::memory::SessionKeys,
+    source: &respire_app::review::AuthorizedRecallSource,
     embedder: &E,
-    candidates: &[respire_app::StoredMemory],
     query: &respire_app::MemoryQuery,
     store: &respire_app::transport::local::LocalStore,
     render_budget: Option<RenderBudget>,
     render_min_score: Option<f32>,
     intent: Option<&str>,
-) -> Result<(Vec<RecalledWithContext>, String, Option<String>, respire_app::memory::model::RecallRouting, Value, Option<RenderBudgetReceipt>)> {
-    recall_with_mode(keys, embedder, candidates, query, store, render_budget, render_min_score, intent, "fast")
-}
-
-pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
-    keys: &respire_app::memory::SessionKeys,
-    embedder: &E,
-    candidates: &[respire_app::StoredMemory],
-    query: &respire_app::MemoryQuery,
-    store: &respire_app::transport::local::LocalStore,
-    render_budget: Option<RenderBudget>,
-    render_min_score: Option<f32>,
-    intent: Option<&str>,
-    _mode: &str,
 ) -> Result<(Vec<RecalledWithContext>, String, Option<String>, respire_app::memory::model::RecallRouting, Value, Option<RenderBudgetReceipt>)> {
     let mode = "fast";
+    let _scope = source.enter();
     let superseded = if render_budget.is_some() {
         let metadata: respire_app::memory::model::RelatedResult = respire_app::core_sdk::execute("related_business", json!({
-            "model": embedder.model_name(), "snapshots": respire_app::memory::engine::snapshots(keys, candidates)?,
+            "model": embedder.model_name(),
             "query": query, "ids": [], "pairs": [],
             "related_settings": {"enabled": false}, "all_superseded": true,
         }))?;
         metadata.superseded
     } else { Default::default() };
     let render_budget = render_budget.map(|mut budget| -> Result<RenderBudget> {
-        // Resident catalogs deliberately discard ciphertext; load only authorized source records.
-        let authorized: std::collections::HashSet<&str> = candidates.iter().map(|memory| memory.id.as_str()).collect();
-        let records = store.all(false)?;
-        budget.items = records.iter().filter(|memory| authorized.contains(memory.id.as_str())).map(|memory| {
-            let entry = respire_app::memory::engine::MemoryEngine::open(keys, memory)
-                .context("decrypt title for render budget")?;
+        budget.items = source.entries().map(|entry| {
             let title = if entry.title.is_empty() { "(untitled)" } else { &entry.title };
             let state = if superseded.contains_key(&entry.id) { " \u{2192}superseded" } else { "" };
             Ok(RenderItem { id: entry.id.clone(), representation: RecallRepresentation::Title,
@@ -111,16 +91,15 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
         Ok(budget)
     }).transpose()?;
     let mut payload = json!({
-        "model": embedder.model_name(), "snapshots": respire_app::memory::engine::snapshots(keys, candidates)?,
+        "model": embedder.model_name(),
         "query": query, "mode": mode,
-        "query_settings": respire_app::feedback::query_settings(store, query, candidates)?,
+        "query_settings": respire_app::feedback::query_settings_for_ids(store, query, source.active_ids())?,
         "provider": null,
     });
     if let Some(budget) = &render_budget { payload["render_budget"] = json!(budget); }
     if let Some(min_score) = render_min_score { payload["render_min_score"] = json!(min_score); }
     if let Some(intent) = intent {
-        let ids: Vec<String> = candidates.iter().map(|memory| memory.id.clone()).collect();
-        let runs: std::collections::HashMap<String, Value> = store.skill_run_stats(&ids)?.into_iter()
+        let runs: std::collections::HashMap<String, Value> = store.skill_run_stats(source.skill_ids())?.into_iter()
             .map(|(id, stats)| (id, json!({"ok": stats.ok, "fail": stats.fail}))).collect();
         payload["intent"] = json!(intent);
         payload["skill_runs"] = json!(runs);

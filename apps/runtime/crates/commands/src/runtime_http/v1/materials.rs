@@ -95,11 +95,6 @@ async fn handle(
     if !query.is_empty() {
         return Err(invalid());
     }
-    let keys = if matches!(kind, Material::Tree) {
-        Some(transport::session_keys(scope.clone()).await?)
-    } else {
-        None
-    };
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| {
         reads::with_memory_store(ctx, space, |store, _| match kind {
             Material::Book => {
@@ -113,10 +108,8 @@ async fn handle(
             Material::Portrait => service::portrait_material_from_store(store, limit)
                 .map_err(write_failure),
             Material::Tree => {
-                let keys = keys.as_ref().ok_or_else(transport::unavailable)?;
                 let material = service::tree_material_from_store(
                     store,
-                    keys,
                     root.as_deref().unwrap_or_default(),
                 )
                 .map_err(material_error)?;

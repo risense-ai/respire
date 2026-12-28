@@ -351,7 +351,7 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     ensure!(!crate::service::off_mode(), "target service disabled; import receipt retained");
     crate::service::ensure_writable()?;
     let _deferred = crate::core_sdk::defer_indexing();
-    let target_app = crate::service::App::open()?;
+    let target_store = crate::service::open_store()?;
     // Inspect all epochs/states, not only the currently sendable outbox batch.
     let database = rusqlite::Connection::open_with_flags(crate::service::database_path(&target)?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
@@ -362,14 +362,14 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     let control = ImportSyncControl::default();
     let before = (|| -> Result<()> {
         let remote = crate::sync::build_remote_from_env()?;
-        let stats = crate::sync::sync_controlled(&target_app.keys, &target_app.store, &remote, &control, None)?;
-        let blobs = target_app.store.all(true)?;
+        let stats = crate::sync::sync_controlled(&keys, &target_store, &remote, &control, None)?;
+        let blobs = target_store.all(true)?;
         ensure!(blobs.len() == stats.remote_total
             && blobs.iter().filter(|entry| !entry.deleted).count() == stats.remote_alive,
             "target has not converged; import receipt retained");
         Ok(())
     })();
-    drop(target_app);
+    drop(target_store);
     if let Err(error) = before {
         if first_sync && empty_target && !control.remote_effect_possible.get() {
             progress(journal, index)?.sync = Some(json!({"status":"failed","reason":"target_sync_failed_before_copying"}));

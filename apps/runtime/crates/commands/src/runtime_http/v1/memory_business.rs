@@ -508,13 +508,66 @@ pub(super) fn replay(
     admission: &rest_dispatch::Admission,
     receipt: Value,
 ) -> V1Result<Value> {
-    let mut item = receipt["item"].clone();
-    if !item.is_object() {
-        return Err(transport::unavailable());
-    }
-    item["operation_id"] = receipt["operation_id"].clone();
+    let item = replay_item(receipt)?;
     if !super::admit_device_write(ctx, admission) {
         return Err(transport::unavailable());
     }
     Ok(item)
+}
+
+fn replay_item(mut receipt: Value) -> V1Result<Value> {
+    if receipt["purged"] == true {
+        return Err(super::missing_memory());
+    }
+    let mut item = receipt
+        .get_mut("item")
+        .ok_or_else(transport::unavailable)?
+        .take();
+    if !item.is_object() {
+        return Err(transport::unavailable());
+    }
+    item["operation_id"] = receipt["operation_id"].clone();
+    Ok(item)
+}
+
+#[cfg(test)]
+#[test]
+fn purge_receipt_blocks_retry_after_restart() -> anyhow::Result<()> {
+    use super::memory_intent::{public_receipt, receipt, Intent};
+    use respire_app::transport::local::LocalStore;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("library.db");
+    let store = crate::test_store::create(&path, "test")?;
+    let entry = super::new_entry("writer".into(), "title".into(), "private".into());
+    let item = memory_fields::item(&entry)?;
+    let mut intent = Intent {
+        operation_id: Some("original".into()),
+        idempotency_key: Some("once".into()),
+        expected_scope: None,
+    };
+    let request = WriteIntent::new(&intent, "create", item.clone())?;
+    let revision = store.memory_revision()?;
+    let saved = store.write_transaction(|| {
+        memory_fields::commit(&store, &entry, false, &[], &revision, || true)?;
+        request.save(&store, &item)
+    })?;
+    assert_eq!(replay_item(saved.clone())?["content"], "private");
+    assert!(store.purge_memory_exact(&entry.id)?);
+    drop(store);
+    let store = LocalStore::open_read_only(&path)?;
+    let status = receipt(&store, "original")?.unwrap();
+    assert_eq!(public_receipt(status)?, public_receipt(saved)?);
+    intent.operation_id = None;
+    let by_key = WriteIntent::new(&intent, "create", item)?;
+    for retry in [request, by_key] {
+        let persisted = retry.replay(&store)?.unwrap();
+        let error = replay_item(persisted).unwrap_err();
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    }
+    let changed = WriteIntent::new(&intent, "create", json!({"content":"changed"}))?;
+    let conflict = changed.replay(&store).unwrap_err();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert!(store.read_record(&entry.id)?.is_none());
+    Ok(())
 }

@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             // Always resolve_prefix: exact id -> exact catalog title -> 8-char prefix (char-safe)
             let child = respire_app::service::resolve_local_id(&store, &id)?;
             let parent_full = respire_app::service::resolve_local_id(&store, &parent)?;

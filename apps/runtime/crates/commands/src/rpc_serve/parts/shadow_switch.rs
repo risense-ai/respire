@@ -2,7 +2,7 @@ use crate::model_progress;
 #[cfg(not(test))]
 use respire_app::core_sdk::worker::CandidateWorker;
 use respire_app::{
-    diary, transport::local::ModelSwitchArtifact, MemoryEntry, StoredMemory,
+    diary, transport::local::{ModelSwitchArtifact, RecordCandidateBatch}, MemoryEntry, StoredMemory,
 };
 #[cfg(not(test))]
 use respire_spawn::owner_credential::ModelJobRoot;
@@ -171,7 +171,7 @@ pub(crate) fn run_shadow_switch(
                 let batch_base = indexed;
                 let batch_total = total;
                 let artifacts = prepare_batch(
-                    &mut worker,
+                    store, target, &mut worker,
                     &rows,
                     &decode_scoped,
                     &check,
@@ -235,7 +235,7 @@ pub(crate) fn run_shadow_switch(
                         if !reuse_generation && indexed != total {
                             let rows = fetch(FINAL_BATCH)?;
                             let artifacts = prepare_batch(
-                                &mut worker,
+                                store, target, &mut worker,
                                 &rows,
                                 &decode,
                                 &check,
@@ -356,13 +356,31 @@ fn retained_candidate_result(
     }
 }
 
+enum CandidateBatch {
+    Records(RecordCandidateBatch),
+    Legacy(Vec<Vec<u8>>),
+}
+
 fn prepare_batch(
+    store: &LocalStore,
+    target: &Selection,
     worker: &mut CandidateWorker,
     rows: &[StoredMemory],
     decode: &impl Fn(&StoredMemory) -> Result<MemoryEntry>,
     check: &impl Fn() -> Result<()>,
     mut on_item: impl FnMut(usize) -> Result<()>,
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<CandidateBatch> {
+    if store.has_structured_records()? {
+        let mut done = 0;
+        let batch = store.prepare_record_candidates(target, rows, |entry| {
+            check()?;
+            let artifact = worker.prepare(entry, check)?.artifact;
+            done += 1;
+            on_item(done)?;
+            Ok(artifact)
+        })?;
+        return Ok(CandidateBatch::Records(batch));
+    }
     let mut artifacts = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
         check()?;
@@ -370,7 +388,7 @@ fn prepare_batch(
         artifacts.push(worker.prepare(&entry, check)?.artifact);
         on_item(index + 1)?;
     }
-    Ok(artifacts)
+    Ok(CandidateBatch::Legacy(artifacts))
 }
 
 fn checkpoint_batch(
@@ -378,8 +396,12 @@ fn checkpoint_batch(
     target: &Selection,
     task_id: &str,
     rows: &[StoredMemory],
-    artifacts: &[Vec<u8>],
+    artifacts: &CandidateBatch,
 ) -> Result<()> {
+    let artifacts = match artifacts {
+        CandidateBatch::Records(batch) => return store.checkpoint_record_candidates(target, task_id, batch),
+        CandidateBatch::Legacy(artifacts) => artifacts,
+    };
     let batch = rows
         .iter()
         .zip(artifacts)

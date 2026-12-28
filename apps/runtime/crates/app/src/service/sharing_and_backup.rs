@@ -328,8 +328,13 @@ pub fn import_share_payload_into_store(
 /// SQLite consistent snapshot, including committed WAL; dest must be a new file, never overwrite existing data.
 pub fn backup_db(dest: &std::path::Path) -> Result<PathBuf> {
     crate::input_error::validate_output_parent(dest)?;
-    let src = database_path(&data_dir())?;
-    backup_database(&src, dest)
+    validate_client_config()?;
+    let root = data_dir();
+    check_runtime_profile(&root)?;
+    crate::snapshot::ensure_no_incomplete_restore(&root)?;
+    let src = database_path(&root)?;
+    crate::transport::local::export_portable(&src, dest)?;
+    Ok(dest.to_owned())
 }
 
 pub(crate) fn backup_database(src: &std::path::Path, dest: &std::path::Path) -> Result<PathBuf> {
@@ -370,27 +375,8 @@ pub(crate) fn backup_database_policy(src: &std::path::Path, dest: &std::path::Pa
     Ok(dest.to_path_buf())
 }
 
-// This accepts only the detached, exclusively-created backup above, not the
-// serving library. A rollback image deliberately takes the other policy lane.
-pub(crate) fn sanitize_detached_backup(backup: &mut rusqlite::Connection) -> Result<()> {
-    let has_grants = backup
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='access_grants'")?
-        .exists([])?;
-    if has_grants {
-        backup.execute_batch("PRAGMA secure_delete=ON;")?;
-        let transaction = backup.transaction()?;
-        let before = transaction.total_changes();
-        let removed = transaction.execute("DELETE FROM access_grants", [])? as u64;
-        anyhow::ensure!(transaction.total_changes() - before == removed,
-            "snapshot grant removal changed unrelated rows");
-        transaction.commit()?;
-        // Do not leave grant bytes in freelist pages of a transferable copy.
-        backup.execute_batch("VACUUM;")?;
-        anyhow::ensure!(!backup.prepare("SELECT 1 FROM access_grants LIMIT 1")?.exists([])?,
-            "snapshot still contains access grants");
-    }
-    Ok(())
-}
+pub(crate) use crate::transport::local::sanitize_detached_backup;
+pub use crate::transport::local::restore_portable_offline;
 
 #[cfg(test)]
 #[path = "backup_copy_tests.rs"]

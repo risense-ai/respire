@@ -47,8 +47,8 @@ fn is_corrupt_artifact_error(error: &anyhow::Error) -> bool {
     })
 }
 
-fn artifacts_ready(artifacts: &[Vec<u8>]) -> Result<bool> {
-    match core_sdk::index_ready(artifacts) {
+fn artifacts_ready<'a>(artifacts: impl IntoIterator<Item = &'a [u8]>) -> Result<bool> {
+    match core_sdk::index_ready_slices(artifacts) {
         Err(error) if is_corrupt_artifact_error(&error) => Ok(false),
         result => result,
     }
@@ -73,8 +73,9 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
-    let Some(db) = cache_at(&path, true)? else {
+    let db = cache_at(&path, true)?;
+    let sources = diaries(store, db.as_ref())?;
+    let Some(db) = db else {
         return Ok(!sources.is_empty());
     };
     // Background indexing owns the active cache and does not update candidate checkpoints.
@@ -97,7 +98,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
             manifest
                 .sources
                 .get(&source.id)
-                .is_none_or(|expected| expected.source != version(source))
+                .is_none_or(|expected| expected.source != source.version())
         })
     {
         return Ok(true);
@@ -113,7 +114,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     if recorded.len() != sources.len()
         || sources
             .iter()
-            .any(|source| recorded.get(&source.id) != Some(&version(source)))
+            .any(|source| recorded.get(&source.id) != Some(&source.version()))
     {
         return Ok(true);
     }
@@ -162,7 +163,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     if all_artifacts.is_empty() {
         return Ok(false);
     }
-    Ok(!artifacts_ready(&all_artifacts)?)
+    Ok(!artifacts_ready(all_artifacts.iter().map(Vec::as_slice))?)
 }
 
 /// Progress counts checked fragments, including ready checkpoints, and reports a total when known.
@@ -183,7 +184,6 @@ pub fn rebuild_candidate_with_progress(
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
     let mut commit_checkpoint = |action: &mut dyn FnMut() -> Result<()>| {
         commit(&mut || checkpoint(store, task_id, generation, &mut *action))
     };
@@ -193,6 +193,7 @@ pub fn rebuild_candidate_with_progress(
         Ok(())
     })?;
     let mut db = db.context("candidate diary cache was not opened")?;
+    let sources = diaries(store, Some(&db))?;
     let manifest_key = manifest_key(generation);
     let mut manifest = read_manifest(store, &manifest_key)?.unwrap_or_default();
     let initial_total = sources.is_empty().then_some(0);
@@ -220,7 +221,7 @@ pub fn rebuild_candidate_with_progress(
             })?;
             rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
         };
-        let current_version = version(&source);
+        let current_version = source.version();
         if let Some(expected) = manifest.sources.get(&source.id) {
             if recorded.as_ref() == Some(&expected.source)
                 && current_version == expected.source
@@ -230,12 +231,7 @@ pub fn rebuild_candidate_with_progress(
                     .values()
                     .all(|(key, artifact)| key == generation && !artifact.is_empty())
                 && (cached.is_empty()
-                    || artifacts_ready(
-                        &cached
-                            .values()
-                            .map(|(_, artifact)| artifact.clone())
-                            .collect::<Vec<_>>(),
-                    )?)
+                    || artifacts_ready(cached.values().map(|(_, artifact)| artifact.as_slice()))?)
             {
                 for _ in 0..expected.count {
                     check()?;
@@ -247,7 +243,7 @@ pub fn rebuild_candidate_with_progress(
         }
         check()?;
         let entry =
-            open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
+            source.read(store, &mut open_entry).with_context(|| format!("cannot decode diary {}", source.id))?;
         let fragments = split(&entry, &current_version);
         let mut live = HashSet::new();
         let mut changed = recorded.as_deref() != Some(current_version.as_str());
@@ -255,7 +251,7 @@ pub fn rebuild_candidate_with_progress(
             check()?;
             let fragment_ready = match cached.get(&fragment.index_id) {
                 Some((key, artifact)) if key == generation && !artifact.is_empty() => {
-                    artifacts_ready(std::slice::from_ref(artifact))?
+                    artifacts_ready([artifact.as_slice()])?
                 }
                 _ => false,
             };

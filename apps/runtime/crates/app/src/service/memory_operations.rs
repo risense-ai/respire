@@ -1,13 +1,10 @@
 impl App {
-    /// Unlock the local session → open the store → load BGE. Missing model is an error (no fallback).
+    /// Load the active model without opening a cloud session.
     pub fn open() -> Result<Self> {
-        let keys = auth::load_local_session()
-            .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
         let store = open_store()?;
         let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
         notify_index();
         Ok(Self {
-            keys,
             store,
             embedder: Box::new(embedder),
         })
@@ -28,10 +25,10 @@ impl App {
 
     /// List using Core's combined-score order; CLI list uses metadata ordering.
     pub fn list(&self, limit: usize) -> Result<Vec<MemoryEntry>> {
-        let candidates = self.store.all(false)?;
-        require_candidates_ready(&self.store, &candidates)?;
+        let source = CandidateSource::select(&self.store, |_| true)?;
+        require_candidates_ready(&self.store, &source.eligible)?;
         let q = MemoryQuery::default().limit(limit);
-        MemoryEngine::recall_local(&self.keys, &self.embedder, &candidates, &q)
+        crate::core_sdk::query(&self.embedder, &source.snapshots, &q, "plain")
     }
 
     /// Semantic search (with score; a hit bumps heat, same as CLI recall).
@@ -45,10 +42,10 @@ impl App {
         if let Some(k) = kind {
             q = q.of_kind(k);
         }
-        let (candidates, _) = recall_candidates(&self.store)?;
+        let (source, _) = CandidateSource::recall(&self.store)?;
         let ranked:Vec<(f32,MemoryEntry)>=crate::core_sdk::execute("query",serde_json::json!({
-            "model":self.embedder.model_name(),"snapshots":crate::memory::engine::snapshots(&self.keys,&candidates)?,
-            "query":q,"mode":"scored","query_settings":crate::feedback::query_settings(&self.store,&q,&candidates)?
+            "model":self.embedder.model_name(),"snapshots":source.snapshots,
+            "query":q,"mode":"scored","query_settings":crate::feedback::query_settings(&self.store,&q,&source.eligible)?
         }))?;
         for (score, e) in &ranked {
             if !readonly_mode() && !off_mode() { let _ = self.store.bump_recall_count(&e.id); }
@@ -379,7 +376,7 @@ impl App {
     /// Manual two-way sync.
     pub fn sync(&self) -> Result<SyncOutcome> {
         let remote = crate::sync::build_remote_from_env()?;
-        let stats = sync_all(&self.keys, &self.store, &remote)?;
+        let stats = sync_all(&auth::load_local_session()?, &self.store, &remote)?;
         let blobs = self.store.all(true)?;
         let local_total = blobs.len();
         let local_alive = blobs.iter().filter(|m| !m.deleted).count();

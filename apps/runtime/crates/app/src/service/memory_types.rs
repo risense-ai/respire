@@ -118,7 +118,7 @@ pub struct SyncOutcome {
     pub converged: bool,
 }
 
-/// Candidate scoring and review evidence must describe one SQLite revision.
+/// Metadata, scoring and review evidence from one SQLite revision.
 pub struct CandidateSource {
     pub revision: i64,
     pub eligible: Vec<crate::StoredMemory>,
@@ -126,11 +126,11 @@ pub struct CandidateSource {
 }
 
 impl CandidateSource {
-    pub fn read(store: &LocalStore) -> Result<Self> {
+    fn select(store: &LocalStore, mut include: impl FnMut(&crate::StoredMemory) -> bool) -> Result<Self> {
         let generation = store.active_generation_key()?;
         let (revision, rows, _) = store.resident_delta(None, &generation)?;
         let (eligible, snapshots) = rows.into_iter()
-            .filter(|(row, _)| row.local_importance != "trivial")
+            .filter(|(row, _)| include(row))
             .map(|(row, entry)| {
                 let snapshot = crate::core_sdk::Snapshot::new(&row, Some(entry));
                 (row, snapshot)
@@ -138,6 +138,27 @@ impl CandidateSource {
             .unzip();
         ensure!(store.active_generation_key()? == generation, crate::transport::local::MemorySourceChanged);
         Ok(Self { revision, eligible, snapshots })
+    }
+
+    pub fn read(store: &LocalStore) -> Result<Self> {
+        Self::select(store, |row| row.local_importance != "trivial")
+    }
+
+    fn recall(store: &LocalStore) -> Result<(Self, usize)> {
+        let mut pending = 0;
+        let source = Self::select(store, |row| {
+            if row.local_artifact.is_empty() {
+                pending += 1;
+                return false;
+            }
+            true
+        })?;
+        if pending > 0 {
+            notify_index();
+            ensure!(!source.eligible.is_empty(), IndexPending);
+        }
+        require_candidates_ready(store, &source.eligible)?;
+        Ok((source, pending))
     }
 
     pub fn ready(store: &LocalStore) -> Result<Self> {

@@ -52,6 +52,7 @@ let confirmation = async () => true;
 let fileDialog = async () => '/fixture/keys.json';
 const dependencies = {
   ...helpers,
+  ...require('../internal/desktop/frontend/ui/readiness.js'),
   t: value => value,
   execute(name, args = {}) {
     calls.push({ name, args });
@@ -70,12 +71,15 @@ const dependencies = {
   invitationDialog() {},
   membersDialog() {},
   authenticationPanel() {},
+  libraryLoginDisclosure: new Function('t', readFrontend('pages/authentication.js')
+    .replace(/^import\s[\s\S]*?from "[^"]+";\r?\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn libraryLoginDisclosure;')(value => value),
   executeAuthentication: (...args) => dependencies.execute(...args),
   recoveryMaterialDialog() {},
 };
 let imports = 0;
 const moduleBody = src.replace(/^import\s[\s\S]*?from "[^"]+";\r?\n/gm, () => { imports++; return ''; });
-assert.equal(imports, 5, 'Review fixture bindings when production imports change');
+assert.equal(imports, 6, 'Review fixture bindings when production imports change');
 assert.equal((moduleBody.match(/export function accounts\(/g) || []).length, 1);
 const accounts = new Function(...Object.keys(dependencies), moduleBody.replace(/^export /gm, '') + '\nreturn accounts;')(...Object.values(dependencies));
 const kinds = ['login', 'dashboard', 'keygen', 'keys', 'logout'];

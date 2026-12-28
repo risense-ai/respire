@@ -20,8 +20,7 @@ mod tests {
     fn diary_rollover_duplicate_merge_and_source_guard() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("memories.db");
-        let store = LocalStore::open(&path)?;
-        store.install_structured_source()?;
+        let store = crate::test_store::create(&path, &crate::util::current_user())?;
         let day1 = chrono::Local
             .with_ymd_and_hms(2026, 12, 17, 23, 55, 0)
             .single()
@@ -103,7 +102,7 @@ mod tests {
         assert_eq!(
             saved.content,
             format!(
-                "{}\nfirst note\nedited legacy note\n【23:55】midnight wrap",
+                "{}\nfirst note\nedited legacy note\n\u{3010}23:55\u{3011}midnight wrap",
                 crate::engine::diary_track_marker("2026-12-17")
             )
         );

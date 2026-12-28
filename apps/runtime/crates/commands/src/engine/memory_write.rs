@@ -19,6 +19,26 @@ pub(crate) fn prepare_create_diary(
     entry: &mut MemoryEntry,
     now_local: chrono::DateTime<chrono::Local>,
 ) -> anyhow::Result<DiaryPlan> {
+    prepare_diary_for_user(
+        store,
+        &crate::util::current_user(),
+        account,
+        explicit_title,
+        has_metadata_patch,
+        entry,
+        now_local,
+    )
+}
+
+pub(crate) fn prepare_diary_for_user(
+    store: &LocalStore,
+    user: &str,
+    account: &str,
+    explicit_title: bool,
+    has_metadata_patch: bool,
+    entry: &mut MemoryEntry,
+    now_local: chrono::DateTime<chrono::Local>,
+) -> anyhow::Result<DiaryPlan> {
     let new_kind = matches!(
         entry.kind,
         Kind::Hypothesis | Kind::Reflection | Kind::SelfNote
@@ -36,13 +56,12 @@ pub(crate) fn prepare_create_diary(
             now_local.format("%H:%M"),
             entry.content.trim()
         );
-        let user = crate::util::current_user();
-        let (track_id, track_title) = crate::engine::diary_track_identity(&user, &day);
+        let (track_id, track_title) = crate::engine::diary_track_identity(user, &day);
         let marker = crate::engine::diary_track_marker(&day);
         let mut rows = store.active_diary_tracks(&track_id, &track_title)?;
         rows.retain(|row| row.id == track_id || row.local_importance == "trivial");
         let mut tracks =
-            read_tracks(store, &rows, &track_id, &track_title, &user, account)?.into_iter();
+            read_tracks(store, &rows, &track_id, &track_title, user, account)?.into_iter();
         if let Some(mut existing) = tracks.next() {
             let mut merged = format!("{marker}\n");
             for full in std::iter::once(&existing).chain(tracks.as_slice()) {

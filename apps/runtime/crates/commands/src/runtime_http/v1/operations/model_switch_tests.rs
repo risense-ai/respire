@@ -21,10 +21,16 @@ fn switch_uses_serving_store_and_rolls_back() -> Result<()> {
     production_router_fixture(TEST)
 }
 
-pub(super) fn seed(store: &LocalStore, urk: [u8; 32]) -> Result<()> {
-    use respire_app::{
-        memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys,
-    };
+pub(super) fn seed(store: &LocalStore, _urk: [u8; 32]) -> Result<()> {
+    use respire_app::memory::search::{Embedder, HashingEmbedder};
+    struct FixtureIndex(String);
+    impl Embedder for FixtureIndex {
+        fn model_name(&self) -> &str { &self.0 }
+        fn dims(&self) -> usize { 256 }
+        fn prepare(&self, entry: &respire_app::MemoryEntry) -> Result<respire_app::core_sdk::Prepared> {
+            HashingEmbedder::default().prepare(entry)
+        }
+    }
     // ONNX opset 13, Identity of one float initializer shaped [1, 4].
     let weights = hex::decode(concat!(
         "08093a8a010a1c0a0566697865641209656d62656464696e6722084964656e74697479120973796e7468657469632a1f0801",
@@ -54,33 +60,23 @@ pub(super) fn seed(store: &LocalStore, urk: [u8; 32]) -> Result<()> {
             }))?),
         })?;
     }
-    let keys = SessionKeys::from_urk(urk)?;
+    assert!(store.has_structured_records()?);
+    let index = FixtureIndex(store.retrieval_model()?);
     let entry = super::super::super::writes::new_entry(
         "sse-fixture".to_owned(),
         "Synthetic title".to_owned(),
         "Synthetic body".to_owned(),
     );
-    assert!(store.put(&MemoryEngine::seal(
-        &keys,
-        &HashingEmbedder::default(),
-        &entry,
-        "sse-fixture",
-    )?)?);
+    store.put_record(&respire_protocol::LocalRecord::from_entry(&entry, "sse-fixture"))?;
+    store.index_record(&entry.id, &index)?;
     let mut diary = super::super::super::writes::new_entry(
         "sse-fixture".to_owned(),
         "Synthetic diary".to_owned(),
         "[09:00] Synthetic diary fragment\n[10:00] Second synthetic diary fragment".to_owned(),
     );
     diary.importance = "trivial".to_owned();
-    assert!(store.put(&MemoryEngine::seal(
-        &keys,
-        &HashingEmbedder::default(),
-        &diary,
-        "sse-fixture",
-    )?)?);
-    shadow::LARGE_LIBRARY_KEYS
-        .set(keys)
-        .map_err(|_| anyhow::anyhow!("fixture keys already installed"))?;
+    store.put_record(&respire_protocol::LocalRecord::from_entry(&diary, "sse-fixture"))?;
+    store.index_record(&diary.id, &index)?;
     Ok(())
 }
 

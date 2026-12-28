@@ -287,10 +287,10 @@ async fn check_commit_errors(app: &Router, scope: RestScope) -> Result<()> {
         );
         let source = ctx
             .store
-            .active_memory_exact(NODE)
+            .read_record(NODE)
             .map_err(|_| transport::unavailable())?
             .ok_or_else(writes::missing_memory)?;
-        assert_eq!(source.ciphertext, prepared.source.ciphertext);
+        assert_eq!(serde_json::to_value(source.payload).map_err(|_| transport::unavailable())?, serde_json::to_value(&prepared.source.payload).map_err(|_| transport::unavailable())?);
         prepared.spec.items[1].kind = "context".into();
         let unadmitted = ctx.library.apply_split(
             ctx.store,

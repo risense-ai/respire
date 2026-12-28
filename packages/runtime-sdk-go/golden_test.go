@@ -33,7 +33,39 @@ func golden(t *testing.T, file string, dto any) {
 	}
 }
 
+func TestLibraryCreationFixture(t *testing.T) {
+	data, err := os.ReadFile("../../test-cases/fixtures/runtime-library-create.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Health      HealthResponse
+		Destination CreateLocalLibraryJSONRequestBody
+		Created     struct {
+			Local CreateLocalLibrary201JSONResponseBodyLocal
+		}
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	h := fixture.Health
+	if h.Readiness == nil || h.Readiness.Local != RuntimeReadinessLocalUninitialized || h.Generation == nil || h.DataDir == nil ||
+		fixture.Destination != (LocalLibraryDestination{InstanceId: h.InstanceId, Generation: *h.Generation, DataDir: *h.DataDir}) ||
+		fixture.Created.Local != CreateLocalLibrary201JSONResponseBodyLocalReady {
+		t.Fatal("inconsistent library creation fixture")
+	}
+}
+
 func TestGoldenRoundTrips(t *testing.T) {
+	t.Run("legacy health", func(t *testing.T) { golden(t, "health-legacy.json", &HealthResponse{}) })
+	t.Run("readiness", func(t *testing.T) {
+		var health HealthResponse
+		golden(t, "health-readiness.json", &health)
+		state := health.Readiness
+		if state == nil || !state.Local.Valid() || !state.Migration.Valid() || !state.Sync.Valid() {
+			t.Fatalf("invalid readiness: %+v", state)
+		}
+	})
 	t.Run("problem", func(t *testing.T) { golden(t, "problem-details.json", &ProblemDetails{}) })
 	t.Run("operation", func(t *testing.T) { golden(t, "operation-event.json", &OperationEvent{}) })
 	t.Run("memory", func(t *testing.T) { golden(t, "memory-item.json", &MemoryItem{}) })

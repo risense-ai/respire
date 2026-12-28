@@ -34,6 +34,7 @@ pub fn startup_complete() -> bool {
 
 #[cfg(test)]
 pub(crate) fn mark_http_fixture_ready() {
+    StoreState::Structured.publish();
     STARTUP_COMPLETE.store(true, Ordering::Release);
 }
 
@@ -48,19 +49,26 @@ pub(crate) fn with_verified_owner_scope<T>(
 pub(crate) fn try_verified_owner_scope<T>(
     action: impl FnOnce(&str, &std::path::Path, uuid::Uuid, u64, uuid::Uuid) -> T,
 ) -> std::result::Result<Option<T>, ()> {
+    try_verified_owner_library_scope(|owner, profile, instance, generation, epoch, _| {
+        action(owner, profile, instance, generation, epoch)
+    })
+}
+
+pub(crate) fn try_verified_owner_library_scope<T>(
+    action: impl FnOnce(&str, &std::path::Path, uuid::Uuid, u64, uuid::Uuid, respire_app::auth::RuntimeLibrary<'_>) -> T,
+) -> std::result::Result<Option<T>, ()> {
     let _identity = match SCOPE_EXECUTION.try_read() {
         Ok(identity) => identity,
         Err(std::sync::TryLockError::WouldBlock) => return Err(()),
         Err(std::sync::TryLockError::Poisoned(_)) => return Ok(None),
     };
-    Ok(with_locked_owner_scope(action))
+    Ok(with_locked_library(action))
 }
 
 pub(crate) fn with_verified_owner_library_scope<T>(
     action: impl FnOnce(&str, &std::path::Path, uuid::Uuid, u64, uuid::Uuid, respire_app::auth::RuntimeLibrary<'_>) -> T,
 ) -> Option<T> {
-    let _identity = SCOPE_EXECUTION.try_read().ok()?;
-    with_locked_library(action)
+    try_verified_owner_library_scope(action).ok().flatten()
 }
 
 pub(crate) fn with_verified_owner_store_scope<T>(
@@ -104,6 +112,10 @@ fn verified_locked_profile() -> Option<std::path::PathBuf> {
     {
         return None;
     }
+    verified_health_profile()
+}
+
+pub(crate) fn verified_health_profile() -> Option<std::path::PathBuf> {
     validate_business_config().ok()?;
     crate::host_hooks::check_direct_access().ok()?;
     let profile = respire_app::service::data_dir().canonicalize().ok()?;
@@ -184,7 +196,7 @@ pub fn health_body() -> Value {
         "exe": exe,
         "data_dir": roots["account_data_root"],
         "resolved_roots": roots,
-        "store_ready": STORE_READY.load(Ordering::Acquire),
+        "store_ready": store_ready(),
         "installation_root": roots["installation_root"],
         "managed_id": crate::host_hooks::managed_id(),
         "installation_id": process.installation_id,
@@ -196,7 +208,7 @@ pub fn health_body() -> Value {
         "generation": crate::rpc_worker::wire_generation(),
         "protocol_range": {"minimum": PROTOCOL_V, "maximum": PROTOCOL_V},
         "capabilities": ["business_executor", "mcp_server"],
-        "credential_state": if STORE_READY.load(Ordering::Acquire) { "available" } else { "required" },
+        "credential_state": if matches!(respire_app::auth::runtime_vault_available(), Ok(true)) { "available" } else { "required" },
         "snapshot_restore_id": SNAPSHOT_BOOT_ID.lock().ok().and_then(|slot|slot.clone()),
         "recall_statistics": recall_stats_status(),
         "retrieval_index": index_status(),

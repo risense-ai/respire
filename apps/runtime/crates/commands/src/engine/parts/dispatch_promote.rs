@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             let all = store.all(true)?;
             // Short prefix is ok (counted in chars, CJK/multibyte-safe)
             let full = respire_app::service::resolve_prefix(&all, &id)?;

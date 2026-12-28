@@ -1,4 +1,5 @@
 use super::*;
+use crate::diary::tests::selection;
 use serde_json::json;
 use std::cell::Cell;
 
@@ -27,17 +28,6 @@ fn raw_artifact(
     let artifact = std::fs::read(root.join("core-index").join(std::str::from_utf8(locator)?))?;
     assert!(!artifact.is_empty() && !artifact.starts_with(b"rsi1:"));
     Ok(core_sdk::Prepared { artifact })
-}
-
-fn selection(model: &str, generation: &str) -> Result<core_sdk::profiles::Selection> {
-    Ok(serde_json::from_value(json!({
-        "model": model, "backend": "remote", "engine": "cpu", "generation": generation,
-        "profile": {"id": model, "embedding": {
-            "model_id": model, "revision": "r1", "dimensions": 8, "max_tokens": 32,
-            "pooling": "sentence_embedding", "normalize": true, "query_prefix": "", "document_prefix": ""
-        }},
-        "backend_profile": {"id": "remote", "backend": "host_transport", "provider": "fixture", "protocol": "openai_embeddings"}
-    }))?)
 }
 
 #[test]
@@ -396,7 +386,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
     let store = LocalStore::open(&library)?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    store.install_structured_source()?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let generation = "fixture-candidate";
     let task_id = "fixture-switch";
@@ -405,7 +395,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         "original",
         "first diary record\n[10:00] second diary record",
     )?;
-    put(&store, &keys, &entry)?;
+    store.put_record(&respire_protocol::LocalRecord::from_entry(&entry, "fixture"))?;
     let mut commits = 0;
     let mut progress = Vec::new();
     let result = rebuild_candidate_with_progress(
@@ -413,7 +403,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         generation,
         task_id,
         || Ok(()),
-        |row| MemoryEngine::open(&keys, row),
+        |_| anyhow::bail!("unexpected legacy decoder"),
         |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
         |action| {
             commits += 1;
@@ -439,11 +429,8 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         .prepare("SELECT id FROM diary_artifacts")?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let stored = store.active_diary_entries(None, |_| String::new())?;
-    let fragments = split(
-        &entry,
-        &version(stored.first().context("diary source missing")?),
-    );
+    let source = sources::exact(&store, &entry.id)?;
+    let fragments = split(&entry, &source.version());
     assert_eq!(fragments.len(), 2);
     assert_eq!(ids, [fragments[0].index_id.clone()]);
     assert!(candidate_needs_rebuild(&store, generation)?);

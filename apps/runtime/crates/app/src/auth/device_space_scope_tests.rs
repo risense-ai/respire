@@ -1,0 +1,263 @@
+use super::*;
+use crate::auth::{with_runtime_library, DeviceSpacePatch, VAULT_LOADS};
+use crate::transport::local::{PreviewBinding, PreviewUpgrade};
+use crate::{MemoryEngine, MemoryEntry, MemoryTransport, SessionKeys};
+use std::{fs, path::PathBuf};
+
+fn isolated() -> Result<(crate::test_lock::Isolate, PathBuf)> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let root = isolate.path().canonicalize()?;
+    #[cfg(windows)]
+    let root = LocalSpaceNamespace::make_fixture_installation(&root)?;
+    std::env::set_var("RSRS_DATA_DIR", &root);
+    VAULT_LOADS.set(0);
+    Ok((isolate, root))
+}
+
+fn entry(id: &str, owner: &str) -> Result<MemoryEntry> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "id":id,"kind":"Context","tags":[],"title":id,"content":"offline child",
+        "user":owner,"computer":"fixture","project":"","parent_id":"","emotion":0,
+        "importance":"important","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"
+    }))?)
+}
+
+fn create(
+    lib: &RuntimeLibrary<'_>,
+    lock: &LibraryLock,
+    alias: &str,
+    active: bool,
+) -> Result<String> {
+    let (id, _) = lib
+        .create_device_space(lock, "original".into(), || true, || true)?
+        .into_legacy_alias();
+    lib.patch_device_space(
+        lock,
+        &id,
+        DeviceSpacePatch {
+            name: Some(alias.into()),
+            active: Some(active),
+        },
+        || true,
+    )?
+    .context("missing child")?;
+    Ok(id)
+}
+
+#[test]
+fn offline_restart_validates_selection_and_both_receipts() -> Result<()> {
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let path = service::database_path(&root)?;
+    assert!(!RuntimeLibrary::has_local_parent(&root)?);
+    let store = LocalStore::create_preview(&path)?;
+    let scope = RuntimeLibrary::initialize_local_parent(&lock, &store)?;
+    assert!(RuntimeLibrary::initialize_local_parent(&lock, &store).is_err());
+    let id = with_runtime_library(&root, |owner, epoch, lib| -> Result<_> {
+        assert_eq!(owner, "local");
+        assert_eq!(epoch.to_string(), scope.generation);
+        assert!(lib.legacy_keys().is_err());
+        let id = create(&lib, &lock, "renamed", true)?;
+        lib.with_device_space_store(
+            &lock,
+            &id,
+            || true,
+            |child| service::local_memory::create(child, &entry("child", owner)?, || true),
+        )?
+        .context("missing child")??;
+        Ok(id)
+    })?
+    .context("no local authority")??;
+    drop(store);
+    drop(lock);
+    let lock = LibraryLock::try_acquire(&root)?;
+    let store = LocalStore::open_preview(&path)?;
+    assert_eq!(RuntimeLibrary::open_local_parent(&lock, &store)?, scope);
+    assert!(service::local_memory::read(&store, "child")?.is_none());
+    with_runtime_library(&root, |_, _, lib| -> Result<()> {
+        assert_eq!(lib.active_device_space(&lock)?.as_ref(), Some(&id));
+        assert_eq!(
+            lib.get_device_space(&lock, &id)?
+                .unwrap()
+                .into_legacy_alias()
+                .1,
+            "renamed"
+        );
+        lib.with_device_space_store(
+            &lock,
+            &id,
+            || true,
+            |child| -> Result<()> {
+                assert_eq!(
+                    lib.memory_exact(child, "child")?.unwrap().content,
+                    "offline child"
+                );
+                assert!(child.outgoing()?.is_empty());
+                Ok(())
+            },
+        )?
+        .context("missing child")??;
+        Ok(())
+    })?
+    .context("no restarted authority")??;
+    let claim = root
+        .join(".respire-local-spaces-v1")
+        .join(&id)
+        .join("owner.receipt");
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&claim)?)?;
+    assert_eq!(value["generation"], scope.generation);
+    fs::remove_file(claim)?;
+    assert!(RuntimeLibrary::open_local_parent(&lock, &store).is_err());
+    drop(store);
+    fs::rename(&path, root.join("lost.db"))?;
+    assert!(RuntimeLibrary::has_local_parent(&root.join("."))?);
+    assert!(with_runtime_library(&root, |_, _, _| ()).is_err());
+    assert!(!path.try_exists()?);
+    assert!(!root.join("session.json").try_exists()?);
+    assert_eq!(VAULT_LOADS.get(), 0);
+    Ok(())
+}
+
+fn upgrade(path: &Path, keys: &SessionKeys, id: &str) -> Result<()> {
+    let store = LocalStore::open(path)?;
+    let row = MemoryEngine::seal_for_indexing(keys, &entry(id, "alice")?, "alice")?;
+    assert!(store.put_inner(&row, true)?);
+    drop(store);
+    LocalStore::upgrade_preview(
+        path,
+        |_| {
+            Ok(PreviewUpgrade {
+                keys,
+                backup_budget: u64::MAX,
+                binding: PreviewBinding::Device,
+                uncaptured: &[],
+            })
+        },
+        crate::migration::convert_v1_memory_receipts,
+    )?
+    .context("not upgraded")?;
+    Ok(())
+}
+
+#[test]
+fn promote_two_verified_children_and_keep_history_separate() -> Result<()> {
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let keys = SessionKeys::from_urk([42; 32])?;
+    let legacy = RuntimeLibrary::legacy(&keys, "alice", &root);
+    let alpha = create(&legacy, &lock, "first", false)?;
+    let beta = create(&legacy, &lock, "second", true)?;
+    let aliases = BTreeMap::from([
+        (alpha.clone(), "first".into()),
+        (beta.clone(), "second".into()),
+    ]);
+    let path = service::database_path(&root)?;
+    let child = |id: &str| {
+        root.join(".respire-local-spaces-v1")
+            .join(id)
+            .join("onememory.db")
+    };
+    let receipt = child(&beta).with_file_name("owner.receipt");
+    let original = fs::read(&receipt)?;
+    upgrade(&path, &keys, "parent")?;
+    upgrade(&child(&alpha), &keys, "alpha")?;
+    let store = LocalStore::open_preview(&path)?;
+    let generation = Uuid::new_v4();
+    let publish =
+        || legacy.publish_upgraded_parent(&lock, &store, generation, &aliases, Some(&beta), None);
+    assert!(publish().is_err());
+    assert!(!RuntimeLibrary::has_local_parent(&root)?);
+    upgrade(&child(&beta), &keys, "beta")?;
+    let scope = publish()?;
+    assert_eq!(publish()?, scope);
+    assert_eq!(original, fs::read(&receipt)?);
+    drop(keys);
+    drop(store);
+    drop(lock);
+    let lock = LibraryLock::try_acquire(&root)?;
+    let store = LocalStore::open_preview(&path)?;
+    assert_eq!(RuntimeLibrary::open_local_parent(&lock, &store)?, scope);
+    with_runtime_library(&root, |owner, epoch, lib| -> Result<()> {
+        assert_eq!((owner, epoch), ("alice", generation));
+        assert!(lib.legacy_keys().is_err());
+        assert_eq!(lib.active_device_space(&lock)?.as_ref(), Some(&beta));
+        assert_eq!(
+            lib.list_device_spaces(&lock)?
+                .into_iter()
+                .map(|s| s.into_legacy_alias())
+                .collect::<BTreeMap<_, _>>(),
+            aliases
+        );
+        for (id, expected) in [(&alpha, "alpha"), (&beta, "beta")] {
+            lib.with_device_space_store(
+                &lock,
+                id,
+                || true,
+                |store| -> Result<()> {
+                    assert_eq!(store.all(false)?.len(), 1);
+                    assert_eq!(lib.memory_exact(store, expected)?.unwrap().title, expected);
+                    assert!(store.outgoing()?.is_empty());
+                    Ok(())
+                },
+            )?
+            .context("child unavailable")??;
+        }
+        Ok(())
+    })?
+    .context("parent unavailable")??;
+    for db in [&path, &child(&alpha), &child(&beta)] {
+        let state: String =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+                .query_row("SELECT state FROM sync_outbox", [], |row| row.get(0))?;
+        assert_eq!(state, "device_pending");
+    }
+    fs::write(receipt, b"invalid")?;
+    assert!(RuntimeLibrary::open_local_parent(&lock, &store).is_err());
+    assert_eq!(VAULT_LOADS.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn changed_database_owner_and_lost_selection_refuse_admission() -> Result<()> {
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let other = tempfile::tempdir()?;
+    let wrong = LibraryLock::try_acquire(other.path())?;
+    let path = service::database_path(&root)?;
+    let store = LocalStore::create_preview(&path)?;
+    assert!(RuntimeLibrary::initialize_local_parent(&wrong, &store).is_err());
+    let scope = RuntimeLibrary::initialize_local_parent(&lock, &store)?;
+    assert!(RuntimeLibrary::open_local_parent(&wrong, &store).is_err());
+    let area = LocalSpaceNamespace::open_existing(&root)?.unwrap();
+    let slot = slot(&root)?;
+    let record = area.state_record(&slot)?.unwrap();
+    let mut parent: LocalParent = serde_json::from_slice(&record)?;
+    parent.scope.owner = "different".into();
+    area.replace_state_record(&slot, &serde_json::to_vec(&parent)?, || Ok(()))?;
+    assert!(with_runtime_library(&root, |_, _, _| ()).is_err());
+    area.replace_state_record(&slot, &record, || Ok(()))?;
+    assert_eq!(RuntimeLibrary::open_local_parent(&lock, &store)?, scope);
+    drop(store);
+    let saved = root.join("saved.db");
+    fs::rename(&path, &saved)?;
+    let replacement = LocalStore::create_preview(&path)?;
+    assert!(RuntimeLibrary::open_local_parent(&lock, &replacement).is_err());
+    assert!(with_runtime_library(&root, |_, _, _| ()).is_err());
+    drop(replacement);
+    fs::rename(&path, root.join("replacement.db"))?;
+    fs::rename(saved, &path)?;
+    let store = LocalStore::open_preview(&path)?;
+    assert_eq!(RuntimeLibrary::open_local_parent(&lock, &store)?, scope);
+    for entry in fs::read_dir(root.join(".respire-local-spaces-v1"))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("state-") && name != format!("state-{slot}") {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    assert!(RuntimeLibrary::has_local_parent(&root)?);
+    assert!(RuntimeLibrary::open_local_parent(&lock, &store).is_err());
+    assert!(with_runtime_library(&root, |_, _, _| ()).is_err());
+    Ok(())
+}

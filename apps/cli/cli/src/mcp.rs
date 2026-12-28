@@ -8,7 +8,6 @@ use std::time::Duration;
 use anyhow::{ensure, Context};
 use respire_client_host::env::var_os;
 use respire_protocol::RuntimeRequestScope;
-use respire_runtime_sdk::types::HealthResponse;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use ureq::OrAnyStatus;
@@ -23,6 +22,7 @@ pub(crate) use binary::{install_binary, same_path};
 #[derive(Clone, PartialEq)]
 struct Endpoint {
     address: SocketAddr,
+    pid: u32,
     scope: RuntimeRequestScope,
 }
 
@@ -47,6 +47,7 @@ fn endpoint(path: &Path) -> anyhow::Result<Option<Endpoint>> {
     );
     Ok(Some(Endpoint {
         address,
+        pid: record.pid,
         scope: net_rpc::request_scope(&record)?,
     }))
 }
@@ -63,9 +64,11 @@ fn serving_endpoint(verified: &mut Option<Endpoint>) -> anyhow::Result<Endpoint>
         if let Some(current) = verified.clone() {
             return Ok(current);
         }
+        let owner = net_rpc::health()?;
         return Ok(Endpoint {
+            pid: owner.pid,
             address: SocketAddr::from(([127, 0, 0, 1], net_rpc::rpc_port())),
-            scope: net_rpc::request_scope(&net_rpc::health()?)?,
+            scope: net_rpc::request_scope(&owner)?,
         });
     }
     ensure_endpoint(verified)
@@ -75,30 +78,6 @@ fn ensure_endpoint(verified: &mut Option<Endpoint>) -> anyhow::Result<Endpoint> 
     *verified = None;
     rpc::ensure_daemon()?;
     endpoint(&rpc::endpoint_path())?.context("Runtime did not publish endpoint.json")
-}
-
-fn verify_policy(agent: &ureq::Agent, base: &str, instance_id: &str) -> anyhow::Result<()> {
-    let response = agent
-        .get(&format!("{base}/v1/health"))
-        .call()
-        .or_any_status()?;
-    let status = response.status();
-    ensure!(status == 200, "Runtime /v1/health HTTP {status}");
-    let health: HealthResponse = response
-        .into_json()
-        .with_context(|| format!("invalid Runtime /v1/health HTTP {status}"))?;
-    ensure!(
-        !health.instance_id.trim().is_empty() && health.instance_id == instance_id,
-        "Runtime instance changed during MCP policy check"
-    );
-    ensure!(
-        health
-            .capabilities
-            .iter()
-            .any(|cap| cap == "mcp.policy_headers.v1"),
-        "Runtime does not advertise mcp.policy_headers.v1"
-    );
-    Ok(())
 }
 
 pub(crate) fn remove_host_policy(command: &mut std::process::Command) {
@@ -234,8 +213,14 @@ fn send(
     line: &str,
 ) -> anyhow::Result<ureq::Response> {
     let base = format!("http://{}", current.address);
-    if verified != Some(current) && headers.iter().any(|(_, value)| value.is_some()) {
-        verify_policy(agent, &base, &current.scope.instance_id)?;
+    if verified != Some(current) {
+        let health = net_rpc::scoped_health(current.address, &current.scope, current.pid)?;
+        if headers.iter().any(|(_, value)| value.is_some()) {
+            ensure!(
+                health.is_some_and(|h| h.capabilities.iter().any(|cap| cap == "mcp.policy_headers.v1")),
+                "Runtime does not advertise mcp.policy_headers.v1"
+            );
+        }
     }
     let mut request = agent
         .post(&format!("{base}/mcp"))

@@ -412,6 +412,8 @@ pub(in crate::runtime_http::v1) async fn confirm_local_restore(
                     Ok(())
                 }
                 Err(error) => {
+                    #[cfg(test)]
+                    eprintln!("synthetic backup restore failed: {error:#}");
                     if matches!(
                         error.downcast_ref::<crate::model_progress::OperationStopped>(),
                         Some(crate::model_progress::OperationStopped::Cancelled)

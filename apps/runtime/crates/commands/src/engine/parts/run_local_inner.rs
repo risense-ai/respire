@@ -164,11 +164,10 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
         Command::Forget { id } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_forget.rs")),
         Command::Purge { id } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_purge.rs")),
         Command::Restore { id } => {
-            if !build_local()?.all(true)?.iter().any(|entry| entry.id == id) {
-                return Err(respire_app::input_error::InputError(format!("not found #{id}")).into());
-            }
-            let app = respire_app::service::App::open()?;
-            let entry = app.restore(&id)?;
+            let store = selected_store()?;
+            let entry = service::local_memory::restore(&store, &id, || true)?
+                .ok_or_else(|| respire_app::input_error::InputError(format!("not found #{id}")))?;
+            schedule_autosync();
             emit_result(ResultEnvelope::new(
                 "restore",
                 OutputStatus::Ok,
@@ -215,11 +214,10 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
         Command::Reembed => {
             let _operation = crate::model_progress::Operation::try_begin_background_index()?.acquired()
                 .ok_or_else(|| anyhow::anyhow!("another model operation is running"))?;
-            let session = build_session()?;
-            let store = build_local()?;
+            let store = selected_store()?;
             let model = store.retrieval_model()?;
-            let n = store.rebuild_index_with_progress(
-                &session, embedder!(), &model,
+            let n = store.rebuild_local_index(
+                || anyhow::bail!("structured store required for local indexing"), embedder!(), &model,
                 |done, total| crate::model_progress::update(
                     "index", &model, done as u64, Some(total as u64),
                 ),
@@ -263,16 +261,12 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                     );
                 }
             }
-            let session = build_session()?;
-            let store = build_local()?;
-            let all = store.all(true)?;
-            let full = respire_app::service::resolve_prefix(&all, &id)?;
-            let stored = all
-                .iter()
-                .find(|m| m.id == full && !m.deleted)
-                .ok_or_else(|| anyhow!("not found #{id}"))?;
-            let mut entry = MemoryEngine::open(&session, stored)?;
-            let original_entry = entry.clone();
+            let store = selected_store()?;
+            let revision = store.memory_revision()?;
+            let full = service::resolve_local_id(&store, &id)?;
+            let record = store.read_record(&full)?.filter(|row| !row.deleted)
+                .ok_or(respire_app::transport::local::MemorySourceChanged)?;
+            let (mut entry, origin) = service::local_memory::EditOrigin::open(record)?;
             if let Some(t) = title {
                 entry.title = t;
             }
@@ -291,15 +285,11 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 entry.kind = Kind::try_from_str(&k.trim().to_lowercase()).ok_or_else(|| anyhow!("unsupported_metadata: unknown memory kind"))?;
             }
             if let Some(imp) = importance {
-                let imp = imp.trim().to_lowercase();
-                if !matches!(imp.as_str(), "important" | "normal" | "trivial") {
-                    anyhow::bail!(
-                        "invalid importance: {imp} (choose important / trivial; normal is retired)"
-                    );
-                }
                 entry.importance = imp;
             }
             metadata.apply(&mut entry);
+            entry.updated_at = store.edit_stamp(&full)?;
+            entry.modified_by = service::device_tag();
             let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = skill::missing_sections(&entry.content);
@@ -314,18 +304,12 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
             } else {
                 Vec::new()
             };
-            entry.updated_at = store.edit_stamp(&stored.id)?;
-            entry.modified_by = respire_app::service::device_tag();
-            let user = entry.user.clone();
-            let mut new_stored = MemoryEngine::seal(&session, embedder!(), &entry, &user)?;
-            if respire_app::core_sdk::indexing_deferred() && !stored.local_artifact.is_empty() {
-                let reusable: bool = respire_app::core_sdk::execute("index_reusable",
-                    serde_json::json!({"before":original_entry,"after":entry}))?;
-                if reusable { new_stored.local_artifact = stored.local_artifact.clone(); }
-            }
-            anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_checked(&new_stored, Some(&stored.ciphertext)))?, "memory was not saved");
+            let changed = origin.apply(&entry);
+            commit_prepared_write(short_write, write_generation, || {
+                store.put_record_checked(&changed, &revision)
+            })?;
             // Adoption: an update is adoption - if a query in the last 10 minutes hit this entry, record it in query_log
-            let _ = store.mark_adopted(&stored.id);
+            let _ = store.mark_adopted(&entry.id);
             let hint = note_write_maintenance();
             let mut result = ResultEnvelope::new(
                 "update",
@@ -334,15 +318,15 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 } else {
                     OutputStatus::Warn
                 },
-                serde_json::json!({"action":"written", "id": stored.id, "maintenance_hint": hint,
+                serde_json::json!({"action":"written", "id": entry.id, "maintenance_hint": hint,
                     "skill_template_missing": skill_missing,
-                    "index_state": if new_stored.local_artifact.is_empty() { "pending" } else { "ready" }}),
+                    "index_state": "pending"}),
                 vec![OutputItem::new(
                     "entry",
                     OutputStatus::Ok,
                     format!(
                         "{} {}",
-                        stored.id.get(..8).unwrap_or(&stored.id),
+                        entry.id.get(..8).unwrap_or(&entry.id),
                         entry.title
                     ),
                 )],

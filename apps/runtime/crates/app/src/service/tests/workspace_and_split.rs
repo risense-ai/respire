@@ -8,8 +8,7 @@
         let saved = crate::env::var("RSRS_NO_AUTOSYNC").ok();
         std::env::set_var("RSRS_NO_AUTOSYNC", "1");
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("t.db"))?;
-        store.install_structured_source()?;
+        let store = crate::test_store::create(&dir.path().join("t.db"), "test")?;
         let mut entry = test_entry("\u{4e00}\u{5927}\u{5768}\u{6df7}\u{88c5}\u{5185}\u{5bb9}");
         entry.id = "11111111-parent".into();
         local_memory::create(&store, &entry, || true)?;
@@ -73,8 +72,7 @@
     #[test]
     fn split_exec_refuses_single_child_no_summary() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("t.db"))?;
-        store.install_structured_source()?;
+        let store = crate::test_store::create(&dir.path().join("t.db"), "test")?;
         let mut entry = test_entry("\u{5185}\u{5bb9}");
         entry.id = "22222222-single".into();
         local_memory::create(&store, &entry, || true)?;

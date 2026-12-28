@@ -1,9 +1,8 @@
 {
             progress::phase("\u{8bfb}\u{53d6}\u{8d26}\u{6237}\u{548c}\u{5f85}\u{540c}\u{6b65}\u{6570}\u{636e}", "Reading account and pending sync data");
-            let session = sync_phase(build_session)?;
             let local = sync_phase(build_local)?;
-            let remote = sync_phase(build_remote)?;
-            let mut stats = sync_with_retry(&session, &local, &remote)?;
+            let binding = sync_phase(|| BoundSync::open(&local))?;
+            let mut stats = sync_with_retry(&binding)?;
             let mut purged = 0usize;
             // Auto-purge old tombstones (purge_days from agent.json; 0=immediate, default 30)
             let purge_days = respire_app::service::read_agent_config()
@@ -26,9 +25,7 @@
             );
             // Missing vectors are durable index work, not part of network sync.
             let index_pending = sync_phase(|| local.missing_embedding())?.len();
-            let local_blobs = sync_phase(|| local.all(true))?;
-            let local_total = local_blobs.len();
-            let local_alive = local_blobs.iter().filter(|m| !m.deleted).count();
+            let (local_total, local_alive) = sync_phase(|| local.catalog_counts())?;
             let total_matched = local_total == stats.remote_total;
             let converged = total_matched && local_alive == stats.remote_alive;
             let sync_status = if converged && stats.conflicts == 0 && stats.undecodable == 0 {

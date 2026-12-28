@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             let source = respire_app::service::CandidateSource::ready(&store)?;
             let report = source.report(&store, &store.retrieval_model()?, &content)?;
             let mut result = ResultEnvelope::new(

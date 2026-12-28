@@ -225,6 +225,14 @@ fn streamed_hash_retries_interruptions_and_reports_mid_read_errors() -> Result<(
     Ok(())
 }
 
+fn reply_legacy_health(server: &crate::loopback_http::Server) -> anyhow::Result<()> {
+    let health = server.recv_timeout(Duration::from_secs(5))?.context("missing health")?;
+    assert_eq!(health.url(), "/v1/health");
+    assert_eq!(health.header("Authorization"), Some("Bearer fixture"));
+    health.reply(r#"{"status":"ready","instance_id":"fixture","capabilities":[]}"#)?;
+    Ok(())
+}
+
 #[test]
 fn bridge_clears_cached_scope_after_http_200_error_frame() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -257,6 +265,7 @@ fn bridge_clears_cached_scope_after_http_200_error_frame() -> anyhow::Result<()>
             let discovery = server.recv_timeout(Duration::from_secs(5))?.context("expected rediscovery")?;
             assert_eq!(discovery.url(), "/api/health");
             discovery.reply(&owner.to_string())?;
+            reply_legacy_health(&server)?;
             let req = server.recv_timeout(Duration::from_secs(5))?.context("expected /mcp")?;
             assert_eq!(req.url(), "/mcp");
             write!(req.into_stream(), "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
@@ -326,11 +335,13 @@ fn forward_includes_http_error_body_and_flushes_sse_at_eof() -> anyhow::Result<(
     let worker = std::thread::spawn(move || -> anyhow::Result<()> {
         let discovery = server.recv_timeout(Duration::from_secs(5))?.context("discovery")?;
         discovery.reply(&owner.to_string())?;
+        reply_legacy_health(&server)?;
         let req1 = server.recv_timeout(Duration::from_secs(5))?.context("req1")?;
         let err_body = r#"{"error":"scope mismatch"}"#;
         write!(req1.into_stream(), "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{err_body}", err_body.len())?;
         let discovery2 = server.recv_timeout(Duration::from_secs(5))?.context("discovery2")?;
         discovery2.reply(&owner.to_string())?;
+        reply_legacy_health(&server)?;
         let req2 = server.recv_timeout(Duration::from_secs(5))?.context("req2")?;
         let sse_body = format!("data: {sse_reply}\n");
         write!(req2.into_stream(), "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse_body}", sse_body.len())?;

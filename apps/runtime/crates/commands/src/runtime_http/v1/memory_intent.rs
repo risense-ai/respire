@@ -197,8 +197,7 @@ fn keyless_receipt_and_review_track_committed_body() -> anyhow::Result<()> {
 
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memories.db");
-    let store = LocalStore::open(&path)?;
-    store.install_structured_source()?;
+    let store = crate::test_store::create(&path, "route")?;
     let prefix = "x".repeat(500);
     let entry = new_entry("writer".into(), "title".into(), format!("{prefix}A"));
     let intent = Intent {

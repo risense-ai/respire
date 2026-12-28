@@ -124,7 +124,14 @@ pub fn store_related(
             .collect::<Result<BTreeSet<_>>>()?
             .into_iter()
             .collect();
-        update_relations(store, entry, None)?;
+        update_relations(store, entry, None).map_err(|error| {
+            match error.downcast_ref::<WriteError>() {
+                Some(WriteError::InvalidMetadata(message)) => {
+                    crate::input_error::InputError(message.to_string()).into()
+                }
+                _ => error,
+            }
+        })?;
         local_memory::create(store, entry, || true)
     })
 }
@@ -137,16 +144,21 @@ pub fn remap_relations(
     for entry in entries.iter_mut() {
         entry.supersedes = ids.get(&entry.supersedes).cloned().unwrap_or_default();
         entry.superseded_by = ids.get(&entry.superseded_by).cloned().unwrap_or_default();
+        // Collapse aliases created by content deduplication only. Repeated
+        // references to the same original target retain their order and count.
+        let mut originals = std::collections::HashMap::new();
         entry.see_also = entry
             .see_also
             .iter()
-            .filter_map(|id| ids.get(id).cloned())
+            .filter_map(|id| {
+                let target = ids.get(id)?;
+                (*originals.entry(target).or_insert(id) == id).then(|| target.clone())
+            })
             .collect();
         ensure!(
             entry.supersedes != entry.id && !entry.see_also.contains(&entry.id),
             "import contains a self association"
         );
-        entry.superseded_by.clear();
     }
     let mut replacements = BTreeMap::new();
     for entry in entries.iter() {
@@ -171,7 +183,12 @@ pub fn remap_relations(
         }
     }
     for entry in entries.iter_mut() {
-        entry.superseded_by = replacements.get(&entry.id).cloned().unwrap_or_default();
+        let replacement = replacements.remove(&entry.id).unwrap_or_default();
+        ensure!(
+            entry.superseded_by.is_empty() || entry.superseded_by == replacement,
+            "import contains inconsistent replacement links"
+        );
+        entry.superseded_by = replacement;
     }
     Ok(())
 }

@@ -112,6 +112,14 @@ fn discover(base: &str, token: Option<String>) -> Result<Option<HealthResponse>>
 }
 
 pub fn openapi_client(base: &str, token: Option<String>) -> Result<Client> {
+    client_with_timeout(base, token, Duration::from_secs(2))
+}
+
+pub(super) fn client_with_timeout(
+    base: &str,
+    token: Option<String>,
+    timeout: Duration,
+) -> Result<Client> {
     let mut headers = HeaderMap::new();
     if let Some(token) = token {
         let mut bearer = HeaderValue::from_str(&format!("Bearer {token}"))?;
@@ -122,7 +130,7 @@ pub fn openapi_client(base: &str, token: Option<String>) -> Result<Client> {
         .default_headers(headers)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(Duration::from_secs(2))
+        .timeout(timeout)
         .build()?;
     Ok(Client::new_with_client(base, http))
 }

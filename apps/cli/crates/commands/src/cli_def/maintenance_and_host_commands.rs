@@ -4,6 +4,12 @@ macro_rules! define_command {
 #[derive(Subcommand)]
 pub enum Command {
 $($first)*
+    /// Create a plaintext local library. Anyone with file or backup access can read it.
+    LibraryCreate {
+        /// Confirm the absolute path of the selected, unused Runtime profile.
+        #[arg(long)]
+        profile: PathBuf,
+    },
     /// Deepen the tree: cluster flat children of a large root into sub-roots (--root to inspect/apply; --auto deepens every flat large root)
     TreeDeepen {
         /// Target root id (8-char prefix ok); default = every flat large root
@@ -235,9 +241,9 @@ $($first)*
         #[arg(long)]
         importance: Option<String>,
     },
-    /// Export the whole store as plaintext JSON (local backup)
+    /// Export active memories as plaintext JSON for import
     Export { file: String },
-    /// Back up the local store file (whole SQLite copy, ciphertext and index)
+    /// Create a standalone SQLite backup at a new path (Preview includes plaintext)
     Backup { file: String },
     /// Candidate metadata gate; defaults off and does not establish verification.
     Metadata {

@@ -1,16 +1,19 @@
 {
-            let session = sync_phase(build_session)?;
             let local = sync_phase(build_local)?;
-            if refresh {
-                sync_tracked(&session, &local, &sync_phase(build_remote)?)?;
+            let binding = crate::sync_flow::inspection_binding(&local, refresh)?;
+            if let Some(binding) = &binding {
+                if refresh {
+                    sync_tracked(binding)?;
+                }
+                let mut after = 0;
+                while let Some(next) =
+                    sync_phase(|| local.classify_conflicts_batch(&binding.keys, false, after))?
+                {
+                    after = next;
+                }
             }
-            let mut after = 0;
-            while let Some(next) =
-                sync_phase(|| local.classify_conflicts_batch(&session, false, after))?
-            {
-                after = next;
-            }
-            let conflicts = sync_phase(|| local.list_conflicts(&session, id.as_deref(), all))?;
+            let keys = binding.as_ref().map(|binding| &binding.keys);
+            let conflicts = sync_phase(|| local.list_conflicts(keys, id.as_deref(), all))?;
             let status = if conflicts.is_empty() {
                 OutputStatus::Ok
             } else {

@@ -297,10 +297,11 @@ fn validate_live_memories(path: &Path, keys: Option<&crate::memory::SessionKeys>
 }
 
 fn validate_schema(path: &Path) -> Result<()> {
-    if !path.is_file() {
+    if !path.try_exists()? {
         return Ok(());
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    crate::transport::local::LocalStore::require_legacy_generation(&db)?;
     let columns = db
         .prepare("PRAGMA table_info(memories)")?
         .query_map([], |row| {

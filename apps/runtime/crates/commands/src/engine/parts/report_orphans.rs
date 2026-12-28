@@ -22,7 +22,7 @@ pub fn report_orphans(store: &respire_app::transport::local::LocalStore, action:
     for m in &orphans {
         eprintln!(
             "     {} {} <-was parent {}",
-            &m.id[..8.min(m.id.len())],
+            short_id(&m.id),
             m.local_title,
             m.local_parent_id
         );
@@ -32,7 +32,7 @@ pub fn report_orphans(store: &respire_app::transport::local::LocalStore, action:
 /// Record a procedure run outcome. Local-only (same contract as query_log):
 /// the row never enters the encrypted payload and never syncs.
 pub fn run_run_log(id: &str, status: &str, note: &str) -> Result<()> {
-    let store = build_local()?;
+    let store = selected_store()?;
     let all = store.all(false)?;
     let full = respire_app::service::resolve_prefix(&all, id)?;
     let target = all
@@ -106,7 +106,7 @@ pub fn run_query_log(
     if json_flag {
         set_json_mode(true);
     }
-    let store = build_local()?;
+    let store = selected_store()?;
     // mark: model self-grade - the main post-training signal
     if let Some(QueryLogCmd::Mark { ids, good, bad, query_log_id, source }) = cmd {
         if *good == *bad {
@@ -288,7 +288,7 @@ pub fn run_bench(cmd: &BenchCmd) -> Result<()> {
 /// mine: draft an evalset from query-log - expect = good (strict uses only this) ∪ adopted;
 /// keep only ids still active; merge same query. Writes JSONL.
 pub fn run_bench_mine(out: &str, limit: usize, strict: bool) -> Result<()> {
-    let store = build_local()?;
+    let store = selected_store()?;
     let rows = store.query_log_rows(limit * 5)?;
     let active: std::collections::HashSet<String> = store.all(false)?
         .iter()

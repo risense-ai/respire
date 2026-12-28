@@ -205,6 +205,12 @@ fn authenticated_probe_and_delete_enforce_contract_and_fail_closed() -> anyhow::
         provider_credentials: Vec::new(),
     })?;
 
+    crate::runtime_http::migrate_fixture_library()?;
+    let store = respire_app::service::open_store()?;
+    let mut active = respire_app::embedding::default_selection()?;
+    active.generation = respire_app::core_sdk::profiles::generation_key_for_profile(&active)?;
+    store.activate_selection(&active, &store.memory_revision()?)?;
+    drop(store);
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let (ready, started) = std::sync::mpsc::channel();
     let profile = root.clone();

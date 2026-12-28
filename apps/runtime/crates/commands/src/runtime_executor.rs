@@ -81,6 +81,7 @@ fn is_allowed(command: Option<&Command>) -> bool {
                 | Command::Snapshot {
                     cmd: SnapshotCmd::Create { .. }
                         | SnapshotCmd::List
+                        | SnapshotCmd::RestoreDetached { .. }
                         | SnapshotCmd::ResumeSync { .. },
                 }
                 | Command::Metadata {
@@ -262,6 +263,7 @@ mod tests {
             vec!["resort", "--spec", "{}", "--go"],
             vec!["snapshot", "create"],
             vec!["snapshot", "list"],
+            vec!["snapshot", "restore-detached", "id", "--destination", "offline"],
             vec!["snapshot", "resume-sync", "--reviewed-revision", "revision"],
             vec!["share-import", "share.txt", "--go", "--force"],
             vec!["prompt"],

@@ -59,6 +59,64 @@ paths:
         default:
           $ref: "#/components/responses/RuntimeProblem"
 
+  /v1/library/create:
+    post:
+      operationId: createLocalLibrary
+      tags: [host]
+      summary: Explicitly create a new local library at the verified unused profile
+      description: Requires library.create.v1 and authenticated uninitialized readiness on loopback. Supply the current health destination. Refresh health after a lost reply.
+      security:
+        - localBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalLibraryDestination"
+      responses:
+        "201":
+          description: Local library ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [local]
+                properties:
+                  local:
+                    type: string
+                    enum: [ready]
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
+  /v1/library/migrate:
+    post:
+      operationId: migrateLocalLibrary
+      tags: [host]
+      summary: Convert or resume the confirmed legacy library under local ownership
+      description: Requires library.migrate.v1 and authenticated locked readiness on loopback. After local plaintext and backup disclosure, supply legacy credentials through host control and confirm the exact health destination. Refresh health after a lost reply.
+      security:
+        - localBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalLibraryDestination"
+      responses:
+        "200":
+          description: Local library ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [local]
+                properties:
+                  local:
+                    type: string
+                    enum: [ready]
+        default:
+          $ref: "#/components/responses/RuntimeProblem"
+
   /v1/status/light:
     get:
       operationId: getLightStatus
@@ -2740,6 +2798,35 @@ components:
           minimum: 0
           description: Process-local Unix seconds of the last completed model inference; null before any inference. Read without contacting Core or storage.
 
+    RuntimeReadiness:
+      type: object
+      description: Current owner and generation only. Local readiness is independent of cloud unlock.
+      required: [local, migration, sync]
+      properties:
+        local:
+          type: string
+          enum: [ready, uninitialized, locked, unavailable]
+          description: Store admission. Uninitialized alone does not prove fresh intent.
+        migration:
+          type: string
+          enum: [none, required, unknown]
+          description: Only a verified structured store reports none. Legacy data requires explicit conversion.
+        sync:
+          type: string
+          enum: [unbound, locked, ready, unavailable]
+          description: Sync admission requires verified binding and credentials for this space.
+    LocalLibraryDestination:
+      type: object
+      additionalProperties: false
+      required: [instance_id, generation, data_dir]
+      properties:
+        instance_id:
+          type: string
+        generation:
+          type: integer
+          minimum: 0
+        data_dir:
+          type: string
     HealthResponse:
       type: object
       required: [status, instance_id, capabilities]
@@ -2766,6 +2853,12 @@ components:
           minimum: 0
         store_ready:
           type: "boolean"
+        readiness:
+          description: >-
+            Available with readiness.v1 on ready or degraded health using a loopback
+            Runtime Bearer. Public and LAN discovery omit this object. Use legacy
+            handling only without the capability. Missing advertised state is unknown.
+          $ref: "#/components/schemas/RuntimeReadiness"
         data_dir:
           type: "string"
         workspace_mode:
@@ -3532,6 +3625,9 @@ components:
     TriggerSyncRequest:
       type: object
       properties:
+        bind_account_id:
+          type: string
+          description: Explicit first-bind confirmation of the authenticated cloud account digest, local bearer only. Requires sync.bind.v1. Omit for ordinary sync.
         space_id:
           type: string
 

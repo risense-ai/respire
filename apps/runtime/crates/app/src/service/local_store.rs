@@ -1,8 +1,6 @@
 // ── small helpers ──
 
 pub fn open_store() -> Result<LocalStore> {
-    validate_client_config()?;
-    crate::snapshot::ensure_no_incomplete_restore(&data_dir())?;
     open_store_with_profile().map(|(_, store)| store)
 }
 
@@ -14,11 +12,7 @@ pub fn open_store_with_profile() -> Result<(PathBuf, LocalStore)> {
     check_runtime_profile(&root)?;
     respire_core_sdk::set_index_root(&root)?;
     let db = database_path(&root)?;
-    let store = if RUNTIME_PROFILE.get().is_some() {
-        LocalStore::open_existing(&db)
-    } else {
-        open_or_initialize_models(&db)
-    }?;
+    let store = LocalStore::open_existing(&db)?;
     respire_core_sdk::profiles::set_active(store.active_selection()?);
     crate::embedding::install_transport()?;
     Ok((root, store))
@@ -30,7 +24,12 @@ pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalSto
     anyhow::ensure!(ownership.protects(&root)?,"runtime bootstrap requires matching library ownership");
     let expected=crate::snapshot::runtime_bootstrap_target(&root)?;
     respire_core_sdk::set_index_root(&root)?;
-    let store=open_or_initialize_models(&database_path(&root)?)?;
+    let store = LocalStore::open_existing(&database_path(&root)?)?;
+    crate::auth::RuntimeLibrary::open_local_parent(ownership, &store)?;
+    finish_runtime_open(store, expected)
+}
+
+fn finish_runtime_open(store: LocalStore, expected: Option<String>) -> Result<(LocalStore, Option<String>)> {
     store.clear_pending_selection(None)?;
     if let Some(id)=expected.as_ref() {
         store.verify_sqlite_integrity()?;
@@ -41,36 +40,47 @@ pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalSto
     Ok((store,expected))
 }
 
-/// Initialize the runtime's owned library after normal service is restored.
-/// Disabled startup deliberately leaves a new database uncreated.
-pub fn initialize_runtime_store() -> Result<LocalStore> {
-    validate_client_config()?;
-    anyhow::ensure!(!service_paused(), "database initialization requires normal service");
-    let root = data_dir();
-    crate::snapshot::ensure_no_incomplete_restore(&root)?;
-    check_runtime_profile(&root)?;
-    respire_core_sdk::set_index_root(&root)?;
-    let store = open_or_initialize_models(&database_path(&root)?)?;
-    store.clear_pending_selection(None)?;
-    Ok(store)
+fn initial_model() -> Result<Option<respire_core_sdk::profiles::Selection>> {
+    if respire_core_sdk::onnx::has_legacy_settings()? { return Ok(None); }
+    let mut selection = crate::embedding::default_selection()?;
+    selection.generation = respire_core_sdk::profiles::generation_key_for_profile(&selection)?;
+    Ok(Some(selection))
 }
 
-fn open_or_initialize_models(path: &Path) -> Result<LocalStore> {
-    LocalStore::open_with_model_default(path, || {
-        if respire_core_sdk::onnx::has_legacy_settings()? { return Ok(None); }
-        let mut selection = crate::embedding::default_selection()?;
-        selection.generation = respire_core_sdk::profiles::generation_key_for_profile(&selection)?;
-        Ok(Some(selection))
-    })
+/// Called only on explicit local creation by the serving dispatcher.
+pub fn create_local_library(ownership: &crate::lock::LibraryLock) -> Result<LocalStore> {
+    validate_client_config()?;
+    ensure_runtime_profile()?;
+    let root = data_dir().canonicalize()?;
+    anyhow::ensure!(ownership.protects(&root)? && !service_paused(), "local creation unavailable");
+    require_unused_profile(&root)?;
+    let path = root.join("rsrs.db");
+    respire_core_sdk::set_index_root(&root)?;
+    let store = LocalStore::create_preview_with_model(&path, initial_model()?)?;
+    crate::auth::RuntimeLibrary::initialize_local_parent(ownership, &store)?;
+    Ok(finish_runtime_open(store, None)?.0)
+}
+
+pub(crate) fn require_unused_profile(root: &Path) -> Result<()> {
+    crate::snapshot::ensure_no_incomplete_restore(root)?;
+    anyhow::ensure!(!crate::auth::RuntimeLibrary::has_local_parent(root)?, "missing selected library");
+    for entry in std::fs::read_dir(root)? {
+        let name = entry?.file_name().to_string_lossy().to_lowercase();
+        anyhow::ensure!(!name.starts_with("session.json") && !name.starts_with("onememory.db")
+            && !name.starts_with("rsrs.db"), "prior library requires recovery");
+    }
+    Ok(())
 }
 
 /// New libraries use rsrs.db; opening an existing library never renames it.
 pub fn database_path(root: &Path) -> Result<PathBuf> {
     let current = root.join("rsrs.db");
     let legacy = root.join("onememory.db");
-    anyhow::ensure!(!(current.exists() && legacy.exists()),
+    let current_exists = current.try_exists()?;
+    let legacy_exists = legacy.try_exists()?;
+    anyhow::ensure!(!(current_exists && legacy_exists),
         "both rsrs.db and the legacy database exist; select the intended library explicitly");
-    Ok(if current.exists() || !legacy.exists() { current } else { legacy })
+    Ok(if legacy_exists { legacy } else { current })
 }
 
 /// Read the selected source as one committed snapshot, without creating plaintext files.

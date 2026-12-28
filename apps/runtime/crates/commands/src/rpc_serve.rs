@@ -166,16 +166,19 @@ pub fn validate_process_identity() -> Result<()> {
 
 fn account_identity() -> String {
     let data_dir = respire_app::service::data_dir();
-    let account = respire_app::service::session_user_of_dir(&data_dir);
+    profile_identity(&data_dir).unwrap_or_default()
+}
+
+// Match the host's account hint. Authorization uses the selected library and
+// verified session separately, so unreadable cloud state permits local use.
+pub(crate) fn profile_identity(profile: &std::path::Path) -> Option<String> {
+    let account = respire_app::service::session_user_of_dir(profile);
     let source = if account.is_empty() {
-        match data_dir.canonicalize() {
-            Ok(profile) => profile.display().to_string(),
-            Err(_) => return String::new(),
-        }
+        profile.canonicalize().ok()?.display().to_string()
     } else {
         account
     };
-    sha256_hex(source.as_bytes())
+    Some(sha256_hex(source.as_bytes()))
 }
 
 /// Version string this serving process reports in RPC replies and health.
@@ -211,11 +214,8 @@ pub static RUNNING: AtomicUsize = AtomicUsize::new(0);
 static RUNNING_STATUS: AtomicUsize = AtomicUsize::new(0);
 pub static LIGHT_RUNNING: AtomicUsize = AtomicUsize::new(0);
 pub static WORKERS: AtomicUsize = AtomicUsize::new(1);
-static STORE_READY: AtomicBool = AtomicBool::new(cfg!(test));
-
-pub(crate) fn store_ready() -> bool {
-    STORE_READY.load(Ordering::Acquire)
-}
+mod store_state;
+pub(crate) use store_state::{store_ready, store_state, StoreState};
 
 /// The HTTP transport authenticates this separate endpoint before parsing secrets.
 /// Unlock input never enters operation journals, progress, argv or result caches.
@@ -239,14 +239,7 @@ pub(crate) fn unlock_runtime(input: respire_protocol::credentials::RuntimeUnlock
         }
         respire_app::credential_io::provider_status()?
     };
-    let until = Instant::now() + Duration::from_secs(10);
-    while !store_ready() {
-        anyhow::ensure!(!STOPPING.load(Ordering::Acquire) && Instant::now() < until,
-            "runtime unlock did not reach library readiness");
-        respire_app::auth::load_local_session()?;
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(RuntimeUnlockReceipt { schema_version, store_ready: true, provider_status })
+    Ok(RuntimeUnlockReceipt { schema_version, store_ready: store_ready(), provider_status })
 }
 static SNAPSHOT_BOOT_ID: Mutex<Option<String>> = Mutex::new(None);
 pub static JOB_TX: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();

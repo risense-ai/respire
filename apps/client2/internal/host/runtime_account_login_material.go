@@ -33,31 +33,9 @@ func readRuntimeLoginMaterial(ctx context.Context, profile string) (json.RawMess
 		return nil, errors.New("Unsupported original Runtime vault version")
 	}
 	store := nativeRuntimeCredentialStore(ctx)
-	var super, pass, legacy *string
-	if (version == 1 || version == 3) && session.LegacyBackend == "" {
-		account, err := session.credentialAccount()
-		if err != nil {
-			return nil, err
-		}
-		if version == 1 {
-			pass, legacy = session.LegacyPass, session.LegacySecret
-			if pass == nil {
-				pass, err = store.readSlot(session.Backend, "rsrs", "pass:"+account, true)
-			}
-		} else {
-			super, legacy = session.LegacySuper, session.SecretKey
-			if super == nil {
-				super, err = store.readSlot(session.Backend, "rsrs", "super:"+account, false)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		super, pass, legacy, err = session.hostFactors(store)
-		if err != nil {
-			return nil, err
-		}
+	super, pass, legacy, err := session.originalFactors(store, version)
+	if err != nil {
+		return nil, err
 	}
 	factors := map[string]string{"version": fmt.Sprintf("v%d", version)}
 	if version == 1 {
@@ -115,4 +93,34 @@ func readRuntimeLoginTargetMaterial(ctx context.Context, root, source, user, ser
 		}
 	}
 	return nil, nil
+}
+
+// Read historical session factors without rewriting the original or changing custody.
+func (session runtimeSession) originalFactors(store hostCredentialStore, version uint64) (super, pass, legacy *string, err error) {
+	if (version == 1 || version == 3) && session.LegacyBackend == "" {
+		account, err := session.credentialAccount()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if version == 1 {
+			pass, legacy = session.LegacyPass, session.LegacySecret
+			if pass == nil {
+				pass, err = store.readSlot(session.Backend, "rsrs", "pass:"+account, true)
+			}
+		} else {
+			super, legacy = session.LegacySuper, session.SecretKey
+			if super == nil {
+				super, err = store.readSlot(session.Backend, "rsrs", "super:"+account, false)
+			}
+		}
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		super, pass, legacy, err = session.hostFactors(store)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return super, pass, legacy, nil
 }

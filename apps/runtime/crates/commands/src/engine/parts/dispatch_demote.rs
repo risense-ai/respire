@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             // Same resolve_prefix as attach (fixed 2026-09-21): --parent used to be exact-equal,
             // so a short prefix/catalog title always said "target cause missing", unlike attach.
             let id_full = respire_app::service::resolve_local_id(&store, &id)?;

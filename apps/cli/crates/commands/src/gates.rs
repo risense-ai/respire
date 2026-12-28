@@ -14,7 +14,8 @@ use crate::metadata;
 pub fn is_write_command(c: &Command) -> bool {
     matches!(
         c,
-        Command::Remember { .. }
+        Command::LibraryCreate { .. }
+            | Command::Remember { .. }
             | Command::Update { .. }
             | Command::Metadata { command: metadata::Command::Enable { .. } | metadata::Command::Disable }
             | Command::Forget { .. }

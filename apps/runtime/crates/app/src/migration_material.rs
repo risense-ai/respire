@@ -3,6 +3,10 @@ use super::*;
 use respire_protocol::host_control::{HostAuthSessionMaterial, HostAuthVaultFactors};
 use respire_protocol::migration_control::HostMigrationMaterial;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[path = "legacy_authority.rs"]
+pub(super) mod legacy_authority;
+
 pub(super) struct Plan {
     pub keys: Option<crate::memory::SessionKeys>,
     pub selected: Option<usize>,

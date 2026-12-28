@@ -44,7 +44,7 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	}
 	capability := "openapi.v1"
 	switch name {
-	case "sync", "space_list", "space_create", "space_use", "space_remove", "model_progress", "model_cancel":
+	case "sync", "sync_bind", "space_list", "space_create", "space_use", "space_remove", "model_progress", "model_cancel":
 	case "memory_backup", "memory_import":
 		capability = "backups.v1"
 	default:
@@ -76,7 +76,11 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	var health *runtimesdk.HealthResponse
 	var supported bool
 	var err error
-	if name == "space_create" {
+	var syncRequest runtimesdk.TriggerSyncRequest
+	if name == "sync_bind" {
+		client, syncRequest, err = m.confirmSyncBinding(ctx, input)
+		supported = true
+	} else if name == "space_create" {
 		client, health, err = m.runtimeDiscoveryAuth(ctx)
 		supported = health != nil && slices.Contains(health.Capabilities, capability)
 	} else {
@@ -117,8 +121,8 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 	}
 	var raw json.RawMessage
 	switch name {
-	case "sync":
-		raw, err = sdkJSON(client.TriggerSync(ctx, runtimesdk.TriggerSyncRequest{}, m.authorizeRuntime))
+	case "sync", "sync_bind":
+		raw, err = sdkJSON(client.TriggerSync(ctx, syncRequest, m.authorizeRuntime))
 	case "model_progress", "model_cancel":
 		response, requestErr := client.GetOperation(ctx, args.ID, m.authorizeRuntime)
 		if requestErr == nil && response.StatusCode == http.StatusNotFound {
@@ -171,7 +175,7 @@ func (m *Manager) executeV1Operation(ctx context.Context, name, id string, input
 		}
 		return raw, true, err
 	}
-	if name == "sync" {
+	if name == "sync" || name == "sync_bind" {
 		var accepted runtimesdk.OperationAccepted
 		if err := json.Unmarshal(raw, &accepted); err != nil {
 			return nil, true, &unconfirmedError{id, err}

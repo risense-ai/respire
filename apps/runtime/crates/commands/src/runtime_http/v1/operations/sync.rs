@@ -1,7 +1,7 @@
 use super::{
     super::{
         reads,
-        rest_dispatch::{self, Access},
+        rest_dispatch::{self, Access, LibraryContext},
         transport, Problem, V1Result,
     },
     state::{self, Job, Phase},
@@ -10,13 +10,31 @@ use anyhow::Result;
 use axum::{http::StatusCode, response::Response};
 use respire_app::{
     sync::{self, SyncAccess, SyncLocal},
-    transport::remote::RemoteTransport,
+    login_transaction::local_binding::{InitialPull, Selection, Worker},
 };
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct Trigger {
     space_id: Option<String>,
+    bind_account_id: Option<String>,
+}
+
+fn selected<T>(ctx: &LibraryContext<'_>, action: impl FnOnce(&Selection<'_>) -> Result<T>) -> Result<T> {
+    use sha2::{Digest, Sha256};
+    anyhow::ensure!(ctx.library.active_device_space(ctx.ownership)?.is_none(), "active device-only space");
+    let scope = ctx.library.local_scope().ok_or_else(|| anyhow::anyhow!("missing local authority"))?;
+    let publication = respire_protocol::runtime::RuntimeRequestScope {
+        account_id: hex::encode(Sha256::digest(ctx.scope.account.as_bytes())),
+        instance_id: ctx.scope.instance.to_string(),
+        generation: ctx.scope.generation,
+    };
+    action(&Selection { ownership: ctx.ownership, store: ctx.store, selected: scope, published: &publication })
+}
+
+enum Admission {
+    Bound(Worker, i64),
+    Bind(InitialPull),
 }
 
 pub(super) async fn enqueue(
@@ -25,25 +43,23 @@ pub(super) async fn enqueue(
 ) -> V1Result<Response> {
     rest_dispatch::submit(scope, Access::Write, move |ctx| {
         // Device-local content never reaches the profile's remote transport.
-        reads::check_space(ctx, request.and_then(|request| request.space_id))?;
+        let bind = request.as_ref().and_then(|r| r.bind_account_id.as_deref());
+        reads::check_space(ctx, request.as_ref().and_then(|r| r.space_id.clone()))?;
         check_mode()?;
-        let remote = crate::engine::build_remote().map_err(|_| {
-            Problem::new(
-                StatusCode::CONFLICT,
-                "sync_unconfigured",
-                "Remote sync is unavailable",
-            )
-        })?;
-        let boundary = ctx
-            .store
-            .outgoing_boundary()
-            .map_err(|_| transport::unavailable())?;
+        let admission = selected(ctx, |selection| {
+            if let Some(account) = bind {
+                anyhow::ensure!(ctx.scope.is_local(), "local confirmation required");
+                if let Some(pull) = selection.begin_binding(account)? {
+                    return Ok(Admission::Bind(pull));
+                }
+            }
+            Ok(Admission::Bound(selection.admit_worker()?, ctx.store.outgoing_boundary()?))
+        }).map_err(|_| Problem::new(StatusCode::CONFLICT, "sync_unconfigured", "Remote sync is unavailable"))?;
         let job = state::registry().begin(ctx.scope.clone(), "sync")?;
         let receipt = transport::json_response(StatusCode::ACCEPTED, job.accepted()?)?;
         crate::rpc_serve::enqueue_v1_sync(PendingSync {
             job,
-            remote,
-            boundary,
+            admission,
             generation: crate::rpc_worker::sync_generation(),
         })
         .map_err(|_| transport::unavailable())?;
@@ -64,8 +80,7 @@ fn check_mode() -> V1Result<()> {
 
 pub(crate) struct PendingSync {
     job: Job,
-    remote: RemoteTransport,
-    boundary: i64,
+    admission: Admission,
     pub(crate) generation: usize,
 }
 
@@ -78,8 +93,23 @@ impl PendingSync {
         if !matches!(live, Ok(true)) {
             return false;
         }
-        let control = DispatchSync(&self.job);
-        let result = sync::sync_with_access(&self.remote, &control, Some(self.boundary));
+        let result = (|| {
+            let (worker, boundary) = match self.admission {
+                Admission::Bound(worker, boundary) => (worker, boundary),
+                Admission::Bind(pull) => {
+                    let control = DispatchSync(&self.job, pull.worker());
+                    let heads = control.handle_expiry(pull.pull(|| control.dispatch(Worker::validate_binding)))?;
+                    control.dispatch(move |_, selection| {
+                        heads.publish(selection)?;
+                        Ok((selection.admit_worker()?, selection.store.outgoing_boundary()?))
+                    })?
+                }
+            };
+            let control = DispatchSync(&self.job, worker);
+            let remote = control.dispatch(|worker, selection| worker.before_send(selection))?;
+            let result = sync::sync_with_access(&remote, &control, Some(boundary));
+            control.handle_expiry(result)
+        })();
         let cancelled = result.as_ref().is_err_and(|error| error.is::<Cancelled>());
         crate::sync_flow::record_sync_result(self.generation, (!cancelled).then_some(&result));
         match result {
@@ -115,7 +145,28 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-struct DispatchSync<'a>(&'a Job);
+struct DispatchSync<'a>(&'a Job, Worker);
+
+impl DispatchSync<'_> {
+    fn handle_expiry<T>(&self, result: Result<T>) -> Result<T> {
+        if result.as_ref().is_err_and(|e| e.is::<respire_app::transport::remote::SyncExpired>()) {
+            self.dispatch(Worker::expired)?;
+        }
+        result
+    }
+
+    fn dispatch<T: Send + 'static>(&self,
+        action: impl FnOnce(&Worker, &Selection<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let worker = self.1.clone();
+        let entry = self.0.entry();
+        rest_dispatch::submit_sync(self.0.scope().clone(), move |ctx| {
+            check_mode()?;
+            if entry.cancelled()? { return Ok(Err(Cancelled.into())); }
+            Ok(selected(ctx, |selection| action(&worker, selection)))
+        }).map_err(|_| anyhow::anyhow!("sync admission unavailable"))?
+    }
+}
 
 impl SyncAccess for DispatchSync<'_> {
     fn progress(&self, phase: &str) {
@@ -135,27 +186,11 @@ impl SyncAccess for DispatchSync<'_> {
         &self,
         action: impl FnOnce(SyncLocal<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let entry = self.0.entry();
-        rest_dispatch::submit_sync(self.0.scope().clone(), move |ctx| {
-            check_mode()?;
-            if entry.cancelled()? {
-                return Ok(Err(Cancelled.into()));
-            }
-            Ok(action(ctx.library.sync_access(ctx.store)))
-        })
-        .map_err(|_| anyhow::anyhow!("active library scope or write admission unavailable"))?
+        self.dispatch(move |worker, selection| worker.sync_local(selection, action))
     }
 
     fn remote<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
-        let cancelled = transport::with_scope(self.0.scope(), || {
-            check_mode()?;
-            respire_app::service::ensure_writable().map_err(|_| transport::unavailable())?;
-            self.0.entry().cancelled()
-        })
-        .map_err(|_| anyhow::anyhow!("active library scope unavailable"))?;
-        if cancelled {
-            return Err(Cancelled.into());
-        }
+        self.dispatch(|worker, selection| worker.validate_send(selection))?;
         // An issued network request may finish. The next local phase rechecks authority.
         action()
     }

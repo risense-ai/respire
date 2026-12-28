@@ -1,4 +1,5 @@
 import { messages as i18nMessages } from "../ui/i18n/messages.js";
+import { t } from "../ui/i18n.js";
 import {
   $,
   h,
@@ -17,6 +18,11 @@ import {
 // Shared account operations and recovery-material handling. The accounts
 // page and the first-run wizard both use these so the confirmation rules
 // cannot drift apart.
+
+export function libraryLoginDisclosure(ctx) {
+  return ctx.status?.summary?.readiness?.local === "ready"
+    ? t("Signing in may select a different account library. Your current library stays on this device. Review the selected library before linking sync.") : "";
+}
 
 // issuedRecoveryMaterial extracts recovery material a server or offline
 // keygen actually issued; null means no new material exists and no
@@ -252,7 +258,8 @@ export function authenticationPanel(root, ctx, refresh) {
     if (kind === "login" || kind === "register") {
       if (ctx.desktop?.serverAddressError) { notify(ctx.desktop.serverAddressError, true); return; }
       const title = kind === "login" ? i18nMessages.m7bc96f0ded6264ed : i18nMessages.m223713a2813dd96d;
-      const body = input("addr", i18nMessages.m2388cbc6a486af9f, ctx.desktop?.serverAddress || "", { required: true }) +
+      const disclosure = libraryLoginDisclosure(ctx);
+      const body = (disclosure ? `<p class="hint" data-login-library-disclosure>${h(disclosure)}</p>` : "") + input("addr", i18nMessages.m2388cbc6a486af9f, ctx.desktop?.serverAddress || "", { required: true }) +
         input("user", i18nMessages.m9c8a86c042690469, "", { required: true }) +
         input("password", i18nMessages.mfb5bbea8d049c01d, "", { type: "password", required: true }) +
         (kind === "register"

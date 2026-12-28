@@ -2,7 +2,7 @@ use super::RuntimeLibrary;
 use crate::{
     service::{self, SplitSpec},
     transport::local::{LocalStore, MemorySourceChanged},
-    StoredMemory,
+    memory::model::LocalRecord,
 };
 use anyhow::{ensure, Result};
 
@@ -12,7 +12,7 @@ impl RuntimeLibrary<'_> {
         &self,
         store: &LocalStore,
         owner: &str,
-        source: &StoredMemory,
+        source: &LocalRecord,
         spec: &SplitSpec,
         authorize_commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -26,6 +26,10 @@ impl RuntimeLibrary<'_> {
             let record = store.read_record(&source.id)?.filter(|record| {
                 !record.deleted && record.user == owner && record.updated_at == source.updated_at
             }).ok_or(MemorySourceChanged)?;
+            ensure!(
+                serde_json::to_value(&record.payload)? == serde_json::to_value(&source.payload)?,
+                MemorySourceChanged
+            );
             let entry = record.payload.into_entry(record.id).map_err(anyhow::Error::msg)?;
             ensure!(entry.user == owner && entry.importance != "trivial", MemorySourceChanged);
             service::split_in_transaction(store, &entry, spec)?;

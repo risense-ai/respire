@@ -128,12 +128,10 @@ fn invoke(args: &ReviewArgs) -> Result<Value> {
     if let Some(input) = &candidate {
         input.validate_shape()?;
     }
-    // Reject an old SDK before reading keys, opening/migrating a store or loading a model.
     respire_app::review::require_support()?;
-    let (keys, owner) = crate::engine::build_session_with_owner()?;
-    let owner = owner.unwrap_or_else(|| "local".to_owned());
     let store = crate::engine::build_local()?;
-    let service = ReviewService::new(&keys, &store, &owner)?;
+    let owner = store.local_owner()?;
+    let service = ReviewService::new(&store, &owner)?;
     let now = respire_app::review::now();
     let scope = respire_app::memory::model::Scope {
         project: args.project.clone(),

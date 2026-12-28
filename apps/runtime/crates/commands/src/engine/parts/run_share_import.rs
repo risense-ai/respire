@@ -200,20 +200,23 @@ pub fn run_local(args: Cli) -> Result<()> {
     respire_app::service::validate_client_config()?;
     set_json_mode(args.json || respire_app::env::var("RSRS_JSON").is_ok_and(|v| v == "1" || v == "true"));
     if rpc::worker_active() && !crate::rpc_serve::store_ready() && matches!(args.command, Some(Command::Status)) {
+        let locked = crate::rpc_serve::store_state() == crate::rpc_serve::StoreState::LockedLegacy;
         let mut result = ResultEnvelope::new("status", OutputStatus::Warn, serde_json::json!({
             "workspace":respire_app::service::workspace_mode(), "unlocked":false,
-            "credential_state":"required", "store_ready":false,
+            "credential_state":if locked { "required" } else { "unknown" }, "store_ready":false,
             "session":respire_app::service::session_info(), "data_dir":respire_app::service::data_dir(),
             "autosync":false, "sync_scheduler":{"phase":"paused"},
             "retrieval_index":rpc::index_status(), "local_total":null, "local_alive":null
         }), Vec::new());
-        result.actions.push("Supply private key material from the CLI or Client2".into());
+        if locked {
+            result.actions.push("Supply private key material from the CLI or Client2".into());
+        }
         return emit_result(result);
     }
     if respire_app::service::off_mode() && matches!(args.command, Some(Command::Status)) {
         let session = respire_app::service::session_info();
         return emit_result(ResultEnvelope::new("status", OutputStatus::Ok, serde_json::json!({
-            "workspace":"off", "unlocked":session.has_local_keys, "session":session,
+            "workspace":"off", "unlocked":false, "session":session,
             "data_dir":respire_app::service::data_dir(), "autosync":false,
             "sync_scheduler":{"phase":"paused"}, "retrieval_index":rpc::index_status(),
             "local_total":null, "local_alive":null

@@ -277,8 +277,7 @@ mod tests {
     fn preview_and_import_share_payload_enforce_conflicts_and_admission() -> anyhow::Result<()> {
         let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("share.db"))?;
-        store.install_structured_source()?;
+        let store = crate::test_store::create(&dir.path().join("share.db"), "test")?;
         let embedder = HashingEmbedder::new(32);
         let existing = MemoryEntry {
             metadata: Default::default(), unknown_fields: Default::default(),

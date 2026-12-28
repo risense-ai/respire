@@ -29,6 +29,7 @@ let desktop, status, failure, stateFailure, stateWait, stateRead;
 const events = [], notices = [];
 const ctx = {};
 const bindings = {
+  ...require('../internal/desktop/frontend/ui/readiness.js'),
   ctx, i18nMessages, $: selector => elements[selector], ...i18n, ...core,
   async api(name) {
     events.push(name);

@@ -8,6 +8,10 @@ import (
 	"errors"
 )
 
+func (m *Manager) MigrateLocalLibrary(context.Context, LibraryDestination) error {
+	return errors.New("macOS Keychain support requires a native Client2 build")
+}
+
 func (m *Manager) unlockAccountRuntime(context.Context, HealthInfo) error {
 	return errors.New("macOS Keychain support requires a native Client2 build")
 }

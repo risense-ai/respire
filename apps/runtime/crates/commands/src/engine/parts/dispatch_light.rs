@@ -1,3 +1,50 @@
+#[cfg(test)]
+#[test]
+fn keyless_snapshot_commands() -> Result<()> {
+    if std::env::var_os("RSRS_SNAPSHOT_FIXTURE").is_none() {
+        let dir = tempfile::tempdir()?;
+        let mut child = std::process::Command::new(std::env::current_exe()?);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("RSRS_") {
+                child.env_remove(key);
+            }
+        }
+        let status = child
+            .args(["--exact", "engine::keyless_snapshot_commands", "--nocapture"])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("RSRS_DATA_DIR", dir.path())
+            .env("RSRS_SNAPSHOT_FIXTURE", "1")
+            .env("RSRS_CORE_TEST_MODE", "1")
+            .env("RSRS_NO_AUTOSYNC", "1")
+            .status()?;
+        anyhow::ensure!(status.success(), "isolated snapshot fixture failed");
+        return Ok(());
+    }
+    assert!(crate::host_hooks::install(crate::host_hooks::HostHooks {
+        note_credential_access: Some(|_| panic!("snapshot requested credentials")),
+        ..Default::default()
+    }));
+    let root = service::data_dir().canonicalize()?;
+    let path = root.join("rsrs.db");
+    drop(crate::test_store::create(&path, "selected")?);
+    crate::rpc_serve::mark_http_fixture_ready();
+    let run = |action: &str| {
+        let result = crate::runtime_executor::capture_run(vec![
+            "--json".into(), "snapshot".into(), action.into(),
+        ]);
+        assert_eq!(result.exit, 0, "{:?}", result.envelope);
+        result.envelope.details
+    };
+    let created = run("create");
+    assert!(created["id"].is_string());
+    let listed = run("list");
+    assert_eq!(listed["snapshots"][0], created);
+    assert_eq!(listed["problems"], serde_json::json!([]));
+    assert!(!root.join("session.json").exists());
+    Ok(())
+}
+
 macro_rules! dispatch_light {
     ($args:ident) => {{
     match $args.command.as_ref() {
@@ -5,7 +52,7 @@ macro_rules! dispatch_light {
         Some(Command::Metadata { .. }) => anyhow::bail!("metadata enable/disable must run in the host CLI"),
         Some(Command::Review { args }) => return review::run(args),
         Some(Command::Grant { command }) => {
-            let store = respire_app::service::open_store()?;
+            let store = selected_store()?;
             let (action, result) = match command {
                 GrantCommand::Create { root, label } => {
                     uuid::Uuid::parse_str(root).map_err(|error| respire_app::input_error::InputError(format!("grant root must be a full UUID: {error}")))?;
@@ -99,14 +146,13 @@ macro_rules! dispatch_light {
         Some(Command::Split { id, go, spec }) => return run_split(id, *go, spec.as_deref()),
         Some(command @ Command::Extract { .. }) => return run_extract_command(command),
         Some(Command::DiarySearch { query, limit, max_chars, mode }) => {
-            let store = build_local()?;
-            let keys = build_session()?;
-            let result = respire_app::diary::search(&store, &keys, query, *limit, *max_chars, mode == "hybrid")?;
+            let store = selected_store()?;
+            let result = respire_app::diary::search(&store, None, query, *limit, *max_chars, mode == "hybrid")?;
             if result.pending_fragments > 0 { respire_app::service::notify_index(); }
             return emit_diary_fragments("diary-search", result);
         }
         Some(Command::DiaryFragment { source_id, fragment_id, neighbors, max_chars }) => {
-            let result = respire_app::diary::read_fragment(&build_local()?, &build_session()?, source_id, fragment_id, *neighbors, *max_chars)?;
+            let result = respire_app::diary::read_fragment(&selected_store()?, None, source_id, fragment_id, *neighbors, *max_chars)?;
             return emit_diary_fragments("diary-fragment", result);
         }
         Some(Command::Diary {
@@ -134,7 +180,7 @@ macro_rules! dispatch_light {
             outline: true,
             ..
         }) => {
-            let app = respire_app::service::App::open()?;
+            let app = selected_app()?;
             let nodes = app.tree(from, usize::MAX)?;
             // --json contract: every command must emit JSON (this used to hard-take the text path,
             // the only CLI command that broke the contract - found in the 2026-09-20 audit).
@@ -191,7 +237,7 @@ macro_rules! dispatch_light {
         }
         Some(Command::AgentConfig { set }) => return run_agent_config(set.as_deref()),
         Some(Command::Tree { from, depth, .. }) if json_mode() => {
-            let app = respire_app::service::App::open()?;
+            let app = selected_app()?;
             let nodes = app.tree(from, *depth)?;
             let mut result = ResultEnvelope::new(
                 "tree",
@@ -292,12 +338,11 @@ macro_rules! dispatch_light {
                     use crate::model_progress;
                     let _operation = model_progress::Operation::try_begin_background_index()?.acquired()
                         .ok_or_else(|| anyhow::anyhow!("another model operation is running"))?;
-                    let store = build_local()?;
+                    let store = selected_store()?;
                     anyhow::ensure!(store.retrieval_model()? == *model,"legacy model activate cannot change a profile selection; use model switch m3");
-                    let keys = build_session()?;
                     let embedder = BgeEmbedder::load_model(model)?;
-                    let count = store.rebuild_index_with_progress(
-                        &keys,
+                    let count = store.rebuild_local_index(
+                        || anyhow::bail!("structured store required for local indexing"),
                         &embedder,
                         model,
                         |done, total| {
@@ -363,14 +408,26 @@ macro_rules! dispatch_light {
             let root = respire_app::service::data_dir();
             let details = match cmd {
                 SnapshotCmd::Create { note } => {
-                    serde_json::to_value(respire_app::snapshot::create(
+                    serde_json::to_value(respire_app::snapshot::create_for_command(
                         &root,
-                        &respire_app::service::session_user_of_dir(&root),
                         note,
-                        &build_session()?,
+                        build_session,
                     )?)?
                 }
                 SnapshotCmd::List => serde_json::to_value(respire_app::snapshot::list_report(&root)?)?,
+                SnapshotCmd::RestoreDetached { id, destination } => {
+                    anyhow::ensure!(destination.is_absolute(), "detached destination must be absolute");
+                    respire_app::input_error::validate_output_parent(destination)?;
+                    let store = LocalStore::open_read_only(&service::database_path(&root)?)?;
+                    let path = respire_app::snapshot::preview_recovery::restore_native_detached(
+                        &root,
+                        id,
+                        &store.local_owner()?,
+                        &store.backup_target()?,
+                        destination,
+                    )?;
+                    serde_json::json!({"id": id, "path": path})
+                }
                 SnapshotCmd::ResumeSync { reviewed_revision } => {
                     respire_app::service::ensure_writable()?;
                     respire_app::snapshot::resume_sync(&root, reviewed_revision)?;
@@ -383,7 +440,14 @@ macro_rules! dispatch_light {
             let mut result = ResultEnvelope::new(
                 "snapshot",
                 OutputStatus::Ok,
-                serde_json::json!({"action":match cmd {SnapshotCmd::Create{..}=>"created",SnapshotCmd::List=>"list",SnapshotCmd::ResumeSync{..}=>"sync_resumed",SnapshotCmd::Restore{..}=>"restored",SnapshotCmd::Recover{..}=>"recovered"}}),
+                serde_json::json!({"action": match cmd {
+                    SnapshotCmd::Create { .. } => "created",
+                    SnapshotCmd::List => "list",
+                    SnapshotCmd::RestoreDetached { .. } => "restored_detached",
+                    SnapshotCmd::ResumeSync { .. } => "sync_resumed",
+                    SnapshotCmd::Restore { .. } => "restored",
+                    SnapshotCmd::Recover { .. } => "recovered",
+                }}),
                 Vec::new(),
             );
             if matches!(cmd,SnapshotCmd::Create{..}) && details["witness_intact"]==false {

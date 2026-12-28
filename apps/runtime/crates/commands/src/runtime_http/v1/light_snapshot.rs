@@ -29,20 +29,28 @@ pub(super) fn refresh(store: Option<&LocalStore>, ownership: &LibraryLock) {
         clear();
         return;
     }
-    let Some(vault_epoch) = respire_app::auth::runtime_session_epoch() else { clear(); return };
+    // A structured owner changes through publication, independently of cloud
+    // credentials. The read path also verifies the current local receipt.
+    let legacy_epoch = if crate::rpc_serve::store_state() == crate::rpc_serve::StoreState::Structured {
+        None
+    } else {
+        let Some(epoch) = respire_app::auth::runtime_session_epoch() else { clear(); return };
+        Some(epoch)
+    };
     let generation = crate::rpc_worker::wire_generation();
     let epoch = local::status_snapshot_epoch();
     let now = Instant::now();
     if SNAPSHOT.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|s|
-        s.current(generation, vault_epoch, epoch, now))) {
+        s.current(generation, legacy_epoch.unwrap_or(s.vault_epoch), epoch, now))) {
         return;
     }
-    let observed = crate::rpc_serve::try_verified_owner_scope(|account, profile, instance, generation, vault_epoch| {
+    let observed = crate::rpc_serve::try_verified_owner_library_scope(|account, profile, instance, generation, vault_epoch, library| {
         let epoch = local::status_snapshot_epoch();
         if !ownership.protects(profile).unwrap_or(false) { return; }
         let mut snapshot = Snapshot { account:account.to_owned(), profile:profile.to_owned(), instance, generation, vault_epoch, epoch,
             active:None, spaces:HashMap::new(), retry_at:None, error:None };
-        let result = crate::rpc_serve::with_locked_library(|_, _, _, _, _, library| -> anyhow::Result<()> {
+        // Publish counts from the same verified library that supplied the snapshot identity.
+        let result = (|| -> anyhow::Result<()> {
             let id = if respire_app::service::main_data_dir().canonicalize()? == profile { "main".to_owned() }
                 else {
                     anyhow::ensure!(profile.parent() == Some(respire_app::service::accounts_root().canonicalize()?.as_path()), "profile namespace mismatch");
@@ -59,11 +67,11 @@ pub(super) fn refresh(store: Option<&LocalStore>, ownership: &LibraryLock) {
             }
             anyhow::ensure!(epoch == local::status_snapshot_epoch(), "catalog changed during status publication");
             Ok(())
-        });
-        if !matches!(result, Some(Ok(()))) {
+        })();
+        if let Err(error) = result {
             snapshot.active = None;
             snapshot.spaces.clear();
-            snapshot.error = Some(match result { Some(Err(error)) => error.to_string(), _ => "owner scope unavailable".to_owned() });
+            snapshot.error = Some(error.to_string());
         }
         if snapshot.error.is_some() { snapshot.retry_at = Some(Instant::now() + Duration::from_secs(5)); }
         if let Ok(mut slot) = SNAPSHOT.lock() { *slot = Some(snapshot); UPDATED.notify_waiters(); }

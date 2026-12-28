@@ -32,6 +32,38 @@ tracks the evidence needed to change that path.
 The migration baseline is
 `git show 4848d1b:openspec/specs/storage-and-vault/spec.md`.
 
+### Preview optional binding draft
+
+The [handoff receipt](../../apps/runtime/crates/storage/src/transport/local/store_scope.rs)
+compares a verified installation, profile, database, owner, space and generation
+with the selected store and its witness identity. Only the migration or fresh
+creation owner may install it. Device history stays ineligible. An explicit
+[bind](../../apps/runtime/crates/app/src/login_transaction/local_binding.rs)
+pulls remote head IDs first. A collision holds publication for reconciliation.
+One writer transaction captures current heads and sets the destination. Later
+local writes append immutable operations even while signed out. The dispatcher
+must supply its live selection under the identity fence at worker admission,
+send and receipt application. Network waits happen outside that fence.
+See [storage cases](../../apps/runtime/crates/storage/src/transport/local/store_scope_tests.rs)
+and [loopback cases](../../apps/runtime/crates/app/src/login_transaction/local_binding_tests.rs).
+Verified handoff and dispatcher integration remain pending.
+
+### Preview external SQL readers
+
+On a converted library, open the SQLite URI with `mode=ro` and query
+the active entries with the following stable column order.
+
+~~~sql
+SELECT id, title, content, kind, tags, project, importance, parent_id, created_at, updated_at
+FROM memory_entries;
+~~~
+
+The view returns full bodies, raw kinds, comma-separated tags and the row's
+version timestamp. Deleted rows and rows without a decoded body are excluded.
+An empty string is a valid body. A live WAL reader needs access to SQLite's
+shared memory and WAL files. Use a consistent backup for offline reads.
+Runtime owns writes. First-party CLI and Client2 use HTTP or MCP.
+
 ## Runtime paths
 
 An authenticated request captures the live owner scope, then uses Runtime's

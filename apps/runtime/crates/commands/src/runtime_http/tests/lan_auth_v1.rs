@@ -34,6 +34,7 @@ fn remote_v1_routes_and_live_rest_scope() -> Result<()> {
             legacy_secret: None,
             provider_credentials: Vec::new(),
         })?;
+        crate::runtime_http::migrate_fixture_library()?;
         let (stop, stopped) = mpsc::channel::<()>();
         let (ready, started) = mpsc::channel();
         let worker = thread::spawn(move || -> Result<()> {

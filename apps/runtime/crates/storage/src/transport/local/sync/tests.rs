@@ -296,14 +296,30 @@
             }],
             true,
         )?;
+        assert_eq!(s.all_dirty()?.len(), 1);
+        s.put(&tomb("a", "2026-09-19T00:00:00.003Z"))?;
         let before = s.outgoing()?;
-        assert!(before[0].parent_op_id.is_some());
+        assert_eq!(before[0].parent_op_id.as_ref(), Some(&first[0].op_id));
+        assert_eq!(before[1].parent_op_id.as_ref(), Some(&before[0].op_id));
         s.begin_sync_epoch("new")?;
         let after = s.outgoing()?;
-        assert_eq!(after.len(), 1);
+        assert_eq!(after.len(), 2);
         assert!(after[0].parent_op_id.is_none());
-        assert!(after[0].base_rev.is_none());
-        assert_ne!(before[0].op_id, after[0].op_id);
-        assert!(s.sync_history(None)?.len() >= 3);
+        assert_eq!(after[1].parent_op_id.as_ref(), Some(&after[0].op_id));
+        for (old, new) in before.iter().zip(&after) {
+            assert!(new.base_rev.is_none());
+            assert_ne!(old.op_id, new.op_id);
+            assert_eq!(old.blob.updated_at, new.blob.updated_at);
+            let archived: Option<String> = s.connection.query_row(
+                "SELECT parent_op_id FROM sync_outbox WHERE op_id=?1 AND state LIKE 'rebased:%'",
+                [&old.op_id], |row| row.get(0),
+            )?;
+            assert_eq!(archived, old.parent_op_id);
+        }
+        drop(s);
+        let reopened = LocalStore::open(&dir.path().join("a.db"))?;
+        assert!(!reopened.begin_sync_epoch_requeued("new")?);
+        assert_eq!(serde_json::to_value(reopened.outgoing()?)?, serde_json::to_value(after)?);
+        assert!(reopened.legacy_fetch_cursor().is_err());
         Ok(())
     }

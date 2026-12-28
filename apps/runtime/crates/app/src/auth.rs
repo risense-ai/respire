@@ -2,7 +2,7 @@
 //!
 //! Read/write session.json, unlock, register, login. Register = key material + server-issued token;
 //! login = verify existing key material and fill in a token. Crypto domain is separate from auth:
-//!   unlocking the local library uses session pass (KEK chain); server auth uses PBKDF2(pass, deterministic auth_salt).
+//!   legacy decryption uses the KEK chain. Structured local readiness is independent of the vault.
 
 use std::path::PathBuf;
 
@@ -99,9 +99,16 @@ pub fn load_local_session() -> Result<SessionKeys> {
     load_local_session_with_owner().map(|(keys, _)| keys)
 }
 
+#[cfg(test)]
+thread_local! {
+    static VAULT_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Unlock keys and retain the profile-owner alias from the same file snapshot.
 /// This is local configuration identity, not proof of remote account authentication.
 pub fn load_local_session_with_owner() -> Result<(SessionKeys, Option<String>)> {
+    #[cfg(test)]
+    VAULT_LOADS.with(|count| count.set(count.get() + 1));
     if !crate::credential_io::is_private_control() && !cfg!(any(test, feature = "test-support")) {
         let supplied = runtime_library::verified_session(&crate::service::data_dir().canonicalize()?)?
             .ok_or_else(|| anyhow::Error::new(
@@ -202,12 +209,6 @@ pub fn with_runtime_session_owner<T>(
     with_runtime_library(canonical_profile, |owner, epoch, _| action(owner, epoch))
 }
 
-fn current_runtime_session(session: &RuntimeSession, profile: &std::path::Path) -> Result<bool> {
-    Ok(session.profile == profile
-        && crate::service::data_dir().canonicalize()? == profile
-        && session.session == session_digest(&read_session_json()?)?)
-}
-
 #[path = "auth/recall.rs"]
 mod recall;
 #[path = "auth/deepen.rs"]
@@ -215,6 +216,8 @@ mod deepen;
 pub use deepen::PlannedOutline;
 #[path = "auth/runtime_library.rs"]
 mod runtime_library;
+pub(crate) use runtime_library::{sync_keys, sync_session, sync_parent};
+pub use runtime_library::{open_runtime_library, runtime_vault_available, sync_readiness, RuntimeStartup};
 pub use runtime_library::{open_runtime_model_switch_row, with_runtime_library, ModelSwitchVault, RuntimeLibrary};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use runtime_library::{valid_device_space_name, DeviceSpaceAuthorityChanged, DeviceSpacePatch, DeviceSpaceRetirement};
@@ -226,8 +229,16 @@ pub use runtime_memory::RuntimeMemoryPage;
 mod organize_split;
 
 pub fn clear_runtime_session() -> Result<()> {
+    clear_selected_session(None)
+}
+
+pub(crate) fn clear_selected_session(expected: Option<uuid::Uuid>) -> Result<()> {
     // Match unlock's session-then-provider lock order through both updates.
     let mut current = RUNTIME_SESSION.lock().map_err(|_| anyhow!("runtime session lock poisoned"))?;
+    if let Some(epoch) = expected {
+        anyhow::ensure!(current.as_ref().is_some_and(|session| session.authority_epoch == epoch),
+            "stale sync session");
+    }
     *current = None;
     crate::credential_io::supply_credentials(Vec::new())?;
     Ok(())

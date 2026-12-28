@@ -182,10 +182,28 @@ impl MemoryEngine {
         Ok(stored)
     }
 
+    /// Authenticate a received body without normalizing tags or replacing its parent
+    /// with a device-local projection. Empty tombstones have no payload.
+    pub fn open_record(keys: &SessionKeys, stored: &StoredMemory) -> Result<LocalRecord> {
+        let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)
+            .context("payload authentication failed")?;
+        let payload: PayloadV2 = serde_json::from_str(&plaintext).map_err(payload_parse_error)?;
+        // Inbound extensions are opaque data. Only outbound edits require known fields.
+        validate_known_metadata(&payload.kind, &payload.metadata)
+            .context("invalid payload metadata")?;
+        Ok(LocalRecord {
+            id: stored.id.clone(),
+            user: stored.user.clone(),
+            updated_at: stored.updated_at.clone(),
+            deleted: stored.deleted,
+            payload,
+        })
+    }
+
     pub fn payload_parent(keys: &SessionKeys, stored: &StoredMemory) -> Result<String> {
         let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let payload: PayloadV2 =
-            serde_json::from_str(&payload_json).context("payload parse failed")?;
+            serde_json::from_str(&payload_json).map_err(payload_parse_error)?;
         Ok(payload.parent_id)
     }
 
@@ -213,7 +231,7 @@ impl MemoryEngine {
         }
         let normalize = |b: &StoredMemory| -> Result<serde_json::Value> {
             let text = keys.decrypt_content(&b.ciphertext, &b.nonce)?;
-            let mut payload: serde_json::Value = serde_json::from_str(&text)?;
+            let mut payload: serde_json::Value = serde_json::from_str(&text).map_err(payload_parse_error)?;
             let object = payload
                 .as_object_mut()
                 .ok_or_else(|| anyhow::anyhow!("invalid encrypted payload"))?;
@@ -230,9 +248,9 @@ impl MemoryEngine {
         content: Option<&str>,
     ) -> Result<()> {
         let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let typed: PayloadV2 = serde_json::from_str(&plaintext).context("payload parse failed")?;
+        let typed: PayloadV2 = serde_json::from_str(&plaintext).map_err(payload_parse_error)?;
         validate_metadata(&typed.kind, &typed.metadata, &typed.unknown_fields)?;
-        let mut payload: serde_json::Value = serde_json::from_str(&plaintext)?;
+        let mut payload: serde_json::Value = serde_json::from_str(&plaintext).map_err(payload_parse_error)?;
         let object = payload
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("invalid encrypted payload"))?;
@@ -257,7 +275,7 @@ impl MemoryEngine {
     pub fn reseal_edges(keys: &SessionKeys, stored: &StoredMemory, stamp: &str,
         edit: impl FnOnce(&mut PayloadV2)) -> Result<StoredMemory> {
         let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let mut payload: PayloadV2 = serde_json::from_str(&plaintext).context("payload parse failed")?;
+        let mut payload: PayloadV2 = serde_json::from_str(&plaintext).map_err(payload_parse_error)?;
         validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
         let mut expected = payload.clone();
         edit(&mut payload);
@@ -286,7 +304,7 @@ impl MemoryEngine {
     ) -> Result<StoredMemory> {
         let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let mut payload: PayloadV2 =
-            serde_json::from_str(&payload_json).context("payload parse failed")?;
+            serde_json::from_str(&payload_json).map_err(payload_parse_error)?;
         validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
         payload.parent_id = new_parent.to_owned();
         payload.updated_at = updated_at.to_owned();
@@ -304,7 +322,7 @@ impl MemoryEngine {
     pub fn open(keys: &SessionKeys, stored: &StoredMemory) -> Result<MemoryEntry> {
         let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let payload: PayloadV2 =
-            serde_json::from_str(&payload_json).context("payload parse failed")?;
+            serde_json::from_str(&payload_json).map_err(payload_parse_error)?;
         // Historical reparenting could update the local column before the envelope.
         let mut payload = payload;
         payload.parent_id.clone_from(&stored.local_parent_id);
@@ -346,9 +364,18 @@ pub fn reembed_embedding<E: Embedder>(keys: &SessionKeys, embedder: &E, stored: 
     Ok((prepared.artifact, String::new()))
 }
 
+// Serde errors can quote decrypted values in the source chain of a sync error.
+fn payload_parse_error(_: serde_json::Error) -> anyhow::Error {
+    anyhow::anyhow!("payload parse failed")
+}
+
 fn validate_metadata(kind: &str, metadata: &super::model::MemoryMeta,
     unknown_fields: &super::model::ExtraFields) -> Result<()> {
     super::model::metadata::validate_extra_fields(unknown_fields)?;
+    validate_known_metadata(kind, metadata)
+}
+
+fn validate_known_metadata(kind: &str, metadata: &super::model::MemoryMeta) -> Result<()> {
     metadata.validate()?;
     let kind = Kind::from_payload(kind, metadata.memory_contract).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(metadata.memory_contract != 0 || !matches!(kind, Kind::Hypothesis | Kind::Reflection | Kind::SelfNote),
@@ -358,7 +385,7 @@ fn validate_metadata(kind: &str, metadata: &super::model::MemoryMeta,
 
 pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()> {
     let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-    let payload: PayloadV2 = serde_json::from_str(&payload_json).context("payload parse failed")?;
+    let payload: PayloadV2 = serde_json::from_str(&payload_json).map_err(payload_parse_error)?;
     Kind::from_payload(&payload.kind, payload.metadata.memory_contract).map_err(anyhow::Error::msg)?;
     project_payload(stored, payload);
     Ok(())

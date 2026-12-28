@@ -115,17 +115,25 @@ pub fn build_classify_backend(
     Ok(backend)
 }
 
-/// Compare decision inputs without read-only access/heat counters or derived indexes.
-pub fn classify_source_revision(memories: &[respire_app::StoredMemory]) -> serde_json::Value {
-    let mut ordered: Vec<&respire_app::StoredMemory> = memories.iter().collect();
-    ordered.sort_by(|left, right| left.id.cmp(&right.id));
-    serde_json::Value::Array(ordered.into_iter().map(|memory| serde_json::json!({
-        "id": memory.id, "user": memory.user, "ciphertext": memory.ciphertext,
-        "nonce": memory.nonce, "updated_at": memory.updated_at, "deleted": memory.deleted,
-        "parent_id": memory.local_parent_id, "title": memory.local_title,
-        "kind": memory.local_kind, "tags": memory.local_tags,
-        "content_head": memory.local_content_head, "importance": memory.local_importance,
-    })).collect())
+/// Validate against the exact input IDs before any automatic reparenting.
+pub fn valid_classification(ids: &std::collections::HashSet<String>, actions: &[classify::Action]) -> bool {
+    let mut changed = std::collections::HashSet::new();
+    actions.iter().all(|action| {
+        ids.contains(&action.id) && changed.insert(&action.id) && action.id != action.parent_id
+            && (action.parent_id.is_empty() || ids.contains(&action.parent_id))
+    })
+}
+
+pub fn apply_classification(store: &LocalStore, revision: &str, actions: &[classify::Action]) -> Result<()> {
+    store.write_transaction(|| {
+        if store.memory_revision()? != revision {
+            return Err(respire_app::transport::local::MemorySourceChanged.into());
+        }
+        for action in actions {
+            respire_app::service::reparent(store, &action.id, &action.parent_id)?;
+        }
+        Ok(())
+    })
 }
 
 /// JEV API key: TYPESAFE_API_KEY env first, then api_key in <data-dir>/classify.json.
@@ -162,14 +170,11 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
     if json_flag {
         set_json_mode(true);
     }
-    let store = build_local()?;
-    let all = store.all(true)?;
-    let by_id: std::collections::HashMap<&str, &respire_app::StoredMemory> = all
-        .iter()
-        .filter(|m| !m.deleted)
-        .map(|m| (m.id.as_str(), m))
-        .collect();
-    let active: Vec<&respire_app::StoredMemory> = all.iter().filter(|m| !m.deleted).collect();
+    let store = selected_store()?;
+    let (_, records, _) = store.resident_delta(None, &store.active_generation_key()?)?;
+    let active: Vec<_> = records.iter().map(|(memory, _)| memory).collect();
+    let by_id: std::collections::HashMap<_, _> = active.iter()
+        .map(|&memory| (memory.id.as_str(), memory)).collect();
 
     // 1. orphans
     let orphans: Vec<&&respire_app::StoredMemory> = active
@@ -248,49 +253,22 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
     };
     let max_depth = active.iter().map(|m| depth(&m.id)).max().unwrap_or(0);
     // 6. Procedure template gaps: skill entries should read as a manual, not an essay.
-    //    Needs the body, so decryption is best-effort: a locked store reports `skipped` instead of failing audit.
-    let skills: Vec<&&respire_app::StoredMemory> = active
-        .iter()
-        .filter(|m| m.local_kind == "skill")
-        .collect();
-    // 7. Hot but untyped: frequently recalled, not a skill, and reads like a manual.
-    //    Advisory for tidy only - the AI decides whether it is worth an upgrade.
-    let hot_candidates: Vec<&&respire_app::StoredMemory> = active
-        .iter()
-        .filter(|m| {
-            m.local_kind != "skill" && m.local_recall_count >= skill::HOT_RECALL_THRESHOLD
-        })
-        .collect();
-    let bodies = if skills.is_empty() && hot_candidates.is_empty() {
-        None
-    } else {
-        build_session().ok()
-    };
-    let mut skill_gaps: Vec<(String, String, Vec<&'static str>)> = Vec::new();
-    let mut hot_untyped: Vec<(String, String, i64)> = Vec::new();
-    if let Some(session) = &bodies {
-        for m in &skills {
-            if let Ok(full) = MemoryEngine::open(session, m) {
-                let missing = skill::missing_sections(&full.content);
-                if !missing.is_empty() {
-                    skill_gaps.push((m.id.clone(), m.local_title.clone(), missing));
-                }
-            }
+    let mut skill_gaps = Vec::new();
+    let mut hot_untyped = Vec::new();
+    for (m, full) in &records {
+        let skill_entry = m.local_kind == "skill";
+        if !skill_entry && m.local_recall_count < skill::HOT_RECALL_THRESHOLD {
+            continue;
         }
-        for m in &hot_candidates {
-            if let Ok(full) = MemoryEngine::open(session, m) {
-                if skill::looks_operational(&full.content) {
-                    hot_untyped.push((
-                        m.id.clone(),
-                        m.local_title.clone(),
-                        m.local_recall_count,
-                    ));
-                }
+        if skill_entry {
+            let missing = skill::missing_sections(&full.content);
+            if !missing.is_empty() {
+                skill_gaps.push((m.id.clone(), m.local_title.clone(), missing));
             }
+        } else if skill::looks_operational(&full.content) {
+            hot_untyped.push((m.id.clone(), m.local_title.clone(), m.local_recall_count));
         }
     }
-    let skill_gaps_skipped = !skills.is_empty() && bodies.is_none();
-    let hot_untyped_skipped = !hot_candidates.is_empty() && bodies.is_none();
     // 8. Procedures whose latest three runs all failed: doc says "keep it" but it is broken.
     let failing_skills = store.failing_skills(3)?;
 
@@ -303,10 +281,10 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
             "same_title_groups": same_title.len(), "truncated_titles": truncated.len(),
             "max_depth": max_depth,
             "skill_template_gaps": skill_gaps.len(),
-            "skill_template_gaps_skipped": skill_gaps_skipped,
+            "skill_template_gaps_skipped": false,
             "failing_skills": failing_skills.len(),
             "hot_untyped": hot_untyped.len(),
-            "hot_untyped_skipped": hot_untyped_skipped,
+            "hot_untyped_skipped": false,
         });
         let mut result = ResultEnvelope::new(
             "audit",
@@ -393,11 +371,7 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
             } else {
                 OutputStatus::Warn
             },
-            if skill_gaps_skipped {
-                "skipped (locked)".to_owned()
-            } else {
-                skill_gaps.len().to_string()
-            },
+            skill_gaps.len().to_string(),
         ),
         OutputItem::new(
             "failing skills",
@@ -411,11 +385,7 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
         OutputItem::new(
             "hot untyped",
             OutputStatus::Ok,
-            if hot_untyped_skipped {
-                "skipped (locked)".to_owned()
-            } else {
-                hot_untyped.len().to_string()
-            },
+            hot_untyped.len().to_string(),
         ),
     ];
     items.extend(orphans.iter().map(|m| {
@@ -484,7 +454,7 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
     let mut result = ResultEnvelope::new(
         "audit",
         status,
-        serde_json::json!({"total_active":active.len(),"orphans":orphans.len(),"invalid_importance":bad_imp.len(),"same_title_groups":same_title.len(),"truncated_titles":truncated.len(),"max_depth":max_depth,"skill_template_gaps":skill_gaps.len(),"skill_template_gaps_skipped":skill_gaps_skipped,"failing_skills":failing_skills.len()}),
+        serde_json::json!({"total_active":active.len(),"orphans":orphans.len(),"invalid_importance":bad_imp.len(),"same_title_groups":same_title.len(),"truncated_titles":truncated.len(),"max_depth":max_depth,"skill_template_gaps":skill_gaps.len(),"skill_template_gaps_skipped":false,"failing_skills":failing_skills.len()}),
         items,
     );
     result.actions.push("audit --json".into());
@@ -493,29 +463,10 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
 }
 
 pub fn run_repack() -> Result<()> {
-    let session = build_session()?;
-    let store = build_local()?;
-    let fixed = store.write_transaction(|| {
-        let mut pending = Vec::new();
-        for stored in store.all(true)? {
-            let payload_parent = MemoryEngine::payload_parent(&session, &stored)?;
-            if payload_parent != stored.local_parent_id {
-                respire_app::metadata_gate::ensure_write(&store, &MemoryEngine::open(&session, &stored)?)?;
-                pending.push(stored);
-            }
-        }
-        for stored in &pending {
-            let out = MemoryEngine::reseal_parent(
-                &session,
-                stored,
-                &stored.local_parent_id,
-                &stored.updated_at,
-            )?;
-            store.put_inner(&out, true)?;
-        }
-        Ok(pending.len())
-    })?;
-    schedule_autosync();
+    let store = selected_store()?;
+    // Structured records have one parent field. There is no second copy to reseal.
+    anyhow::ensure!(store.has_structured_records()?, "structured store required");
+    let fixed = 0;
     emit_result(ResultEnvelope::new(
         "repack",
         OutputStatus::Ok,

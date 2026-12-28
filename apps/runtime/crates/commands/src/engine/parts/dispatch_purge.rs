@@ -1,9 +1,7 @@
 {
-            let store = build_local()?;
-            // Hard-delete must handle **already-forgotten tombstones** (purge's point is to clear tombstone ciphertext) -
-            // resolve_prefix always filter(!deleted), so this path uses a dedicated include-deleted resolver.
+            let store = selected_store()?;
             let full = resolve_prefix_incl_deleted(&store, &id)?;
-            let purged = store.purge_entry(&full)?;
+            let purged = store.purge_memory_exact(&full)?;
             report_orphans(&store, "purge");
             let status = if purged {
                 OutputStatus::Ok

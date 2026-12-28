@@ -184,7 +184,6 @@ pub fn portrait_material_from_store(store: &LocalStore, limit: usize) -> Result<
 
 pub fn tree_material_from_store(
     store: &LocalStore,
-    keys: &SessionKeys,
     prefix: &str,
 ) -> Result<TreeMaterial> {
     let all = store.all(false)?;
@@ -193,8 +192,8 @@ pub fn tree_material_from_store(
     let mut entries: Vec<MemoryEntry> = all
         .iter()
         .filter(|m| members.contains(&m.id))
-        .filter_map(|s| MemoryEngine::open(keys, s).ok())
-        .collect();
+        .map(|row| local_memory::read(store, &row.id)?.context("missing subtree member"))
+        .collect::<Result<_>>()?;
     entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let mut md = String::new();
     md.push_str("# rsrs subtree material\n\n");

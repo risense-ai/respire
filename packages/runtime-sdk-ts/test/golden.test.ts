@@ -10,6 +10,42 @@ function fixture(name: string): string {
   return readFileSync(new URL(name, root), "utf8");
 }
 
+test("explicit library creation sends the authenticated health destination", async () => {
+  const fixtureURL = new URL("../../../test-cases/fixtures/runtime-library-create.json", import.meta.url);
+  const { health, destination, created } = JSON.parse(readFileSync(fixtureURL, "utf8"));
+  const runtime = createRuntimeClient({
+    baseUrl: "http://runtime.invalid",
+    headers: { Authorization: "Bearer fixture" },
+    fetch: async request => {
+      equal(request.headers.get("Authorization"), "Bearer fixture");
+      if (request.method === "GET") return Response.json(health);
+      equal(request.method, "POST");
+      equal(new URL(request.url).pathname, "/v1/library/create");
+      deepEqual(await request.json(), destination);
+      return Response.json(created, { status: 201 });
+    },
+  });
+  const { data } = await runtime.GET("/v1/health");
+  if (!data?.data_dir || data.generation == null) throw new Error("missing destination");
+  equal(data.readiness?.local, "uninitialized");
+  const { instance_id, generation, data_dir } = data;
+  const receipt = await runtime.POST("/v1/library/create", { body: { instance_id, generation, data_dir } });
+  equal(receipt.data?.local, "ready");
+});
+
+test("health negotiates readiness across Runtime generations", async () => {
+  const keyless: Schemas["RuntimeReadiness"] = { local: "ready", migration: "none", sync: "unbound" };
+  for (const name of ["health-legacy.json", "health-readiness.json"]) {
+    const runtime = createRuntimeClient({
+      baseUrl: "http://runtime.invalid",
+      fetch: async () => Response.json(JSON.parse(fixture(name))),
+    });
+    const { data } = await runtime.GET("/v1/health");
+    equal(data?.capabilities.includes("readiness.v1"), name === "health-readiness.json");
+    deepEqual(data?.readiness, name === "health-readiness.json" ? keyless : undefined);
+  }
+});
+
 test("round-trip memory and catalog through the generated route types", async () => {
   const memory = fixture("memory-item.json");
   const catalog = fixture("model-catalog-response.json");

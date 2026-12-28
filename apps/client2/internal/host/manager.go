@@ -264,6 +264,7 @@ type Manager struct {
 	modelMu         sync.Mutex
 	modelDownloads  map[modelVariant]bool
 	localClient     *http.Client
+	migrationMu     sync.Mutex
 	mu              sync.Mutex
 	directRuntime   HealthInfo
 	hostAuthority   runtimeHostAuthority

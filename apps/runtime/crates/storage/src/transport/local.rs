@@ -31,7 +31,11 @@ pub use migration_backup::RestoreOutcome;
 mod backup_export_source;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use backup_export_source::{BackupExportCopy, BackupExportSource};
+mod migration_manifest;
 mod startup_schema;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use startup_schema::upgrade::PreviewUpgrade;
+pub use sync::pending_conversion::Binding as PreviewBinding;
 mod witness;
 pub use witness::{WitnessReport,witness_checkpoint_file,register_witness_functions};
 mod conflicts;
@@ -40,8 +44,9 @@ pub use conflict_metadata::{ConflictMetadata, ConflictMetadataState};
 mod grants;
 pub use grants::MissingGrantRoot;
 mod retrieval;
+mod record_index;
 mod model_switch_shadow;
-pub use model_switch_shadow::ModelSwitchArtifact;
+pub use model_switch_shadow::{ModelSwitchArtifact, RecordCandidateBatch};
 mod resident;
 pub use resident::MemorySourceChanged;
 mod related;
@@ -50,7 +55,7 @@ pub use revision::read_memory_revision;
 mod review;
 pub use review::ReviewHistoryRow;
 mod review_snapshot;
-pub use review_snapshot::ReviewSnapshot;
+pub use review_snapshot::{RecallDelta, ReviewSnapshot};
 mod scoped_metadata;
 pub use scoped_metadata::{ScopedQueryLogRow, ScopedReviewRow};
 mod sync;
@@ -141,6 +146,15 @@ pub fn is_sqlite_busy(error: &anyhow::Error) -> bool {
 }
 
 impl LocalStore {
+    /// Unit probes that install just one migration step have no published version.
+    #[cfg(test)]
+    fn reopen_partial_fixture(path: &Path) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        witness::register_witness_functions(&connection)?;
+        connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+        Ok(Self { connection })
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_model_default(path, || Ok(None))
     }
@@ -157,7 +171,10 @@ impl LocalStore {
         let mut store = Self { connection: startup_schema::open(path, initial_model)? };
         status_snapshot::observe(&mut store.connection);
         invalidate_status_snapshot();
-        store.maintain_sync_storage()?;
+        let version = schema_version::supported_through(&store.connection, schema_version::PREVIEW)?;
+        if version != schema_version::PREVIEW {
+            store.maintain_sync_storage()?;
+        }
         Ok(store)
     }
 
@@ -178,18 +195,19 @@ impl LocalStore {
                 respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
             }
         }
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        if budget.is_some() {
-            flags |= OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut connection = Connection::open_with_flags(path, flags)
         .with_context(|| {
             format!("failed to open initialized local memory db: {}", path.display())
         })?;
-        schema_version::require_supported(&connection)?;
+        connection.busy_timeout(budget.unwrap_or(std::time::Duration::from_secs(30)))?;
+        if !startup_schema::preview_current(&connection)? {
+            Self::require_legacy_generation(&connection)?;
+        }
         witness::register_witness_functions(&connection)?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
-        connection.busy_timeout(budget.unwrap_or(std::time::Duration::from_secs(30)))?;
         connection
             .prepare("SELECT seq, op_id, state FROM sync_outbox LIMIT 0")
             .context("runtime library schema is not initialized")?;
@@ -208,10 +226,14 @@ impl LocalStore {
         }
         let connection = Connection::open_with_flags(
             path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         ).with_context(|| format!("failed to open read-only memory db: {}", path.display()))?;
         connection.busy_timeout(timeout)?;
-        schema_version::require_supported(&connection)?;
+        if !startup_schema::preview_current(&connection)? {
+            Self::require_legacy_generation(&connection)?;
+        }
         witness::register_witness_functions(&connection)?;
         Ok(Self { connection })
     }
@@ -404,18 +426,9 @@ impl LocalStore {
             .map_err(Into::into)
     }
 
-    /// Live rows pending a vector: embedding column empty (not yet embedded on this machine).
-    /// Called after cross-device sync — remote only syncs ciphertext; this machine recomputes vectors with its own model (frozen 2026-09-14).
+    /// Live rows missing an artifact for their current source and active generation.
     pub fn missing_embedding(&self) -> Result<Vec<StoredMemory>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
-                 kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
-             FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source=memories.ciphertext AND a.model=?1)",
-        )?;
-        let rows = statement.query_map([self.active_generation_key()?], Self::row_to_memory)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        self.fetch_pending_candidate_batch(&self.active_generation_key()?, i64::MAX as usize)
     }
 
     /// Clear dirty (called after a successful push).
@@ -503,9 +516,14 @@ impl LocalStore {
 mod diagnostics;
 mod query_log_daily;
 mod entries;
+mod record_conversion;
 mod schema;
-#[cfg(test)]
 mod structured_record;
+mod structured_lifecycle;
+mod store_scope;
+mod portable;
+pub use portable::{export_portable, restore_portable_offline, sanitize_detached_backup};
+pub use store_scope::StoreScope;
 
 #[cfg(test)]
 use schema::migrate;

@@ -10,11 +10,11 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 use crate::review_approval::{OpaqueApproval, ReviewAuthority, ReviewBinding};
-use crate::transport::{
-    local::{LocalStore, ReviewHistoryRow},
-    MemoryTransport,
-};
-use crate::{MemoryEngine, SessionKeys, StoredMemory};
+use crate::transport::local::{LocalStore, ReviewHistoryRow};
+use crate::StoredMemory;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +112,6 @@ pub fn now() -> String {
 }
 
 pub struct ReviewService<'a> {
-    keys: &'a SessionKeys,
     store: &'a LocalStore,
     owner: &'a str,
 }

@@ -1,5 +1,5 @@
 {
-            let store = build_local()?;
+            let store = selected_store()?;
             let text = std::fs::read_to_string(&file)
                 .map_err(|e| anyhow!("failed to read {file}: {e}"))?;
             let items: Vec<serde_json::Value> =

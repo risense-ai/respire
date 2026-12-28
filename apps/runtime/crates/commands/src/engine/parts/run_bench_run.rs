@@ -24,12 +24,11 @@ pub fn run_bench_run(
         None => None,
     };
 
-    let session = build_session()?;
     let store = build_local()?;
-    let (candidates, index_pending, resident) = respire_app::resident::recall_catalog(&session, &store)?;
-    let _resident_scope = resident.enter();
-    let active_ids: std::collections::HashSet<String> =
-        candidates.iter().map(|m| m.id.clone()).collect();
+    let owner = store.local_owner()?;
+    let source = respire_app::review::ReviewService::new(&store, &owner)?.recall_source()?;
+    let index_pending = source.pending();
+    let active_ids = source.active_ids();
     let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
 
     // Expected-id check: warn when not in the active store (deleted/merged) - those cases fail forever
@@ -54,7 +53,7 @@ pub fn run_bench_run(
             }
         }
         let started = std::time::Instant::now();
-        let (ranked, _, fallback, _, _, _) = recall_select::recall(&session, &embedder, &candidates, &q, &store, None, None, None)?;
+        let (ranked, _, fallback, _, _, _) = recall_select::recall(&source, &embedder, &q, &store, None, None, None)?;
         latency.push(started.elapsed().as_micros());
         selector_fallbacks += usize::from(fallback.is_some());
         let ids: Vec<String> = ranked.iter().map(|r| r.entry.id.clone()).collect();
@@ -95,7 +94,7 @@ pub fn run_bench_run(
         ts: chrono::Utc::now().to_rfc3339(),
         evalset: file.to_owned(),
         topk,
-        n_entries: candidates.len(),
+        n_entries: source.active_ids().len(),
         params,
         metrics: metrics.clone(),
         results,
@@ -337,9 +336,10 @@ pub fn run_classify(
     rounds: usize,
 ) -> Result<()> {
     let generation = rpc::sync_generation();
-    let (store, memories, selected_root, backend, session) =
+    let (store, memories, selected_root, backend, source_revision) =
         rpc::foreground_phase(generation, || {
             let store = build_local()?;
+            let revision = store.memory_revision()?;
             let memories = store.all(false)?;
             let selected_root = root
                 .map(|prefix| respire_app::service::resolve_prefix(&memories, prefix))
@@ -351,14 +351,8 @@ pub fn run_classify(
                     api_base, model, dry_run, ds, backend,
                 )?)
             };
-            let session = if auto && !dry_run && !plan {
-                Some(build_session()?)
-            } else {
-                None
-            };
-            Ok((store, memories, selected_root, backend, session))
+            Ok((store, memories, selected_root, backend, revision))
         })?;
-    let source_revision = classify_source_revision(&memories);
     let mode = if plan {
         "preview"
     } else if auto {
@@ -386,49 +380,11 @@ pub fn run_classify(
 
     rpc::foreground_phase(generation, || Ok(()))?;
     let mut applied = 0usize;
-    if let Some(session) = session.as_ref() {
+    if auto && !dry_run && !plan {
+        let ids = memories.iter().map(|row| row.id.clone()).collect();
+        anyhow::ensure!(valid_classification(&ids, &result.actions), "invalid classification actions");
         applied = rpc::foreground_phase(generation, || {
-            let current = store.all(false)?;
-            anyhow::ensure!(
-                classify_source_revision(&current) == source_revision,
-                "memory data changed during classification; retry against the current library"
-            );
-            let ids: std::collections::HashSet<&str> =
-                current.iter().map(|memory| memory.id.as_str()).collect();
-            let mut changed = std::collections::HashSet::new();
-            for action in &result.actions {
-                anyhow::ensure!(
-                    ids.contains(action.id.as_str()),
-                    "classification refers to a missing memory: {}",
-                    action.id
-                );
-                anyhow::ensure!(
-                    action.parent_id.is_empty() || ids.contains(action.parent_id.as_str()),
-                    "classification refers to a missing parent: {}",
-                    action.parent_id
-                );
-                anyhow::ensure!(
-                    changed.insert(action.id.as_str()),
-                    "classification returned duplicate actions for {}",
-                    action.id
-                );
-                anyhow::ensure!(
-                    action.id != action.parent_id,
-                    "classification cannot attach a memory to itself"
-                );
-            }
-            store.write_transaction(|| {
-                let current = store.all(false)?;
-                for action in &result.actions {
-                    let row = current.iter().find(|row| row.id == action.id)
-                        .ok_or_else(|| anyhow!("classification memory disappeared: {}", action.id))?;
-                    respire_app::metadata_gate::ensure_write(&store, &MemoryEngine::open(session, row)?)?;
-                }
-                for action in &result.actions {
-                    respire_app::service::reparent(&store, &action.id, &action.parent_id)?;
-                }
-                Ok(())
-            })?;
+            apply_classification(&store, &source_revision, &result.actions)?;
             if !result.actions.is_empty() {
                 respire_app::service::counter_reset(
                     &respire_app::service::maintenance_path(),

@@ -111,6 +111,9 @@ async fn purge(
             if service::off_mode() {
                 return Err(off_problem());
             }
+            if store.updated_at_of(&id).map_err(write_failure)?.is_none() {
+                return Err(missing_memory());
+            }
             if !admit_device_write(ctx, admission) {
                 return Err(if ctx.scope.bearer_is_current() {
                     transport::unavailable()

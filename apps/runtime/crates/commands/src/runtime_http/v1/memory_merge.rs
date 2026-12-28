@@ -8,7 +8,7 @@ use respire_app::{
 use respire_protocol::LocalRecord;
 
 fn entry(id: &str) -> MemoryEntry {
-    let mut row = new_entry("author".into(), id.into(), "界".repeat(501) + "tail");
+    let mut row = new_entry("author".into(), id.into(), "\u{754c}".repeat(501) + "tail");
     row.id = id.into();
     row
 }
@@ -17,8 +17,7 @@ fn entry(id: &str) -> MemoryEntry {
 fn keyless_merge_preserves_evidence_and_rolls_back_receipt_failure() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.db");
-    let store = LocalStore::open(&path)?;
-    store.install_structured_source()?;
+    let store = crate::test_store::create(&path, "route")?;
     let mut a = entry("a");
     a.see_also = vec!["peer".into()];
     let mut b = entry("b");
@@ -98,8 +97,7 @@ fn keyless_merge_preserves_evidence_and_rolls_back_receipt_failure() -> Result<(
 #[test]
 fn keyless_relations_reject_competition_and_remove_reverse_edges() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = LocalStore::open(&dir.path().join("test.db"))?;
-    store.install_structured_source()?;
+    let store = crate::test_store::create(&dir.path().join("test.db"), "route")?;
     let mut first = entry("first");
     first.supersedes = "base".into();
     first.see_also.push("base".into());

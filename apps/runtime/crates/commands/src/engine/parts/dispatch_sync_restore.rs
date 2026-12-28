@@ -1,12 +1,12 @@
 {
-            let session = sync_phase(build_session)?;
             let local = sync_phase(build_local)?;
+            let binding = sync_phase(|| BoundSync::open(&local))?;
             let id = match sync_phase(|| {
-                local.restore_sync_version(&session, op_id.as_deref(), rev, epoch.as_deref())
+                local.restore_sync_version(&binding.keys, op_id.as_deref(), rev, epoch.as_deref())
             }) {
                 Ok(id) => id,
                 Err(error) if error.is::<respire_app::transport::local::SyncVersionNotFound>() => {
-                    let transport = sync_phase(build_remote)?;
+                    let transport = &binding.remote;
                     let cap = transport
                         .capabilities()?
                         .ok_or_else(|| anyhow!("server does not support revision history"))?;
@@ -14,7 +14,7 @@
                         anyhow::bail!("the server no longer retains the requested sync epoch");
                     }
                     let change = read_remote_sync_history(
-                        &transport,
+                        &binding,
                         &cap.epoch,
                         None,
                         op_id.as_deref(),
@@ -34,7 +34,7 @@
                     sync_phase(|| {
                         local.cache_history(&page)?;
                         local.restore_sync_version(
-                            &session,
+                            &binding.keys,
                             op_id.as_deref(),
                             rev,
                             epoch.as_deref(),

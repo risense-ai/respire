@@ -1,7 +1,7 @@
 /// Existing-library analysis (read-only; does not touch the store).
 pub fn defrag_report(min: f32, top: usize) -> Result<crate::memory::defrag::Report> {
     let app = App::open()?;
-    let list = tree_scope_list(&app.store.all(false)?);
+    let list = tree_scope_list(&app.store.retrieval_delta(None)?.1);
     require_candidates_ready(&app.store, &list)?;
     crate::memory::defrag::analyze(&list, min).map(|mut r| {
         r.clusters.truncate(top);
@@ -106,7 +106,7 @@ impl App {
     /// strictly above the parent's marks), never on recall_count.
     pub fn tree_float(&self, go: bool, min_hits: i64) -> Result<TreeFloatReport> {
         let revision = self.store.memory_revision()?;
-        let all = self.store.all(false)?;
+        let all = self.store.retrieval_delta(None)?.1;
         require_candidates_ready(&self.store, &all)?;
         let good_counts = self
             .store
@@ -155,7 +155,7 @@ impl App {
 
     /// Request tree suggestions with a user-selected similarity floor.
     pub fn tree_cure_with_min(&self, top: usize, min_sim: f32) -> Result<TreeCureReport> {
-        let candidates = self.store.all(false)?;
+        let candidates = self.store.retrieval_delta(None)?.1;
         require_candidates_ready(&self.store, &candidates)?;
         respire_core_sdk::execute(
             "tree_cure",

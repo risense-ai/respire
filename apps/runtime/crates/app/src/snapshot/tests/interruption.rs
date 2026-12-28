@@ -9,7 +9,7 @@
                 for result in [
                     crate::service::open_store().map(|_| ()),
                     crate::service::open_store_with_profile().map(|_| ()),
-                    crate::service::initialize_runtime_store().map(|_| ()),
+                    crate::service::create_local_library(&crate::lock::LibraryLock::try_acquire(&root)?).map(|_| ()),
                 ] {
                     let error = result
                         .err()

@@ -1,0 +1,8 @@
+{
+  "status": "ready",
+  "instance_id": "2ab04563-cbc1-442b-8cdd-5e4dfc877011",
+  "generation": 8,
+  "capabilities": ["readiness.v1"],
+  "store_ready": true,
+  "readiness": { "local": "ready", "migration": "none", "sync": "unbound" }
+}

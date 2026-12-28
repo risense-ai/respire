@@ -79,9 +79,21 @@ impl LocalStore {
     }
 
     fn store_resolution(&self, epoch: &str, r: &Resolution) -> Result<()> {
+        anyhow::ensure!(
+            r.seq > 0 && r.head_rev > 0 && r.conflict_rev > 0 && !r.id.is_empty(),
+            "invalid resolution identity"
+        );
+        let mismatch: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_inbox WHERE epoch=?1 AND rev=?2
+               AND (id<>?3 OR status NOT IN ('conflict_saved','legacy_rejected')))
+             OR EXISTS(SELECT 1 FROM sync_resolution_outbox WHERE epoch=?1 AND conflict_rev=?2
+               AND (action<>?5 OR restore_op_id IS NOT ?7 OR (expected_head_rev<>0 AND expected_head_rev<>?6)))
+             OR EXISTS(SELECT 1 FROM sync_resolutions WHERE epoch=?1 AND conflict_rev=?2
+               AND (id<>?3 OR seq<>?4 OR action<>?5 OR head_rev<>?6 OR restore_op_id IS NOT ?7))",
+            params![epoch,r.conflict_rev,r.id,r.seq,r.action,r.head_rev,r.restore_op_id], |row|row.get(0))?;
+        anyhow::ensure!(!mismatch, "resolution evidence mismatch");
         self.connection.execute("INSERT INTO sync_resolutions(epoch,conflict_rev,seq,id,action,head_rev,restore_op_id,processed_at)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(epoch,conflict_rev) DO UPDATE SET seq=excluded.seq,action=excluded.action,
-            head_rev=excluded.head_rev,restore_op_id=excluded.restore_op_id,processed_at=excluded.processed_at",
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(epoch,conflict_rev) DO NOTHING",
             params![epoch,r.conflict_rev,r.seq,r.id,r.action,r.head_rev,r.restore_op_id,r.processed_at])?;
         self.connection.execute(
             "DELETE FROM sync_resolution_outbox WHERE epoch=?1 AND conflict_rev=?2",
@@ -92,12 +104,14 @@ impl LocalStore {
 
     /// Store dispositions and their independent watermark in one local transaction.
     pub fn apply_resolution_page(&self, page: &ResolutionPage) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if self.meta_get("sync_v2_epoch")?.as_deref() != Some(page.epoch.as_str()) {
             bail!("resolution epoch mismatch");
         }
         let previous = self
             .meta_get("sync_v2_resolution_cursor")?
-            .and_then(|v| v.parse::<i64>().ok())
+            .map(|v| v.parse::<i64>())
+            .transpose()?
             .unwrap_or(0);
         if page.cursor < previous
             || page.cursor > page.until
@@ -105,7 +119,6 @@ impl LocalStore {
         {
             bail!("invalid resolution page cursor");
         }
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let mut last = previous;
         for r in &page.resolutions {
             if r.seq <= last || r.seq > page.cursor {
@@ -159,12 +172,30 @@ impl LocalStore {
             bail!("resolution receipt length mismatch");
         }
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            self.meta_get("sync_v2_epoch")?.as_deref() == Some(epoch),
+            "resolution epoch mismatch"
+        );
         for (decision, result) in sent.iter().zip(&reply.results) {
             if decision.conflict_rev != result.conflict_rev {
                 bail!("resolution receipt identity mismatch");
             }
+            let active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_resolution_outbox WHERE epoch=?1 AND conflict_rev=?2
+                    AND action=?3 AND expected_head_rev=?4 AND restore_op_id IS ?5)",
+                params![epoch,decision.conflict_rev,decision.action,decision.expected_head_rev,decision.restore_op_id],
+                |row| row.get(0))?;
+            if !active {
+                continue;
+            }
             match (&*result.outcome, &result.resolution) {
-                ("processed", Some(record)) if record.conflict_rev == decision.conflict_rev => {
+                ("processed", Some(record))
+                    if record.conflict_rev == decision.conflict_rev
+                        && record.action == decision.action
+                        && record.restore_op_id == decision.restore_op_id
+                        && (decision.restore_op_id.is_some()
+                            || record.head_rev == decision.expected_head_rev) =>
+                {
                     self.store_resolution(epoch, record)?
                 }
                 ("stale", None) => {
@@ -199,9 +230,14 @@ impl LocalStore {
         if !eligible {
             return Ok(());
         }
-        let op:String=self.connection.query_row("SELECT op_id FROM sync_outbox WHERE id=?1 AND state='pending' ORDER BY seq DESC LIMIT 1",[id],|r|r.get(0))?;
+        let op: String = self.connection.query_row(
+            "SELECT op_id FROM sync_outbox WHERE seq=(
+                SELECT max(seq) FROM sync_outbox WHERE id=?1) AND state IN ('pending','unsealed')",
+            [id],
+            |row| row.get(0),
+        )?;
         self.connection.execute("INSERT INTO sync_resolution_outbox(epoch,conflict_rev,action,expected_head_rev,restore_op_id)
-            VALUES(?1,?2,?3,0,?4) ON CONFLICT(epoch,conflict_rev) DO UPDATE SET action=excluded.action,restore_op_id=excluded.restore_op_id,expected_head_rev=0",
+            VALUES(?1,?2,?3,0,?4)",
             params![epoch,rev,action,op])?;
         Ok(())
     }
@@ -232,23 +268,18 @@ impl LocalStore {
         if (action == "merge") != content.is_some() {
             bail!("only merge needs --content");
         }
-        let processed: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_resolutions WHERE epoch=?1 AND conflict_rev=?2)",
-            params![epoch, rev],
-            |r| r.get(0),
-        )?;
-        if processed {
-            if action != "keep_current"
-                && !(action == "take_incoming"
-                    && self.processed_conflict_action(epoch, rev)?.as_deref() == Some(action))
-            {
+        if let Some(previous) = self.processed_conflict_action(epoch, rev)? {
+            if previous != action || action == "merge" {
                 bail!("this record is already resolved and no new version was created; use update or sync-restore to change it again");
             }
             tx.commit()?;
             return Ok(());
         }
-        let wire:String=self.connection.query_row("SELECT wire FROM sync_inbox WHERE epoch=?1 AND rev=?2 AND status IN ('conflict_saved','legacy_rejected')",params![epoch,rev],|r|r.get(0))?;
+        let (id,wire): (String,String) = tx.query_row(
+            "SELECT id,wire FROM sync_inbox WHERE epoch=?1 AND rev=?2 AND status IN ('conflict_saved','legacy_rejected')",
+            params![epoch,rev],|r|Ok((r.get(0)?,r.get(1)?)))?;
         let candidate: StoredMemory = serde_json::from_str(&wire)?;
+        anyhow::ensure!(candidate.id == id, "conflict identity mismatch");
         // A retry for the same candidate against the reviewed head reuses the immutable op. A
         // server rejection must not mint a new op_id either, or repeated calls keep piling up
         // conflict_saved history.
@@ -260,7 +291,7 @@ impl LocalStore {
                     JOIN sync_outbox o ON o.op_id=r.restore_op_id
                     WHERE r.epoch=i.epoch AND r.conflict_rev=i.conflict_rev
                     AND r.restore_op_id=i.op_id AND r.action='take_incoming'
-                    AND o.state IN ('pending','applied','conflict_saved'))
+                    AND o.state IN ('pending','unsealed','applied','conflict_saved'))
                  FROM sync_recovery_intents i
                  WHERE i.epoch=?1 AND i.conflict_rev=?2 AND i.head_rev=?3",
                     params![epoch, rev, inspected_head_rev],
@@ -275,6 +306,19 @@ impl LocalStore {
                 return Ok(());
             }
         }
+        let queued: Option<(String,i64)> = tx
+            .query_row(
+                "SELECT action,expected_head_rev FROM sync_resolution_outbox WHERE epoch=?1 AND conflict_rev=?2",
+                params![epoch, rev],
+                |row| Ok((row.get(0)?,row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((previous, expected)) = queued {
+            anyhow::ensure!(
+                previous == "keep_current" && action == previous && expected == inspected_head_rev,
+                "resolution already queued"
+            );
+        }
         let (head_rev, current) = self
             .conflict_head(epoch, &candidate.id)?
             .ok_or_else(|| anyhow::anyhow!("sync the current version first"))?;
@@ -285,17 +329,9 @@ impl LocalStore {
         }
         if action == "keep_current" {
             self.connection.execute("INSERT INTO sync_resolution_outbox(epoch,conflict_rev,action,expected_head_rev) VALUES(?1,?2,'keep_current',?3)
-                ON CONFLICT(epoch,conflict_rev) DO UPDATE SET action=excluded.action,expected_head_rev=excluded.expected_head_rev,restore_op_id=NULL",params![epoch,rev,head_rev])?;
+                ON CONFLICT DO NOTHING",params![epoch,rev,head_rev])?;
         } else {
-            let pending: bool = self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE id=?1 AND state='pending')
-                    OR EXISTS(SELECT 1 FROM memories WHERE id=?1 AND dirty=1)
-                    OR EXISTS(SELECT 1 FROM sync_resolution_outbox r
-                        JOIN sync_outbox o ON o.op_id=r.restore_op_id WHERE r.epoch=?2 AND o.id=?1
-                        AND o.state IN ('pending','applied','conflict_saved'))",
-                params![candidate.id, epoch],
-                |r| r.get(0),
-            )?;
+            self.require_restorable(&candidate.id)?;
             let base: Option<i64> = self
                 .connection
                 .query_row(
@@ -304,9 +340,6 @@ impl LocalStore {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if pending {
-                bail!("current content still has pending local changes or a queued resolution; finish sync first");
-            }
             let undecodable: bool = self.connection.query_row(
                 "SELECT decode_error<>'' FROM sync_remote_heads WHERE id=?1 AND rev=?2",
                 params![candidate.id, head_rev],
@@ -316,12 +349,28 @@ impl LocalStore {
             if recovery && action != "take_incoming" {
                 bail!("current revision is undecodable; inspect a readable candidate and use take-incoming with its current head revision");
             }
-            let mut inspected = current.clone();
-            let preserved_diary = if !recovery && !current.deleted {
+            let structured = self.has_structured_records()?;
+            let preserved_diary = if recovery || current.deleted || base == Some(head_rev) {
+                false
+            } else if structured {
+                // Only the reviewed diary branch may bypass a missing applied base.
+                MemoryEngine::open_record(keys, &current)?
+                    .payload
+                    .importance
+                    == "trivial"
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM memories m JOIN sync_outbox o ON o.id=m.id
+                         JOIN sync_inbox i ON i.op_id=o.op_id AND i.id=m.id
+                         WHERE i.epoch=?1 AND i.rev=?2 AND m.id=?3 AND m.importance='trivial'
+                         AND m.deleted=0 AND o.state='conflict_saved' AND o.updated_at=m.updated_at
+                         AND o.seq=(SELECT max(seq) FROM sync_outbox WHERE id=m.id))",
+                        params![epoch, rev, candidate.id],
+                        |row| row.get(0),
+                    )?
+            } else {
+                let mut inspected = current.clone();
                 crate::hydrate_local(keys, &mut inspected)?;
                 self.protects_diary_working_copy(&inspected)?
-            } else {
-                false
             };
             if base != Some(head_rev) && !recovery && !preserved_diary {
                 bail!("current content is not applied; finish sync first");
@@ -340,21 +389,14 @@ impl LocalStore {
             } else {
                 candidate
             };
-            let deleted = selected.deleted && action == "take_incoming";
-            if selected.ciphertext.is_empty() {
-                if !deleted {
-                    bail!("this version has no mergeable content");
-                }
-                selected.updated_at = stamp;
-            } else {
-                MemoryEngine::prepare_resolution(keys, &mut selected, &stamp, content)?;
-            }
-            selected.deleted = deleted;
-            if !self.put_inner(&selected, true)? {
-                bail!("resolution version was not written");
-            }
+            selected.deleted = selected.deleted && action == "take_incoming";
+            anyhow::ensure!(
+                !selected.ciphertext.is_empty() || selected.deleted,
+                "this version has no mergeable content"
+            );
+            self.write_restoration(&tx, keys, &mut selected, &stamp, content, Some(head_rev))?;
             self.track_restoration(epoch, rev, &selected.id, action)?;
-            if recovery || preserved_diary {
+            if recovery || preserved_diary || action == "take_incoming" {
                 // Only the new, unexposed resolution operation may use the
                 // explicitly inspected head. The working copy's sync_base is
                 // still its last applied revision; server CAS remains required.
@@ -362,12 +404,14 @@ impl LocalStore {
                     "SELECT restore_op_id FROM sync_resolution_outbox WHERE epoch=?1 AND conflict_rev=?2",
                     params![epoch, rev], |r| r.get(0),
                 )?;
-                let changed = self.connection.execute(
-                    "UPDATE sync_outbox SET base_rev=?1 WHERE op_id=?2 AND id=?3
+                if (recovery || preserved_diary) && !structured {
+                    let changed = self.connection.execute(
+                        "UPDATE sync_outbox SET base_rev=?1 WHERE op_id=?2 AND id=?3
                         AND state='pending' AND parent_op_id IS NULL",
-                    params![head_rev, op_id, selected.id],
-                )?;
-                anyhow::ensure!(changed == 1, "recovery operation was not queued safely");
+                        params![head_rev, op_id, selected.id],
+                    )?;
+                    anyhow::ensure!(changed == 1, "recovery operation was not queued safely");
+                }
                 if recovery || action == "take_incoming" {
                     self.connection.execute(
                         "INSERT INTO sync_recovery_intents(epoch,conflict_rev,head_rev,op_id) VALUES(?1,?2,?3,?4)",
@@ -419,9 +463,9 @@ impl LocalStore {
     }
 
     /// A review view contains plaintext only on the user's own client, never on the server.
-    pub fn list_conflicts(
+    pub fn list_conflicts<'k>(
         &self,
-        keys: &SessionKeys,
+        keys: impl Into<Option<&'k SessionKeys>>,
         id: Option<&str>,
         include_processed: bool,
     ) -> Result<Vec<serde_json::Value>> {
@@ -447,10 +491,14 @@ impl LocalStore {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let keys = keys.into();
         let describe = |b: &StoredMemory| -> serde_json::Value {
+            let Some(keys) = keys else {
+                return serde_json::json!({"deleted":b.deleted,"locked":true});
+            };
             match MemoryEngine::open(keys, b) {
                 Ok(entry) => serde_json::json!({"deleted":b.deleted,"entry":entry}),
-                Err(e) => serde_json::json!({"deleted":b.deleted,"decode_error":e.to_string()}),
+                Err(_) => serde_json::json!({"deleted":b.deleted,"decode_error":"version unavailable"}),
             }
         };
         let mut result = Vec::new();

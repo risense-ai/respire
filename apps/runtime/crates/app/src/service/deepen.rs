@@ -15,7 +15,7 @@ pub fn deepen_plan(
     root_prefix: &str,
     min_sim: f32,
 ) -> Result<(String, DeepenPlan)> {
-    let candidates = store.all(false)?;
+    let candidates = store.retrieval_delta(None)?.1;
     let root_id = resolve_prefix(&candidates, root_prefix)?;
     let counts = TreeLinks::new(
         candidates
@@ -53,7 +53,7 @@ pub fn scoped_deepen_plan(
     owner: &str,
     root: Option<&str>,
 ) -> Result<Vec<(String, DeepenPlan)>> {
-    let candidates = store.all(false)?.into_iter()
+    let candidates = store.retrieval_delta(None)?.1.into_iter()
         .filter(|row| row.user == owner && row.local_importance != "trivial")
         .collect::<Vec<_>>();
     let tree = TreeLinks::new(candidates.iter()

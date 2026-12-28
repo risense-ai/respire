@@ -4,39 +4,6 @@ use crate::transport::{
     MemoryTransport,
 };
 
-fn inventory(db: &Connection) -> Result<Value> {
-    let mut digest = Sha256::new();
-    let mut statement = db.prepare("SELECT * FROM sync_outbox ORDER BY seq")?;
-    let columns = statement.column_count();
-    let mut rows = statement.query([])?;
-    let mut count = 0;
-    while let Some(row) = rows.next()? {
-        for index in 0..columns {
-            use rusqlite::types::ValueRef;
-            match row.get_ref(index)? {
-                ValueRef::Null => digest.update(b"N"),
-                ValueRef::Integer(n) => {
-                    digest.update(b"I");
-                    digest.update(n.to_le_bytes());
-                }
-                ValueRef::Text(s) => {
-                    digest.update(b"T");
-                    digest.update((s.len() as u64).to_le_bytes());
-                    digest.update(s);
-                }
-                _ => anyhow::bail!("unexpected outbox column type"),
-            }
-        }
-        count += 1;
-    }
-    let bytes: i64 = db.query_row(
-        "SELECT coalesce(sum(payload),0) FROM dbstat WHERE name='sync_outbox'",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(json!({"history":count,"live_bytes":bytes,"digest":hex::encode(digest.finalize())}))
-}
-
 fn drain(store: &LocalStore) -> Result<Vec<usize>> {
     let mut sizes = Vec::new();
     let mut revision = 0;
@@ -145,3 +112,5 @@ fn perf365_queue() -> Result<()> {
     }
     Ok(())
 }
+
+mod recovery;

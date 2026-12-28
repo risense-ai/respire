@@ -193,7 +193,7 @@ pub fn serve(flags: RuntimeFlags) -> Result<()> {
 }
 
 fn locked_response(request: &RpcRequest) -> Option<RpcResponse> {
-    if !STORE_READY.load(Ordering::Acquire)
+    if !store_ready()
         && !core_config_method(&request.method)
         && !(request.method == "cli.exec" && command_name(&request.args) == Some("status"))
         && !matches!(request.method.as_str(), "runtime.status" | "runtime.stop" | "runtime.result"

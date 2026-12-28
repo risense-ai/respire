@@ -3,7 +3,7 @@
             let Some(new_title) = title.as_ref().filter(|t| !t.trim().is_empty()) else {
                 anyhow::bail!("need --title <new-title> (omitting it would blank the title, so there is no empty default)");
             };
-            let store = build_local()?;
+            let store = selected_store()?;
             // M4: use the shared prefix resolver (used to be exact match; 8-char short id said "not found").
             let full = respire_app::service::resolve_local_id(&store, id.as_str())?;
             let mut old = String::new();

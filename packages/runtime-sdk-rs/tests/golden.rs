@@ -16,7 +16,28 @@ fn assert_roundtrip<T: Serialize + DeserializeOwned>(fixture: &str) {
 }
 
 #[test]
+fn explicit_library_creation() {
+    use respire_runtime_sdk::types::{
+        CreateLocalLibraryResponse, HealthResponse, LocalLibraryDestination,
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../test-cases/fixtures/runtime-library-create.json"
+    ))
+    .expect("valid creation fixture");
+    assert_roundtrip::<HealthResponse>(&fixture["health"].to_string());
+    assert_roundtrip::<LocalLibraryDestination>(&fixture["destination"].to_string());
+    assert_roundtrip::<CreateLocalLibraryResponse>(&fixture["created"].to_string());
+}
+
+#[test]
 fn round_trips_contract_fixtures() {
+    use respire_runtime_sdk::types::HealthResponse;
+    assert_roundtrip::<HealthResponse>(include_str!(
+        "../../../contracts/runtime-api/fixtures/health-legacy.json"
+    ));
+    assert_roundtrip::<HealthResponse>(include_str!(
+        "../../../contracts/runtime-api/fixtures/health-readiness.json"
+    ));
     assert_roundtrip::<ProblemDetails>(include_str!(
         "../../../contracts/runtime-api/fixtures/problem-details.json"
     ));

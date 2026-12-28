@@ -36,19 +36,18 @@ async fn expect_missing(app: &Router, suffix: &str) -> Result<()> {
 }
 
 pub(in super::super) async fn check(app: &Router, root: &Path, local: bool) -> Result<()> {
-    assert!(LocalSpaceNamespace::open_existing(root)?.is_none());
+    assert!(LocalSpaceNamespace::open_existing(root)?.is_some());
     assert_eq!(request(app, "GET", BASE, None).await?.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(create(app, Some("unrelated-fixture-bearer"), json!({"name":"denied"})).await?.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(request(app, "GET", &format!("{BASE}?bad=value"), Some(TOKEN)).await?.status(), StatusCode::BAD_REQUEST);
     assert_eq!(create(app, Some(TOKEN), json!({"name":" ", "role":"editor"})).await?.status(), StatusCode::BAD_REQUEST);
     assert!(list(app).await?.is_empty());
-    assert!(LocalSpaceNamespace::open_existing(root)?.is_none());
 
     service::set_workspace_mode("readonly")?;
     let result = create(app, Some(TOKEN), json!({"name":"read-only forbidden"})).await;
     service::set_workspace_mode("normal")?;
     assert_eq!(result?.status(), StatusCode::FORBIDDEN);
-    assert!(LocalSpaceNamespace::open_existing(root)?.is_none());
+    assert!(list(app).await?.is_empty());
 
     let before = service::data_dir().canonicalize()?;
     let alpha = json_response(create(app, Some(TOKEN), json!({"name":"offline alpha"})).await?, StatusCode::CREATED).await?;
@@ -194,7 +193,7 @@ async fn check_memory_isolation(app: &Router, alpha: &str, beta: &str, local: bo
     assert_ne!(alpha_entry["id"], beta_entry["id"]);
     let written = scoped_outbox_counts(alpha, beta).await?;
     assert_eq!(written.0, empty.0, "device-only writes must leave the parent outbox untouched");
-    assert_eq!([written.1, written.2], [1, 1], "each dirty row belongs only to its child");
+    assert_eq!([written.1, written.2], [0, 0], "unbound child edits must stay off the cloud queue");
     for (space, own) in [(alpha, &alpha_entry), (beta, &beta_entry), (alpha, &alpha_entry)] {
         let reply = request(app, "GET", &format!("{path}?space_id={space}"), Some(TOKEN)).await?;
         let page = json_response(reply, StatusCode::OK).await?;
@@ -376,8 +375,7 @@ async fn check_active_recall(
     let edited = send(app, "PATCH", &saved_path, Some(TOKEN), Some(json!({"content":"updated beta memory"}))).await?;
     assert_eq!(json_response(edited, StatusCode::OK).await?["content"], "updated beta memory");
     let counts_after = scoped_outbox_counts(alpha, beta).await?;
-    assert_eq!((counts_after.0, counts_after.1), (counts_before.0, counts_before.1));
-    assert!(counts_after.2 > counts_before.2);
+    assert_eq!(counts_after, counts_before);
     assert_eq!(send(app, "DELETE", &saved_path, Some(TOKEN), None).await?.status(), StatusCode::NO_CONTENT);
     let reply = request(app, "GET", "/v1/memories", Some(TOKEN)).await?;
     assert_eq!(json_response(reply, StatusCode::OK).await?["items"], json!([persisted_record(beta_entry)?]));
@@ -414,7 +412,7 @@ async fn check_active_recall(
     let alpha_diary = request(app, "GET", &format!("{diary_path}&space_id={alpha}"), Some(TOKEN)).await?;
     assert_eq!(json_response(alpha_diary, StatusCode::OK).await?["entries"], json!([]));
     let counts_after_diary = scoped_outbox_counts(alpha, beta).await?;
-    assert_eq!((counts_after_diary.0, counts_after_diary.1), (counts_before.0, counts_before.1));
+    assert_eq!(counts_after_diary, counts_before);
 
     let restored = send(app, "PATCH", &format!("{BASE}/main"), Some(TOKEN), Some(json!({
         "active":true,

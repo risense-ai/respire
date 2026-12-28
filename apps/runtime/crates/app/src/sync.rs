@@ -168,25 +168,18 @@ pub fn sync_with_access(
         Some(value) => value,
         None => control.local(move |local| local.store.outgoing_boundary())?,
     };
+    // Reacquire the scoped session before publishing each candidate. Both
+    // protocols read only committed winners through outgoing_through.
+    while let Some(candidate) =
+        control.local(move |local| local.store.prepare_outbox_seal(local.keys, boundary))?
+    {
+        control.local(move |local| local.store.commit_outbox_seal(candidate))?;
+    }
     let started = std::time::Instant::now();
     let mut stats = SyncStats::default();
-    let cached_epoch = control.local(move |local| local.store.meta_get("sync_v2_epoch"))?;
     control.progress("capabilities");
-    let cached_support =
-        control.local(move |local| local.store.meta_get("sync_v2_resolution_support"))?;
-    let capability =
-        if let Some(epoch) = cached_epoch.filter(|_| cached_support.as_deref() == Some("1")) {
-            // Once negotiated, use v2 directly. A 404/epoch error must not downgrade.
-            Some(crate::transport::protocol::Capabilities {
-                protocols: vec![2],
-                epoch,
-                push_items: crate::transport::protocol::PUSH_ITEMS,
-                push_bytes: crate::transport::protocol::BATCH_BYTES,
-                conflict_resolution: true,
-            })
-        } else {
-            control.remote(|| remote.capabilities())?
-        };
+    // The stored epoch prevents downgrade but cannot supply current upload limits.
+    let capability = control.remote(|| remote.capabilities())?;
     if let Some(cap) = capability {
         if !cap.protocols.contains(&2) {
             anyhow::bail!("server does not offer a compatible sync protocol");
@@ -195,7 +188,7 @@ pub fn sync_with_access(
         if requeued && captured_boundary {
             anyhow::bail!(SyncBoundaryChanged);
         }
-        if !captured_boundary {
+        if requeued {
             boundary = control.local(move |local| local.store.outgoing_boundary())?;
         }
         control.local(move |local| {
@@ -211,9 +204,22 @@ pub fn sync_with_access(
             .as_deref()
             != Some("1");
         pull_pages(remote, control, &cap.epoch, snapshot, &mut stats)?;
+        let framing = serde_json::to_vec(&crate::transport::protocol::PushRequest {
+            epoch: cap.epoch.clone(),
+            items: Vec::new(),
+        })?
+        .len();
+        let item_bytes = cap
+            .push_bytes
+            .min(crate::transport::protocol::BATCH_BYTES)
+            .saturating_sub(framing);
         let mut had_outgoing = false;
         loop {
-            let items = control.local(move |local| local.store.outgoing_through(boundary))?;
+            let items = control.local(move |local| {
+                local
+                    .store
+                    .outgoing_batch(boundary, cap.push_items, item_bytes)
+            })?;
             if items.is_empty() {
                 break;
             }
@@ -306,19 +312,7 @@ pub fn sync_with_access(
             anyhow::bail!("server sync capability degraded; refusing silent fallback; pending local changes kept");
         }
         stats.protocol = 1;
-        let cursor = control
-            .local(move |local| local.store.meta_get("sync_cursor"))?
-            .and_then(|s| s.parse().ok());
-        control.progress("pull");
-        let reply = control.remote(|| remote.fetch_rev(cursor))?;
-        stats.remote_total = reply.total as usize;
-        stats.remote_alive = reply.alive as usize;
-        control.progress("apply");
-        stats.pulled += control.local(move |local| {
-            local
-                .store
-                .apply_legacy(local.keys, reply.blobs, reply.cursor)
-        })?;
+        pull_legacy(remote, control, &mut stats)?;
         let mut sent = false;
         loop {
             let items = control.local(move |local| local.store.outgoing_through(boundary))?;
@@ -328,33 +322,19 @@ pub fn sync_with_access(
             sent = true;
             let blobs: Vec<_> = items.iter().map(|o| o.blob.clone()).collect();
             control.progress("push");
-            let replaced = control.remote(|| remote.put_batch(&blobs))?;
-            if replaced.len() != items.len() {
-                anyhow::bail!("batch response length mismatch");
-            }
-            let receipts: Vec<_> = items
-                .iter()
-                .zip(replaced)
-                .map(|(o, ok)| crate::transport::protocol::Receipt {
-                    op_id: o.op_id.clone(),
-                    status: if ok { "applied" } else { "legacy_rejected" }.to_owned(),
-                    stored_rev: 0,
-                    head_rev: 0,
-                })
-                .collect();
-            stats.pushed +=
-                control.local(move |local| local.store.acknowledge(&items, &receipts, true))?;
+            let replaced = match control.remote(|| remote.put_batch_once(&blobs))? {
+                Some(replaced) => replaced,
+                None => blobs
+                    .iter()
+                    .map(|blob| control.remote(|| remote.put(blob)))
+                    .collect::<Result<Vec<_>>>()?,
+            };
+            stats.pushed += control.local(move |local| {
+                local.store.acknowledge_legacy(&items, &replaced)
+            })?;
         }
         if sent {
-            control.progress("pull");
-            let again = control.remote(|| remote.fetch_rev(Some(reply.cursor)))?;
-            stats.remote_total = again.total as usize;
-            stats.remote_alive = again.alive as usize;
-            stats.pulled += control.local(move |local| {
-                local
-                    .store
-                    .apply_legacy(local.keys, again.blobs, again.cursor)
-            })?;
+            pull_legacy(remote, control, &mut stats)?;
         }
     }
     control.progress("verify");
@@ -379,6 +359,23 @@ pub fn sync_with_access(
         );
     }
     Ok(stats)
+}
+
+fn pull_legacy(
+    remote: &impl MemoryTransport,
+    control: &impl SyncAccess,
+    stats: &mut SyncStats,
+) -> Result<()> {
+    let cursor = control.local(|local| local.store.legacy_fetch_cursor())?;
+    control.progress("pull");
+    let reply = control.remote(|| remote.fetch_rev(cursor))?;
+    stats.remote_total = reply.total as usize;
+    stats.remote_alive = reply.alive as usize;
+    control.progress("apply");
+    stats.pulled += control.local(move |local| {
+        local.store.apply_legacy(local.keys, reply.blobs, reply.cursor)
+    })?;
+    Ok(())
 }
 
 fn check_local(local: SyncLocal<'_>) -> Result<()> {
