@@ -41,6 +41,11 @@ node scripts/test-settings-proxy.cjs
 The JavaScript tests execute production frontend code with synthetic DOM and
 backend fixtures. They do not validate a real browser or native Wails window.
 Native Runtime integration tests require separately supplied fixture artifacts.
+Set `RESPIRE_TEST_REAL_RUNTIME` to the executable inside the verified extracted
+package, `RESPIRE_TEST_REAL_RUNTIME_VERSION` to its exact version, and
+`RESPIRE_TEST_REAL_RUNTIME_METADATA` to the matching `runtime-build-<target>.json`.
+The real-Runtime fixtures install all declared native resources through the
+normal managed installation path.
 
 ## Preview local library and first sync
 

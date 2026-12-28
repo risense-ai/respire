@@ -174,12 +174,9 @@ jobs:
         run: |
           set -euo pipefail
           (cd ../../packages/runtime-sdk-go && go generate ./...)
-          runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "../runtime/target/$TARGET/debug/rsrs-runtime$EXE")
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            cp "$runtime" "$RUNNER_TEMP/rsrs-runtime-stripped"
-            strip --strip-debug "$RUNNER_TEMP/rsrs-runtime-stripped"
-            runtime="$RUNNER_TEMP/rsrs-runtime-stripped"
-          fi
+          receipt="$RUNNER_TEMP/preview-recovery-package-$TARGET/recovery.json"
+          runtime=$(node -p 'require(process.argv[1]).runtime.path' "$receipt")
+          metadata=$(node -p 'require(process.argv[1]).identity.manifest' "$receipt")
           rt_ver=$("$runtime" --version | tr -d '\r' | awk '{print $2}')
           test -n "$rt_ver"
-          RESPIRE_TEST_REAL_RUNTIME="$runtime" RESPIRE_TEST_REAL_RUNTIME_VERSION="$rt_ver" go test -v -count=1 ./internal/host -run '^TestRealRuntime'
+          RESPIRE_TEST_REAL_RUNTIME="$runtime" RESPIRE_TEST_REAL_RUNTIME_VERSION="$rt_ver" RESPIRE_TEST_REAL_RUNTIME_METADATA="$metadata" go test -v -count=1 ./internal/host -run '^TestRealRuntime'

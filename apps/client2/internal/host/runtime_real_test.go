@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// This opt-in fixture uses the existing synthetic release inventory, never a
-// signed release claim or a replacement for application verification.
+// This opt-in fixture installs the complete declared package through the
+// production verification and publication path.
 func realRuntimeManager(t *testing.T) (*Manager, InstalledRuntime) {
 	t.Helper()
 	return realRuntimeManagerAt(t, nil)
@@ -25,11 +25,12 @@ func realRuntimeManagerAt(t *testing.T, configure func(*testing.T, string) strin
 	t.Helper()
 	image := os.Getenv("RESPIRE_TEST_REAL_RUNTIME")
 	if image == "" {
-		t.Skip("set RESPIRE_TEST_REAL_RUNTIME and RESPIRE_TEST_REAL_RUNTIME_VERSION for native acceptance")
+		t.Skip("set RESPIRE_TEST_REAL_RUNTIME, RESPIRE_TEST_REAL_RUNTIME_VERSION and RESPIRE_TEST_REAL_RUNTIME_METADATA for native acceptance")
 	}
 	version := os.Getenv("RESPIRE_TEST_REAL_RUNTIME_VERSION")
-	if !filepath.IsAbs(image) || !validVersion(version) {
-		t.Fatal("real Runtime requires an absolute image path and its exact build version")
+	meta, err := realRuntimePackage(image, version, os.Getenv("RESPIRE_TEST_REAL_RUNTIME_METADATA"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	root, err := canonicalSessionDirectory(t.TempDir())
 	if err != nil {
@@ -73,52 +74,21 @@ func realRuntimeManagerAt(t *testing.T, configure func(*testing.T, string) strin
 	})
 	m.HTTPClient.Transport, m.modelHTTPClient.Transport = denyOutbound, denyOutbound
 	t.Cleanup(m.localClient.CloseIdleConnections)
-	target, err := runtimeTarget()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree := t.TempDir()
-	buildRuntimeTree(t, tree, target)
-	raw, err := os.ReadFile(image)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"rsrs-runtime-" + target, runtimeBinary()} {
-		if err := os.WriteFile(filepath.Join(tree, name), raw, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	hash, err := fileHash(image)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta := RuntimeMetadata{Schema: 2, RuntimeVersion: version, Tag: "v" + version, Target: target,
-		ArchiveFile: runtimeArchive(target), ArchiveHash: strings.Repeat("0", 64),
-		Binary: "rsrs-runtime-" + target + binaryExtension(), BinaryHash: hash,
-		Compat: Compat{MinCLI: "0.4.0", MaxCLI: "*"}}
-	proof, err := fixtureReleaseJSON(t, tree, meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta, err = NormalizeRuntimeMetadata(proof)
-	if err != nil {
-		t.Fatal(err)
-	}
 	receipt, err := runtimeReceipt(meta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.publishRuntime(meta, func(stage string) error { return copyReleaseTree(tree, stage, receipt) }, false); err != nil {
+	if err := m.publishRuntime(meta, func(stage string) error { return copyReleaseTree(filepath.Dir(image), stage, receipt) }, false); err != nil {
 		t.Fatal(err)
 	}
-	info := InstalledRuntime{Version: version, SHA256: hash}
+	info := InstalledRuntime{Version: version, SHA256: meta.BinaryHash}
 	if err := m.selectRuntime(info); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.verifyRuntimeSelection(info); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("synthetic disposable installation=%s version=%s image_sha256=%s", root, version, hash)
+	t.Logf("disposable package installation=%s version=%s image_sha256=%s", root, version, meta.BinaryHash)
 	return m, info
 }
 
