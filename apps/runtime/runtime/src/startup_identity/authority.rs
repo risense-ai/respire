@@ -176,6 +176,7 @@ pub(super) fn validate_control(
     validate_control_for_mode(grant, context, registration, registration_bytes, maintenance, maintenance_bytes, false)
 }
 
+#[cfg(test)]
 pub(super) fn validate_control_for_mode(
     grant: Option<&LaunchGrant>,
     context: &LaunchContext,

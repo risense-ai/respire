@@ -375,7 +375,6 @@ use offline::offline_endpoint_matches;
 pub(crate) use offline::{
     authorize_offline,
     dispatch_offline,
-    authorize_finalize,
     dispatch_finalize,
 };
 
