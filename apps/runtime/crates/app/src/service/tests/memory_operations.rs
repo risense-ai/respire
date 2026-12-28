@@ -146,45 +146,32 @@
         assert_eq!(derive_title("\u{3010}\u{7ecf}\u{9a8c}\u{3011}first line\nsecond"), "first line");
         assert_eq!(derive_title(""), "(untitled)");
         assert!(diary_mode() == "concise" || diary_mode() == "verbose");
-        let saved_super = std::env::var_os("RSRS_SUPER");
-        let code = crate::memory::crypto::generate_secret_key();
-        std::env::set_var("RSRS_SUPER", &code);
-        let result = (|| -> Result<()> {
-            let (salt, wrapped, nonce) = crate::auth::wrap_with_rsrs(&code, &[7; 32])?;
-            crate::auth::write_session_json(&serde_json::json!({
-                "user":"fixture","vault_version":4,"kdf_salt":salt,"wrapped_urk":wrapped,"urk_nonce":nonce
-            }))?;
-            let _deferred = respire_core_sdk::defer_indexing();
-            let snapshot = r#"[{"id":"parent","content":"unique parent","title":"parent"},{"id":"child","content":"unique child","parent_id":"parent"},{"id":"parent-copy","content":"unique parent"},{"id":"new-child","content":"third body","parent_id":"parent-copy","see_also":["parent","parent-copy"]},{"id":"parent","content":"unique parent"}]"#;
-            let first = import_json_text(snapshot)?;
-            assert_eq!((first.imported, first.duplicates), (3, 2));
-            let again = import_json_text(snapshot)?;
-            assert_eq!((again.imported, again.duplicates), (0, 5));
-            let keys = auth::load_local_session()?;
-            let entries: Vec<_> = open_store()?.all(false)?.iter()
-                .map(|stored| MemoryEngine::open(&keys, stored)).collect::<Result<_>>()?;
-            let parent = entries.iter().find(|entry| entry.content == "unique parent").ok_or_else(|| anyhow!("parent missing"))?;
-            let child = entries.iter().find(|entry| entry.content == "third body").ok_or_else(|| anyhow!("child missing"))?;
-            assert_eq!(child.parent_id, parent.id);
-            assert_eq!(child.see_also, vec![parent.id.clone()]);
-            assert!(import_json_text(r#"[{"id":"a","content":"a","parent_id":"b"},{"id":"b","content":"b","parent_id":"a"}]"#).is_err());
-            assert_eq!(open_store()?.all(false)?.len(), 3);
-            let snapshot = local_snapshot(Some(&code))?;
-            assert_eq!(serde_json::from_str::<Vec<MemoryEntry>>(&snapshot)?.len(), 3);
-            let extra = r#"[{"id":"existing","content":"unique parent"},{"id":"new","content":"fourth body","supersedes":"existing","see_also":["existing"]}]"#;
-            assert_eq!((import_json_text(extra)?.imported, import_json_text(extra)?.duplicates), (1, 2));
-            let store = open_store()?;
-            let all = store.all(false)?;
-            let entries = all.iter().map(|stored| MemoryEngine::open(&keys, stored)).collect::<Result<Vec<_>>>()?;
-            let parent = entries.iter().find(|entry| entry.content == "unique parent").ok_or_else(|| anyhow!("parent missing"))?;
-            let replacement = entries.iter().find(|entry| entry.content == "fourth body").ok_or_else(|| anyhow!("replacement missing"))?;
-            assert_eq!(parent.superseded_by, replacement.id);
-            assert!(parent.see_also.contains(&replacement.id));
-            Ok(())
-        })();
-        match saved_super {
-            Some(value) => std::env::set_var("RSRS_SUPER", value),
-            None => std::env::remove_var("RSRS_SUPER"),
-        }
-        result
+        open_store()?.install_structured_source()?;
+        let _deferred = respire_core_sdk::defer_indexing();
+        let snapshot = r#"[{"id":"parent","content":"unique parent","title":"parent"},{"id":"child","content":"unique child","parent_id":"parent"},{"id":"parent-copy","content":"unique parent"},{"id":"new-child","content":"third body","parent_id":"parent-copy","see_also":["parent","parent-copy"]},{"id":"parent","content":"unique parent"}]"#;
+        let first = import_json_text(snapshot)?;
+        assert_eq!((first.imported, first.duplicates), (3, 2));
+        let again = import_json_text(snapshot)?;
+        assert_eq!((again.imported, again.duplicates), (0, 5));
+        let entries = export_json_from_store(&open_store()?)?;
+        let parent = entries.iter().find(|entry| entry.content == "unique parent").ok_or_else(|| anyhow!("parent missing"))?;
+        let child = entries.iter().find(|entry| entry.content == "third body").ok_or_else(|| anyhow!("child missing"))?;
+        assert_eq!(child.parent_id, parent.id);
+        assert_eq!(child.see_also, vec![parent.id.clone()]);
+        assert!(import_json_text(r#"[{"id":"a","content":"a","parent_id":"b"},{"id":"b","content":"b","parent_id":"a"}]"#).is_err());
+        assert_eq!(open_store()?.all(false)?.len(), 3);
+        let path = data_dir().join("export.json");
+        assert_eq!(export_json(&path)?, 3);
+        let snapshot = std::fs::read_to_string(path)?;
+        assert_eq!(serde_json::from_str::<Vec<MemoryEntry>>(&snapshot)?.len(), 3);
+        assert_eq!(import_json_text(&snapshot)?.duplicates, 3);
+        let extra = r#"[{"id":"existing","content":"unique parent"},{"id":"new","content":"fourth body","supersedes":"existing","see_also":["existing"]}]"#;
+        assert_eq!((import_json_text(extra)?.imported, import_json_text(extra)?.duplicates), (1, 2));
+        let store = open_store()?;
+        let entries = export_json_from_store(&store)?;
+        let parent = entries.iter().find(|entry| entry.content == "unique parent").ok_or_else(|| anyhow!("parent missing"))?;
+        let replacement = entries.iter().find(|entry| entry.content == "fourth body").ok_or_else(|| anyhow!("replacement missing"))?;
+        assert_eq!(parent.superseded_by, replacement.id);
+        assert!(parent.see_also.contains(&replacement.id));
+        Ok(())
     }

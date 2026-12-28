@@ -11,6 +11,22 @@ const INCOMING: &str =
     UNION ALL SELECT source, 0 FROM memory_link_index WHERE target=?1";
 
 impl LocalStore {
+    /// A single SQLite snapshot for explicit exports and import deduplication.
+    pub fn visit_active_records(
+        &self,
+        mut visit: impl FnMut(respire_protocol::LocalRecord) -> Result<()>,
+    ) -> Result<()> {
+        use super::structured_record::{decode, FIELDS};
+        let mut query = self.connection.prepare(&format!(
+            "SELECT {FIELDS} FROM memories WHERE deleted=0 ORDER BY id"
+        ))?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            visit(decode(row)?.ok_or_else(|| anyhow::anyhow!("missing active record"))?)?;
+        }
+        Ok(())
+    }
+
     /// Return referring IDs and whether each edge is an active replacement.
     pub fn incoming_links(&self, target: &str) -> Result<Vec<(String, bool)>> {
         let mut query = self.connection.prepare_cached(INCOMING)?;
