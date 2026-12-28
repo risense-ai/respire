@@ -38,12 +38,19 @@ fn read(db: &Connection, key: &str) -> Result<String> {
 
 #[test]
 fn offline_item_survives_head_edit_and_deletion() -> Result<()> {
+    use crate::transport::local::{PreviewBinding, PreviewUpgrade};
     let dir = tempfile::tempdir()?;
+    #[cfg(windows)]
+    let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(
+        dir.path(),
+    )?;
+    #[cfg(not(windows))]
+    let root = dir.path().canonicalize()?;
 
     let revision = format!("sha256:{}", "1".repeat(64));
     for (deleted, evidence) in [(false, Some(revision.as_str())), (true, None)] {
         let op = if deleted { "deleted op" } else { "edited op" };
-        let path = dir.path().join(op);
+        let path = root.join(if deleted { "deleted.db" } else { "edited.db" });
         let (key, original) = {
             let keys = SessionKeys::from_urk([7; 32])?;
             let (key, raw) = legacy(&keys, op, evidence)?;
@@ -63,10 +70,16 @@ fn offline_item_survives_head_edit_and_deletion() -> Result<()> {
                 assert!(store.purge_memory_exact("memory")?);
             }
             drop(store);
-            let mut db = Connection::open(&path)?;
-            let tx = db.transaction()?;
-            convert_v1_memory_receipts(&tx, &keys)?;
-            tx.commit()?;
+            let prepare = |_: &Connection| {
+                Ok(PreviewUpgrade {
+                    keys: &keys,
+                    backup_budget: u64::MAX,
+                    binding: PreviewBinding::Bound { epoch: None },
+                    uncaptured: &[],
+                })
+            };
+            assert!(LocalStore::upgrade_preview(&path, prepare, convert_v1_memory_receipts)?.is_some());
+            assert!(LocalStore::upgrade_preview(&path, prepare, convert_v1_memory_receipts)?.is_none());
             (key, raw)
         };
         let db = Connection::open(&path)?;
