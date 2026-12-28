@@ -36,13 +36,16 @@ test('rich marker inventory covers every unconstrained string leaf, including al
 });
 
 test('all three wire oracles reject a missing known verification field', () => {
-  const {payload} = richPayload([], {includeUnknown: false});
+  const markers = [];
+  const {payload} = richPayload(markers, {includeUnknown: false});
   const urk = randomBytes(32);
   for (const path of ['/v2/push/batch', '/push/batch', '/push']) {
-    const source = {urk, receipt: {id: 'synthetic-business-id', payload}};
+    const source = {urk, receipt: {id: 'synthetic-business-id', payload, routing_updated_at: '2026-01-01T00:00:00Z'}};
     const wrap = blob => path === '/v2/push/batch' ? {items: [{blob}]} : path === '/push/batch' ? {items: [blob]} : blob;
-    const blob = {id: source.receipt.id, ...sealPayload(JSON.stringify(payload), urk)};
+    const blob = {id: source.receipt.id, updated_at: source.receipt.routing_updated_at, ...sealPayload(JSON.stringify(payload), urk)};
     checkPrivacyEgress(path, wrap(blob), [source]);
+    assert(markers.every(marker => !JSON.stringify(wrap(blob)).includes(marker)), 'Zero business canaries on every wire path');
+    assert.throws(() => checkPrivacyEgress(path, wrap({...blob, updated_at: payload.updated_at}), [source]));
     assert.equal(source.receipt.actual_extended_transport, path);
     const changed = structuredClone(payload);
     delete changed.verification.method;
@@ -76,6 +79,10 @@ for (const [kind, mode] of [['unknown', 'isolated'], ['known', 'isolated'], ['kn
     try {
       const markers = [];
       const receipt = await migratedDevice(old, preview, account(await loopbackPort()), 'synthetic-basic-tail', async (target, check, source) => {
+        const original = source.original.tables.memories.rows.find(row => row.id === source.receipt.id);
+        assert.notEqual(original.updated_at, source.receipt.payload.updated_at, 'Routing time must not reuse the business canary');
+        assert(!markers.includes(original.updated_at));
+        assert.equal(original.updated_at, source.receipt.routing_updated_at);
         await check(target);
         await historicalPrivacyRecord(target, source);
         await check(target);

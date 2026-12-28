@@ -88,6 +88,10 @@ export async function seedPrivacySource(path, syncAccount, markers,
   {includeUnknown, gateMode}) {
   assert(Buffer.isBuffer(syncAccount.urk) && syncAccount.urk.length === 32);
   const original = richPayload(markers, {includeUnknown});
+  // The shipped wire exposes routing time; the independently encrypted business
+  // timestamp remains a canary and must never be reused as this envelope value.
+  const routingUpdatedAt = new Date().toISOString();
+  assert(!markers.includes(routingUpdatedAt));
   const raw = JSON.stringify(original.payload);
   const id = randomUUID(); // Routing identity is deliberately outside business markers.
   const sealed = sealPayload(raw, syncAccount.urk);
@@ -103,7 +107,7 @@ export async function seedPrivacySource(path, syncAccount, markers,
     const {payload: p} = original;
     const values = {id, user: syncAccount.user, ...sealed, embedding_enc: '', dirty: 1,
       kind: p.kind, tags: p.tags, title: p.title, project: p.project, computer: p.computer,
-      created_at: p.created_at, updated_at: p.updated_at, parent_id: p.parent_id,
+      created_at: p.created_at, updated_at: routingUpdatedAt, parent_id: p.parent_id,
       importance: p.importance, device: p.device, modified_by: p.modified_by,
       superseded_by: p.superseded_by, memory_contract: p.memory_contract, summary: p.summary,
       source_refs: JSON.stringify(p.source_refs), valid_until: p.valid_until, review_at: p.review_at,
@@ -119,7 +123,7 @@ export async function seedPrivacySource(path, syncAccount, markers,
     assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
     assert.equal(db.prepare('SELECT count(*) AS n FROM sync_outbox WHERE id=? AND state=\'pending\'').get(id).n, 1);
   } finally { db.close(); }
-  const receipt = {...original, id, routing_user: syncAccount.user, raw,
+  const receipt = {...original, id, routing_user: syncAccount.user, routing_updated_at: routingUpdatedAt, raw,
     raw_sha256: sha256(raw), source_sha256: sha256(await readFile(path)),
     synthetic: true, decision: 'HOLD', includeUnknown, gateMode,
     source_kind: includeUnknown ? 'full unknown preservation specimen' : 'full known metadata',
@@ -158,11 +162,13 @@ export function checkPrivacySql(path, source, converted = true, {received = fals
       assert.equal(row.nonce, sealed.nonce);
     }
     assert.equal(row.user, source.receipt.routing_user);
-    assert.equal(row.updated_at, payload.updated_at);
+    assert.equal(row.updated_at, source.receipt.routing_updated_at, 'Observable routing time');
+    assert.notEqual(row.updated_at, payload.updated_at, 'Business timestamp stays separate');
     if (!received && outgoing) {
       const pending = db.prepare('SELECT * FROM sync_outbox WHERE id=? ORDER BY seq').all(id);
       assert.equal(pending.length, 1);
       assert.equal(pending[0].user, source.receipt.routing_user);
+      assert.equal(pending[0].updated_at, source.receipt.routing_updated_at);
       assert.equal(openPayload(pending[0], urk), raw, 'Actual persisted outgoing ciphertext');
     }
     if (!converted) return;
@@ -198,6 +204,7 @@ export function checkPrivacyEgress(path, body, sources) {
   for (const blob of items) {
     const source = sources.find(item => item.receipt.id === blob.id);
     if (!source) continue;
+    assert.equal(blob.updated_at, source.receipt.routing_updated_at, 'Outgoing routing time');
     assert.deepEqual(JSON.parse(openPayload(blob, source.urk)), source.receipt.payload, 'Independent full outgoing payload');
     source.receipt.extended_sync = 'EGRESS_OBSERVED';
     source.receipt.actual_extended_transport = path;
