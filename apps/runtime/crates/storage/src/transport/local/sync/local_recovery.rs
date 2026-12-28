@@ -5,6 +5,15 @@ use super::*;
 #[path = "local_recovery_tests.rs"]
 mod tests;
 
+const LOCAL_HISTORY_SQL: &str =
+    "SELECT i.epoch,i.rev,i.id,i.wire,r.action,q.action FROM sync_conflict_analysis a
+             CROSS JOIN sync_inbox i ON i.epoch=a.epoch AND i.rev=a.rev
+             LEFT JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
+             LEFT JOIN sync_resolution_outbox q ON q.epoch=i.epoch AND q.conflict_rev=i.rev
+             WHERE a.reason='incoming_compatibility_field_loss'
+               AND a.epoch GLOB 'local:compatibility:*' AND a.epoch>?1
+               AND (?2 IS NULL OR i.id=?2) ORDER BY a.epoch LIMIT 201";
+
 impl LocalStore {
     /// Seek through every local original, including records outside the ordinary
     /// 200-item conflict view. The last epoch is an opaque continuation selector.
@@ -13,14 +22,7 @@ impl LocalStore {
         id: Option<&str>,
         after: Option<&str>,
     ) -> Result<(Vec<serde_json::Value>, Option<String>)> {
-        let mut stmt = self.connection.prepare(
-            "SELECT i.epoch,i.rev,i.id,i.wire,r.action,q.action FROM sync_conflict_analysis a
-             CROSS JOIN sync_inbox i ON i.epoch=a.epoch AND i.rev=a.rev
-             LEFT JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
-             LEFT JOIN sync_resolution_outbox q ON q.epoch=i.epoch AND q.conflict_rev=i.rev
-             WHERE a.reason='incoming_compatibility_field_loss' AND a.epoch>?1
-               AND (?2 IS NULL OR i.id=?2) ORDER BY a.epoch LIMIT 201",
-        )?;
+        let mut stmt = self.connection.prepare(LOCAL_HISTORY_SQL)?;
         let mut rows = stmt
             .query_map(params![after.unwrap_or(""), id], |row| {
                 Ok((

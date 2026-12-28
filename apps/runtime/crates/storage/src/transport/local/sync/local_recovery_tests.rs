@@ -76,11 +76,52 @@ fn compatibility_all_201_originals_are_discoverable_and_only_explicitly_reclaime
     store.maintain_sync_storage()?;
     drop(store);
     let store = LocalStore::open_existing(&path)?;
+    // Place historical analysis/inbox rows on both sides of the local namespace.
+    // A lower-bound-only cursor can still walk these unrelated epochs.
+    store.connection.execute_batch(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000)
+         INSERT INTO sync_conflict_analysis(epoch,rev,kind,head_rev,reason)
+         SELECT (CASE WHEN x%2=0 THEN 'a:unrelated:' ELSE 'z:unrelated:' END)||printf('%05d',x),
+           1,'conflict',0,'incoming_compatibility_field_loss' FROM n;
+         INSERT INTO sync_inbox(epoch,rev,id,status,wire)
+         SELECT epoch,rev,'unrelated','applied','{}' FROM sync_conflict_analysis
+         WHERE epoch GLOB 'a:unrelated:*' OR epoch GLOB 'z:unrelated:*';",
+    )?;
+    for id in [None, Some("entry")] {
+        for after in ["", "local:compatibility:0000"] {
+            let mut statement = store
+                .connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {LOCAL_HISTORY_SQL}"))?;
+            let plan = statement
+                .query_map(params![after, id], |row| row.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            eprintln!("compatibility history plan id={id:?} after={after:?}: {plan:?}");
+            assert!(
+                !plan
+                    .iter()
+                    .any(|step| step.starts_with("SCAN a") || step.starts_with("SCAN i")),
+                "{plan:?}"
+            );
+            assert!(
+                plan.iter().any(|step| step.contains("SEARCH a")
+                    && step.contains("epoch>?")
+                    && step.contains("epoch<?")),
+                "{plan:?}"
+            );
+        }
+    }
     let (first, next) = store.local_compatibility_history(Some("entry"), None)?;
     assert_eq!(first.len(), 200);
     let (last, end) = store.local_compatibility_history(Some("entry"), next.as_deref())?;
     assert_eq!(last.len(), 1);
     assert!(end.is_none());
+    let (global_first, global_next) = store.local_compatibility_history(None, None)?;
+    assert_eq!(global_first, first);
+    assert_eq!(global_next, next);
+    let (global_last, global_end) =
+        store.local_compatibility_history(None, global_next.as_deref())?;
+    assert_eq!(global_last, last);
+    assert!(global_end.is_none());
     let found = all(&store)?;
     assert_eq!(found.len(), 201);
     let mut titles = BTreeSet::new();
