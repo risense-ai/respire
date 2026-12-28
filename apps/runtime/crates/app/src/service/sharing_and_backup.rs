@@ -1,11 +1,3 @@
-/// Export a subtree as a share payload (plaintext, for someone else to import).
-///
-/// Walk order = root then descendants (parent before child), so the payload is self-contained: the importer need not topo-sort.
-pub fn export_subtree_payload(root_prefix: &str) -> Result<(crate::share::SharePayload, String)> {
-    let store = open_store()?;
-    export_subtree_payload_from_store(&store, root_prefix)
-}
-
 /// Export a subtree from an already-opened store.
 pub fn export_subtree_payload_from_store(
     store: &LocalStore,
