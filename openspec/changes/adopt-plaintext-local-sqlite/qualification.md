@@ -340,6 +340,9 @@ download reported. Final owned scenarios use loopback/local assets only.
 An earlier old-CLI stop hit the default Runtime and received 409. Its original
 process remained running. Subsequent work does not probe or stop that process.
 
-PR size has grown substantially, including implementation and regression fixtures.
-No net code reduction is claimed. Final review must identify unnecessary paths
-and remove superseded logic without weakening compatibility or acceptance.
+PR size has grown substantially. At 5bd9262 the file-level audit counts +45,636/
+-6,559 lines, including +26,178/-1,412 in separate tests/fixtures and +16,196/
+-4,973 in product files with inline tests. These are not production-only counts.
+Reviewed Storage and Windows backup trims remove 144 production lines, while
+the overall lean gate remains HOLD. Robot review at 17c77f6 is REJECT with 20
+reported findings. Final acceptance requires verified corrections or refutations.

@@ -304,17 +304,16 @@ Receipt candidate/handoff-0b89563/receipt.json records both executable hashes.
 Its appSourceCommit field records the harness checkout, not compilation identity.
 Both binaries were built at clean 7b4bdda and only the Python harness changed.
 
-Normal CI52339493839 passed at 7b4bdda. Compiled CI52339494049 passed all eight
-macOS scenarios, Golden and native/private-package recovery, then failed desktop
-identity and unlock cases involving a symlinked temporary path. Linux passed all
-eight scenarios and process recovery but failed relocated headless keygen.
-Windows compiled job161878855252 passed scenarios, private-package recovery and
-Client2 host E2E. Exact-head robot review remains pending. Fixture-sidecar
-corrections ca44cd9/cab7418 have independent source PASS and two filesystem
-regressions pass. Actual Linux confirmation remains pending. Owned-staging
-corrections 838ef4d/c8a0498 have independent source PASS, including portable
-export/restore. Windows admission tests passed seven cases. Unix regressions
-and actual fixed macOS CI remain untested. The combined suite at c8a0498 passed
+Normal CI52350375539 passed at 17c77f6. Compiled CI52350375613 passed Windows
+x64, Windows ARM64 and macOS ARM64. Both Linux hosts passed scenarios, Golden,
+headless and native/private-package recovery, then failed Client2 host tests
+because a copied executable lacked adjacent native resources. Independently
+reviewed 5bd9262 reuses the extracted package and existing resource installer;
+fixed Linux replay remains pending. macOS Intel could not acquire a hosted
+runner and its single-job retry remains queued. None is counted as a pass.
+The Linux fail-first step at cd3c5a3 observed SQLite error 1550, restored and
+byte-compared source, then passed eight admission and two portable cases.
+Its enclosing job was cancelled. The combined libraries at c8a0498 passed
 854 tests with zero failures and 11 separately gated ignores.
 
 The source-7b4bdda resource replay passed 48 cases, 63 verified backups, 96 cold
@@ -326,8 +325,17 @@ d0ae99c22349d06dfa50f6e1a304c7a8228c4230fae383960f6536425f1997e3.
 This precedes the owned-staging correction. Final-source performance and lean
 acceptance remain open. An extra workspace-wide rustfmt check reported broad
 formatting differences; no formatter pass or unrelated formatting change is claimed.
-An independent bounded lean audit found a blocking Windows backup-export fence
-held across full-database copy/validation/hash work. Safe reuse of the existing
-detached-source/proof pipeline is in progress. Scope transition/cancellation and
-stale-proof regressions remain required. A zero-caller subtree opener is also
-identified for removal. Overall HOLD remains.
+Reviewed 0b3924c removes the Windows backup copy/hash work from the identity
+fence by reusing detached-source/proof handling. Ten native Windows cases pass,
+including cancellation, generation change, revoked Vault and source/stage custody;
+production net reduction is 120 lines. Three reviewed Storage trims reduce
+production by another 24 lines; author Storage228/App21 and five handoff
+boundaries pass. These scoped checks precede combined-head verification.
+Reviewed a77446e rejects Fetch-blocked fixture ports after closing reservations.
+Genuine failures returned 1720 and 4190; all 26 fixed Node checks pass. Reviewed
+c668b34 classifies unsupported old-Runtime identity without permitting maintenance.
+Its eight unit and one native case pass. Historical b66/851 maintenance remains
+explicit in privacy and six-cell same-account captures; neither capture is complete.
+The 17c77f6 robot verdict is REJECT with 20 reported findings and incomplete
+cross-file coverage. Each finding requires validation and correction or evidence
+of refutation. Overall lean, compatibility, performance and final gates remain HOLD.
