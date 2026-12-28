@@ -4,7 +4,6 @@ impl crate::transport::local::LocalStore {
     pub(super) fn install_database(
         &self,
         source: &Connection,
-        post_check: impl FnOnce() -> Result<()>,
     ) -> Result<RestoreOutcome> {
         use rusqlite::OpenFlags;
         // SQLite rolls back any failed copy before StepResult::Done.
@@ -48,7 +47,6 @@ impl crate::transport::local::LocalStore {
                 "restored live library failed SQLite quick_check"
             );
             preview_restore::boundary("after-reopen")?;
-            post_check()?;
             Ok(())
         })();
         Ok(RestoreOutcome {

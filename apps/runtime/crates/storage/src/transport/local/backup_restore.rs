@@ -113,7 +113,7 @@ impl LocalStore {
             identity(&self.connection)? == expected,
             "restore generation changed before install"
         );
-        self.install_database(&copy, || Ok(()))
+        self.install_database(&copy)
     }
 }
 

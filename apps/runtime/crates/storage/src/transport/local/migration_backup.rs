@@ -79,7 +79,7 @@ impl super::LocalStore {
     /// post-commit hygiene failures surface a warning without failing the restore.
     pub fn restore_from_verified_stage(&self, staged: &std::path::Path) -> Result<RestoreOutcome> {
         Self::require_legacy_generation(&self.connection)?;
-        self.restore_from_verified_stage_with(staged, |_| Ok(()), || Ok(()))
+        self.restore_from_verified_stage_with(staged, |_| Ok(()))
     }
 
     /// Consume the quiesced conversion connection. The journal must authenticate
@@ -90,14 +90,13 @@ impl super::LocalStore {
         verify: impl FnOnce(&Connection, &Connection) -> Result<()>,
     ) -> Result<RestoreOutcome> {
         ensure!(super::startup_schema::preview_current(&self.connection)?, "expected Preview generation");
-        self.restore_from_verified_stage_with(staged, |source| verify(&self.connection, source), || Ok(()))
+        self.restore_from_verified_stage_with(staged, |source| verify(&self.connection, source))
     }
 
     fn restore_from_verified_stage_with(
         &self,
         staged: &std::path::Path,
         verify_source: impl FnOnce(&Connection) -> Result<()>,
-        post_check: impl FnOnce() -> Result<()>,
     ) -> Result<RestoreOutcome> {
         use rusqlite::OpenFlags;
         let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -105,7 +104,7 @@ impl super::LocalStore {
         source.execute_batch("BEGIN")?;
         Self::require_legacy_generation(&source)?;
         verify_source(&source)?;
-        self.install_database(&source, post_check)
+        self.install_database(&source)
     }
 
 
@@ -537,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_separates_pre_commit_failures_from_post_commit_checks() -> Result<()> {
+    fn restore_preserves_pre_commit_failures_and_installs_verified_pages() -> Result<()> {
         let dir = tempfile::tempdir()?;
         #[cfg(windows)]
         let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(
@@ -562,10 +561,8 @@ mod tests {
         let intact: String = Connection::open(&live_path)?.query_row("SELECT val FROM items", [], |r| r.get(0))?;
         assert_eq!(intact, "before");
 
-        let outcome = store.restore_from_verified_stage_with(&staged_path, |_| Ok(()), || {
-            anyhow::bail!("simulated post-commit hygiene warning")
-        })?;
-        assert!(outcome.post_commit_warning.is_some());
+        let outcome = store.restore_from_verified_stage(&staged_path)?;
+        assert!(outcome.post_commit_warning.is_none());
         let restored: String = Connection::open(&live_path)?.query_row("SELECT val FROM items", [], |r| r.get(0))?;
         assert_eq!(restored, "after");
         Ok(())
