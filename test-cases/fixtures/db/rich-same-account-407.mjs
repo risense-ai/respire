@@ -61,7 +61,7 @@ export async function collectGatePair(run) {
   return results;
 }
 
-export async function sameAccountGate(old, preview, account, cli, capture, transport, writer_origin, phase, responses) {
+export async function sameAccountGate(old, preview, account, metadataCli, capture, transport, writer_origin, phase, responses) {
   const cell = transport.replaceAll('/', '-') + '-' + writer_origin;
   const directory = join(capture, 'same-account' + cell);
   await mkdir(directory);
@@ -75,13 +75,16 @@ export async function sameAccountGate(old, preview, account, cli, capture, trans
     receipt.artifacts[name] = {path, sha256: sha256(bytes)};
   };
   try {
-    receipt.binaries = Object.fromEntries(await Promise.all([['old', old], ['preview', preview], ['cli', cli]]
+    receipt.binaries = Object.fromEntries(await Promise.all([['old', old], ['preview', preview], ['pre_cutover_metadata_cli', metadataCli]]
       .map(async ([name, path]) => [name, {path, sha256: sha256(await readFile(path))}])));
     const device = writer_origin === 'old' ? legacyDevice : migratedDevice;
-    const options = {markers: [], cli, kind: 'known', mode: 'controlled_writers', seed: seedRewriteSource};
+    receipt.metadata_enable_stage = 'OLD_RUNTIME_BEFORE_CONVERSION; EXPLICIT_CLI; NO_FALLBACK';
+    const options = {markers: [], cli: metadataCli, kind: 'known', mode: 'controlled_writers', seed: seedRewriteSource};
     phase({cell, phase: 'writer_prepare'});
     await device(old, preview, account, 'synthetic-407-same-account-tail', async (writer, check, source) => {
       await save('source', source.receipt);
+      assert.equal(source.receipt.enable.cli_sha256, receipt.binaries.pre_cutover_metadata_cli.sha256);
+      assert.equal(source.receipt.enable.runtime_sha256, receipt.binaries.old.sha256);
       phase({cell, phase: 'writer_sync'});
       receipt.writer_operation = await syncTerminal(writer);
       receipt.writer_status = await writer.request({method: 'GET', path: '/v1/sync/status'});
