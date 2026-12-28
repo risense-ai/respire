@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8').trim();
 const caps = JSON.parse(read('budgets.json'));
+const controls = read('scope-control.jsonl').split(/\r?\n/).map(line => JSON.parse(line));
 const raw = read('windows.jsonl').split(/\r?\n/).map(line => JSON.parse(line));
 const queue = Object.fromEntries(raw.filter(r => r.cohort).map(r => [r.cohort, r]));
 const MiB = 1024 ** 2;
@@ -31,6 +32,11 @@ for (const rows of [1000, 100000]) {
       assert.match(query.plan[0], /^SEARCH memories USING INDEX .*\(id=\?\)$/);
     }
     assert.deepEqual(status.cached_io, [0, 0, 0]);
+    const control = controls.find(r => r.rows === rows);
+    assert.equal(control.sha256, status.sha256);
+    assert.deepEqual(control.cached_io, status.cached_io);
+    assert.deepEqual(control.authenticated_io, status.authenticated_io);
+    assert.deepEqual(control.authenticated_io, control.authority_io, 'extra warm snapshot I/O');
     assert.equal(status.phases.store_not_ready, rows === 1000 ? 1 : 2);
     assert.deepEqual(status.problem, {
       code: 'runtime_unavailable', detail: 'Runtime unavailable', phase: 'store_not_ready',
@@ -42,7 +48,7 @@ for (const rows of [1000, 100000]) {
     if (process.argv.includes('--gate')) {
       assert.deepEqual(status.authenticated_io, [0, 0, 0], 'authenticated warm poll performed I/O');
     } else if (status.authenticated_io.some(n => n > caps.warmProbes)) {
-      console.log('HOLD #366 authenticated warm I/O at', rows, status.authenticated_io);
+      console.log('Historical authenticated I/O at', rows, status.authenticated_io);
     }
   });
 }

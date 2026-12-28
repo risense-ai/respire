@@ -1,8 +1,8 @@
 # Preview #365 performance freeze
 
-Measured 2026-12-28 UTC+8 on branch task/365-baseline, base 1e29c111c8a3329825378a23211935a083e221b2. The tested Runtime crates and Client2 desktop tree match #359 (410c3cc0668ca59e51dc4dd81ba10db7a62a7ae2). The application differences are version stamps. The local commit containing this receipt identifies the test diff. Independent replay is pending.
+Measured 2026-12-28 UTC+8 on branch task/365-baseline, base 1e29c111c8a3329825378a23211935a083e221b2. The tested Runtime crates and Client2 desktop tree match #359 (410c3cc0668ca59e51dc4dd81ba10db7a62a7ae2). The application differences are version stamps.
 
-**HOLD #366.** The warm cache passed. The authenticated light read performed I/O at both sizes. Keep the zero-probe cap. The storage and telemetry tests only collect baseline evidence. No migration or server qualification took place.
+The [#359 refresh fix](https://github.com/risense-ai/respire/pull/359) covers the 100 Hz owner tick. Every warm refresh and count lookup must perform zero I/O. Keep live authorization on every request. No migration or server qualification took place.
 
 ## Matched host and inputs
 
@@ -22,6 +22,8 @@ Seed a fresh file per size with synced, individually sealed 128-byte Context bod
 Use nearest ranks 50 and 95 of each 100. Compare the median of five candidate percentiles against the maximum of the corresponding five frozen values. Never pool samples or adjust limits after observing a candidate. After timing, trace a real additional write and replay its statements against an untouched ID inside a rolled-back transaction. Each unique indexed equality with one successful match visits exactly one target row. Check SQLite full-scan steps separately. This proof covers the two top-level statements, with no independent per-trigger loop counts. Reject full scans and extra visits unless an independent review demonstrates a fixed indexed lookup.
 
 ## Status and telemetry
+
+The original strict whole-read diagnostic fails at both sizes. The separate scope-control.jsonl replay measures 100 empty transport::with_scope calls against 100 read_now calls with the same authorized scope and fixture. Both recorded [400, 0, 4100] at each size, giving zero additional snapshot I/O. The owner loop itself recorded [0, 0, 0]. Preserve both measurements and the original zero cap. Do not cache live authority or replace the historical samples. Reproduce with perf365_status. Measure candidate costs separately at #410.
 
 Seed 1k then extend to 100k synthetic pending metadata rows with the same IDs. Publish through refresh and warm read_now once. Use 100 unchanged owner refresh/count pairs and 100 reads under an already authorized local scope. The Windows observer samples process read, write and other I/O operations in that order, subtracting an empty pipe handshake. These are process counters, not path-specific syscall counts. The cache measured [0, 0, 0]. Authenticated reads include verified_locked_profile canonicalization and current_bearers token-file checks. The strict gate rejects nonzero I/O. Preserve authorization and stale-generation rejection in any follow-up.
 

@@ -158,12 +158,20 @@ fn check_status(base: &std::path::Path) -> Result<()> {
             Ok(())
         })?;
         assert_eq!(cached, [0; 3]);
+        // #359 retains per-read authority checks even for a warm snapshot.
+        let authority = measure(|| {
+            for _ in 0..100 {
+                transport::with_scope(&scope, || Ok(()))?;
+            }
+            Ok(())
+        })?;
         let authenticated = measure(|| {
             for _ in 0..100 {
                 read()?;
             }
             Ok(())
         })?;
+        assert_eq!(authenticated, authority, "additional warm snapshot I/O");
         let mut stale = scope.clone();
         stale.generation += 1;
         assert_eq!(
@@ -187,7 +195,7 @@ fn check_status(base: &std::path::Path) -> Result<()> {
         );
         println!(
             "PERF365 {}",
-            json!({"rows":count,"cached_io":cached,"authenticated_io":authenticated,"problem":body,"phases":expected,"sha256":hex::encode(hash.clone().finalize())})
+            json!({"rows":count,"cached_io":cached,"authority_io":authority,"authenticated_io":authenticated,"problem":body,"phases":expected,"sha256":hex::encode(hash.clone().finalize())})
         );
     }
     clear();
