@@ -4,7 +4,7 @@ use super::super::{schema, LocalStore};
 use super::*;
 use serde_json::{json, Value};
 
-fn fixture() -> Value {
+pub(super) fn fixture() -> Value {
     json!({
         "kind":" Future Kind ", "tags":"a, b,,a ", "title":"original", "content":"🌲".repeat(500) + "\u{5c3e}α",
         "user":"author", "updated_at":"inner", "computer":"host", "project":"project",
@@ -23,7 +23,7 @@ fn fixture() -> Value {
     })
 }
 
-fn store(db: Connection) -> Result<LocalStore> {
+pub(super) fn store(db: Connection) -> Result<LocalStore> {
     schema::migrate(&db)?;
     let mut store = LocalStore { connection: db };
     store.meta_set("memory_metadata_v1_enabled", "1")?;
