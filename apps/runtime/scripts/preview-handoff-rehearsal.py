@@ -195,6 +195,14 @@ def runtime_read(binary, case, metadata, result, refusal=None):
                                              exit=child.returncode, joined=True))
             if "runtime" in result:
                 result["runtime"]["joined"] = True
+            # SIGKILL leaves publication behind. Retire only the endpoint of
+            # this verified, joined serving probe before testing refusal.
+            publication = result.get("runtimeRecoveryAdmission" if pending else "runtime", {})
+            endpoint = root / "runtime/endpoint.json"
+            if publication.get("pid") == child.pid and endpoint.exists():
+                saved = json.loads(endpoint.read_bytes())
+                assert saved["pid"] == child.pid and root.samefile(saved["data_dir"]), "unowned endpoint"
+                endpoint.unlink()
 
 
 def main():
