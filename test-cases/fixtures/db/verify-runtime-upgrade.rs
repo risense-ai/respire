@@ -4,13 +4,14 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
 type Witness = (String, String, String, String, String, String, String, bool);
+const MIGRATED_FORMAT: i64 = 1;
 
-fn check(path: &Path, id: &str) -> Result<Witness> {
+fn check(path: &Path, id: &str, expected_version: i64) -> Result<Witness> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let result: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     ensure!(result == "ok");
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    ensure!(version == 0, "unexpected format marker {version}");
+    ensure!(version == expected_version, "unexpected format marker {version}");
     let mut foreign = db.prepare("PRAGMA foreign_key_check")?;
     ensure!(foreign.query([])?.next()?.is_none());
     Ok(db.query_row(
@@ -51,13 +52,13 @@ fn main() -> Result<()> {
         )?;
     }
     ensure!(
-        check(&data, id)? == expected,
+        check(&data, id, 0)? == expected,
         "synthetic source row mismatch"
     );
     for phase in ["upgrade", "reopen"] {
         drop(LocalStore::open(&data).with_context(|| format!("Runtime {phase}"))?);
         ensure!(
-            check(&data, id)? == expected,
+            check(&data, id, MIGRATED_FORMAT)? == expected,
             "{phase} changed legacy identity or cryptographic data"
         );
         println!("{phase}: native LocalStore and SQLite integrity verified");
@@ -75,7 +76,7 @@ fn main() -> Result<()> {
         ensure!(db.execute("DELETE FROM memories WHERE id=?", [id])? == 1);
     }
     ensure!(
-        check(&data, id).is_err(),
+        check(&data, id, MIGRATED_FORMAT).is_err(),
         "witness still exists before restore"
     );
     let lock = LibraryLock::acquire(&work, std::time::Duration::from_secs(2))?;
@@ -84,7 +85,7 @@ fn main() -> Result<()> {
     ensure!(
         snapshot::restore_locked(&work, "wrong-fixture-account", &key, &backup.id, &lock).is_err()
     );
-    ensure!(check(&data, id).is_err(), "negative attempts wrote the row");
+    ensure!(check(&data, id, MIGRATED_FORMAT).is_err(), "negative attempts wrote the row");
     // Synthetic incompatible live version for a restore schema guard test only.
     const FUTURE_VERSION: i64 = 999_001;
     {
@@ -98,7 +99,7 @@ fn main() -> Result<()> {
         .err()
         .context("restore accepted incompatible synthetic live version")?;
     ensure!(
-        rejected.to_string().contains("snapshot schema differs"),
+        rejected.to_string().contains(&format!("database version {FUTURE_VERSION}")),
         "unexpected restore error: {rejected:#}"
     );
     ensure!(
@@ -124,7 +125,7 @@ fn main() -> Result<()> {
     println!("incompatible synthetic live SQLite version rejected by app restore; exact live bytes unchanged (not a binary downgrade guard)");
     {
         let db = Connection::open(&data)?;
-        db.pragma_update(None, "user_version", 0_i64)?;
+        db.pragma_update(None, "user_version", MIGRATED_FORMAT)?;
     }
     let receipt = snapshot::restore_locked(&work, &expected.1, &key, &backup.id, &lock)?;
     ensure!(receipt.sync_quarantined);
@@ -132,7 +133,7 @@ fn main() -> Result<()> {
     snapshot::complete_restore(&work, &receipt)?;
     drop(lock);
     drop(LocalStore::open(&data)?);
-    let actual = check(&data, id)?;
+    let actual = check(&data, id, MIGRATED_FORMAT)?;
     ensure!(actual == expected, "restore changed encrypted row");
     ensure!(key.decrypt_content(&actual.2, &actual.3)? == text);
     println!("application snapshot create, wrong account/key rejection, authenticated restore, complete_restore, native LocalStore reopen and exact encrypted witness verified");

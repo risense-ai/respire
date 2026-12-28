@@ -21,45 +21,20 @@ pub struct ReviewHistoryRow {
     pub reason: Option<String>,
 }
 
-enum ReviewTarget<'a> {
-    Sealed(&'a crate::StoredMemory),
-    Structured(&'a respire_protocol::LocalRecord),
-}
-
 impl LocalStore {
-    /// Commit only a caller-validated review; this does not authenticate approval.
-    pub fn commit_review(
-        &self,
-        expected_memory_revision: &str,
-        memory: &crate::StoredMemory,
-        history: &ReviewHistoryRow,
-    ) -> Result<()> {
-        self.save_review(expected_memory_revision, ReviewTarget::Sealed(memory), history)
-    }
-
-    /// Commit an unbound structured edit and its review evidence atomically.
+    /// Commit a caller-validated structured edit and its review evidence atomically.
     pub fn commit_record_review(
         &self,
         expected_memory_revision: &str,
         record: &respire_protocol::LocalRecord,
         history: &ReviewHistoryRow,
     ) -> Result<()> {
-        self.save_review(expected_memory_revision, ReviewTarget::Structured(record), history)
-    }
-
-    fn save_review(
-        &self,
-        expected_memory_revision: &str,
-        target: ReviewTarget<'_>,
-        history: &ReviewHistoryRow,
-    ) -> Result<()> {
         use respire_protocol::metadata::{validate_revision, validate_timestamp};
         use respire_protocol::Verification;
 
-        let (id, owner, deleted, metadata, sealed) = match target {
-            ReviewTarget::Sealed(m) => (&m.id, &m.user, m.deleted, &m.local_meta, Some(&m.ciphertext)),
-            ReviewTarget::Structured(r) => (&r.id, &r.user, r.deleted, &r.payload.metadata, None),
-        };
+        let (id, owner, deleted, metadata) = (
+            &record.id, &record.user, record.deleted, &record.payload.metadata,
+        );
         self.write_transaction(|| {
             anyhow::ensure!(self.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
             anyhow::ensure!(self.memory_revision()? == expected_memory_revision, "review_conflict");
@@ -70,10 +45,10 @@ impl LocalStore {
             anyhow::ensure!(metadata.memory_contract == 1, "review requires memory contract 1");
             let actor: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&history.actor)?;
 
-            let (old_verification, old_review_at, same_ciphertext, old_owner, was_deleted):
-                (Option<String>, Option<String>, bool, String, bool) = self.connection.query_row(
-                "SELECT verification,review_at,ciphertext IS ?2,user,deleted FROM memories WHERE id=?1",
-                params![id, sealed], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+            let (old_verification, old_review_at, old_owner, was_deleted):
+                (Option<String>, Option<String>, String, bool) = self.connection.query_row(
+                "SELECT verification,review_at,user,deleted FROM memories WHERE id=?1",
+                [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
             )?;
             anyhow::ensure!(!was_deleted && !deleted && &old_owner == owner, "review target is unavailable");
             let old_verification = old_verification.as_deref()
@@ -124,13 +99,7 @@ impl LocalStore {
                     "review action requires the owner_client actor"
                 );
             }
-            match target {
-                ReviewTarget::Structured(record) => self.put_record(record)?,
-                ReviewTarget::Sealed(memory) => {
-                    anyhow::ensure!(!same_ciphertext, "review requires a newly sealed payload");
-                    anyhow::ensure!(self.put_inner(memory, true)?, "review_conflict: target write was rejected");
-                }
-            }
+            self.put_record(record)?;
             self.connection.execute(
                 "INSERT INTO review_history(entry_id,record_revision,action,actor,happened_at,
                  previous_verification,next_verification,previous_review_at,next_review_at,reason)
@@ -170,3 +139,7 @@ impl LocalStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
+
+#[cfg(test)]
+#[path = "review_tests.rs"]
+mod tests;

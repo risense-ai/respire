@@ -58,12 +58,14 @@ It uses a known synthetic key from an existing compatibility test.
 It contains no user data. The row goes into a disposable copy of the golden.
 
 Run `verify-runtime-upgrade.rs` as `src/main.rs` in an isolated Rust 2021
-Cargo project. Add path dependencies named `respire_storage` and
-`respire_app_domain` on the monorepo's `apps/runtime/crates/storage` and
-`apps/runtime/crates/app-domain`, respectively. Also add `anyhow = "1"`,
+Cargo project. Add a path dependency named `respire_storage` on
+`apps/runtime/crates/storage`. Define `respire_app_domain` as a dependency alias
+for package `respire_app` at `apps/runtime/crates/app`. Also add `anyhow = "1"`,
 `serde_json = "1"` and `rusqlite = { version = "0.32", features = ["bundled",
 "functions", "backup"] }`. Configure that checkout's normal native build
-dependencies. Pass the frozen database, encrypted row JSON and a new test
+dependencies. For an offline standalone harness, reuse Runtime's lockfile and
+its vendored `tokenizers` patch with an absolute path. Pass the frozen database,
+encrypted row JSON and a new test
 directory that does not exist yet.
 
 The probe enables Runtime's real SQLite witness functions, plants the synthetic
@@ -75,14 +77,20 @@ data and decrypted text after reopen. It also briefly sets an incompatible
 synthetic live SQLite marker on the copy: application restore must refuse and
 leave the live database bytes and snapshot inventory unchanged. That is the
 application restore guard, not proof that a historical binary refuses launch.
+The probes require published marker `0` before the migrating `LocalStore::open`
+and the current legacy marker `1` afterward. The recovery probe restores marker
+`1` after the deliberate incompatible-marker rejection test. The frozen source
+database is never changed.
 
 ## Populated synthetic upgrade probe
 
 Run `verify-runtime-populated.rs` using the same dependencies and three
 arguments as above. It seeds a separate copy of the exact published schema,
 before invoking the migrator. The two memory rows are synthetic; the pending
-outbox is created by the actual SQLite triggers, and the review, grant, and
-query are added by the Runtime storage APIs. The added rows were not produced
+outbox is created by the actual SQLite triggers. Fixture-owned SQL seeds the
+historical sealed review edit and ledger atomically; grant and query setup use
+the Runtime storage APIs. Current product reviews use the structured record
+writer. The added rows were not produced
 by the previously published executable.
 
 The Windows compatibility run recorded two memories, two pending operations,
