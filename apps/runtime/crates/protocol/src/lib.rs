@@ -7,6 +7,8 @@
 //!   · search / dedup / merge are all local; the server has zero search APIs
 
 use serde::{Deserialize, Serialize};
+mod local;
+pub use local::LocalRecord;
 
 pub mod maintenance_control;
 pub mod host_control;
