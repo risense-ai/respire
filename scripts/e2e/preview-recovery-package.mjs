@@ -84,7 +84,7 @@ assert.deepEqual(actual.sort(), [...expected.keys()].sort(), 'Exact package inve
 const binary = join(root, image);
 await chmod(binary, 0o700);
 if (process.platform === 'win32') assertNativePE(binary, process.arch);
-const identity = {class: 'verified-ci-package', source: expectedSource, target: manifest.target_triple,
+const identity = {class: 'verified-native-package', source: expectedSource, target: manifest.target_triple,
   manifest: manifestPath, manifestSha256: hash(manifestBytes), archive: manifest.archive_file,
   archiveSha256: manifest.archive_sha256, binarySha256: manifest.binary_sha256,
   verifiedFiles: actual.length, version: manifest.runtime_version};
