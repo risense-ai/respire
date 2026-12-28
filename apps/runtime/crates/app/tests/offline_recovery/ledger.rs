@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Expected effects come from offline inputs and the schedule, never the peer's decisions.
 use super::*;
 use std::collections::HashSet;

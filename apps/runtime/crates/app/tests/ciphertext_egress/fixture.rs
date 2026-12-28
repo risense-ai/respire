@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use respire_app::transport::local::StoreScope;
 use respire_protocol::LocalRecord;

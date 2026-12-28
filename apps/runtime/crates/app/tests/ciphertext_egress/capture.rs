@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use anyhow::{ensure, Context};
 use flate2::read::GzDecoder;

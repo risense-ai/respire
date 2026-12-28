@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::transport::local::{MemorySourceChanged, ReviewHistoryRow};
 use serde_json::json;

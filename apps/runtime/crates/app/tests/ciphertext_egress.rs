@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Preview #386. Only the loopback peer supplies responses.
 use anyhow::{ensure, Result};
 use respire_app::{

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::super::sync::pending_conversion::{convert, Binding};
 use super::*;
 use crate::SessionKeys;

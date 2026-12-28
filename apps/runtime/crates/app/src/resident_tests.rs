@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use anyhow::Context;
 use respire_protocol::{LocalRecord, MemoryEntry, MemoryQuery};

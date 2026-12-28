@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use respire_protocol::LocalRecord;
 use serde_json::json;

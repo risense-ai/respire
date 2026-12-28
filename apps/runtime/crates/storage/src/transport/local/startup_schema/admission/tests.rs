@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::super::{all_steps, startup_schema_tests::golden_db, witness};
 use super::*;
 use std::collections::BTreeMap;

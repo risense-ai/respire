@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Compiled only into the storage unit-test binary. The parent owns termination.
 use super::*;
 use anyhow::Context;

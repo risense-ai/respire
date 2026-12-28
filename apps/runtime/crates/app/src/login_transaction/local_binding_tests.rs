@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use respire_protocol::credentials::CREDENTIAL_SCHEMA_V;
 use serde_json::json;

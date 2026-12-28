@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Preview offline recovery and queue probes. Two independent bound SQLite stores and disposable HTTP peers.
 use anyhow::Result;
 use respire_app::transport::local::{LocalStore, StoreScope};

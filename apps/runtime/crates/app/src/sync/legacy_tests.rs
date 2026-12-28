@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::transport::remote::RemoteConfig;
 use serde_json::{json, Value};

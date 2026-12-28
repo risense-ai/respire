@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::super::{LocalStore, Receipt};
 use super::*;
 use rusqlite::{params, Connection, TransactionBehavior};

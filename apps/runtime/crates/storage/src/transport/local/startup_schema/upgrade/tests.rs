@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::transport::local::WitnessReport;
 use serde_json::json;

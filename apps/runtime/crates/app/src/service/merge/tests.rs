@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::memory::search::HashingEmbedder;
 use crate::{Kind, MemoryQuery};

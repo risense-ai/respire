@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Run explicitly with --ignored --nocapture --test-threads=1 on isolated profiles.
 use super::*;
 use respire_app::sync::SyncControl;

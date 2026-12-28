@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::LocalStore;
 use crate::transport::local::{entries::DUE_RECORDS, StoreScope};
 use crate::{MemoryEngine, SessionKeys, StoredMemory};

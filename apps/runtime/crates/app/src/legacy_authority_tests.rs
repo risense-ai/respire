@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::{auth::DeviceSpacePatch, transport::local::LocalStore};
 use rusqlite::{Connection, OpenFlags};

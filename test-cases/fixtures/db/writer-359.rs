@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 // Compile as a test submodule of #359 auth/runtime_library.rs on a disposable checkout.
 use super::{LocalStore, RuntimeLibrary, SessionKeys};
 use crate::{service, MemoryEngine, MemoryEntry};

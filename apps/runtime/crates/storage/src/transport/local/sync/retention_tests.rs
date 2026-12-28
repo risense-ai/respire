@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 
 fn fixture(path: &std::path::Path) -> Result<LocalStore> {

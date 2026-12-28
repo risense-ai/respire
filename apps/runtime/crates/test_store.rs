@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Synthetic handoff used by app and command unit tests.
 use super::fixture_local::{LocalStore, StoreScope};
 use std::path::Path;

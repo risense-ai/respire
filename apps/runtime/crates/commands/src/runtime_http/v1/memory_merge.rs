@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use crate::runtime_http::v1::writes::new_entry;
 use anyhow::{bail, Result};
 use respire_app::{

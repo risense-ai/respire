@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::super::{schema, LocalStore};
 use super::*;
 use serde_json::{json, Value};

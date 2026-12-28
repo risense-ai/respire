@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Single-object loopback fixture. V1 uses timestamps, V2 retains operations.
 use super::*;
 use respire_app::sync::{sync_controlled, DirectSync, SyncStats};

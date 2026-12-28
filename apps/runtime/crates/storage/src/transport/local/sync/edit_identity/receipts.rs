@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 
 fn reply(op: &Operation, status: &str) -> Receipt {

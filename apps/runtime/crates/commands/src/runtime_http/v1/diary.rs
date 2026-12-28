@@ -144,6 +144,7 @@ fn append(
     Ok(entry)
 }
 
+#[cfg(test)]
 #[test]
 fn diary_append_preserves_structured_body_and_legacy_evidence() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

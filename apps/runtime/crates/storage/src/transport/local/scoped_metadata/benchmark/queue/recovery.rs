@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::transport::protocol::Operation;
 use respire_protocol::LocalRecord;

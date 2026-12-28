@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::auth::{with_runtime_library, DeviceSpacePatch, VAULT_LOADS};
 use crate::transport::local::{PreviewBinding, PreviewUpgrade};

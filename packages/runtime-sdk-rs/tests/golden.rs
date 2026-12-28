@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use respire_runtime_sdk::types::{
     CandidateReviewProblem, MemoryCandidatesRequest, MemoryCandidatesResponse, MemoryItem,
     ModelCatalogResponse, OperationEvent, ProblemDetails,

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use anyhow::{Context, Result};
 use axum::response::IntoResponse;

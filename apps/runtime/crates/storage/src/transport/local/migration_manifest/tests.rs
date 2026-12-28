@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::history::{read_source, Version};
 use super::*;
 use crate::{transport::local::LocalStore, MemoryEngine, SessionKeys};

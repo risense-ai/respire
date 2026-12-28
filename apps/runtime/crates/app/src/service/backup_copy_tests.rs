@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::{backup_database, backup_database_policy, sanitize_detached_backup};
 use crate::transport::local::{LocalStore, StoreScope};
 use rusqlite::{params, Connection};

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::snapshot::preview_recovery::tests::{seed, upgrade};
 
