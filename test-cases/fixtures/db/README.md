@@ -17,6 +17,22 @@ the golden database. The baseline database contains no memories.
 pinned bytes, integrity, schema, and historical version without modifying it.
 A full migration, backup and downgrade run must exercise Runtime on fresh
 copies; a changed PRAGMA value alone is not proof of downgrade protection.
+## Frozen #359 writer
+
+Use a disposable checkout of `410c3cc0668ca59e51dc4dd81ba10db7a62a7ae2`.
+Copy [writer-359.rs](writer-359.rs) to `apps/runtime/crates/app/src/auth/writer_359.rs`
+and append `#[cfg(test)] #[path = "writer_359.rs"] mod writer_359;` to the sibling
+`runtime_library.rs`. This gives the test access to the shipped private constructor.
+Build with `cargo test --locked --manifest-path apps/runtime/Cargo.toml -p respire_app --lib --no-run`.
+Run the resulting test binary with filter `writer_359_characterization` and isolated
+HOME, USERPROFILE and RSRS_DATA_DIR. Require exactly one passing test.
+
+Reparent preserves the original contract-zero kind spelling. A title edit normalizes
+it, even when the ordered links and long body survive. Check this case explicitly
+in mixed-client tests. An unsupported nested artifact field blocks both mutations.
+The probe compares pending operations before and after reopening the database.
+It tests the old library directly. Packaged-client sync requires a separate run.
+
 ## Native storage upgrade and restore probe
 
 `legacy-encrypted-row.json` is a byte-for-byte copy of
