@@ -99,10 +99,10 @@ test('a byte-copied Cargo image passes without accepting a hardlinked input', as
   assert.equal(lstatSync(staged).nlink, 1);
 });
 
-test('Cargo invocation adapter normalizes the hardlinked image and rejects ambiguous logs', async t => {
+for (const buildProfile of ['release', 'debug']) test(`Cargo ${buildProfile} adapter normalizes the hardlinked image and rejects ambiguous logs`, async t => {
   const {args, binary, resource} = fixture(t);
   const targetDir = join(args.root, 'target');
-  const profile = join(targetDir, target, 'release');
+  const profile = join(targetDir, target, buildProfile);
   const out = join(profile, 'build', 'respire_core_sdk-a', 'out');
   mkdirSync(out, {recursive: true});
   const executable = join(profile, 'rsrs-runtime.exe');
@@ -114,7 +114,7 @@ test('Cargo invocation adapter normalizes the hardlinked image and rejects ambig
   const script = {reason: 'build-script-executed', out_dir: out};
   const done = {reason: 'build-finished', success: true};
   const writeLog = (...events) => writeFileSync(log, events.map(value => JSON.stringify(value)).join('\r\n'));
-  const pack = () => stageRuntimeCargo({...args, targetDir, cargoLog: log});
+  const pack = () => stageRuntimeCargo({...args, targetDir, cargoLog: log, buildProfile});
   writeLog(script, artifact, done);
   const result = await pack();
   const staged = join(result.directory, 'rsrs-runtime-' + target + '.exe');

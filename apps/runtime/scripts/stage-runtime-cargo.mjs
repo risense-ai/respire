@@ -11,8 +11,9 @@ import {stageRuntime} from './stage-runtime-release.mjs';
 const digest = /^[a-f0-9]{64}$/;
 const nativeFile = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 
-export function cargoRuntimeOutputs(messages, targetDir, target) {
-  const profile = join(targetDir, target, 'release');
+export function cargoRuntimeOutputs(messages, targetDir, target, buildProfile = 'release') {
+  assert(['release', 'debug'].includes(buildProfile), 'Unsupported Cargo build profile');
+  const profile = join(targetDir, target, buildProfile);
   const executable = join(profile, target.endsWith('-windows-msvc') ? 'rsrs-runtime.exe' : 'rsrs-runtime');
   const images = [], receipts = [], finished = [];
   for (const line of messages.split(/\r?\n/).filter(Boolean)) {
@@ -50,13 +51,13 @@ async function sha256(path) {
   return hash.digest('hex');
 }
 
-export async function stageRuntimeCargo({root, tag, source, target, targetDir, cargoLog, outputParent, intelProvider}) {
+export async function stageRuntimeCargo({root, tag, source, target, targetDir, cargoLog, outputParent, intelProvider, buildProfile = 'release'}) {
   assert(parseComponentTag(tag).component === 'runtime' &&
     expectedReleaseAssets(tag).github.includes(`rsrs-runtime-${target}.tar.gz`), 'Unknown Runtime target');
   outputParent = await canonical(outputParent);
   targetDir = await canonical(targetDir);
   await file(cargoLog, 64 * 2 ** 20);
-  const {profile, executable, receipt} = cargoRuntimeOutputs(await readFile(cargoLog, 'utf8'), targetDir, target);
+  const {profile, executable, receipt} = cargoRuntimeOutputs(await readFile(cargoLog, 'utf8'), targetDir, target, buildProfile);
   await file(receipt, 2 ** 20);
   const receiptBytes = await readFile(receipt);
   const pins = JSON.parse(receiptBytes).runtime_files;

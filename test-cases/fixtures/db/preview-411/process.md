@@ -91,6 +91,13 @@ is from `67d1dac36606546f55dbfd42adc0036266a7c6ed`. Its 16-file manifest and
 archive passed identity-only verification. Current-candidate packaged Windows,
 Linux and macOS execution remains UNTESTED until matching payloads and native
 hosts are available. Compiled jobs provide development-executable evidence.
+They also pass the exact Cargo JSON output and real Core source-build receipt
+to the existing native package producer in a private directory. The package
+rehearsal independently verifies that archive and executes its extracted image.
+The uploaded manifest, archive, recovery receipt, full manifests and separate
+workflow provenance record retain the debug build profile explicitly. This
+qualifies the privately packaged compiled image on each executed native host.
+Release-profile packages require their own execution receipt.
 The macOS arm64 job cancelled before acquiring a hosted runner supplies no
 platform execution result. This rehearsal covers process death and SQLite
 recovery. Filesystem power-loss durability requires separate evidence.

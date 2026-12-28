@@ -81,7 +81,7 @@ jobs:
             export ORT_SKIP_DOWNLOAD=1 ORT_PREFER_DYNAMIC_LINK=1
             export RUSTFLAGS="-C target-feature=-crt-static -C embed-bitcode=no -C link-arg=-Wl,-rpath,$ORT_LIB_PATH"
           fi
-          cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --bin rsrs-runtime
+          cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --bin rsrs-runtime --message-format=json-render-diagnostics > "$RUNNER_TEMP/preview-runtime-cargo.jsonl"
           cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --target-dir "$RUNNER_TEMP/e2e-loopback-target" --bin rsrs-runtime --features e2e-loopback-mirror
           cargo +1.95.0 build --locked --manifest-path apps/cli/Cargo.toml --target "$TARGET" --bin rsrs
           runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/runtime/target/$TARGET/debug/rsrs-runtime$EXE")
@@ -103,6 +103,35 @@ jobs:
           node scripts/e2e/compiled-verdict.mjs "$log" || verdict_status=$?
           if (( runner_status )); then exit "$runner_status"; fi
           exit "$verdict_status"
+      - name: Rehearse recovery from privately staged native package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            scratch=$(mktemp -d "$RUNNER_TEMP/packaged-recovery.XXXXXXXX")
+            TMPDIR=$(cd "$scratch" && pwd -P)
+            export TMPDIR
+          fi
+          target_dir=$(node -p 'require("fs").realpathSync(process.argv[1])' apps/runtime/target)
+          cli=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/cli/target/$TARGET/debug/rsrs$EXE")
+          package_root="$RUNNER_TEMP/preview-recovery-package-$TARGET"
+          manifest=$(node scripts/e2e/preview-recovery-stage.mjs "$TARGET" "$target_dir" "$RUNNER_TEMP/preview-runtime-cargo.jsonl" "$package_root" "$GITHUB_SHA")
+          node scripts/e2e/preview-recovery-package.mjs "$manifest" "$GITHUB_SHA" "$cli" "$package_root/recovery.json"
+      - name: Keep packaged Preview recovery evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: preview-packaged-recovery-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/preview-recovery-package-${{ matrix.target }}/package-provenance.json
+            ${{ runner.temp }}/preview-recovery-package-${{ matrix.target }}/recovery.json*
+            ${{ runner.temp }}/preview-recovery-package-${{ matrix.target }}/**/runtime-build-*.json
+            ${{ runner.temp }}/preview-recovery-package-${{ matrix.target }}/**/*.tar.gz
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Keep Preview process recovery receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
