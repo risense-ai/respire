@@ -1,5 +1,10 @@
 # Preview #407 loss-preservation draft
 
+Historical receipt for the initial draft. The independent audit's recovery,
+count-plan and discovery/lifecycle findings are addressed in the
+[focused follow-up](compatibility-407-recovery.md). Its results and limitations
+supersede the corresponding initial-draft gaps below.
+
 Isolated draft on `task/p407loss`, based on
 `daef377a964fb2be8366fe03c8683ed6f783f895`. No integration, independent
 acceptance, issue closure or release verdict. Rerun after prerequisite #405 PASS

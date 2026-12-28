@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 //! Synthetic old-shaped rewrites, never a historical-binary qualification.
+#![cfg(test)]
 use super::*;
 
 fn copy(record: &LocalRecord) -> LocalRecord {

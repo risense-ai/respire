@@ -1,7 +1,19 @@
 {
             let local = sync_phase(build_local)?;
             let binding = crate::sync_flow::inspection_binding(&local, remote)?;
-            let mut history = sync_phase(|| local.local_history(id.as_deref()))?;
+            // Offline export needs the selected profile's unlocked keys, not a
+            // cloud binding. A locked profile still exposes metadata only.
+            let offline_keys = if binding.is_none() && !remote {
+                sync_phase(auth::load_local_session).ok()
+            } else { None };
+            let keys = binding.as_ref().map(|value| &value.keys).or(offline_keys.as_ref());
+            let (mut history, next_after) = sync_phase(|| {
+                if local_conflicts {
+                    local.local_compatibility_history(id.as_deref(), after.as_deref())
+                } else {
+                    Ok((local.local_history(id.as_deref())?, None))
+                }
+            })?;
             if let Some(binding) = binding.as_ref().filter(|_| remote) {
                 let transport = &binding.remote;
                 let cap = transport
@@ -31,22 +43,29 @@
                 let b: respire_app::StoredMemory = serde_json::from_value(blob)?;
                 row["id"] = serde_json::json!(b.id);
                 row["deleted"] = serde_json::json!(b.deleted);
-                let Some(binding) = &binding else {
+                let Some(keys) = keys else {
                     row["locked"] = serde_json::json!(true);
                     continue;
                 };
-                match MemoryEngine::open(&binding.keys, &b) {
-                    Ok(entry) => row["entry"] = serde_json::to_value(entry)?,
-                    Err(_) => row["decode_error"] = serde_json::json!("version unavailable"),
+                match respire_app::sync::history_export::describe(keys, &b) {
+                    Ok(serde_json::Value::Object(values)) => {
+                        for (key, value) in values { row[key] = value; }
+                    },
+                    _ => row["decode_error"] = serde_json::json!("version unavailable"),
                 }
             }
+            let exported = history.iter().filter(|row| row["record"].is_object()).count();
+            let complete_export = exported == history.len();
+            let status = if local_conflicts && !complete_export { OutputStatus::Warn } else { OutputStatus::Ok };
             let mut result = ResultEnvelope::new(
                 "sync-history",
-                OutputStatus::Ok,
-                serde_json::json!({"count": history.len(), "remote": remote}),
+                status,
+                serde_json::json!({"count": history.len(), "remote": remote,
+                    "local_conflicts":local_conflicts, "next_after":next_after,
+                    "complete_export":complete_export,"exported_records":exported}),
                 vec![OutputItem::new(
                     "versions",
-                    OutputStatus::Ok,
+                    status,
                     history.len().to_string(),
                 )],
             );
@@ -54,5 +73,6 @@
             if !result.details.as_array().is_some_and(Vec::is_empty) {
                 result.actions.push("sync-history --json".into());
             }
+            result.actions.push("sync-history --local-conflicts --json".into());
             emit_result(result)?;
 }

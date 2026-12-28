@@ -17,6 +17,8 @@ mod metadata_coverage;
 mod review_coverage;
 #[path = "legacy_cli_tests/diary_identity.rs"]
 mod diary_identity;
+#[path = "legacy_cli_tests/compatibility_recovery.rs"]
+mod compatibility_recovery;
 
 fn seed_capture_session() -> Result<()> {
     const TEST_SUPER: &str = "A3-000000-000000-000000-000000-000000-000000";

@@ -221,7 +221,8 @@ impl LocalStore {
         id: &str,
         action: &str,
     ) -> Result<()> {
-        if self.meta_get("sync_v2_epoch")?.as_deref() != Some(epoch) {
+        let local = self.is_local_compatibility_version(epoch, rev)?;
+        if self.meta_get("sync_v2_epoch")?.as_deref() != Some(epoch) && !local {
             return Ok(());
         }
         let eligible:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM sync_inbox i WHERE i.epoch=?1 AND i.rev=?2 AND i.id=?3

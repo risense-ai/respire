@@ -31,6 +31,7 @@
             );
             if !conflicts.is_empty() {
                 result.actions.push("sync-conflicts --json".into());
+                result.actions.push("sync-history --local-conflicts --json".into());
             }
             result.details = serde_json::Value::Array(conflicts);
             emit_result(result)?;

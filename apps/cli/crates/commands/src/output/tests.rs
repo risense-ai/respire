@@ -392,3 +392,23 @@ fn sanitize_details_removes_sealed_storage_and_credentials() {
     assert_eq!(review["code"], "evidence_unavailable");
     assert!(review.get("token").is_none());
 }
+
+#[test]
+fn compatibility_recovery_record_is_complete_only_at_the_declared_history_path() {
+    let record=serde_json::json!({"id":"entry","user":"routing","updated_at":"outer","deleted":true,
+        "payload":{"kind":"knowledge","tags":" a, b ","title":"original","content":"complete body",
+          "user":"inner","computer":"fixture","project":"p","created_at":"created","updated_at":"inner",
+          "future":{"token":"business-token","ciphertext":"business-value","payload":{"password":"business-password"},"null":null}}});
+    let raw=serde_json::json!([{"record":record,"token":"credential-token","blob":{"ciphertext":"wire-secret"},"nonce":"wire-nonce"}]);
+    let clean=sanitize_details("sync-history",&raw);
+    assert_eq!(clean[0]["record"],record);
+    assert!(clean[0].get("token").is_none());
+    assert!(clean[0].get("blob").is_none());
+    assert!(clean[0].get("nonce").is_none());
+    assert!(sanitize_details("show",&raw)[0]["record"].get("payload").is_none());
+    let nested=serde_json::json!({"record":record});
+    assert!(sanitize_details("sync-history",&nested)["record"].get("payload").is_none());
+    assert!(sanitize_details("sync-history",&serde_json::json!({"nested":nested}))["nested"]["record"].get("payload").is_none());
+    let malformed=serde_json::json!([{"record":{"id":"entry","payload":{"password":"credential"}}}]);
+    assert!(sanitize_details("sync-history",&malformed)[0]["record"].get("payload").is_none());
+}

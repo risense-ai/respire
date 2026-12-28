@@ -109,9 +109,16 @@ before applying a rewrite with normalization or field-loss signatures. Both V1
 receive and V2 deferred publication use the same transaction. Local recovery
 namespaces are separate from server revisions and never enter the outgoing queue.
 Sync counts and conflict inspection expose `incoming_compatibility_field_loss`.
-Opaque nested metadata remains retained, but existing metadata validation can
-refuse its ordinary restore. [Synthetic evidence and boundaries](../../test-cases/fixtures/db/compatibility-407loss.md)
-do not qualify #407; prerequisite and packaged-client gates remain open.
+`sync-history --local-conflicts --json` exports full typed originals even when
+opaque metadata prevents validated entry display. Follow `summary.next_after`
+with `--after` to inspect every retained local original. An unlocked selected
+profile supplies export keys without a cloud binding. Local `sync-resolve`
+`keep-current` with `--head-rev 0` settles only the local reference. Supported
+`sync-restore` versions enter the ordinary content queue; acceptance settles the
+local reference without a server resolution call. Outbound metadata validation
+still refuses opaque edits. [Follow-up evidence](../../test-cases/fixtures/db/compatibility-407-recovery.md)
+records the export recovery boundary and outstanding reviewer agreement. These
+component results do not qualify #407; prerequisite and packaged-client gates remain open.
 
 An authenticated request captures the live owner scope, then uses Runtime's
 serving store. On startup, `startup_schema::open` checks supported schema versions,

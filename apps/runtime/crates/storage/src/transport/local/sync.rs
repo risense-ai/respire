@@ -103,6 +103,7 @@ impl LocalStore {
 
     /// Run outside a transaction under the runtime's local write gate.
     pub fn maintain_sync_storage(&self) -> Result<()> {
+        self.complete_local_compatibility_restores()?;
         while self.prune_sync_history()? != 0 {}
         let pages: i64 = self.connection.query_row("PRAGMA page_count", [], |r| r.get(0))?;
         let free: i64 = self.connection.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
@@ -293,6 +294,7 @@ impl LocalStore {
                 applied += usize::from(matches!(state, "legacy" | "applied"));
             }
         }
+        self.complete_local_compatibility_restores()?;
         tx.commit()?;
         Ok(applied)
     }
@@ -472,30 +474,6 @@ impl LocalStore {
         Ok(next)
     }
 
-    /// Counts have distinct meanings: transport completion is not content equality.
-    pub fn sync_counts(&self) -> Result<(i64, i64, i64)> {
-        Ok((
-            self.connection.query_row(
-                "SELECT count(*) FROM sync_outbox WHERE state IN ('pending','unsealed')",
-                [],
-                |r| r.get(0),
-            )?,
-            self.connection.query_row(
-                "SELECT count(*) FROM sync_inbox i WHERE (i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch')
-                    OR EXISTS(SELECT 1 FROM sync_conflict_analysis a WHERE a.epoch=i.epoch AND a.rev=i.rev
-                        AND a.reason='incoming_compatibility_field_loss'))
-                AND i.status IN ('conflict_saved','legacy_rejected') AND NOT EXISTS(SELECT 1 FROM sync_resolutions r WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev)",
-                [],
-                |r| r.get(0),
-            )?,
-            self.connection.query_row(
-                "SELECT count(*) FROM sync_inbox WHERE decode_error<>''",
-                [],
-                |r| r.get(0),
-            )?,
-        ))
-    }
-
     /// Explicit recovery after restoring a server backup. Pending edits get fresh
     /// identities with unknown bases; durable replacement copies permit later reclamation.
     pub fn reset_sync_snapshot(&self) -> Result<()> {
@@ -564,3 +542,6 @@ pub(super) mod pending_conversion;
 
 #[cfg(test)]
 mod edit_identity;
+
+mod counts;
+mod local_recovery;

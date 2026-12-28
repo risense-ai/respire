@@ -39,3 +39,7 @@ pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 #[path = "../../../test-support/loopback_http.rs"]
 mod loopback_http;
+
+#[cfg(test)]
+#[path = "cli_def/compatibility_tests.rs"]
+mod compatibility_tests;

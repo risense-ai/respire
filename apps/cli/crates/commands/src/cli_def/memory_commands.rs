@@ -317,13 +317,13 @@ define_command! {
         #[arg(long)]
         refresh: bool,
     },
-    /// Resolve one retained revision; mark it resolved only after the remote confirms
+    /// Resolve a revision; local compatibility keep-current needs no server
     SyncResolve {
         #[arg(long)]
         epoch: String,
         #[arg(long)]
         rev: i64,
-        /// current.rev shown by sync-conflicts, so the head cannot change under you after you compared
+        /// current.rev from sync-conflicts, or 0 for a local compatibility decision
         #[arg(long)]
         head_rev: i64,
         #[arg(long,value_parser=["keep-current","take-incoming","merge"])]
@@ -338,6 +338,12 @@ define_command! {
         id: Option<String>,
         #[arg(long)]
         remote: bool,
+        /// Export local compatibility originals in complete, bounded pages
+        #[arg(long, conflicts_with = "remote")]
+        local_conflicts: bool,
+        /// Continue after next_after from the previous local-conflicts page
+        #[arg(long, requires = "local_conflicts")]
+        after: Option<String>,
     },
     /// Restore a kept revision as a new local edit
     SyncRestore {

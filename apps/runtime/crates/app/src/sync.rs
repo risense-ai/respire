@@ -562,3 +562,5 @@ fn test_blob(id: &str) -> StoredMemory {
 
 #[cfg(test)]
 mod tests;
+
+pub mod history_export;

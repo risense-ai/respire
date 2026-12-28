@@ -1,11 +1,23 @@
 {
             let local = sync_phase(build_local)?;
+            if epoch.as_deref().is_some_and(|value| value.starts_with("local:compatibility:")) {
+                let keys = sync_phase(auth::load_local_session)?;
+                let id = sync_phase(|| local.restore_sync_version(&keys, op_id.as_deref(), rev, epoch.as_deref()))?;
+                emit_result(ResultEnvelope::new(
+                    "sync-restore", OutputStatus::Pending,
+                    serde_json::json!({"restored":id,"pending_sync":true,"local":true}),
+                    vec![OutputItem::new("restored", OutputStatus::Pending, &id).action("sync")],
+                ))?;
+                schedule_autosync();
+                return Ok(());
+            }
             let binding = sync_phase(|| BoundSync::open(&local))?;
             let id = match sync_phase(|| {
                 local.restore_sync_version(&binding.keys, op_id.as_deref(), rev, epoch.as_deref())
             }) {
                 Ok(id) => id,
-                Err(error) if error.is::<respire_app::transport::local::SyncVersionNotFound>() => {
+                Err(error) if error.is::<respire_app::transport::local::SyncVersionNotFound>()
+                    && !epoch.as_deref().is_some_and(|value| value.starts_with("local:compatibility:")) => {
                     let transport = &binding.remote;
                     let cap = transport
                         .capabilities()?

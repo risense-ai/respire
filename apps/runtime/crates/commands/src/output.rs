@@ -283,24 +283,41 @@ pub fn sanitize_details(command: &str, value: &Value) -> Value {
             || (key.eq_ignore_ascii_case("raw") && explicit != "share")
     }
 
-    fn walk(command: &str, value: &Value) -> Value {
+    // Only the declared details[] recovery record is an explicit business
+    // export. Credential and persistence fields elsewhere still get redacted.
+    fn recovery_record(value: &Value) -> bool {
+        value.as_object().is_some_and(|record| record.len() == 5
+            && record.get("id").is_some_and(Value::is_string)
+            && record.get("user").is_some_and(Value::is_string)
+            && record.get("updated_at").is_some_and(Value::is_string)
+            && record.get("deleted").is_some_and(Value::is_boolean)
+            && record.get("payload").is_some_and(|payload| payload.is_object()
+                && ["kind","tags","title","content","user","computer","project","created_at","updated_at"]
+                    .iter().all(|key| payload.get(key).is_some_and(Value::is_string))))
+    }
+
+    fn walk(command: &str, value: &Value, depth: usize, export_rows: bool) -> Value {
         match value {
             Value::Object(map) => {
                 let mut out = serde_json::Map::new();
                 for (key, child) in map {
+                    if export_rows && depth == 1 && key == "record" && recovery_record(child) {
+                        out.insert(key.clone(), child.clone());
+                        continue;
+                    }
                     if sensitive_key(command, key) {
                         continue;
                     }
-                    out.insert(key.clone(), walk(command, child));
+                    out.insert(key.clone(), walk(command, child, depth + 1, export_rows));
                 }
                 Value::Object(out)
             }
-            Value::Array(values) => Value::Array(values.iter().map(|v| walk(command, v)).collect()),
+            Value::Array(values) => Value::Array(values.iter().map(|v| walk(command, v, depth + 1, export_rows)).collect()),
             other => other.clone(),
         }
     }
 
-    walk(command, value)
+    walk(command, value, 0, command == "sync-history" && value.is_array())
 }
 
 fn summary_rows(value: &Value) -> Vec<Vec<String>> {

@@ -192,7 +192,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
             action,
             content,
         } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync_resolve.rs")),
-        Command::SyncHistory { id, remote } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync_history.rs")),
+        Command::SyncHistory { id, remote, local_conflicts, after } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync_history.rs")),
         Command::SyncRestore { op_id, rev, epoch } => include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_sync_restore.rs")),
         Command::SyncReset => {
             build_local()?.reset_sync_snapshot()?;
