@@ -147,9 +147,13 @@ impl RuntimeLibrary<'_> {
     pub fn with_local_sync_store<T>(profile: &Path, writable: bool,
         run: impl FnOnce(&LocalStore, &StoreScope) -> Result<T>) -> Result<T> {
         let open = if writable { LocalStore::open_existing } else { LocalStore::open_read_only };
-        let parent = LocalParent::verified(profile)?.context("missing local authority")?;
-        let (_, active) = LocalParent::load(profile)?.context("missing local authority")?;
+        let (parent, active) = LocalParent::load(profile)?.context("missing local authority")?;
+        let parent_open = if active.is_some() { LocalStore::open_read_only } else { open };
+        let store = parent_open(&parent.scope.database)?;
+        store.require_preview_generation()?;
+        store.verified_store_owner(&parent.scope)?;
         if let Some(raw) = active {
+            drop(store);
             super::device_spaces::with_device_space_reader(&parent.library(),
                 &parent.scope.installation, &raw, || true, |store| {
                     let database = store.database_path().context("missing child database")?;
@@ -157,9 +161,6 @@ impl RuntimeLibrary<'_> {
                     run(store, &scope)
                 }, open, false)?.context("active child unavailable")?
         } else {
-            let store = open(&parent.scope.database)?;
-            store.require_preview_generation()?;
-            store.verified_store_owner(&parent.scope)?;
             run(&store, &parent.scope)
         }
     }
