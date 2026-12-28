@@ -1,0 +1,49 @@
+{
+  "baseline": "410c3cc0668ca59e51dc4dd81ba10db7a62a7ae2",
+  "measuredTreeBase": "1e29c111c8a3329825378a23211935a083e221b2",
+  "windowsX64": {
+    "1000": {
+      "p50_ns": 3399500,
+      "p95_ns": 4756300
+    },
+    "100000": {
+      "p50_ns": 1491800,
+      "p95_ns": 6418400
+    }
+  },
+  "maxVisits": {
+    "SELECT": 1,
+    "UPDATE": 1
+  },
+  "fullscanSteps": 0,
+  "warmProbes": 0,
+  "batchBytes": 1048576,
+  "unboundCloudOperations": 0,
+  "eligiblePostCleanupBytes": 0,
+  "platforms": [
+    {
+      "os": "windows",
+      "oversizedBytes": 335544320,
+      "sendableBytes": 25165824,
+      "migrationSeconds": 300,
+      "peakRssBytes": 536870912,
+      "additionalDiskBytes": 1610612736
+    },
+    {
+      "os": "linux",
+      "oversizedBytes": 335544320,
+      "sendableBytes": 25165824,
+      "migrationSeconds": 300,
+      "peakRssBytes": 536870912,
+      "additionalDiskBytes": 1610612736
+    },
+    {
+      "os": "macos",
+      "oversizedBytes": 335544320,
+      "sendableBytes": 25165824,
+      "migrationSeconds": 300,
+      "peakRssBytes": 536870912,
+      "additionalDiskBytes": 1610612736
+    }
+  ]
+}

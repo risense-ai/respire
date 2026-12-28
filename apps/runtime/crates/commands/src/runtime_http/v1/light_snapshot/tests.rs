@@ -43,3 +43,7 @@ fn unhealthy_inactive_space_does_not_hide_healthy_counts() -> anyhow::Result<()>
     assert!(snapshot.refresh_due(now + Duration::from_secs(5)));
     Ok(())
 }
+
+#[cfg(windows)]
+#[path = "benchmark.rs"]
+mod benchmark;
