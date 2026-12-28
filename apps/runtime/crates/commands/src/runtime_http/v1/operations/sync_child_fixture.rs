@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use respire_protocol::{
     host_control::{HostAuthSessionMaterial, HostAuthVaultFactors},

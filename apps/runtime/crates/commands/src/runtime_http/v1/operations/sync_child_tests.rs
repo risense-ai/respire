@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use anyhow::{Context, Result};
 use respire_app::{
     auth, lock::LibraryLock, service, transport::local::LocalStore, MemoryEngine, SessionKeys,
