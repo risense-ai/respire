@@ -13,13 +13,14 @@ import {legacyRoundTrip} from './sync-monolith.mjs';
 
 import {migratedDevice} from './preview-device.mjs';
 import {historicalPrivacyRecord, privacyRecord} from './preview-privacy.mjs';
+import {checkPrivacyEgress, checkPrivacySql} from './preview-privacy-source.mjs';
 
 const [, , binary, port, ...args] = process.argv;
-const {values: {preview, capture, 'privacy-fields': privacyFields}, positionals} = parseArgs({
+const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli': privacyCli}, positionals} = parseArgs({
   args, allowPositionals: true,
-  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}}
+  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}, 'privacy-cli': {type: 'string'}}
 });
-assert(!privacyFields || (preview && capture), '--privacy-fields requires --preview and a fresh --capture');
+assert(!privacyFields || (preview && capture && privacyCli), '--privacy-fields requires --preview, --privacy-cli and a fresh --capture');
 assert(positionals.length <= 1, 'Supply at most one legacy model path');
 const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
@@ -77,6 +78,7 @@ async function roundTrip(a, b, content) {
 
 // Only emulate absent endpoints. The unmodified server owns all successful responses.
 for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
+  const privacySources = [];
   const user = 'writer-' + randomUUID();
   const registration = await fetch(origin + '/register', {
     method: 'POST', redirect: 'error', headers: {'content-type': 'application/json'},
@@ -102,6 +104,9 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
       }
       for (const value of markers) {
         assert(!bytes.includes(value), 'Plaintext field reached sync');
+      }
+      if (privacySources.length && ['/v2/push/batch', '/push/batch', '/push'].includes(route)) {
+        checkPrivacyEgress(route, JSON.parse(bytes.toString('utf8')), privacySources);
       }
       if ((route === '/sync/capabilities' && push !== '/v2/push/batch') ||
           (route === '/push/batch' && push === '/push')) {
@@ -146,13 +151,40 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         await baseline();
         console.log('PASS', push, 'old-only before/after and mixed directions');
         if (privacyFields) {
-          const receipt = await migratedDevice(binary, preview, syncAccount, marker, async (candidate, check, source) => {
-            await check(candidate);
+          const options = {markers, cli: privacyCli, mode: 'controlled_writers', kind: 'known', participants: []};
+          const a = await migratedDevice(binary, preview, syncAccount, marker, async (candidate, check, source) => {
+            privacySources.push(source);
             await historicalPrivacyRecord(candidate, source);
-          }, capture, markers);
-          receipt.planned_transport = push;
-          receipt.actual_extended_transport = 'UNTESTED';
-          writeFileSync(join(capture, 'privacy-receipt-' + receipt.id + '.json'), JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
+            const b = await migratedDevice(binary, preview, syncAccount, marker, async (receiver, checkOther, other) => {
+              privacySources.push(other);
+              await historicalPrivacyRecord(receiver, other);
+              await sync(candidate);
+              await sync(receiver);
+              await historicalPrivacyRecord(receiver, source);
+              checkPrivacySql(other.databasePath, source, true, {received: true});
+              await sync(candidate);
+              await historicalPrivacyRecord(candidate, other);
+              checkPrivacySql(source.databasePath, other, true, {received: true});
+              for (const item of [source, other]) {
+                assert.equal(item.receipt.actual_extended_transport, push);
+                item.receipt.client_recovery = 'VERIFIED_FULL_SQL';
+                item.receipt.sync_completed = true;
+              }
+              await check(candidate);
+              await checkOther(receiver);
+            }, capture, options);
+            writeFileSync(join(capture, 'privacy-receipt-' + b.id + '.json'), JSON.stringify(b, null, 2) + '\n', {flag: 'wx'});
+          }, capture, options);
+          writeFileSync(join(capture, 'privacy-receipt-' + a.id + '.json'), JSON.stringify(a, null, 2) + '\n', {flag: 'wx'});
+          const unknown = await migratedDevice(binary, preview, syncAccount, marker,
+            async (target, check, source) => {
+              await check(target);
+              await historicalPrivacyRecord(target, source);
+              await check(target);
+              source.receipt.basic_read_control = 'HTTP 200 before and after the rich read';
+            },
+            capture, {markers, kind: 'unknown', cli: privacyCli, mode: 'isolated'});
+          writeFileSync(join(capture, 'privacy-receipt-' + unknown.id + '.json'), JSON.stringify(unknown, null, 2) + '\n', {flag: 'wx'});
         }
       }
     } catch (error) {

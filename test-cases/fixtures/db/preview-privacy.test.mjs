@@ -5,10 +5,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {migratedDevice} from './preview-device.mjs';
 import {historicalPrivacyRecord} from './preview-privacy.mjs';
 import {loopbackPort} from '../../targets.mjs';
-import {checkPrivacySql, openPayload, richPayload, sealPayload, seedPrivacySource, sha256} from './preview-privacy-source.mjs';
+import {checkPrivacyEgress, checkPrivacySql, openPayload, richPayload, sealPayload, seedPrivacySource, sha256} from './preview-privacy-source.mjs';
 
 const golden = new URL('./respire-1x-synthetic.db', import.meta.url);
 const account = (port = 65534) => ({user: 'synthetic-p409-routing', urk: randomBytes(32), token: 'synthetic-unused', addr: 'http://127.0.0.1:' + port});
@@ -28,6 +29,27 @@ test('rich marker inventory covers every unconstrained string leaf, including al
   assert(payload.content.indexOf(fields['content.tail']) > 500);
   assert.deepEqual(payload.verification.evidence.map(item => item.kind), ['memory', 'user', 'primary', 'run']);
   assert.equal(markers.length, 55);
+  const known = [];
+  const positive = richPayload(known, {includeUnknown: false});
+  assert.equal(known.length, 45, 'All known string leaves, separate from ten unknown extension leaves');
+  assert.equal(positive.payload.verification.evidence.length, 4);
+  assert.equal(positive.payload.artifact.future, undefined);
+  assert.equal(positive.payload.verification.future, undefined);
+});
+
+test('all three wire oracles reject a missing known verification field', () => {
+  const {payload} = richPayload([], {includeUnknown: false});
+  const urk = randomBytes(32);
+  for (const path of ['/v2/push/batch', '/push/batch', '/push']) {
+    const source = {urk, receipt: {id: 'synthetic-business-id', payload}};
+    const wrap = blob => path === '/v2/push/batch' ? {items: [{blob}]} : path === '/push/batch' ? {items: [blob]} : blob;
+    const blob = {id: source.receipt.id, ...sealPayload(JSON.stringify(payload), urk)};
+    checkPrivacyEgress(path, wrap(blob), [source]);
+    assert.equal(source.receipt.actual_extended_transport, path);
+    const changed = structuredClone(payload);
+    delete changed.verification.method;
+    assert.throws(() => checkPrivacyEgress(path, wrap({...blob, ...sealPayload(JSON.stringify(changed), urk)}), [source]));
+  }
 });
 
 test('independent AES reader matches the pinned rsrs v4 vector, rejects wrong keys and tampering', async () => {
@@ -69,10 +91,12 @@ test('stock SQLite source keeps real witness/outbox capture; ciphertext corrupti
 
 const old = process.env.RESPIRE_PRIVACY_359;
 const preview = process.env.RESPIRE_PRIVACY_PREVIEW;
-test('native stopped #359 artifact source converts retained fields and retains the default metadata sync refusal',
-  {skip: !(old && preview) && 'Set RESPIRE_PRIVACY_359 and RESPIRE_PRIVACY_PREVIEW', timeout: 120_000}, async () => {
+const cli = process.env.RESPIRE_PRIVACY_CLI;
+for (const [kind, mode] of [['unknown', 'isolated'], ['known', 'isolated'], ['known', 'controlled_writers']]) test('native historical ' + kind + ' ' + mode + ' with fresh-scope unlock and independent binding',
+  {skip: !(old && preview && cli) && 'Set RESPIRE_PRIVACY_359, RESPIRE_PRIVACY_PREVIEW and RESPIRE_PRIVACY_CLI', timeout: 180_000}, async () => {
     const evidence = process.env.RESPIRE_PRIVACY_EVIDENCE;
-    const root = evidence ?? await mkdtemp(join(tmpdir(), 'respire-p409-receipt-'));
+    const root = evidence ? join(evidence, kind + '-' + (mode ?? 'preservation')) : await mkdtemp(join(tmpdir(), 'respire-p409-receipt-'));
+    if (evidence) await mkdir(evidence, {recursive: true});
     if (evidence) await mkdir(root);
     await mkdir(join(root, 'logs'));
     try {
@@ -80,7 +104,32 @@ test('native stopped #359 artifact source converts retained fields and retains t
       const receipt = await migratedDevice(old, preview, account(await loopbackPort()), 'synthetic-basic-tail', async (target, check, source) => {
         await check(target);
         await historicalPrivacyRecord(target, source);
-      }, root, markers);
+        await check(target);
+        source.receipt.basic_read_control = 'HTTP 200 before and after the rich read';
+        checkPrivacySql(source.databasePath, source);
+        if (mode === 'controlled_writers') {
+          const accepted = await target.request({method: 'POST', path: '/v1/sync/trigger', body: {}});
+          assert.equal(accepted.status, 202, 'Enabled metadata must admit a bound sync worker: ' + JSON.stringify(accepted.data));
+          const deadline = Date.now() + 30000;
+          let operation;
+          do {
+            await delay(100);
+            const polled = await target.request({method: 'GET', path: '/v1/operations/' + accepted.data.operation_id});
+            assert.equal(polled.status, 200);
+            operation = polled.data;
+          } while (['pending', 'running'].includes(operation.state) && Date.now() < deadline);
+          assert.equal(operation.state, 'failed', 'No sync server is started for this local admission probe');
+          source.receipt.sync_admission = {status: 202, terminal: operation.state, reason: 'Owned loopback destination has no server; egress UNTESTED'};
+        }
+      }, root, {markers, kind, cli, mode});
+      assert.equal(receipt.binding.reunlock, 'SUCCESS');
+      if (kind === 'known') {
+        assert.equal(markers.length, 45);
+        assert.equal(receipt.rest_recovery.status, 200);
+        assert.equal(receipt.enable.mode, mode);
+      } else {
+        assert.equal(markers.length, 55, 'All ten unknown leaves have preservation coverage');
+      }
       assert.equal(receipt.extended_sync, 'UNTESTED');
       assert.equal(receipt.raw_sha256, sha256(receipt.raw));
       const exported = JSON.parse(await readFile(join(root, 'privacy-source-' + receipt.id + '.json'), 'utf8'));

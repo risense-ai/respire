@@ -8,9 +8,12 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {assertBinary, httpTarget, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../targets.mjs';
 import {prepareModernReady, unlockBody, unlockModernReady} from '../../modern-ready.mjs';
-import {checkFullMetadataRefusal, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource} from './preview-privacy-source.mjs';
+import {checkPrivacyBinding, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource} from './preview-privacy-source.mjs';
+import {enablePrivacyMetadata} from './preview-privacy-enable.mjs';
+import {sha256} from './preview-privacy-source.mjs';
 
 export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacyFields) {
+  const privacy = Array.isArray(privacyFields) ? {markers: privacyFields, kind: 'unknown'} : privacyFields;
   await assertBinary(preview, 'Preview');
   const root = await mkdtemp(join(tmpdir(), 'respire-upgrade-'));
   const token = randomUUID();
@@ -61,9 +64,20 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
     assert.equal(saved.status, 201);
     const path = '/v1/memories/' + saved.data.id;
     await runtime.stop();
-    if (privacyFields) await checkFullMetadataRefusal(join(profile, 'rsrs.db'), syncAccount);
-    const source = privacyFields ? await seedPrivacySource(join(profile, 'rsrs.db'), syncAccount, privacyFields) : undefined;
+    let enabled;
+    if (privacy?.cli) {
+      const owner = JSON.parse(await readFile(endpoint, 'utf8'));
+      assert.equal(owner.pid, runtime.child.pid, 'Remove only the joined owned endpoint');
+      await rm(endpoint);
+      privacy.participants?.push(profile);
+      enabled = await enablePrivacyMetadata(privacy.cli, old, env, fixture, privacy.mode ?? 'isolated',
+        {historical_sha256: sha256(await readFile(old)), preview_sha256: sha256(await readFile(preview)),
+          profiles: privacy.participants ?? [profile], planned_profiles: privacy.participants ? 2 : 1});
+    }
+    const source = privacy ? await seedPrivacySource(join(profile, 'rsrs.db'), syncAccount, privacy.markers,
+      {artifactHistory: !enabled && privacy.kind === 'unknown', includeUnknown: privacy.kind === 'unknown', gateMode: enabled?.mode}) : undefined;
     if (source) {
+      source.receipt.enable = enabled;
       checkPrivacySql(join(profile, 'rsrs.db'), source, false);
       await exportPrivacySource(join(capture ?? root, 'privacy-source-' + source.receipt.id + '.json'), source);
     }
@@ -72,9 +86,15 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
     assert(health.capabilities.includes('library.migrate.v1'));
     const {instance_id, generation, data_dir} = health;
     const migrate = () => target.request({method:'POST', path:'/v1/library/migrate', body:{instance_id, generation, data_dir}});
+    let unlockScope;
     async function unlock(material, status) {
+      const current = await target.request({method:'GET', path:'/v1/health'});
+      assert.equal(current.status, 200);
+      assert.equal(current.data.instance_id, instance_id);
+      assert.equal(current.data.pid, runtime.child.pid);
+      unlockScope = {initial_generation: generation, generation: current.data.generation};
       const response = await fetch(base + '/api/runtime/unlock', {method:'POST', redirect:'error',
-        headers:{...headers, 'content-type':'application/json'}, body:JSON.stringify(unlockBody(profile, health, material))});
+        headers:{...headers, 'content-type':'application/json'}, body:JSON.stringify(unlockBody(profile, current.data, material))});
       assert.equal(response.status, status);
       return response.json();
     }
@@ -96,19 +116,22 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
       assert.equal(backups.length, 1);
       await checkPrivacyBackup(join(profile, backups[0]), source);
     }
-    if (!source) assert.equal((await unlock(fixture, 200)).store_ready, true);
-    await run(target, check, source);
+    assert.equal((await unlock(fixture, 200)).store_ready, true, 'Fresh-scope successful re-unlock');
     if (source) {
-      const refused = await unlock(fixture, 409);
-      assert.equal(refused.error, 'runtime_unlock_failed');
-      source.receipt.reunlock = {status: 409, error: refused.error};
+      source.receipt.reunlock = {...unlockScope, status: 200, store_ready: true};
+      const binding = await target.request({method:'GET', path:'/v1/sync/status'});
+      assert.equal(binding.status, 200);
+      assert.equal(binding.data.remote_configured, true);
+      source.receipt.binding = {...checkPrivacyBinding(join(profile, 'rsrs.db'), syncAccount),
+        remote_configured: true, reunlock: 'SUCCESS'};
     }
+    await run(target, check, source);
     await runtime.stop();
     const restarted = await start(preview);
     assert.equal(restarted.health.readiness.local, 'ready');
     await check(restarted.target);
-    if (source) checkPrivacySql(join(profile, 'rsrs.db'), source);
-    console.log(source ? 'PASS SYNTHETIC historical artifact conversion and keyless cold SQL read; extended sync UNTESTED'
+    if (source) checkPrivacySql(join(profile, 'rsrs.db'), source, true, {outgoing: !source.receipt.sync_completed});
+    console.log(source ? 'PASS SYNTHETIC historical conversion, fresh-scope unlock and keyless cold SQL read; see coverage receipt'
       : 'PASS #359 pending conversion, refusal, retry, sync and keyless cold read');
     return source?.receipt;
   }, async () => {

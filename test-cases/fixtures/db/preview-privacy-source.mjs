@@ -7,7 +7,7 @@ import {goldenSnapshot} from '../../../scripts/e2e/golden-db-upgrade.mjs';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export function richPayload(markers, {artifactHistory = false} = {}) {
+export function richPayload(markers, {artifactHistory = false, includeUnknown = true} = {}) {
   const generated = [];
   const fields = {};
   const mark = name => {
@@ -32,7 +32,7 @@ export function richPayload(markers, {artifactHistory = false} = {}) {
     fields[name] = value;
     return value;
   };
-  const extra = name => ({future: {text: mark(name + '.future.text'), null_value: null, values: [17, true]}});
+  const extra = name => includeUnknown ? {future: {text: mark(name + '.future.text'), null_value: null, values: [17, true]}} : {};
   const payload = {
     kind: 'context', tags: mark('tags[0]') + ',' + mark('tags[1]'), title: mark('title'),
     content: mark('content.head') + 'x'.repeat(501) + mark('content.tail'),
@@ -98,9 +98,10 @@ export function openPayload(row, urk) {
   return Buffer.concat([decipher.update(bytes.subarray(0, -16)), decipher.final()]).toString('utf8');
 }
 
-export async function seedPrivacySource(path, syncAccount, markers, {artifactHistory = true} = {}) {
+export async function seedPrivacySource(path, syncAccount, markers,
+  {artifactHistory = true, includeUnknown = true, gateMode} = {}) {
   assert(Buffer.isBuffer(syncAccount.urk) && syncAccount.urk.length === 32);
-  const original = richPayload(markers, {artifactHistory});
+  const original = richPayload(markers, {artifactHistory, includeUnknown});
   const raw = JSON.stringify(original.payload);
   const id = randomUUID(); // Routing identity is deliberately outside business markers.
   const sealed = sealPayload(raw, syncAccount.urk);
@@ -134,10 +135,12 @@ export async function seedPrivacySource(path, syncAccount, markers, {artifactHis
   } finally { db.close(); }
   const receipt = {...original, id, routing_user: syncAccount.user, raw,
     raw_sha256: sha256(raw), source_sha256: sha256(await readFile(path)),
-    synthetic: true, decision: 'HOLD', source_kind: artifactHistory ? 'artifact-only historical exception' : 'full metadata',
-    full_metadata_preparation: 'UNTESTED: default insert trigger requires memory_metadata_v1_enabled',
+    synthetic: true, decision: 'HOLD', artifactHistory, includeUnknown, gateMode,
+    source_kind: artifactHistory ? 'artifact-only historical exception' : includeUnknown ? 'full unknown preservation specimen' : 'full known metadata',
+    field_scope: includeUnknown ? 'PRESERVATION_AND_REFUSAL' : 'KNOWN_POSITIVE',
+    full_metadata_preparation: artifactHistory ? 'UNTESTED' : 'PREPARED',
     new_metadata_writes: 'UNTESTED', extended_sync: 'UNTESTED'};
-  return {receipt, sealed, urk: syncAccount.urk, original: goldenSnapshot(path)};
+  return {receipt, sealed, urk: syncAccount.urk, databasePath: path, original: goldenSnapshot(path)};
 }
 
 export async function checkPrivacyBackup(path, source) {
@@ -145,28 +148,37 @@ export async function checkPrivacyBackup(path, source) {
   source.receipt.backup_sha256 = sha256(await readFile(path));
 }
 
-export async function checkFullMetadataRefusal(path, syncAccount) {
-  const before = goldenSnapshot(path);
-  await assert.rejects(seedPrivacySource(path, syncAccount, [], {artifactHistory: false}), /memory_metadata_v1_disabled/);
-  assert.deepEqual(goldenSnapshot(path), before, 'Refused full metadata preparation must preserve every source cell');
+export function checkPrivacyBinding(path, account) {
+  const db = new DatabaseSync(path, {readOnly: true});
+  try {
+    const value = key => db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value;
+    const receipt = JSON.parse(value('preview.store.scope.v1'));
+    assert.equal(receipt.library, value('witness_library_id_v1'));
+    assert.deepEqual(receipt.destination, {account: account.user, address: account.addr}, 'Persisted explicit sync binding');
+    return {account: receipt.destination.account, address: receipt.destination.address, library: receipt.library};
+  } finally { db.close(); }
 }
 
-export function checkPrivacySql(path, source, converted = true) {
+export function checkPrivacySql(path, source, converted = true, {received = false, outgoing = true} = {}) {
   const {receipt: {id, payload, raw}, sealed, urk} = source;
   const db = new DatabaseSync(path, {readOnly: true});
   try {
     assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
     const row = db.prepare('SELECT * FROM memories WHERE id=?').get(id);
     assert(row, 'Historical privacy row retained');
-    assert.equal(openPayload(row, urk), raw, 'Original authenticated bytes retained');
-    assert.equal(row.ciphertext, sealed.ciphertext);
-    assert.equal(row.nonce, sealed.nonce);
+    if (!received) {
+      assert.equal(openPayload(row, urk), raw, 'Original authenticated bytes retained');
+      assert.equal(row.ciphertext, sealed.ciphertext);
+      assert.equal(row.nonce, sealed.nonce);
+    }
     assert.equal(row.user, source.receipt.routing_user);
     assert.equal(row.updated_at, payload.updated_at);
-    const pending = db.prepare('SELECT * FROM sync_outbox WHERE id=? ORDER BY seq').all(id);
-    assert.equal(pending.length, 1);
-    assert.equal(pending[0].user, source.receipt.routing_user);
-    assert.equal(openPayload(pending[0], urk), raw, 'Actual persisted outgoing ciphertext');
+    if (!received && outgoing) {
+      const pending = db.prepare('SELECT * FROM sync_outbox WHERE id=? ORDER BY seq').all(id);
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].user, source.receipt.routing_user);
+      assert.equal(openPayload(pending[0], urk), raw, 'Actual persisted outgoing ciphertext');
+    }
     if (!converted) return;
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
     // Explicit independent field inventory; never use Runtime serialization as the expectation.
@@ -180,17 +192,32 @@ export function checkPrivacySql(path, source, converted = true) {
     for (const key of ['see_also', 'artifact']) {
       assert.deepEqual(JSON.parse(row[key]), payload[key], 'Persisted nested field ' + key);
     }
-    for (const key of ['summary', 'valid_until', 'review_at', 'verification']) {
-      assert.equal(row[key], null, 'Artifact-only historical shape: ' + key);
+    for (const key of ['summary', 'valid_until', 'review_at']) {
+      assert.equal(row[key], payload[key] ?? null, 'Historical metadata: ' + key);
     }
-    assert.deepEqual(JSON.parse(row.source_refs), []);
-    assert.deepEqual(JSON.parse(row.extensions), {future: payload.future});
+    assert.deepEqual(JSON.parse(row.source_refs), payload.source_refs ?? []);
+    assert.deepEqual(row.verification === null ? null : JSON.parse(row.verification), payload.verification ?? null);
+    assert.deepEqual(JSON.parse(row.extensions), payload.future ? {future: payload.future} : {});
     assert.equal(row.content_head, payload.content.slice(0, 500));
     assert.notEqual(row.user, payload.user, 'Routing account must stay separate');
     const gates = db.prepare("SELECT key,value FROM meta WHERE key LIKE 'memory_metadata_v1_%'").all();
-    assert(!gates.some(({key, value}) => key === 'memory_metadata_v1_enabled' && value === '1'));
-    assert(!gates.some(({key, value}) => key === 'memory_metadata_v1_mode' && value !== 'isolated'));
+    if (source.receipt.gateMode) {
+      assert(gates.some(({key, value}) => key === 'memory_metadata_v1_enabled' && value === '1'));
+      assert(gates.some(({key, value}) => key === 'memory_metadata_v1_mode' && value === source.receipt.gateMode));
+    }
   } finally { db.close(); }
+}
+
+export function checkPrivacyEgress(path, body, sources) {
+  const items = path === '/v2/push/batch' ? body.items.map(item => item.blob)
+    : path === '/push/batch' ? body.items : path === '/push' ? [body] : [];
+  for (const blob of items) {
+    const source = sources.find(item => item.receipt.id === blob.id);
+    if (!source) continue;
+    assert.deepEqual(JSON.parse(openPayload(blob, source.urk)), source.receipt.payload, 'Independent full outgoing payload');
+    source.receipt.extended_sync = 'EGRESS_OBSERVED';
+    source.receipt.actual_extended_transport = path;
+  }
 }
 
 export async function exportPrivacySource(path, source) {

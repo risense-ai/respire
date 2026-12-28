@@ -29,15 +29,28 @@ export async function privacyRecord(client, markers) {
 
 export async function historicalPrivacyRecord(target, source) {
   const read = await target.request({method: 'GET', path: '/v1/memories/' + source.receipt.id});
-  // Unknown nested extensions remain preserved/exportable, never authorized for lossy edits.
-  assert.equal(read.status, 503, JSON.stringify(read.data));
-  assert.equal(read.data.code, 'runtime_unavailable');
-  assert.equal(read.data.phase, 'store_not_ready');
-  source.receipt.rest_recovery = {coverage: 'UNTESTED', status: read.status, code: read.data.code,
-    phase: read.data.phase, original: 'privacy-source-' + source.receipt.id + '.json'};
-  const sync = await target.request({method: 'POST', path: '/v1/sync/trigger', body: {}});
-  assert.equal(sync.status, 409, JSON.stringify(sync.data));
-  assert.equal(sync.data.code, 'sync_unconfigured');
-  source.receipt.sync_admission = {status: sync.status, code: sync.data.code};
-  console.log('UNTESTED historical extended V2/V1 egress and receiving-client recovery: default isolated metadata gate; REST sync_unconfigured');
+  source.receipt.rest_recovery = {coverage: read.status === 200 ? 'READABLE' : 'FAIL', status: read.status,
+    code: read.data?.code, phase: read.data?.phase, original: 'privacy-source-' + source.receipt.id + '.json'};
+  if (!source.receipt.includeUnknown) {
+    assert.equal(read.status, 200, 'Known-field recovery must succeed: ' + JSON.stringify(read.data));
+    const p = source.receipt.payload;
+    for (const key of ['title', 'content', 'project', 'created_at', 'updated_at', 'parent_id', 'importance',
+      'supersedes', 'superseded_by', 'see_also', 'memory_contract', 'summary', 'source_refs', 'valid_until']) {
+      assert.deepEqual(read.data[key], p[key], 'Known REST field ' + key);
+    }
+    assert.deepEqual(read.data.tags, p.tags.split(','));
+    assert.equal(read.data.category, p.kind);
+  } else if (read.status !== 200) {
+    // Observed production defect, not an expected readiness/acceptance condition.
+    console.log('OPEN rich-read classification finding:', read.status, read.data?.code, read.data?.phase);
+  }
+  if (source.receipt.includeUnknown) {
+    const edit = await target.request({method: 'PATCH', path: '/v1/memories/' + source.receipt.id,
+      // Clear dangling historical links in the attempted edit, so unrelated link
+      // validation cannot masquerade as an unknown-metadata refusal.
+      body: {title: 'synthetic-rejected-edit', parent_id: '', supersedes: '', see_also: []}});
+    assert(edit.status >= 400 && edit.status < 500, 'Unknown metadata must explicitly refuse a lossy overwrite');
+    source.receipt.edit_refusal = {status: edit.status, code: edit.data?.code,
+      classification: 'REFUSED; wire error classification recorded separately'};
+  }
 }
