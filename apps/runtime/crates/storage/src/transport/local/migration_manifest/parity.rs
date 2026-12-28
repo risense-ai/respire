@@ -3,7 +3,7 @@
 use super::{
     fingerprint,
     history::{self, Version},
-    read, Fingerprint, Manifest,
+    read_parity_remainder, Fingerprint, Manifest,
 };
 use crate::{
     transport::local::{
@@ -192,10 +192,9 @@ impl Before {
             "legacy memory evidence mismatch"
         );
         ensure!(self.receipts == metadata(tx, None)?, "metadata mismatch");
-        let mut target = read(tx)?;
+        let target = read_parity_remainder(tx)?;
         for table in ["memories", "meta"] {
             self.source.retained.remove(table);
-            target.retained.remove(table);
         }
         // Only the declared device transition can remove pending sendability.
         ensure!(
@@ -238,7 +237,6 @@ impl Before {
         )?;
         ensure!(pending == *original, "pending evidence mismatch");
         self.source.retained.remove("sync_outbox");
-        target.retained.remove("sync_outbox");
         ensure!(
             self.source.retained == target.retained,
             "retained authority mismatch"

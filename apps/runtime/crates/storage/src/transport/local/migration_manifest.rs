@@ -60,6 +60,18 @@ pub(super) fn read(db: &Connection) -> Result<Manifest> {
     scan(db, &[], |_, _| Ok(()))
 }
 
+// Parity checks these three tables separately, including normalized queue state.
+// Keep the complete catalog and witness check while scanning the other rows.
+fn read_parity_remainder(db: &Connection) -> Result<Manifest> {
+    scan_catalog(
+        db,
+        REQUIRED,
+        &[],
+        &["memories", "meta", "sync_outbox"],
+        |_, _| Ok(()),
+    )
+}
+
 /// Run under the conversion transaction. The caller verifies candidate DDL and
 /// structured additions separately. Refuse any unapproved legacy row delta.
 pub(super) fn verify_retained(
@@ -96,7 +108,7 @@ pub(super) fn read_historical(db: &Connection) -> Result<Manifest> {
         "query_log",
         "sqlite_sequence",
     ];
-    scan_catalog(db, HISTORICAL, &[], |_, _| Ok(()))
+    scan_catalog(db, HISTORICAL, &[], &[], |_, _| Ok(()))
 }
 
 fn scan(
@@ -104,13 +116,14 @@ fn scan(
     additions: &[(&str, &str)],
     visit: impl FnMut(&str, &Row<'_>) -> Result<()>,
 ) -> Result<Manifest> {
-    scan_catalog(db, REQUIRED, additions, visit)
+    scan_catalog(db, REQUIRED, additions, &[], visit)
 }
 
 fn scan_catalog(
     db: &Connection,
     required: &[&str],
     additions: &[(&str, &str)],
+    skip_rows: &[&str],
     mut visit: impl FnMut(&str, &Row<'_>) -> Result<()>,
 ) -> Result<Manifest> {
     let snapshot = db
@@ -148,6 +161,9 @@ fn scan_catalog(
             table if required.contains(&table) => &mut retained,
             _ => anyhow::bail!("unclassified migration table"),
         };
+        if skip_rows.contains(&name.as_str()) {
+            continue;
+        }
         let keys = if name == "sqlite_sequence" {
             // SQLite leaves its sequence register unconstrained.
             let ambiguous: bool = db.query_row(

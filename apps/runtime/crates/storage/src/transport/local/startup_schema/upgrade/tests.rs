@@ -189,6 +189,18 @@ fn valid_pages_with_semantic_damage_roll_back_all_stages() -> Result<()> {
             "UPDATE memories SET recall_count=123 WHERE id='one'",
             "legacy memory",
         ),
+        (
+            "UPDATE memories SET content_head='changed' WHERE id='one'",
+            "content prefix",
+        ),
+        (
+            "INSERT INTO meta(key,value) VALUES('unexpected','preserve')",
+            "metadata mismatch",
+        ),
+        (
+            "UPDATE sync_outbox SET user='other' WHERE seq=2",
+            "pending evidence",
+        ),
     ];
     for (sql, reason) in cases {
         let (_dir, path, keys, db) = fixture(1)?;

@@ -48,6 +48,40 @@ fn fixture() -> Result<(tempfile::TempDir, LocalStore, SessionKeys)> {
 }
 
 #[test]
+fn parity_remainder_keeps_catalog_classification_and_witness_validation() -> Result<()> {
+    let (_dir, store, _) = fixture()?;
+    let db = &store.connection;
+    let mut expected = read(db)?;
+    for table in ["memories", "meta", "sync_outbox"] {
+        expected.retained.remove(table);
+    }
+    assert!(read_parity_remainder(db)? == expected);
+    for sql in [
+        "UPDATE core_artifacts SET artifact=x'42'",
+        "UPDATE sync_inbox SET decode_error='changed' WHERE epoch='new'",
+        "UPDATE query_log SET query='changed'",
+    ] {
+        let tx = db.unchecked_transaction()?;
+        assert!(tx.execute(sql, [])? > 0);
+        assert!(read_parity_remainder(&tx)? != expected, "{sql}");
+        tx.rollback()?;
+    }
+    for sql in [
+        "CREATE TABLE retrieval_unknown(id TEXT PRIMARY KEY)",
+        "UPDATE witness_log SET hash='broken' WHERE seq=1",
+        "DROP TABLE skill_runs",
+    ] {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        assert!(read_parity_remainder(&tx).is_err(), "{sql}");
+        tx.rollback()?;
+    }
+    assert!(read(db)?.retained.contains_key("memories"));
+    assert!(read_parity_remainder(db)? == expected);
+    Ok(())
+}
+
+#[test]
 fn backup_and_keyed_authority_reject_individual_mutations() -> Result<()> {
     let (dir, store, _) = fixture()?;
     let db = &store.connection;
