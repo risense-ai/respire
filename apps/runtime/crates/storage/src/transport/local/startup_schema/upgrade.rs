@@ -118,7 +118,7 @@ fn project(
     #[cfg(test)]
     rehearsal::before_ddl(tx)?;
     record_conversion::convert(tx, keys)?;
-    let queue = pending_conversion::convert(tx, keys, Some(binding), &[], |_, _| Ok(()))?;
+    let queue = pending_conversion::convert(tx, keys, Some(binding), |_, _| Ok(()))?;
     convert_receipts(tx, keys)?;
     install(tx)?;
     ensure!(

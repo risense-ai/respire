@@ -28,16 +28,13 @@ pub(in crate::transport::local) enum Recovery {
 pub(in crate::transport::local) struct Inventory {
     pub(in crate::transport::local) recovery: Recovery,
     pub(in crate::transport::local) versions: usize,
-    pub(in crate::transport::local) backfilled: usize,
 }
 
-/// Supply only IDs independently established as predating capture. Missing
-/// rows alone cannot distinguish lost identities from uncaptured edits.
+/// Verified backfill precedes the parity baseline in the caller's transaction.
 pub(in crate::transport::local) fn convert(
     tx: &Transaction<'_>,
     keys: &SessionKeys,
     verified: Option<Binding<'_>>,
-    uncaptured: &[&str],
     mut history: impl FnMut(&str, Option<&str>) -> Result<()>,
 ) -> Result<Inventory> {
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -84,7 +81,6 @@ pub(in crate::transport::local) fn convert(
         .exists([])?,
         "unknown legacy operation state"
     );
-    let backfilled = backfill(tx, uncaptured)?;
     // #376 uses the greatest retained sequence across all states. Verify
     // original routing and envelope evidence before relying on that mapping.
     ensure!(
@@ -169,10 +165,11 @@ pub(in crate::transport::local) fn convert(
     Ok(Inventory {
         recovery,
         versions,
-        backfilled,
     })
 }
 
+/// Supply only IDs independently established as predating capture. Missing
+/// rows alone cannot distinguish lost identities from uncaptured edits.
 pub(in crate::transport::local) fn backfill(tx: &Transaction<'_>, uncaptured: &[&str]) -> Result<usize> {
     // Match #359's NULL base and parent, even with older distinct snapshots.
     let mut insert = tx.prepare(

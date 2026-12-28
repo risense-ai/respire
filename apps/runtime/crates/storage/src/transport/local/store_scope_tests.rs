@@ -42,7 +42,7 @@ fn migrated(root: &Path, space: &str) -> Result<(LocalStore, StoreScope)> {
     store.install_structured_source()?;
     let tx = db.unchecked_transaction()?;
     structured_record::write(&tx, &record, None)?;
-    let inventory = convert(&tx, &keys, Some(Binding::Device), &[], |_, _| Ok(()))?;
+    let inventory = convert(&tx, &keys, Some(Binding::Device), |_, _| Ok(()))?;
     assert_eq!(inventory.versions, 2);
     store.install_store_scope(&scope, None)?;
     tx.commit()?;

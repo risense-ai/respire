@@ -212,7 +212,7 @@ impl Before {
             |r| r.get(0),
         )?;
         ensure!(
-            queue.versions == versions && queue.backfilled == 0,
+            queue.versions == versions,
             "pending inventory mismatch"
         );
         ensure!(

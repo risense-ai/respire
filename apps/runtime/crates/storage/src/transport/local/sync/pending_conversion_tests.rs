@@ -37,13 +37,14 @@ fn migrate(
     keys: &SessionKeys,
     binding: Option<Binding<'_>>,
     missing: &[&str],
-) -> Result<Inventory> {
+) -> Result<(Inventory, usize)> {
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     // Stand in for the additive content column owned by #391.
     tx.execute_batch("ALTER TABLE memories ADD COLUMN content TEXT")?;
-    let inventory = convert(&tx, keys, binding, missing, |_, _| Ok(()))?;
+    let backfilled = backfill(&tx, missing)?;
+    let inventory = convert(&tx, keys, binding, |_, _| Ok(()))?;
     tx.commit()?;
-    Ok(inventory)
+    Ok((inventory, backfilled))
 }
 
 #[test]
@@ -57,9 +58,9 @@ fn lost_reply_and_unsent_child_retry_original_operations() -> Result<()> {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].base_rev, Some(17));
     assert_eq!(sent[1].parent_op_id.as_ref(), Some(&sent[0].op_id));
-    let inventory = migrate(&store.connection, &keys, Some(V2), &[])?;
+    let (inventory, backfilled) = migrate(&store.connection, &keys, Some(V2), &[])?;
     assert_eq!(inventory.recovery, Recovery::RetryV2);
-    assert_eq!((inventory.versions, inventory.backfilled), (2, 0));
+    assert_eq!((inventory.versions, backfilled), (2, 0));
     drop(store);
     let store = LocalStore::reopen_partial_fixture(&path)?;
     store.begin_sync_epoch("epoch")?;
@@ -96,9 +97,9 @@ fn legacy_refetch_before_retry_and_proven_backfill_once() -> Result<()> {
         UPDATE memories SET dirty=1 WHERE id='old';",
     )?;
     assert!(migrate(db, &keys, Some(V1), &[]).is_err());
-    let inventory = migrate(db, &keys, Some(V1), &["old"])?;
+    let (inventory, backfilled) = migrate(db, &keys, Some(V1), &["old"])?;
     assert_eq!(inventory.recovery, Recovery::RefetchV1);
-    assert_eq!(inventory.backfilled, 1);
+    assert_eq!(backfilled, 1);
     let before = store.outgoing()?;
     assert_eq!(before.len(), 3);
     assert!(before[2].blob.deleted && before[2].blob.ciphertext.is_empty());
@@ -134,10 +135,9 @@ fn children_retain_distinct_history_without_uploads() -> Result<()> {
         let keys = SessionKeys::from_urk([key; 32])?;
         let store = fixture(&path, &keys)?;
         let original = store.outgoing()?;
-        assert_eq!(
-            migrate(&store.connection, &keys, Some(Binding::Device), &[])?.recovery,
-            Recovery::LocalHistory
-        );
+        let (inventory, backfilled) = migrate(&store.connection, &keys, Some(Binding::Device), &[])?;
+        assert_eq!(inventory.recovery, Recovery::LocalHistory);
+        assert_eq!(backfilled, 0);
         drop(store);
         let store = LocalStore::reopen_partial_fixture(&path)?;
         store
@@ -176,14 +176,14 @@ fn refuse_ambiguous_or_damaged_evidence_atomically() -> Result<()> {
         let tx = store.connection.unchecked_transaction()?;
         tx.execute(mutation, [])?;
         assert!(
-            convert(&tx, &keys, Some(V1), &[], |_, _| Ok(())).is_err(),
+            convert(&tx, &keys, Some(V1), |_, _| Ok(())).is_err(),
             "{mutation}"
         );
         tx.rollback()?;
     }
     let tx = db.unchecked_transaction()?;
     tx.execute_batch("ALTER TABLE memories ADD COLUMN content TEXT")?;
-    convert(&tx, &keys, Some(V1), &[], |_, _| Ok(()))?;
+    convert(&tx, &keys, Some(V1), |_, _| Ok(()))?;
     tx.rollback()?;
     assert!(!db
         .prepare("SELECT 1 FROM pragma_table_info('sync_outbox') WHERE name='local_payload'")?
@@ -210,7 +210,6 @@ fn frozen_pending() -> Result<()> {
         &tx,
         &SessionKeys::from_urk([42; 32])?,
         Some(V1),
-        &[],
         |op, raw| {
             snapshots.push(json!([op, serde_json::from_str::<Value>(raw.unwrap())?]));
             Ok(())
@@ -251,12 +250,14 @@ fn v0_mixed_envelopes_and_uncaptured_head_preserve_older_pending() -> Result<()>
     let tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate)?;
     tx.execute_batch("ALTER TABLE memories ADD COLUMN content TEXT")?;
     let mut versions = Vec::new();
-    let report = convert(&tx, &keys, Some(V1), &["x"], |_, raw| {
+    let backfilled = backfill(&tx, &["x"])?;
+    let report = convert(&tx, &keys, Some(V1), |_, raw| {
         versions.push(serde_json::from_str::<PayloadV2>(raw.unwrap())?.title);
         Ok(())
     })?;
     assert_eq!(versions, ["before", "after"]);
-    assert_eq!(report.backfilled, 1);
+    assert_eq!(backfilled, 1);
+    assert_eq!(report.versions, 2);
     tx.commit()?;
     assert_eq!(
         db.query_row(
