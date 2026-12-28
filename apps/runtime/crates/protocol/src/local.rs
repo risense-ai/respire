@@ -1,4 +1,4 @@
-use crate::{MemoryEntry, PayloadV2};
+use crate::{Kind, MemoryEntry, PayloadV2};
 
 /// A local row with a body, including a restorable soft deletion. Keep the
 /// routing identity and clock separate from the author's payload values.
@@ -50,5 +50,52 @@ impl LocalRecord {
             deleted: false,
             payload,
         }
+    }
+}
+
+impl Kind {
+    pub fn from_payload(value: &str, memory_contract: u8) -> Result<Self, &'static str> {
+        let normalized;
+        let wire = if memory_contract == 0 {
+            normalized = value.trim().to_lowercase();
+            normalized.as_str()
+        } else {
+            value
+        };
+        Kind::try_from_str(wire).ok_or("unsupported_metadata: unknown memory kind")
+    }
+}
+
+impl PayloadV2 {
+    /// Consume a body for display. Keep raw kind and tags in storage on unrelated edits.
+    pub fn into_entry(self, id: String) -> Result<MemoryEntry, &'static str> {
+        Ok(MemoryEntry {
+            supersedes: self.supersedes,
+            superseded_by: self.superseded_by,
+            see_also: self.see_also,
+            id,
+            kind: Kind::from_payload(&self.kind, self.metadata.memory_contract)?,
+            tags: self
+                .tags
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(ToOwned::to_owned)
+                .collect(),
+            title: self.title,
+            content: self.content,
+            user: self.user,
+            computer: self.computer,
+            project: self.project,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            emotion: self.emotion,
+            parent_id: self.parent_id,
+            importance: self.importance,
+            device: self.device,
+            modified_by: self.modified_by,
+            metadata: self.metadata,
+            unknown_fields: self.unknown_fields,
+        })
     }
 }
