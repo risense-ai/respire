@@ -60,9 +60,12 @@ async function historicalDevice(old, preview, syncAccount, marker, runProfile, c
     const first = await start(old);
     await unlockModernReady(first.base, runtime.child.pid, profile, fixture, token, () => runtime.assertRunning());
     const body = {title:'pending', content:'x'.repeat(501) + marker, importance:'trivial'};
-    const saved = await first.target.request({method:'POST', path:'/v1/memories', body});
-    assert.equal(saved.status, 201);
-    const path = '/v1/memories/' + saved.data.id;
+    let path;
+    if (!privacy?.receiverOnly) {
+      const saved = await first.target.request({method:'POST', path:'/v1/memories', body});
+      assert.equal(saved.status, 201);
+      path = '/v1/memories/' + saved.data.id;
+    }
     await runtime.stop();
     let enabled;
     if (privacy) {
@@ -74,19 +77,29 @@ async function historicalDevice(old, preview, syncAccount, marker, runProfile, c
         {historical_sha256: sha256(await readFile(old)), preview_sha256: sha256(await readFile(preview)),
           profiles: privacy.participants ?? [profile], planned_profiles: privacy.participants ? 2 : 1});
     }
-    const source = privacy ? await (privacy.seed ?? seedPrivacySource)(join(profile, 'rsrs.db'), syncAccount, privacy.markers,
+    const source = privacy && !privacy.receiverOnly ? await (privacy.seed ?? seedPrivacySource)(join(profile, 'rsrs.db'), syncAccount, privacy.markers,
       {includeUnknown: privacy.kind === 'unknown', gateMode: enabled.mode}) : undefined;
     if (source) {
       source.receipt.enable = enabled;
       checkPrivacySql(join(profile, 'rsrs.db'), source, false);
       await exportPrivacySource(join(capture ?? root, 'privacy-source-' + source.receipt.id + '.json'), source);
     }
-    return runProfile({profile, fixture, source, start, stop: () => runtime.stop(),
+    return runProfile({profile, fixture, source, env, enabled, start, stop: () => runtime.stop(),
       pid: () => runtime.child.pid, running: () => runtime.assertRunning(), token, headers, path, body});
   }, async () => {
     await runtime?.stop();
     await rm(root, {recursive:true, force:true, maxRetries:3});
   });
+}
+
+// Empty old receiver: the same joined maintenance path, without producer writes or seeds.
+export async function metadataReceiver(old, preview, syncAccount, cli, participants, capture, run) {
+  return historicalDevice(old, preview, syncAccount, '',
+    async ({profile, fixture, env, enabled, start, pid, running, token}) => {
+      const ready = await start(old);
+      await unlockModernReady(ready.base, pid(), profile, fixture, token, running);
+      return run({target: ready.target, env, enabled});
+    }, capture, {receiverOnly: true, cli, mode: 'controlled_writers', participants});
 }
 
 export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacy) {

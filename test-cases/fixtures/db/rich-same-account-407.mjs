@@ -4,7 +4,7 @@ import {mkdir, readFile, writeFile, appendFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {withRuntime} from '../../targets.mjs';
 import {goldenSnapshot} from '../../../scripts/e2e/golden-db-upgrade.mjs';
-import {legacyDevice, migratedDevice} from './preview-device.mjs';
+import {legacyDevice, metadataReceiver, migratedDevice} from './preview-device.mjs';
 import {seedRewriteSource, readRewriteSnapshot} from './rich-rewrite-407.mjs';
 import {openPayload, sha256} from './preview-privacy-source.mjs';
 import {syncTerminal} from './rich-unknown-407.mjs';
@@ -37,6 +37,11 @@ export function assertDefaultGate(before, after) {
   assert.deepEqual(after, before, 'Receiver gate must stay default/off');
 }
 
+export function assertControlledGate(before, after) {
+  assert.deepEqual(before, {memory_metadata_v1_enabled: '1', memory_metadata_v1_mode: 'controlled_writers'});
+  assert.deepEqual(after, before, 'Supported receiver gate must stay enabled in controlled_writers mode');
+}
+
 export function assertOriginalMemories(before, after) {
   assert.deepEqual(after.columns, before.columns);
   for (const row of before.rows) {
@@ -61,13 +66,16 @@ export async function collectGatePair(run) {
   return results;
 }
 
-export async function sameAccountGate(old, preview, account, metadataCli, capture, transport, writer_origin, phase, responses) {
+export async function sameAccountGate(old, preview, account, metadataCli, capture, transport, writer_origin, phase, responses,
+  receiverPolicy = 'default_off') {
+  assert(['default_off', 'controlled_writers'].includes(receiverPolicy));
   const cell = transport.replaceAll('/', '-') + '-' + writer_origin;
   const directory = join(capture, 'same-account' + cell);
   await mkdir(directory);
   await mkdir(join(directory, 'logs'));
   const receipt = {cell, writer_origin, transport, qualification: 'HOLD', decision: 'INCOMPLETE',
-    account: account.user, same_account: true, receiver_gate: 'DEFAULT_OFF; NEVER ENABLED', artifacts: {}};
+    account: account.user, same_account: true, receiver_gate: receiverPolicy === 'default_off'
+      ? 'DEFAULT_OFF; NEVER ENABLED' : 'SUPPORTED_NATIVE_CONTROLLED_WRITERS; OPERATOR_ATTESTATION_ONLY', artifacts: {}};
   const save = async (name, value) => {
     const bytes = JSON.stringify(value, null, 2) + '\n';
     const path = join(directory, name + '.json');
@@ -79,7 +87,8 @@ export async function sameAccountGate(old, preview, account, metadataCli, captur
       .map(async ([name, path]) => [name, {path, sha256: sha256(await readFile(path))}])));
     const device = writer_origin === 'old' ? legacyDevice : migratedDevice;
     receipt.metadata_enable_stage = 'OLD_RUNTIME_BEFORE_CONVERSION; EXPLICIT_CLI; NO_FALLBACK';
-    const options = {markers: [], cli: metadataCli, kind: 'known', mode: 'controlled_writers', seed: seedRewriteSource};
+    const participants = receiverPolicy === 'controlled_writers' ? [] : undefined;
+    const options = {markers: [], cli: metadataCli, kind: 'known', mode: 'controlled_writers', seed: seedRewriteSource, participants};
     phase({cell, phase: 'writer_prepare'});
     await device(old, preview, account, 'synthetic-407-same-account-tail', async (writer, check, source) => {
       await save('source', source.receipt);
@@ -110,8 +119,14 @@ export async function sameAccountGate(old, preview, account, metadataCli, captur
       });
       await save('authenticated-server-originals', originals);
       assert(originals.some(value => value.envelope.id === source.receipt.id));
-      phase({cell, phase: 'receiver_first_sync'});
-      await withRuntime(old, {syntheticReady: true}, async ({target, env}) => {
+      phase({cell, phase: receiverPolicy === 'default_off' ? 'receiver_first_sync' : 'receiver_prepare'});
+      const receive = async ({target, env, enabled}) => {
+        if (receiverPolicy === 'controlled_writers') {
+          await save('receiver-enable', enabled);
+          assert.equal(enabled.cli_sha256, receipt.binaries.pre_cutover_metadata_cli.sha256);
+          assert.equal(enabled.runtime_sha256, receipt.binaries.old.sha256);
+        }
+        phase({cell, phase: 'receiver_first_sync'});
         const database = join(env.RSRS_DATA_DIR, 'rsrs.db');
         const before = goldenSnapshot(database, {transaction: true});
         await save('receiver-before', {manifest: databaseManifest(before), database: before});
@@ -149,7 +164,7 @@ export async function sameAccountGate(old, preview, account, metadataCli, captur
           await save('receiver-after', {manifest: databaseManifest(after), database: after});
           await save('receiver-result', receipt);
           // Evidence precedes all outcome and preservation assertions.
-          assertDefaultGate(receipt.gate_before, receipt.gate_after);
+          (receiverPolicy === 'default_off' ? assertDefaultGate : assertControlledGate)(receipt.gate_before, receipt.gate_after);
           assert.deepEqual({account: session.user, address: session.addr}, {account: account.user, address: account.addr});
           assert.equal(receipt.status_before.status, 200);
           assert.equal(receipt.status_before.data.remote_configured, true);
@@ -161,6 +176,10 @@ export async function sameAccountGate(old, preview, account, metadataCli, captur
           if (receipt.receiver_operation.state === 'completed') {
             assertIncomingOriginal(readRewriteSnapshot(after, source.receipt.id, source.urk),
               originals.find(value => value.envelope.id === source.receipt.id));
+            if (receiverPolicy === 'controlled_writers') {
+              for (const original of originals) assertIncomingOriginal(
+                readRewriteSnapshot(after, original.envelope.id, source.urk), original);
+            }
             receipt.decision = 'RECEIVED_EXACT; DIAGNOSTIC_ONLY';
           } else {
             assert.equal(receipt.receiver_operation.state, 'failed');
@@ -171,7 +190,10 @@ export async function sameAccountGate(old, preview, account, metadataCli, captur
             receipt.decision = 'FAILED_WITH_CAPTURED_DETAIL; NOT_ACCEPTANCE';
           }
         }
-      }, {syncAccount: account});
+      };
+      if (receiverPolicy === 'controlled_writers') {
+        await metadataReceiver(old, preview, account, metadataCli, participants, directory, receive);
+      } else await withRuntime(old, {syntheticReady: true}, receive, {syncAccount: account});
       phase({cell, phase: 'writer_cold'});
     }, directory, options);
   } catch (error) {

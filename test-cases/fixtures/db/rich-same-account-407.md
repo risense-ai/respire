@@ -1,6 +1,10 @@
 # #407 same-account first-sync diagnosis
 
-**Native execution UNTESTED; qualification HOLD.** This opt-in cohort preserves
+**Configured-receiver native execution UNTESTED; qualification HOLD.** The
+default-off six-cell capture is retained separately at
+`E:/respire-preview-targets/candidate/same-account-407-949-b7baf6fde9`; its bounded
+independent review confirmed matching metadata-gate failures for both origins,
+with empty receiver memory tables before and after. This opt-in cohort preserves
 the earlier `mixed407-cohorts` failure and does not replace it with a separate
 account's successful service control. Existing default known/unknown cohorts and
 their refusal requirements are unchanged.
@@ -17,7 +21,7 @@ Preparation uses existing legacy/converted devices, synthetic source seeding,
 native controlled-writers metadata configuration, sync operations and Golden
 SQLite readers. No new server, crypto or production code is introduced. The
 metadata declaration remains fixture-scoped, with no deployed-baseline claim.
-The receiver is never enabled and performs no writes or second sync.
+The default-off receiver is never enabled and performs no writes or second sync.
 
 ## Evidence and outcome
 
@@ -48,6 +52,53 @@ The receiver is never enabled and performs no writes or second sync.
 Cell directories contain source, writer sync, independent server original,
 receiver before/after/result and binding artifacts. Top-level cell receipts and
 `same-account-summary.json` are written once with exclusive creation.
+
+## Supported configured receiver cohort
+
+`--rich-cohort same-account-enabled` reuses the same six-cell collector and
+proxies, but independently enables the old receiver through the existing native
+metadata maintenance helper. **Native execution UNTESTED; qualification HOLD.**
+The earlier default-off `same-account-gate` receipts remain separate and unchanged.
+
+Metadata configuration belongs to each local SQLite library, not the cloud
+account. Sharing a user and URK does not enable another profile. Syncing metadata
+requires `controlled_writers`: the supported `isolated` mode refuses sync.
+The existing App metadata gate and host CLI maintenance enforce these conditions.
+No server option or cloud account flag enables a local receiver.
+
+The receiver uses the existing historical-device lifecycle: initialize and unlock
+an empty old profile, stop/join it, remove its verified owned endpoint, invoke
+`metadata enable --mode controlled_writers` using the explicit matching old CLI,
+then restart/unlock the old Runtime. It creates no pending memory or rich seed.
+Each cell's review inventories the writer and receiver as two planned synthetic
+profiles with pinned images. The receiver enable receipt records both actual
+profiles, backup ID and CLI/Runtime hashes. It retains `operator_attestation_only`,
+`old_client_access_enforced:false` and no deployed-baseline assertion. Autosync
+stays off; no receiver sync occurs before the recorded attempt.
+
+Before first sync the receiver must still be empty, bound to the producer's
+account/address, and enabled in `controlled_writers`. Its gate must stay unchanged.
+All added rows use the existing full-envelope/payload/ciphertext oracle against
+the pre-attempt authenticated server originals. A completed configured receive
+must recover every supplied original, not just the selected rich row. Failed
+operations and setup failures retain HOLD and do not prevent later cells.
+
+After exact package/hash/resource preflight and a new explicit server lease:
+
+```powershell
+node test-cases/fixtures/db/sync-359.mjs <pinned-old-runtime> 18363 `
+  --preview <owned-complete-preview-layout>/rsrs-runtime.exe `
+  --privacy-cli E:/respire-preview-targets/p405create/debug/rsrs.exe `
+  --rich-rewrites --rich-cohort same-account-enabled --capture <new-E-drive-root>
+```
+
+This only prepares configured first-sync reception. #407 still requires actual
+old-client edits/reparenting in both directions and full type/unknown/diary/
+tombstone comparisons. #406's complete older-family roster, #363 deployment
+equivalence, final-package OS/recovery evidence and #412's remaining required
+cells stay open. The successful949 privacy capture is a separate scoped receipt;
+neither it nor collector exit zero proves these gates. No broader acceptance
+percentage is inferred.
 
 ## Frozen input preflight and replay
 

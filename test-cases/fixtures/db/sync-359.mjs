@@ -24,12 +24,13 @@ const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli'
 });
 assert(!privacyFields || (preview && capture && privacyCli), '--privacy-fields requires --preview, --privacy-cli and a fresh --capture');
 assert(!richRewrites || (preview && capture && privacyCli), '--rich-rewrites requires --preview, --privacy-cli and a fresh --capture');
-assert(!richCohort || (richRewrites && ['known', 'unknown-old-to-new', 'unknown-new-to-old', 'same-account-gate'].includes(richCohort)),
+assert(!richCohort || (richRewrites && ['known', 'unknown-old-to-new', 'unknown-new-to-old', 'same-account-gate', 'same-account-enabled'].includes(richCohort)),
   '--rich-cohort requires --rich-rewrites and a named cohort');
 assert(positionals.length <= 1, 'Supply at most one legacy model path');
 const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
 const origin = 'http://127.0.0.1:' + Number(port);
+const sameAccountCohort = ['same-account-gate', 'same-account-enabled'].includes(richCohort);
 const health = await (await fetch(origin + '/health', {redirect: 'error'})).json();
 assert.equal(health.source_revision, 'fb370b2a49193db64d2530c9af9a2a3895fd231c');
 
@@ -105,7 +106,7 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
     const request_id = ++requestSequence;
     const context = diagnosticContext;
     const recordResponse = (source, status, bytes) => {
-      if (cohort !== 'same-account-gate') return;
+      if (!sameAccountCohort) return;
       const event = {...responseEvidence(request_id, context, source, status, bytes), method: req.method, path: req.url.split('?')[0]};
       responses.push(event);
       appendFileSync(join(capture, 'http', 'sync-responses.jsonl'), JSON.stringify({...event, url: req.url}) + '\n');
@@ -117,7 +118,7 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         const request = {
           method: req.method, path: req.url, type: req.headers['content-type'],
           encoding: req.headers['content-encoding'] ?? 'identity', body_base64: bytes.toString('base64'),
-          ...(cohort === 'same-account-gate' && {request_id, context})
+          ...(sameAccountCohort && {request_id, context})
         };
         appendFileSync(join(capture, 'http', 'sync.jsonl'), JSON.stringify(request) + '\n');
       }
@@ -160,14 +161,15 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         return model ? legacyRoundTrip(binary, model, account, 'x'.repeat(501) + marker)
           : standalone(a => standalone(b => exercise(a.target, b.target)));
       };
-      if (cohort === 'same-account-gate') {
+      if (sameAccountCohort) {
         const pair = await collectGatePair(async writerOrigin => {
           // Separate paired cells prevent a control's server rows from entering
           // the treatment. Inside each cell writer and fresh reader share keys.
           const account = {...syncAccount, ...await register(), urk: randomBytes(32)};
           const priorFailure = failure;
           const result = await sameAccountGate(binary, preview, account, privacyCli, capture, push, writerOrigin,
-            context => { diagnosticContext = context; }, () => responses);
+            context => { diagnosticContext = context; }, () => responses,
+            cohort === 'same-account-enabled' ? 'controlled_writers' : 'default_off');
           if (failure && failure !== priorFailure) { result.decision = 'HARNESS_FAILED'; result.proxy_error = failure.message; }
           return result;
         });
@@ -275,8 +277,9 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
 }
 
 if (capture) writeFileSync(join(capture, 'markers.json'), JSON.stringify(markers));
-if (richCohort === 'same-account-gate') {
+if (sameAccountCohort) {
   writeFileSync(join(capture, 'same-account-summary.json'), JSON.stringify({qualification: 'HOLD',
+    receiver_policy: richCohort === 'same-account-enabled' ? 'controlled_writers' : 'default_off',
     scope: 'FIRST SYNC DIAGNOSIS; NO COMPATIBILITY WAIVER', cases: gateResults}, null, 2) + '\n', {flag: 'wx'});
   assert.equal(gateResults.length, 6);
 }

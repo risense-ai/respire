@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {goldenSnapshot} from '../../../scripts/e2e/golden-db-upgrade.mjs';
-import {assertDefaultGate, assertIncomingOriginal, assertOriginalMemories, collectGatePair, changedTables, databaseManifest, gateValues, responseEvidence} from './rich-same-account-407.mjs';
+import {assertControlledGate, assertDefaultGate, assertIncomingOriginal, assertOriginalMemories, collectGatePair, changedTables, databaseManifest, gateValues, responseEvidence} from './rich-same-account-407.mjs';
 
 test('response evidence distinguishes real replies from emulation and proxy errors without changing bytes', () => {
   const bytes = Buffer.from('{"blobs":[]}');
@@ -41,6 +41,21 @@ test('default gate oracle rejects enabled, changed and malformed receiver policy
     const invalid = {...missing, ...change};
     assert.throws(() => assertDefaultGate(invalid, invalid));
     assert.throws(() => assertDefaultGate(missing, invalid));
+  }
+});
+
+test('controlled receiver oracle requires enabled configuration and refuses gate loss or isolated mode', () => {
+  const enabled = {memory_metadata_v1_enabled: '1', memory_metadata_v1_mode: 'controlled_writers'};
+  assertControlledGate(enabled, enabled);
+  for (const invalid of [
+    {memory_metadata_v1_enabled: null, memory_metadata_v1_mode: null},
+    {...enabled, memory_metadata_v1_enabled: '0'},
+    {...enabled, memory_metadata_v1_mode: 'isolated'},
+    {...enabled, memory_metadata_v1_mode: null},
+  ]) {
+    assert.throws(() => assertControlledGate(invalid, invalid));
+    assert.throws(() => assertControlledGate(enabled, invalid));
+    assert.throws(() => assertDefaultGate(enabled, invalid));
   }
 });
 
