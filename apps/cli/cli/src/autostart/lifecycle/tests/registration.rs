@@ -37,7 +37,7 @@ fn fresh_autostart_resolves_before_registration_and_remains_installable() -> Res
 }
 
 #[test]
-fn cold_start_archives_stale_endpoint_and_preserves_invalid_legacy_session() -> Result<()> {
+fn cold_start_archives_stale_endpoint_and_defers_invalid_cloud_session() -> Result<()> {
     let _env = crate::runtime_fetch::runtime_fetch_tests::env_scope(&[
         "RSRS_DATA_DIR", "RSRS_BIN_DIR", "RSRS_CORE_TEST_MODE", "RSRS_RPC_PORT",
     ])?;
@@ -55,8 +55,12 @@ fn cold_start_archives_stale_endpoint_and_preserves_invalid_legacy_session() -> 
     fs::create_dir_all(endpoint.parent().context("legacy endpoint parent missing")?)?;
     let owner = br#"{"v":1,"pid":0}"#;
     fs::write(&endpoint, owner)?;
-    let error = execute(&RuntimeCommand::Start).err().context("invalid legacy session was accepted")?;
-    anyhow::ensure!(format!("{error:#}").contains("invalid historical session"));
+    let error = execute(&RuntimeCommand::Start).err().context("hermetic Runtime download unexpectedly succeeded")?;
+    anyhow::ensure!(format!("{error:#}").contains("runtime downloads are disabled"), "unexpected startup error: {error:#}");
+    anyhow::ensure!(!root.join("rsrs.db").exists() && !root.join("onememory.db").exists());
+    let explicit = respire_host_control::lifecycle_io::migrate_legacy_session()
+        .err().context("explicit historical custody accepted invalid cloud metadata")?;
+    anyhow::ensure!(format!("{explicit:#}").contains("invalid historical session"));
     anyhow::ensure!(fs::read(root.join("session.json"))? == b"invalid legacy session");
     anyhow::ensure!(!endpoint.exists());
     let runtime_dir = endpoint.parent().context("legacy endpoint parent missing")?;

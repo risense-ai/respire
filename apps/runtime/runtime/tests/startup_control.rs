@@ -52,6 +52,7 @@ impl Fixture {
             profile,
             controller_pid: pid,
             controller_birth: process_birth(pid)?,
+            include_local_store_state: false,
         })
     }
 }
@@ -397,7 +398,10 @@ fn private_cold_keygen_commits_and_queries_the_same_synthetic_receipt() -> Resul
     drop(lifetime);
 
     let committed = call(HOST_AUTH_KEYGEN_METHOD)?;
-    anyhow::ensure!(committed["ok"] == true, "cold keygen did not commit: {}", committed["code"]);
+    anyhow::ensure!(committed["ok"] == true,
+        "cold keygen receipt failed: code={}, session_present={}, database_present={}",
+        committed["code"], fixture.0.join("session.json").try_exists()?,
+        fixture.0.join("rsrs.db").try_exists()?);
     let session = fixture.0.join("session.json");
     let original = fs::read(&session)?;
     let receipt = &committed["envelope"]["summary"];
