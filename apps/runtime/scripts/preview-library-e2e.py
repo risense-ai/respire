@@ -219,7 +219,8 @@ def client_session(binary, data, cli):
                                   input=message, capture_output=True, timeout=30)
             require(env["RSRS_RPC_TOKEN"].encode() not in proc.stdout + proc.stderr, "credential echo")
             label = "snapshot " + args[2] if args[:2] == ("--json", "snapshot") else args[0]
-            require(proc.returncode == (1 if failure else 0), f"{label} exit {proc.returncode}")
+            require(proc.returncode == (1 if failure else 0),
+                    f"{label} exit {proc.returncode}: stdout={proc.stdout!r} stderr={proc.stderr!r}")
             reply = json.loads(proc.stdout)
             if request:
                 require(reply["id"] == 1 and not reply["result"].get("isError"), "MCP error")
