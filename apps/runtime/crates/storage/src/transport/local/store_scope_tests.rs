@@ -58,6 +58,28 @@ fn operations(store: &LocalStore) -> Result<Vec<(String, String, Option<String>)
 }
 
 #[test]
+fn handoff_refuses_partial_capture_without_schema_or_receipt_changes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_original, scope) = migrated(root.path(), "alpha")?;
+    let path = root.path().join("partial.db");
+    let partial = LocalStore::open(&path)?;
+    partial.install_structured_source()?;
+    let scope = StoreScope { database: path.canonicalize()?, ..scope };
+    let schema = || -> Result<String> {
+        Ok(partial.connection.query_row(
+            "SELECT group_concat(sql, char(10)) FROM (SELECT sql FROM sqlite_schema ORDER BY type,name)",
+            [], |row| row.get(0),
+        )?)
+    };
+    let before = schema()?;
+    assert!(partial.install_store_scope(&scope, None).is_err());
+    assert_eq!(schema()?, before);
+    assert!(!partial.has_capture()?);
+    assert!(partial.receipt()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn first_bind_fences_concurrent_edits_and_preserves_device_history() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (parent, parent_scope) = migrated(root.path(), "parent")?;

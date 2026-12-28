@@ -119,18 +119,8 @@ impl LocalStore {
                 return Ok(());
             }
             self.connection
-                .prepare("SELECT content, payload_user FROM memories LIMIT 0")?;
-            if !self.has_capture()? {
-                ensure!(
-                    !self
-                        .connection
-                        .prepare("SELECT 1 FROM sync_outbox LIMIT 1")?
-                        .exists([])?,
-                    "queue conversion required"
-                );
-                self.connection
-                    .execute_batch(include_str!("sync/structured_capture.sql"))?;
-            }
+                .prepare("SELECT m.content, m.payload_user, o.local_payload
+                          FROM memories m CROSS JOIN sync_outbox o LIMIT 0")?;
             if destination.is_none() {
                 self.require_device_queue()?;
             }
