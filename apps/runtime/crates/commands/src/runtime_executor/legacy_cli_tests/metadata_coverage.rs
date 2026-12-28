@@ -1,5 +1,5 @@
 use super::capture_run;
-use super::with_isolated_session;
+use super::with_owned_library;
 use crate::output::ResultEnvelope;
 use anyhow::{Context, Result};
 use respire_app::MemoryTransport;
@@ -38,10 +38,9 @@ impl Drop for DirectGuard {
 
 #[test]
 fn metadata_lifecycle_preserves_revisions_and_merge_invariants() -> Result<()> {
-    with_isolated_session(|root| {
+    with_owned_library(true, |root, ownership| {
         let _direct = DirectGuard::enter();
         let store = crate::engine::build_local()?;
-        let keys = crate::engine::build_session()?;
         let status = command(&["metadata", "status"], 0)?;
         assert_eq!(status.summary["enabled"], false);
         assert_eq!(status.summary["sdk_supported"], true);
@@ -56,6 +55,7 @@ fn metadata_lifecycle_preserves_revisions_and_merge_invariants() -> Result<()> {
             1,
         )?;
         assert_eq!(store.count()?, 0);
+        drop(ownership);
         crate::rpc_worker::set_worker_active(false);
         let enabled = command(&["metadata", "enable"], 0)?;
         assert!(enabled.details["receipt"]["backup"]["id"].is_string());
@@ -131,17 +131,13 @@ fn metadata_lifecycle_preserves_revisions_and_merge_invariants() -> Result<()> {
             0,
         )?;
         let legacy_id = legacy.summary["id"].as_str().context("legacy id")?;
-        let row = store
-            .all(false)?
-            .into_iter()
-            .find(|row| row.id == legacy_id)
-            .context("legacy row")?;
+        let entry = respire_app::service::local_memory::read(&store, legacy_id)?
+            .context("contract-zero row")?;
         assert_eq!(
-            respire_app::MemoryEngine::open(&keys, &row)?
-                .metadata
-                .memory_contract,
+            entry.metadata.memory_contract,
             0
         );
+        assert_eq!(entry.content, "legacy body");
         let revision = cleared.summary["record_revision"]
             .as_str()
             .context("reference revision")?;
@@ -342,7 +338,7 @@ fn metadata_lifecycle_preserves_revisions_and_merge_invariants() -> Result<()> {
 
 #[test]
 fn metadata_parser_rejects_invalid_semantics_without_writes() -> Result<()> {
-    with_isolated_session(|_| {
+    with_owned_library(false, |_, _ownership| {
         let store = crate::engine::build_local()?;
         let before = store.memory_revision()?;
         let uuid = "00000000-0000-4000-8000-000000000001";
@@ -406,7 +402,7 @@ fn metadata_parser_rejects_invalid_semantics_without_writes() -> Result<()> {
 
 #[test]
 fn metadata_configuration_requires_host_and_complete_operator_review() -> Result<()> {
-    with_isolated_session(|root| {
+    with_owned_library(true, |root, ownership| {
         let _direct = DirectGuard::enter();
         let _store = crate::engine::build_local()?;
         for action in ["enable", "disable"] {
@@ -416,6 +412,7 @@ fn metadata_configuration_requires_host_and_complete_operator_review() -> Result
                 .iter()
                 .any(|error| error.contains("host CLI")));
         }
+        drop(ownership);
         crate::rpc_worker::set_worker_active(false);
         command(&["metadata", "enable", "--mode", "controlled_writers"], 1)?;
         let path = root.join("review.json");

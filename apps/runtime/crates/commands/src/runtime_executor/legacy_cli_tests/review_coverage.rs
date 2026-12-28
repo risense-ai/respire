@@ -1,5 +1,5 @@
 use super::capture_run;
-use super::with_isolated_session;
+use super::with_owned_library;
 use crate::output::ResultEnvelope;
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -48,10 +48,11 @@ impl Drop for DirectGuard {
 
 #[test]
 fn review_due_prepare_and_date_history_use_real_store() -> Result<()> {
-    with_isolated_session(|root| {
+    with_owned_library(true, |root, ownership| {
         use respire_app::MemoryTransport;
         let _direct = DirectGuard::enter();
         let store = crate::engine::build_local()?;
+        drop(ownership);
         crate::rpc_worker::set_worker_active(false);
         command(&["metadata", "enable"], 0)?;
         crate::rpc_worker::set_worker_active(true);
@@ -93,12 +94,8 @@ fn review_due_prepare_and_date_history_use_real_store() -> Result<()> {
         assert!(matches!(draft.status, crate::output::Status::Pending));
         assert_eq!(draft.details["entry"]["content"], "task-only review fact");
         assert_eq!(draft.details["entry"]["summary"], "review summary");
-        let row = store
-            .all(false)?
-            .into_iter()
-            .find(|row| row.id == id)
+        let entry = respire_app::service::local_memory::read(&store, id)?
             .context("prepared row")?;
-        let entry = respire_app::MemoryEngine::open(&crate::engine::build_session()?, &row)?;
         assert_eq!(draft.details["entry"], serde_json::to_value(entry)?);
         assert_eq!(
             draft.details["confirm_input"]["expected_memory_revision"],
@@ -213,16 +210,10 @@ fn review_due_prepare_and_date_history_use_real_store() -> Result<()> {
                 serde_json::to_value(store.review_history(id, 200)?)?,
                 saved_history
             );
-            let row = store
-                .all(false)?
-                .into_iter()
-                .find(|row| row.id == id)
+            let entry = respire_app::service::local_memory::read(&store, id)?
                 .context("review row")?;
             assert_eq!(
-                respire_app::MemoryEngine::open(&crate::engine::build_session()?, &row)?
-                    .metadata
-                    .review_at
-                    .as_deref(),
+                entry.metadata.review_at.as_deref(),
                 Some("2099-01-01T00:00:00.000Z")
             );
         }
@@ -275,11 +266,9 @@ fn review_due_prepare_and_date_history_use_real_store() -> Result<()> {
 
 #[test]
 fn review_invalid_arguments_and_inputs_never_write() -> Result<()> {
-    with_isolated_session(|root| {
+    with_owned_library(false, |root, _ownership| {
         let _direct = DirectGuard::enter();
         let store = crate::engine::build_local()?;
-        let _ownership =
-            respire_app::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
         let before = store.memory_revision()?;
         let id = "00000000-0000-4000-8000-000000000001";
         let parser_errors: &[&[&str]] = &[
@@ -382,10 +371,10 @@ fn review_invalid_arguments_and_inputs_never_write() -> Result<()> {
 
 #[test]
 fn review_due_decode_failure_is_not_an_empty_success() -> Result<()> {
-    with_isolated_session(|root| {
-        use respire_app::MemoryTransport;
+    with_owned_library(true, |root, ownership| {
         let _direct = DirectGuard::enter();
         let store = crate::engine::build_local()?;
+        drop(ownership);
         crate::rpc_worker::set_worker_active(false);
         command(&["metadata", "enable"], 0)?;
         crate::rpc_worker::set_worker_active(true);
@@ -406,14 +395,21 @@ fn review_due_decode_failure_is_not_an_empty_success() -> Result<()> {
         let id = created.summary["id"]
             .as_str()
             .context("decode fixture id")?;
-        let mut row = store
-            .all(false)?
-            .into_iter()
-            .find(|row| row.id == id)
-            .context("decode fixture row")?;
-        row.updated_at = "2099-01-01T00:00:00.000Z".to_owned();
-        row.ciphertext = "invalid-fixture-ciphertext".to_owned();
-        assert!(store.put(&row)?);
+        let original = store.witness_verify()?;
+        assert!(original.intact);
+        {
+            // LocalRecord writes encode f32 values exactly. Inject a persisted
+            // decode fault while retaining the real revision and witness triggers.
+            let db = rusqlite::Connection::open_with_flags(
+                store.database_path().context("decode fixture database")?,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )?;
+            respire_app::transport::local::register_witness_functions(&db)?;
+            assert_eq!(db.execute("UPDATE memories SET emotion=0.1 WHERE id=?1", [id])?, 1);
+        }
+        let witness = store.witness_verify()?;
+        assert!(witness.intact);
+        assert_eq!(witness.count, original.count + 1);
         let before = store.memory_revision()?;
         let failed = command(&["review", "--due"], 1)?;
         assert_eq!(failed.details["code"], "review_failed");
@@ -423,9 +419,13 @@ fn review_due_decode_failure_is_not_an_empty_success() -> Result<()> {
         assert!(failed
             .errors
             .iter()
-            .any(|error| error.contains("decode review snapshot")));
+            .any(|error| error.contains("invalid stored emotion")));
         assert_eq!(store.memory_revision()?, before);
         assert!(store.review_history(id, 200)?.is_empty());
+        let after = store.witness_verify()?;
+        assert!(after.intact);
+        assert_eq!(after.count, witness.count);
+        assert_eq!(after.head, witness.head);
         Ok(())
     })
 }

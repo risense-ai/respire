@@ -109,6 +109,13 @@ fn with_business_library<T>(
     session: bool,
     test: impl FnOnce(&std::path::Path) -> Result<T>,
 ) -> Result<T> {
+    with_owned_library(session, |root, _ownership| test(root))
+}
+
+fn with_owned_library<T>(
+    session: bool,
+    test: impl FnOnce(&std::path::Path, respire_app::lock::LibraryLock) -> Result<T>,
+) -> Result<T> {
     with_isolated_profile(false, |root| {
         let loopback = std::net::TcpListener::bind("127.0.0.1:0")?;
         std::env::set_var("RSRS_RPC_PORT", loopback.local_addr()?.port().to_string());
@@ -138,7 +145,7 @@ fn with_business_library<T>(
         }
         let _publication = Publication(crate::rpc_serve::store_state());
         crate::rpc_serve::StoreState::Structured.publish();
-        test(root)
+        test(root, ownership)
     })
 }
 
