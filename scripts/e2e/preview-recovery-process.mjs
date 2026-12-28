@@ -172,7 +172,10 @@ export function assertPendingCaptures(queue, original, expected) {
     assert.deepEqual(JSON.parse(Buffer.from(row.local_payload.blob, 'hex').toString('utf8')), payload);
   }
   const deletionTime = Date.parse(expected.deletedClock);
-  assert(deletionTime >= expected.deleteStarted && deletionTime <= expected.deleteFinished, 'Deletion clock must match its request');
+  assert(deletionTime > Date.parse(original[0].updated_at), 'Deletion clock must advance its previous version');
+  // These surrounding responses use the same Runtime clock as DELETE.
+  assert(deletionTime >= Date.parse(expected.createdPayload.updated_at)
+    && deletionTime <= Date.parse(expected.editedPayload.updated_at), 'Deletion clock must match its service request order');
 }
 
 async function preserve(binary, cli, fixture, original, receipt) {
@@ -199,15 +202,15 @@ async function preserve(binary, cli, fixture, original, receipt) {
     const device = (staticHost || hostname()) + '/' + ({win32: 'win', darwin: 'mac', linux: 'linux'}[process.platform]);
     const created = await request('POST', 'memories', 201, payload);
     for (const [key, value] of Object.entries(payload)) assert.deepEqual(created[key], value);
+    const deleteStarted = Date.now();
+    await request('DELETE', 'memories/' + fixture.row.id, 204);
+    const deleteFinished = Date.now();
     const edited = await request('PATCH', 'memories/' + created.id, 200,
       {content: 'offline edited\n' + 'body '.repeat(256), title: 'Edited fixture'});
     const {operation_id: editOperation, ...editedRecord} = edited;
     assert.equal(typeof editOperation, 'string');
     assert.equal(edited.id, created.id);
     assert.equal(edited.content, 'offline edited\n' + 'body '.repeat(256));
-    const deleteStarted = Date.now();
-    await request('DELETE', 'memories/' + fixture.row.id, 204);
-    const deleteFinished = Date.now();
     await request('GET', 'memories/' + fixture.row.id, 404);
     assert.deepEqual(await request('GET', 'memories/' + edited.id, 200), editedRecord);
     const committed = goldenSnapshot(fixture.path);
@@ -245,6 +248,8 @@ async function preserve(binary, cli, fixture, original, receipt) {
     const expectations = {createdId: created.id, deletedId: fixture.row.id, createdPayload, editedPayload, deletedPayload,
       deletedClock: committed.tables.memories.rows.find(row => row.id === fixture.row.id).updated_at,
       deleteStarted, deleteFinished};
+    await writeFile(join(fixture.root, 'full-manifests.json'), JSON.stringify({legacy: original.before,
+      convertedQueue, expectedCaptures: expectations, committed, detached: recovered}, null, 2) + '\n');
     assertPendingCaptures(queue, convertedQueue, expectations);
     await run.stop();
     run = await start(binary, fixture, receipt);
@@ -261,8 +266,6 @@ async function preserve(binary, cli, fixture, original, receipt) {
       pending: queue.map(row => ({opId: row.op_id, parent: row.parent_op_id, state: row.state,
         deleted: row.deleted, payloadSha256: hash(JSON.stringify(row))})),
       committedManifestSha256: hash(JSON.stringify(committed)), restoredManifestSha256: hash(JSON.stringify(recovered))};
-    await writeFile(join(fixture.root, 'full-manifests.json'), JSON.stringify({legacy: original.before,
-      convertedQueue, expectedCaptures: expectations, committed, detached: recovered}, null, 2) + '\n');
   } finally {
     if (run.runtime.child.exitCode === null && run.runtime.child.signalCode === null) await run.stop();
   }
@@ -349,6 +352,7 @@ export async function verifyPreviewRecovery(binary, cli, options = {}) {
       for (const [name, root, file] of [
         ['interruption', receipt.fixture, 'interruption-manifest.json'],
         ['recovered', receipt.independentFixture ?? receipt.fixture, 'full-manifests.json'],
+        ['interruptedRecovered', receipt.independentFixture ? receipt.fixture : undefined, 'full-manifests.json'],
         ['unsupported', receipt.unsupportedField?.fixture, 'hold-manifest.json'],
       ]) {
         if (!root) continue;
