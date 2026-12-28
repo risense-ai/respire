@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "respire_runtime"
-version = "2.0.5-dev.1"
+version = "2.0.5"
 dependencies = [
  "anyhow",
  "httparse",
