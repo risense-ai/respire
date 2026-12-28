@@ -181,7 +181,6 @@ async fn post_apply(
         }
     }
     let limit = req.limit.unwrap_or(200);
-    let keys = transport::session_keys(scope.clone()).await?;
     let _import_guard = SESSION_IMPORT_GATE.lock().await;
     let selection = rest_dispatch::submit(scope.clone(), Access::Write, |ctx| {
         ctx.store.active_selection().map_err(write_failure)
@@ -289,8 +288,6 @@ async fn post_apply(
             respire_app::core_sdk::profiles::scoped(current_selection, move || -> anyhow::Result<Value> {
                 let outcome = respire_app::session_import::import_entries_into_store(
                     store.store,
-                    &keys,
-                    None::<&respire_app::core_sdk::search::HashingEmbedder>,
                     &mut entries,
                     "",
                     |_, _| {},

@@ -228,19 +228,23 @@ impl LocalStore {
         self.put_inner_policy(memory, dirty, false)
     }
 
-    /// Session refreshes must not replace pending local work, even with a newer
-    /// source/import stamp. Keep the guard and write under the same write lock.
-    /// Sync and ordinary user writes retain their existing LWW policy.
-    pub fn put_session_import(&self, memory: &StoredMemory) -> Result<bool> {
-        let immediate = self.connection.is_autocommit().then(||
-            rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
-        let protected: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND (dirty=1 OR deleted=1))",
-            params![memory.id], |row| row.get(0),
-        )?;
-        let wrote = if protected { false } else { self.put_inner(memory, true)? };
-        if let Some(immediate) = immediate { immediate.commit()?; }
-        Ok(wrote)
+    /// Refresh only the exact clean source inspected before the chunk was admitted.
+    pub fn put_session_import(&self, entry: &respire_protocol::MemoryEntry, expected: Option<&str>) -> Result<bool> {
+        anyhow::ensure!(!self.connection.is_autocommit(), "session import requires a write transaction");
+        let head: Option<(String, bool)> = self.connection.query_row(
+            "SELECT updated_at, dirty=1 OR deleted=1 FROM memories WHERE id=?1",
+            [&entry.id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        if head.as_ref().map(|(stamp, _)| stamp.as_str()) != expected {
+            return Ok(false);
+        }
+        if let Some((stamp, protected)) = head {
+            if protected || !super::compare_timestamps(&stamp, &entry.updated_at)?.is_lt() {
+                return Ok(false);
+            }
+        }
+        self.put_record(&respire_protocol::LocalRecord::from_entry(entry, &entry.user))?;
+        Ok(true)
     }
 
     fn put_inner_policy(&self, memory: &StoredMemory, dirty: bool, authoritative: bool) -> Result<bool> {
