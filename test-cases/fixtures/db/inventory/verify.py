@@ -53,13 +53,19 @@ def check_columns(db, expected):
         equal(table, [name if required else name + "?" for name, required in actual], expected[table])
 
 
-def schema(path, marker, ledger):
+def schema(path, marker, ledger, historical=False):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         equal("integrity", db.execute("PRAGMA quick_check").fetchall(), [("ok",)])
         equal("version", db.execute("PRAGMA user_version").fetchone(), (marker,))
-        check_columns(db, columns(ledger, "Common catalog"))
+        expected = columns(ledger, "Common catalog")
         triggers = [name for names, owner, effect in rows(ledger, "Trigger effects", 3)
                     for name in names.split()]
+        if historical:
+            for table, column, trigger, owner, rule in rows(ledger, "Historical variants", 5):
+                expected[table].append(column)
+                if trigger != "none":
+                    triggers.append(trigger)
+        check_columns(db, expected)
         objects = {(kind, name, table): sql.replace("\r\n", "\n") if sql else sql
                    for kind, name, table, sql in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema")}
         equal("triggers", sorted(name for kind, name, _ in objects if kind == "trigger"), sorted(triggers))
@@ -235,7 +241,37 @@ def check_blob(wire, protocol, request, shapes):
     equal("no predecessor", operation["parent_op_id"], None)
 
 
+def prepare_historical(directory):
+    path = directory / "historical.db"
+    shutil.copyfile(GOLDEN, path)
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            ALTER TABLE memories ADD COLUMN when_to_use TEXT;
+            ALTER TABLE memories ADD COLUMN superseded_by TEXT;
+            ALTER TABLE query_log ADD COLUMN hit_ids TEXT;
+            ALTER TABLE query_log ADD COLUMN hit_scores TEXT;
+        """)
+
+
+def prepare_push(directory):
+    # Compile the private DTO with its serde attributes and the single-item constructor.
+    remote = source("app/src/transport/remote.rs")
+    declaration = next(block for block in remote.split("\n\n") if "struct PushReq<'a>" in block)
+    constructor = re.search(r"PushReq \{[^}]+\}", remote)[0]
+    renamed = declaration.replace("PushReq", "RenamedPushReq").replace(
+        "    id:", '    #[serde(rename = "local_title")]\n    id:', 1)
+    (directory / "push.rs").write_text(f"""{{
+        use serde::Serialize;
+        {declaration}
+        {renamed}
+        ({constructor}, Renamed{constructor})
+    }}""", encoding="utf-8")
+
+
 def native(directory):
+    equal("released fixture", sha256(GOLDEN.read_bytes()).hexdigest(), DIGEST)
+    prepare_historical(directory)
+    prepare_push(directory)
     manifest = directory / "Cargo.toml"
     shutil.copyfile(RUNTIME / "Cargo.lock", directory / "Cargo.lock")
     manifest.write_text(f'''[package]
@@ -248,6 +284,7 @@ path="{(HERE / 'probe.rs').as_posix()}"
 [dependencies]
 respire_storage={{path="{(CRATES / 'storage').as_posix()}"}}
 anyhow="1"
+serde={{version="1",features=["derive"]}}
 serde_json="1"
 ''', encoding="utf-8")
     env = os.environ.copy()
@@ -270,10 +307,11 @@ def reject(label, action):
 def verify(directory):
     ledger = (HERE / "catalog.md").read_text(encoding="utf-8")
     wire = (HERE / "wire.md").read_text(encoding="utf-8")
-    equal("released fixture", sha256(GOLDEN.read_bytes()).hexdigest(), DIGEST)
     witness = directory / "released.db"
     shutil.copyfile(GOLDEN, witness)
     old = schema(witness, 0, ledger)
+    historical = directory / "historical.db"
+    schema(historical, 1, ledger, historical=True)
     fresh = schema(directory / "fresh.db", 1, ledger)
     compare_objects(old, fresh)
     additional_shapes(ledger)
@@ -285,11 +323,19 @@ def verify(directory):
     remote = source("app/src/transport/remote.rs")
     check_payload(wire, protocol, metadata, existing)
     shapes = check_dtos(wire, remote, source("storage/src/transport/protocol.rs"))
+    push, renamed = json.loads((directory / "v1.json").read_bytes())
+    allowed = sorted(shapes["V1", "PushReq"])
+    equal("serialized PushReq", sorted(push), allowed)
+    reject("V1 serde rename", lambda: equal("serialized PushReq", sorted(renamed), allowed))
     count = check_routes(wire, remote)
     senders = check_senders(wire)
     request = json.loads((directory / "push.json").read_bytes())
     check_blob(wire, protocol, request, shapes)
 
+    for field in ("when_to_use?", "superseded_by?", "hit_ids?", "hit_scores?",
+                  "memory_revision_when_to_use_update", "memory_revision_superseded_by_update"):
+        incomplete = ledger.replace(f"| {field} |", "| none |")
+        reject(field, lambda: schema(historical, 1, incomplete, historical=True))
     reject("missing column", lambda: schema(witness, 0, ledger.replace("embedding?", "")))
     reject("missing retention owner", lambda: columns(ledger.replace("| Audit |", "| |"), "Common catalog"))
     altered = fresh.copy()
@@ -308,7 +354,7 @@ def verify(directory):
           "3 auxiliary tables, 14 local register shapes")
     print(f"PASS {len(fields(protocol, 'PayloadV2'))} payload fields, 10 metadata shapes, "
           f"{len(shapes)} sync DTOs, {count} route bindings, {senders} HTTP source files, "
-          "8 rejected mutations, 0 unclassified inputs")
+          "4 historical columns, 2 historical triggers, 15 rejected mutations, 0 unclassified inputs")
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 
 ## PayloadV2
 
-Each row maps a protocol/src/lib.rs field to one logical destination. Memory owns
-these values through active use and soft deletion. Clear live values on permanent
+Each row maps a protocol/src/lib.rs field to one logical destination. The candidate assigns
+these values to Memory through active use and soft deletion. See the [shipped
+clearing paths](catalog.md#content-lifetime) for #359. Clear live values on permanent
 purge, remote empty winner or eligible expiry. Retained history belongs to the
 separate immutable version in the catalog. Keep the original sealed tuple as
 read-only evidence until live clearing. A legitimate empty tombstone has no body.
@@ -16,7 +17,7 @@ well as typed reads, since serde defaults can collapse original distinctions.
 | supersedes | String | supersedes | Add scalar target ID. Parent and reverse link cannot identify this edge. Absent defaults empty, omitted when empty. |
 | superseded_by | String | superseded_by | Reuse verified historical column where available, otherwise add scalar. Reverse lookup fails for dangling or asymmetric edges. Same empty rule. |
 | see_also | Vec<String> | see_also | Add JSON array. No ordered relation column. Preserve duplicates. Missing defaults empty, omitted when empty. Legacy comma string splits, trims and drops empty parts on typed read. |
-| kind | String | kind | Required raw spelling. Classification can collapse unknown kinds to context. |
+| kind | String | kind | Required raw spelling. PayloadV2 serde preserves unknown strings. Engine open rejects unknown kinds. |
 | tags | String | tags | Required comma text. Preserve whitespace, duplicates and separators. |
 | title | String | title | Required full title. |
 | content | String | content | Add full TEXT. Distinct tails after character 500 share a head. Neither vectors nor audit prefixes recover them. |
@@ -59,10 +60,12 @@ ConfirmerKind is human or trusted_host. RequestScope is transient query input.
 | Evidence.run | locator revision unknown_fields | verification.evidence[] |
 | ConfirmedBy | kind id event_id unknown_fields | verification.confirmed_by |
 
-crypto/src/engine.rs hydrate_local projects raw values. Typed read and validation
-are different boundaries. validate_metadata calls validate_extra_fields and can
-reject extensions on edit or reparent. Unknown kinds can fail strict metadata
-validation. Hold any lossy overwrite. Preserve the original for recovery.
+In crypto/src/engine.rs both open and hydrate_local call payload_kind. Contract
+zero trims and lowercases for lookup. Other contracts use the exact spelling.
+Both reject unknown kinds with unsupported_metadata. After successful validation
+hydrate_local projects the raw kind. validate_metadata calls validate_extra_fields
+and can reject extensions on edit or reparent. Hold any lossy overwrite and
+preserve the original for recovery.
 
 ## StoredMemory
 

@@ -9,6 +9,7 @@ fn main() -> anyhow::Result<()> {
     let root = PathBuf::from(std::env::var("RSRS_DATA_DIR")?);
     let path = root.join("fresh.db");
     anyhow::ensure!(!path.exists());
+    LocalStore::open(&root.join("historical.db"))?;
     let store = LocalStore::open(&path)?;
     let mut blob = StoredMemory::new_pending("synthetic".into(), "outer".into());
     blob.updated_at = "2026-01-01T00:00:00Z".into();
@@ -17,6 +18,9 @@ fn main() -> anyhow::Result<()> {
     blob.embedding_enc = "legacy-vector".into();
     blob.local_title = "private projection".into();
     blob.local_embedding = Some(vec![1]);
+    let memory = &blob;
+    let pushes = include!(concat!(env!("CARGO_MANIFEST_DIR"), "/push.rs"));
+    std::fs::write(root.join("v1.json"), serde_json::to_vec(&pushes)?)?;
     anyhow::ensure!(store.put_inner(&blob, true)?);
     let mut items = store.outgoing()?;
     anyhow::ensure!(items.len() == 1 && items[0].blob.embedding_enc.is_empty());

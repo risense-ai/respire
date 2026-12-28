@@ -32,21 +32,27 @@ home, Windows profile and data directory. The published dev.17 input is
 
 a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d.
 
-The reproducer reads a copy and compares every sqlite_schema object by type,
+SQLite opens temporary copies of the published input. On one copy the probe
+adds four nullable historical columns and opens it with #359 LocalStore to
+check the retained columns and two conditional revision triggers after upgrade.
+The common comparison uses an untouched copy and checks each sqlite_schema object by type,
 name, owning table and SQL, normalizing CRLF to LF. Root pages are physical
 allocation details. It compares ordered column names and nullability against
 the ledger and separately executes diary and detached backup DDL in memory.
 LocalStore::open creates v1, put_inner triggers capture and outgoing supplies
 the operation. The synthetic body and nonce are inert strings. This exercises
-storage and serde without keys. The native payload probe checks historical links,
+storage and serde without keys. The probe compiles the private V1 PushReq
+declaration and single-item constructor from remote.rs, then compares the emitted
+JSON keys with the wire ledger. A second compiled copy renames id to local_title.
+The native payload probe checks historical links,
 missing defaults, null rejection, explicit metadata nulls, full text beyond the
 head, unknown kind, comma tags and nested extension retention at the serde layer.
 
 ## Evidence and decision
 
 - Owner · Codex on task/362-baseline, 2026-12-28, Windows 11 x64 build 26300,
-  Python 3.12.10, SQLite reader 3.49.1 and Rust 1.95.0. Tested worktree parent
-  1e29c111c8a3329825378a23211935a083e221b2. The Runtime package version differs
+  Python 3.12.10, SQLite reader 3.49.1 and Rust 1.95.0. Follow-up to
+  1d215211027dc9df1188c83cc5c6456d2aedc365. The Runtime package version differs
   from #359 by dev.0 to dev.1. Runtime crate sources match.
 - Expected · Marker 0 versus 1, identical normalized schema, exact field sets,
   one owner and lifetime per group, one destination per payload value, only
@@ -58,8 +64,9 @@ head, unknown kind, comma tags and nested extension retention at the serde layer
   HTTP source files accounted for. Zero unclassified inputs in these sets.
 - Negative controls · Rejected missing column, missing retention owner, altered
   trigger body, extra payload field, duplicate destination, V1 batch projection,
-  V1 single fallback projection and V2 blob projection. Mutations use in-memory
-  copies. The ledger guards presence and structure. Reviewers judge whether
+  V1 single fallback projection and V2 blob projection. Each of four historical
+  column omissions, both trigger omissions and the V1 serde rename also failed
+  individually, for 15 rejected mutations. The ledger guards presence and structure. Reviewers judge whether
   the assigned owners and reasons are correct.
 - Recovery · Discard the temporary project and rerun from a clean checkout of
   the inventory commit. The released fixture is read-only input. All pending
@@ -67,9 +74,11 @@ head, unknown kind, comma tags and nested extension retention at the serde layer
   the fixture commit removes only the inventory.
 - Independent verdict · Pending a separate read-only replay. Hold #362 for that
   review. The route check inspects pinned adapter source, including both V1
-  constructors and fallback. Actual V2 JSON is serialized locally. Network
-  capture, server persistence, legacy binary behavior, conversion, performance
-  and packaged qualification are UNTESTED by this inventory.
+  constructors and fallback. V1 PushReq and V2 PushRequest serialize locally.
+  Preview e874564 supplies a separate #363 loopback for V1 batch, single
+  fallback and V2 batch. Network capture, server persistence, legacy binary
+  behavior, candidate conversion, performance and packaged qualification are
+  UNTESTED by this inventory.
 
 For independent replay, trace a long-body edit through capture, serialization
 and the receipt. Trace HTTP idempotent replay through its own historical snapshot.

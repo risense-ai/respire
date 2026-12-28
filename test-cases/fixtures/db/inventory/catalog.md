@@ -8,6 +8,41 @@ empty strings, JSON null, array order, blob bytes and the original key separatel
 The verifier also compares full schema SQL including defaults, indexes, uniqueness,
 checks, references and trigger bodies against the digest-pinned v0 witness.
 
+## Content lifetime
+
+At #359 the sealed body holds the business values. The common catalog below
+uses the candidate retention rules for conversion and live content. The shipped
+SQL in storage/src/transport/local has three distinct outcomes.
+
+- Both local helpers in entries.rs remove core_artifacts, empty ciphertext,
+  nonce, embedding_enc, title, content_head, tags, project and computer, and set
+  embedding to NULL. Both retain id, user, parent_id, created_at, importance,
+  device, modified_by and all seven Review columns, plus any historical columns.
+- Manual clear_entry_rows also empties kind, resets recall_count to zero, sets
+  dirty=1 and stamps updated_at. scoped_metadata.rs purge_memory_exact sets
+  deleted in that update. purge_entry calls forget first and preserves the
+  resulting deletion bit, so a soft delete and clear can capture two operations.
+  Updating deleted to 1 also clears chunks and retrieval generations.
+- auto_purge_old calls purge_content for deleted rows with nonempty ciphertext
+  and updated_at strictly before the cutoff. It preserves kind, recall_count,
+  deleted, dirty and updated_at. It does not update deleted to retrigger retrieval
+  cleanup. On a dirty row the ciphertext change fires sync_capture_update even
+  during expiry. A clean row produces no capture.
+- Winning remote empty tombstones skip hydration. V1 sync/history.rs apply_legacy
+  uses put_synced with LWW and dirty-tie protection. V2 sync.rs applies eligible
+  heads through put_inner_policy after pending and diary guards. Both upsert in
+  local.rs with dirty=0, so there is no capture. The incoming envelope replaces
+  the old one with embedding_enc cleared. Skipped fields supply defaults including
+  empty kind, parent and device and default metadata. An existing recall_count
+  survives. The upsert can reuse embedding only for identical ciphertext.
+  Deleted updates clear chunks and generations, and store_artifact removes artifacts.
+
+The #371 candidate requires one clearing rule for manual purge, remote empty
+winners and due expiry, independent of ciphertext presence. Clear live business
+values, projections, legacy tuples and derived data. Preserve minimal tombstone
+and ordering evidence plus separately owned history. Only a bound manual purge
+should enqueue a new effect, once. Soft deletion keeps restorable content.
+
 ## Common catalog
 
 | Table | Columns | Owner | Authority and retention |
@@ -56,13 +91,19 @@ checks, references and trigger bodies against the digest-pinned v0 witness.
 | diary_artifacts | id? source_id generation artifact | Diary | Rebuild private fragment bytes by source generation and invalidate on content loss. |
 | snapshot_key_check | singleton? nonce ciphertext | Backup | Archive authentication sentinel retained with snapshot until verified restore or disposal. |
 
-Optional historical columns accepted by local/schema.rs are preserved verbatim.
-Memory owns memories.when_to_use and memories.superseded_by with the legacy row.
-Check a retained superseded_by against the payload before reuse. Disagreement
-requires recovery. Preserve legacy nullability. Recall owns query_log.hit_ids and
-hit_scores as a pair. Backfill missing candidates and candidate_scores from them
-once and retain originals as historical evidence. Reject half a pair. Older
-sync_remote_heads may lack wire, op_id and decode_error. Add their declared
+## Historical variants
+
+| Table | Column | Conditional trigger | Owner | Retention |
+| --- | --- | --- | --- | --- |
+| memories | when_to_use? | memory_revision_when_to_use_update | Memory | Preserve the original with the legacy row. |
+| memories | superseded_by? | memory_revision_superseded_by_update | Memory | Require agreement with authenticated payload before reuse. Recover on mismatch. |
+| query_log | hit_ids? | none | Recall | Keep original IDs and backfill missing candidates once. |
+| query_log | hit_scores? | none | Recall | Keep aligned scores and backfill missing candidate_scores once. |
+
+The synthetic variant uses nullable TEXT. Preserve actual legacy nullability.
+local/schema.rs installs each memory trigger only for its column and rotates
+CAS on null-safe changes. Both query columns must be present together or absent.
+Older sync_remote_heads may lack wire, op_id and decode_error. Add their declared
 defaults and recover matching inbox evidence by epoch, revision and id.
 
 ## Trigger effects
@@ -81,8 +122,6 @@ defaults and recover matching inbox evidence by epoch, revision and id.
 | retrieval_memory_insert retrieval_memory_update retrieval_memory_delete | Retrieval | Advance resident revision and mark touched memory, even on bookkeeping updates. |
 | retrieval_artifact_insert retrieval_artifact_update retrieval_artifact_delete | Retrieval | Advance resident revision and mark touched artifact owner. |
 
-Legacy-only memory_revision_when_to_use_update and memory_revision_superseded_by_update
-rotate the same CAS on null-safe changes if their respective columns exist.
 The standalone sync_schema.sql backfill captures dirty rows lacking a pending
 match on id, ciphertext, nonce, updated_at and deleted with NULL base and parent.
 Avoid firing this or capture on conversion. Witness and revision checks currently
