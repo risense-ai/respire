@@ -255,7 +255,7 @@ impl ModelSwitchVault {
     ) -> Result<usize> {
         if self.1.is_some() {
             return store.rebuild_local_index(
-                || anyhow::bail!("structured library required"), embedder, model, progress,
+                || anyhow::bail!("structured library required"), embedder, model, true, progress,
             );
         }
         store.build_index_with_progress(self.0.as_ref().context("legacy index keys required")?, embedder, model, false, progress)

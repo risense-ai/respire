@@ -72,15 +72,18 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Explicit repair checks every live record. Background work checks only
+    /// the changed-source range and never probes unrelated host artifacts.
     pub fn rebuild_local_index<E: Embedder>(
         &self,
         legacy_keys: impl FnOnce() -> Result<crate::memory::SessionKeys>,
         embedder: &E,
         model: &str,
+        repair: bool,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
         if self.has_structured_records()? {
-            self.build_record_index(embedder, model, true, None, progress)
+            self.build_record_index(embedder, model, true, None, repair, progress)
         } else {
             self.rebuild_index_with_progress(&legacy_keys()?, embedder, model, progress)
         }
@@ -92,6 +95,7 @@ impl LocalStore {
         model: &str,
         activate: bool,
         candidate: Option<&Selection>,
+        repair: bool,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
         progress(0, 0)?;
@@ -104,7 +108,11 @@ impl LocalStore {
                 self.active_generation_key()?
             }
         };
-        let (range, revision) = self.pending_sql(&generation)?;
+        let (range, revision) = if repair {
+            (LIVE.to_owned(), -1)
+        } else {
+            self.pending_sql(&generation)?
+        };
         let mut ids = {
             let mut query = self.connection.prepare(&format!(
                 "SELECT m.id {range} ORDER BY m.dirty DESC,m.updated_at DESC"
@@ -113,9 +121,7 @@ impl LocalStore {
                 query.query_map(params![generation, revision], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        // A requested repair can also mean a missing host file behind a valid
-        // locator. Ordinary jobs with pending rows never enumerate ready IDs.
-        if ids.is_empty() && self.index_pending_in_generation(&generation)? {
+        if candidate.is_some() && ids.is_empty() && self.index_pending_in_generation(&generation)? {
             let mut query = self
                 .connection
                 .prepare("SELECT id FROM memories WHERE deleted=0")?;

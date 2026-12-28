@@ -155,7 +155,7 @@ pub fn index_loop_inner() -> Result<()> {
             let embedder = respire_app::memory::bge::BgeEmbedder::load_model(&model)?;
             while pending {
                 let rebuilt =
-                    store.rebuild_local_index(crate::engine::build_session, &embedder, &model, |done, total| {
+                    store.rebuild_local_index(crate::engine::build_session, &embedder, &model, false, |done, total| {
                         index_yield_to_foreground(generation)?;
                         crate::model_progress::update(
                             "index",

@@ -281,7 +281,7 @@ impl LocalStore {
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
         if self.has_structured_records()? {
-            return self.build_record_index(embedder, model, activate, candidate, progress);
+            return self.build_record_index(embedder, model, activate, candidate, candidate.is_none(), progress);
         }
         let keys = keys.context("legacy index keys required")?;
         progress(0, 0)?;

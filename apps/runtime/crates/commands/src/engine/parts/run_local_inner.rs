@@ -229,7 +229,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
             let store = selected_store()?;
             let model = store.retrieval_model()?;
             let n = store.rebuild_local_index(
-                || anyhow::bail!("structured store required for local indexing"), embedder!(), &model,
+                || anyhow::bail!("structured store required for local indexing"), embedder!(), &model, true,
                 |done, total| crate::model_progress::update(
                     "index", &model, done as u64, Some(total as u64),
                 ),

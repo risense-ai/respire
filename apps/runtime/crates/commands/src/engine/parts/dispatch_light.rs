@@ -345,6 +345,7 @@ macro_rules! dispatch_light {
                         || anyhow::bail!("structured store required for local indexing"),
                         &embedder,
                         model,
+                        true,
                         |done, total| {
                             model_progress::update("index", model, done as u64, Some(total as u64))
                         },

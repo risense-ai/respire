@@ -167,7 +167,7 @@ fn indexed_record_recall_follows_tail_edit_and_removal_across_restart() -> Resul
     store.activate_selection(&selection, &store.memory_revision()?)?;
     let provider = HashingEmbedder::new(32);
     let rebuild = |store: &LocalStore| {
-        store.rebuild_local_index(|| panic!("unexpected vault read"), &provider, model, |_, _| Ok(()))
+        store.rebuild_local_index(|| panic!("unexpected vault read"), &provider, model, false, |_, _| Ok(()))
     };
     let hits = |store: &LocalStore, term: &str| -> Result<Vec<MemoryEntry>> {
         let (_, pending, lease) = recall_catalog(store)?;
