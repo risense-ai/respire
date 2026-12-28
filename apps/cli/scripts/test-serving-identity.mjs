@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../../test-cases/targets.mjs';
+import {writeManagedRuntimeInventory} from '../../../scripts/e2e/managed-runtime-fixture.mjs';
 import {prepareModernReady, unlockModernReady} from '../../../test-cases/modern-ready.mjs';
 
 const [runtimeBinary, cliBinary] = process.argv.slice(2).map(value => resolve(value));
@@ -47,24 +48,12 @@ async function stageRuntime() {
   const version = /^rsrs-runtime (\S+)$/.exec((await command(runtimeBinary, ['--version'])).trim())?.[1];
   assert(version);
   const suffix = process.platform === 'win32' ? '.exe' : '';
-  const arch = {x64: 'x86_64', arm64: 'aarch64'}[process.arch];
-  const platform = {win32: 'pc-windows-msvc', linux: 'unknown-linux-gnu', darwin: 'apple-darwin'}[process.platform];
-  const target = `${arch}-${platform}`, binary = `rsrs-runtime${suffix}`;
+  const binary = `rsrs-runtime${suffix}`;
   const directory = join(env.RSRS_BIN_DIR, 'runtime', version);
   await mkdir(directory, {recursive: true});
   await copyFile(runtimeBinary, join(directory, binary));
-  const bytes = await readFile(join(directory, binary)), digest = sha(bytes);
-  const core = JSON.stringify({schema_version: 1, target, files: [{path: binary, sha256: digest}]});
-  await writeFile(join(directory, 'core-runtime.json'), core);
-  const binaryFile = `rsrs-runtime-${target}${suffix}`;
-  const metadata = JSON.stringify({schema_version: 2, runtime_version: version, tag: `v${version}`,
-    target_triple: target, source_commit: '1'.repeat(40), archive_file: `rsrs-runtime-${target}.tar.gz`,
-    archive_sha256: '0'.repeat(64), binary_file: binaryFile, binary_sha256: digest,
-    protocol_range: {minimum: 1, maximum: 1}, capabilities: {offline_keygen_handoff: '1'},
-    files: [{path: binaryFile, size: bytes.length, sha256: digest},
-      {path: 'core-runtime.json', size: Buffer.byteLength(core), sha256: sha(core)}]});
-  await writeFile(join(env.RSRS_BIN_DIR, 'runtime.json'), JSON.stringify({version, sha256: digest,
-    release: {metadata_json: metadata, metadata_sha256: sha(metadata)}}));
+  const bytes = await readFile(join(directory, binary));
+  await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, bytes);
 }
 
 await withCleanup(async () => {

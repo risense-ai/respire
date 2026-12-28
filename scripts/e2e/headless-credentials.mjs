@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import {createHash, randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {assertBinary, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../test-cases/targets.mjs';
+
+import {writeManagedRuntimeInventory} from './managed-runtime-fixture.mjs';
 
 const windows = process.platform === 'win32';
 const linux = process.platform === 'linux';
 const suffix = windows ? '.exe' : '';
 const MAX_MANAGED_BINARY_BYTES = 256 * 1024 * 1024;
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function command(binary, args, env) {
   const timeout = AbortSignal.timeout(90_000);
@@ -44,15 +45,8 @@ async function stageRuntime(runtimeBinary, env) {
   checkExit(result, 'Runtime version');
   const version = /^rsrs-runtime (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(result.stdout.trim())?.[1];
   assert(version, 'Expected a managed Runtime version');
-  const arch = {x64: 'x86_64', arm64: 'aarch64'}[process.arch];
-  const platform = {win32: 'pc-windows-msvc', darwin: 'apple-darwin', linux: 'unknown-linux-gnu'}[process.platform];
-  assert(arch && platform, 'Expected a compiled Runtime target');
-  const triple = `${arch}-${platform}`;
-  const binary = `rsrs-runtime${suffix}`;
-  const binaryFile = `rsrs-runtime-${triple}${suffix}`;
-  const directory = join(env.RSRS_BIN_DIR, 'runtime', version);
-  await mkdir(directory, {recursive: true});
-  const staged = join(directory, binary);
+  const staged = join(env.RSRS_BIN_DIR, 'runtime', version, `rsrs-runtime${suffix}`);
+  await mkdir(dirname(staged), {recursive: true});
   await copyFile(runtimeBinary, staged);
   if (!windows) await chmod(staged, 0o700);
   if (linux && (await stat(staged)).size > MAX_MANAGED_BINARY_BYTES) {
@@ -60,22 +54,7 @@ async function stageRuntime(runtimeBinary, env) {
   }
   const bytes = await readFile(staged);
   assert(bytes.length > 0 && bytes.length <= MAX_MANAGED_BINARY_BYTES);
-  const digest = sha256(bytes);
-  const core = JSON.stringify({schema_version: 1, target: triple, files: [{path: binary, sha256: digest}]});
-  await writeFile(join(directory, 'core-runtime.json'), core);
-
-  // Local fixture for the installed schema-2 inventory, with no archive download.
-  const metadata = JSON.stringify({
-    schema_version: 2, runtime_version: version, tag: `v${version}`, target_triple: triple,
-    source_commit: '1'.repeat(40), archive_file: `rsrs-runtime-${triple}.tar.gz`, archive_sha256: '0'.repeat(64),
-    binary_file: binaryFile, binary_sha256: digest, protocol_range: {minimum: 1, maximum: 1},
-    capabilities: {offline_keygen_handoff: '1'},
-    files: [{path: binaryFile, size: bytes.length, sha256: digest},
-      {path: 'core-runtime.json', size: Buffer.byteLength(core), sha256: sha256(core)}],
-  });
-  await writeFile(join(env.RSRS_BIN_DIR, 'runtime.json'), JSON.stringify({
-    version, sha256: digest, release: {metadata_json: metadata, metadata_sha256: sha256(metadata)},
-  }));
+  await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, bytes);
 }
 
 async function checkCustodyClean(env) {
