@@ -8,12 +8,10 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {assertBinary, httpTarget, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../targets.mjs';
 import {prepareModernReady, unlockBody, unlockModernReady} from '../../modern-ready.mjs';
-import {checkPrivacyBinding, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource} from './preview-privacy-source.mjs';
+import {checkPrivacyBinding, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource, sha256} from './preview-privacy-source.mjs';
 import {enablePrivacyMetadata} from './preview-privacy-enable.mjs';
-import {sha256} from './preview-privacy-source.mjs';
 
-export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacyFields) {
-  const privacy = Array.isArray(privacyFields) ? {markers: privacyFields, kind: 'unknown'} : privacyFields;
+export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacy) {
   await assertBinary(preview, 'Preview');
   const root = await mkdtemp(join(tmpdir(), 'respire-upgrade-'));
   const token = randomUUID();
@@ -65,17 +63,17 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
     const path = '/v1/memories/' + saved.data.id;
     await runtime.stop();
     let enabled;
-    if (privacy?.cli) {
+    if (privacy) {
       const owner = JSON.parse(await readFile(endpoint, 'utf8'));
       assert.equal(owner.pid, runtime.child.pid, 'Remove only the joined owned endpoint');
       await rm(endpoint);
       privacy.participants?.push(profile);
-      enabled = await enablePrivacyMetadata(privacy.cli, old, env, fixture, privacy.mode ?? 'isolated',
+      enabled = await enablePrivacyMetadata(privacy.cli, old, env, fixture, privacy.mode,
         {historical_sha256: sha256(await readFile(old)), preview_sha256: sha256(await readFile(preview)),
           profiles: privacy.participants ?? [profile], planned_profiles: privacy.participants ? 2 : 1});
     }
     const source = privacy ? await seedPrivacySource(join(profile, 'rsrs.db'), syncAccount, privacy.markers,
-      {artifactHistory: !enabled && privacy.kind === 'unknown', includeUnknown: privacy.kind === 'unknown', gateMode: enabled?.mode}) : undefined;
+      {includeUnknown: privacy.kind === 'unknown', gateMode: enabled.mode}) : undefined;
     if (source) {
       source.receipt.enable = enabled;
       checkPrivacySql(join(profile, 'rsrs.db'), source, false);

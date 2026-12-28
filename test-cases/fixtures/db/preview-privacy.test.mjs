@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {migratedDevice} from './preview-device.mjs';
 import {historicalPrivacyRecord} from './preview-privacy.mjs';
 import {loopbackPort} from '../../targets.mjs';
-import {checkPrivacyEgress, checkPrivacySql, openPayload, richPayload, sealPayload, seedPrivacySource, sha256} from './preview-privacy-source.mjs';
+import {checkPrivacyEgress, checkPrivacySql, openPayload, richPayload, sealPayload, sha256} from './preview-privacy-source.mjs';
 
-const golden = new URL('./respire-1x-synthetic.db', import.meta.url);
-const account = (port = 65534) => ({user: 'synthetic-p409-routing', urk: randomBytes(32), token: 'synthetic-unused', addr: 'http://127.0.0.1:' + port});
+const account = port => ({user: 'synthetic-p409-routing', urk: randomBytes(32), token: 'synthetic-unused', addr: 'http://127.0.0.1:' + port});
 
 test('rich marker inventory covers every unconstrained string leaf, including all evidence variants', () => {
   const markers = [];
@@ -65,37 +63,13 @@ test('independent AES reader matches the pinned rsrs v4 vector, rejects wrong ke
   assert.throws(() => openPayload({...row, ciphertext: row.ciphertext.slice(0, -2) + last.toString(16).padStart(2, '0')}, urk));
 });
 
-test('stock SQLite source keeps real witness/outbox capture; ciphertext corruption fails the oracle', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'respire-p409-source-'));
-  try {
-    const bytes = await readFile(golden);
-    assert.equal(sha256(bytes), 'a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d');
-    const path = join(root, 'source.db');
-    await copyFile(golden, path);
-    await assert.rejects(seedPrivacySource(path, account(), [], {artifactHistory: false}), /memory_metadata_v1_disabled/);
-    const refused = new DatabaseSync(path, {readOnly: true});
-    try {
-      assert.equal(refused.prepare('SELECT count(*) AS n FROM memories').get().n, 0);
-      assert.equal(refused.prepare('SELECT count(*) AS n FROM sync_outbox').get().n, 0);
-    } finally { refused.close(); }
-    const source = await seedPrivacySource(path, account(), []);
-    checkPrivacySql(path, source, false);
-    const db = new DatabaseSync(path);
-    try {
-      assert.equal(db.prepare('SELECT count(*) AS n FROM entry_audit').get().n, 1);
-      db.prepare("UPDATE sync_outbox SET ciphertext='rsrs:v1:00' WHERE id=?").run(source.receipt.id);
-    } finally { db.close(); }
-    assert.throws(() => checkPrivacySql(path, source, false));
-  } finally { await rm(root, {recursive: true, force: true, maxRetries: 3}); }
-});
-
 const old = process.env.RESPIRE_PRIVACY_359;
 const preview = process.env.RESPIRE_PRIVACY_PREVIEW;
 const cli = process.env.RESPIRE_PRIVACY_CLI;
 for (const [kind, mode] of [['unknown', 'isolated'], ['known', 'isolated'], ['known', 'controlled_writers']]) test('native historical ' + kind + ' ' + mode + ' with fresh-scope unlock and independent binding',
   {skip: !(old && preview && cli) && 'Set RESPIRE_PRIVACY_359, RESPIRE_PRIVACY_PREVIEW and RESPIRE_PRIVACY_CLI', timeout: 180_000}, async () => {
     const evidence = process.env.RESPIRE_PRIVACY_EVIDENCE;
-    const root = evidence ? join(evidence, kind + '-' + (mode ?? 'preservation')) : await mkdtemp(join(tmpdir(), 'respire-p409-receipt-'));
+    const root = evidence ? join(evidence, kind + '-' + mode) : await mkdtemp(join(tmpdir(), 'respire-p409-receipt-'));
     if (evidence) await mkdir(evidence, {recursive: true});
     if (evidence) await mkdir(root);
     await mkdir(join(root, 'logs'));

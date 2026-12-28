@@ -7,7 +7,7 @@ import {goldenSnapshot} from '../../../scripts/e2e/golden-db-upgrade.mjs';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export function richPayload(markers, {artifactHistory = false, includeUnknown = true} = {}) {
+export function richPayload(markers, {includeUnknown = true} = {}) {
   const generated = [];
   const fields = {};
   const mark = name => {
@@ -62,23 +62,9 @@ export function richPayload(markers, {artifactHistory = false, includeUnknown = 
     },
     ...extra('extensions'),
   };
-  const untested = [];
-  if (artifactHistory) {
-    // #359's supported default projection exception is contract 1 + artifact ONLY.
-    for (const key of ['summary', 'source_refs', 'valid_until', 'review_at', 'verification']) {
-      delete payload[key];
-      for (const field of Object.keys(fields)) {
-        if (field === key || field.startsWith(key + '.') || field.startsWith(key + '[')) {
-          untested.push(field);
-          delete fields[field];
-        }
-      }
-    }
-  }
-  markers.push(...generated.filter(value => Object.values(fields).includes(value)));
-  return {payload, fields, untested, constrained: {kind: 'context', importance: 'trivial',
-    ...(artifactHistory ? {} : {'verification.confirmed_by.kind': 'human',
-      'verification.evidence.kind': ['memory', 'user', 'primary', 'run']})}};
+  markers.push(...generated);
+  return {payload, fields, constrained: {kind: 'context', importance: 'trivial',
+    'verification.confirmed_by.kind': 'human', 'verification.evidence.kind': ['memory', 'user', 'primary', 'run']}};
 }
 
 // Existing history-363.mjs / Vault vector recipe, using Node's standard AES-GCM.
@@ -99,9 +85,9 @@ export function openPayload(row, urk) {
 }
 
 export async function seedPrivacySource(path, syncAccount, markers,
-  {artifactHistory = true, includeUnknown = true, gateMode} = {}) {
+  {includeUnknown, gateMode}) {
   assert(Buffer.isBuffer(syncAccount.urk) && syncAccount.urk.length === 32);
-  const original = richPayload(markers, {artifactHistory, includeUnknown});
+  const original = richPayload(markers, {includeUnknown});
   const raw = JSON.stringify(original.payload);
   const id = randomUUID(); // Routing identity is deliberately outside business markers.
   const sealed = sealPayload(raw, syncAccount.urk);
@@ -119,11 +105,11 @@ export async function seedPrivacySource(path, syncAccount, markers,
       kind: p.kind, tags: p.tags, title: p.title, project: p.project, computer: p.computer,
       created_at: p.created_at, updated_at: p.updated_at, parent_id: p.parent_id,
       importance: p.importance, device: p.device, modified_by: p.modified_by,
-      superseded_by: p.superseded_by};
-    if (!artifactHistory) Object.assign(values, {memory_contract: p.memory_contract, summary: p.summary,
+      superseded_by: p.superseded_by, memory_contract: p.memory_contract, summary: p.summary,
       source_refs: JSON.stringify(p.source_refs), valid_until: p.valid_until, review_at: p.review_at,
-      artifact: JSON.stringify(p.artifact), verification: JSON.stringify(p.verification)});
-    // The dev.17 Golden predates this historical additive projection.
+      artifact: JSON.stringify(p.artifact), verification: JSON.stringify(p.verification)};
+    // The pinned #359 binary can lack this projection; conversion hydrates it
+    // from the authenticated payload. This is source-format handling, not an API adapter.
     if (!db.prepare('PRAGMA table_info(memories)').all().some(row => row.name === 'superseded_by')) {
       delete values.superseded_by;
     }
@@ -135,10 +121,10 @@ export async function seedPrivacySource(path, syncAccount, markers,
   } finally { db.close(); }
   const receipt = {...original, id, routing_user: syncAccount.user, raw,
     raw_sha256: sha256(raw), source_sha256: sha256(await readFile(path)),
-    synthetic: true, decision: 'HOLD', artifactHistory, includeUnknown, gateMode,
-    source_kind: artifactHistory ? 'artifact-only historical exception' : includeUnknown ? 'full unknown preservation specimen' : 'full known metadata',
+    synthetic: true, decision: 'HOLD', includeUnknown, gateMode,
+    source_kind: includeUnknown ? 'full unknown preservation specimen' : 'full known metadata',
     field_scope: includeUnknown ? 'PRESERVATION_AND_REFUSAL' : 'KNOWN_POSITIVE',
-    full_metadata_preparation: artifactHistory ? 'UNTESTED' : 'PREPARED',
+    full_metadata_preparation: 'PREPARED',
     new_metadata_writes: 'UNTESTED', extended_sync: 'UNTESTED'};
   return {receipt, sealed, urk: syncAccount.urk, databasePath: path, original: goldenSnapshot(path)};
 }
@@ -193,18 +179,16 @@ export function checkPrivacySql(path, source, converted = true, {received = fals
       assert.deepEqual(JSON.parse(row[key]), payload[key], 'Persisted nested field ' + key);
     }
     for (const key of ['summary', 'valid_until', 'review_at']) {
-      assert.equal(row[key], payload[key] ?? null, 'Historical metadata: ' + key);
+      assert.equal(row[key], payload[key], 'Historical metadata: ' + key);
     }
-    assert.deepEqual(JSON.parse(row.source_refs), payload.source_refs ?? []);
-    assert.deepEqual(row.verification === null ? null : JSON.parse(row.verification), payload.verification ?? null);
+    assert.deepEqual(JSON.parse(row.source_refs), payload.source_refs);
+    assert.deepEqual(JSON.parse(row.verification), payload.verification);
     assert.deepEqual(JSON.parse(row.extensions), payload.future ? {future: payload.future} : {});
     assert.equal(row.content_head, payload.content.slice(0, 500));
     assert.notEqual(row.user, payload.user, 'Routing account must stay separate');
     const gates = db.prepare("SELECT key,value FROM meta WHERE key LIKE 'memory_metadata_v1_%'").all();
-    if (source.receipt.gateMode) {
-      assert(gates.some(({key, value}) => key === 'memory_metadata_v1_enabled' && value === '1'));
-      assert(gates.some(({key, value}) => key === 'memory_metadata_v1_mode' && value === source.receipt.gateMode));
-    }
+    assert(gates.some(({key, value}) => key === 'memory_metadata_v1_enabled' && value === '1'));
+    assert(gates.some(({key, value}) => key === 'memory_metadata_v1_mode' && value === source.receipt.gateMode));
   } finally { db.close(); }
 }
 
