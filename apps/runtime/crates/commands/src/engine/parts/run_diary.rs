@@ -55,10 +55,9 @@ pub fn run_diary(
         })
         .collect();
     if let Some(needle) = &needle {
-        let keys = build_session()?;
         let mut matched = Vec::new();
         for mut memory in all {
-            let entry = MemoryEngine::open(&keys, &memory)
+            let entry = respire_app::service::local_memory::read(&store, &memory.id)?
                 .with_context(|| format!("cannot decode diary entry {}", memory.id))?;
             let lowered = entry.content.to_lowercase();
             let position = lowered.find(needle);
@@ -210,8 +209,6 @@ pub fn run_taxonomy(list: bool, ensure: Option<&str>) -> Result<()> {
                     anyhow::bail!("\"{name}\" is not a built-in catalog root - see rsrs taxonomy --list; a root outside the catalog uses root-create (needs the user to say yes)");
                 };
                 let rid = respire_app::taxonomy::ensure_category_root(
-                    &app.keys,
-                    &app.embedder,
                     &app.store,
                     idx,
                 )?;
@@ -332,8 +329,7 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         parent_id: String::new(),
         importance: "important".to_owned(),
     };
-    let stored = MemoryEngine::seal(&app.keys, &app.embedder, &entry, &entry.user)?;
-    app.store.put(&stored)?;
+    respire_app::service::local_memory::create(&app.store, &entry, || true)?;
     schedule_autosync();
     let mut result = ResultEnvelope::new(
         "root-create",
@@ -363,6 +359,7 @@ pub fn run_tree_cure(
 ) -> Result<()> {
     if auto {
         let app = respire_app::service::App::open()?;
+        let revision = app.store.memory_revision()?;
         let candidates = app.store.all(false)?;
         respire_app::service::require_candidates_ready(&app.store, &candidates)?;
         let report: respire_app::core_sdk::reports::TreeCureReport = respire_app::core_sdk::execute(
@@ -373,12 +370,7 @@ pub fn run_tree_cure(
             }),
         )?;
         app.store.write_transaction(|| {
-            let current = app.store.all(false)?;
-            for suggestion in &report.suggests {
-                let row = current.iter().find(|row| row.id == suggestion.orphan.id)
-                    .ok_or_else(|| anyhow!("tree-cure memory disappeared: {}", suggestion.orphan.id))?;
-                respire_app::metadata_gate::ensure_write(&app.store, &MemoryEngine::open(&app.keys, row)?)?;
-            }
+            anyhow::ensure!(app.store.memory_revision()? == revision, respire_app::transport::local::MemorySourceChanged);
             for suggestion in &report.suggests {
                 respire_app::service::reparent(
                     &app.store,

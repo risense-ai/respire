@@ -105,6 +105,7 @@ impl App {
     /// P0-2: candidates float on explicit query-log --good marks (>= min_hits,
     /// strictly above the parent's marks), never on recall_count.
     pub fn tree_float(&self, go: bool, min_hits: i64) -> Result<TreeFloatReport> {
+        let revision = self.store.memory_revision()?;
         let all = self.store.all(false)?;
         require_candidates_ready(&self.store, &all)?;
         let good_counts = self
@@ -142,19 +143,11 @@ impl App {
             return Ok(TreeFloatReport { items, applied: 0 });
         }
         let applied = self.store.write_transaction(|| {
-            let current = self.store.all(false)?;
-            for (child_id, _) in &cands {
-                if let Some(row) = current.iter().find(|row| &row.id == child_id) {
-                    crate::metadata_gate::ensure_write(&self.store, &MemoryEngine::open(&self.keys, row)?)?;
-                }
-            }
-            let mut applied = 0;
+            ensure!(self.store.memory_revision()? == revision, crate::transport::local::MemorySourceChanged);
             for (child_id, new_parent) in &cands {
-                if reparent(&self.store, child_id, new_parent).is_ok() {
-                    applied += 1;
-                }
+                reparent(&self.store, child_id, new_parent)?;
             }
-            Ok(applied)
+            Ok(cands.len())
         })?;
         self.auto_sync();
         Ok(TreeFloatReport { items, applied })
@@ -192,9 +185,7 @@ pub struct DeepenSubRoot {
 
 /// Apply deepen: write the AI-chosen sub-outline titles. spec.title = sub-outline title (sub_roots order).
 /// Per sub-outline: create a child under root → move cluster members under it. Returns (sub-outlines created, members moved).
-pub fn deepen_apply<E: crate::memory::search::Embedder>(
-    keys: &crate::memory::SessionKeys,
-    embedder: &E,
+pub fn deepen_apply(
     store: &LocalStore,
     root_id: &str,
     plan: &DeepenPlan,
@@ -208,30 +199,20 @@ pub fn deepen_apply<E: crate::memory::search::Embedder>(
         );
     }
     let (built, moved) = store.write_transaction(|| {
-        let all = store.all(true)?;
-        let root = all.iter().find(|m| m.id == root_id)
+        let root = store.active_memory_exact(root_id)?
             .ok_or_else(|| anyhow!("root does not exist: {root_id}"))?;
-        for mid in plan.sub_roots.iter().flat_map(|sub| &sub.member_ids) {
-            if let Ok(full) = resolve_prefix(&all, mid) {
-                if let Some(row) = all.iter().find(|row| row.id == full && !row.deleted) {
-                    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, row)?)?;
-                }
-            }
-        }
-        let user = root.user.clone();
         let stamp = now_stamp();
         let mut built = 0usize;
         let mut moved = 0usize;
         for (sub, title) in plan.sub_roots.iter().zip(titles) {
             let id = uuid::Uuid::new_v4().to_string();
-            let node = deepen_node(root, id, title, sub.member_ids.len(), &stamp);
-            let stored = MemoryEngine::seal(keys, embedder, &node, &user)?;
-            store.put(&stored)?;
+            let node = deepen_node(&root, id, title, sub.member_ids.len(), &stamp);
+            local_memory::create(store, &node, || true)?;
             built += 1;
             for mid in &sub.member_ids {
-                if reparent(store, mid, &node.id).is_ok() {
-                    moved += 1;
-                }
+                let full = resolve_local_id(store, mid)?;
+                reparent(store, &full, &node.id)?;
+                moved += 1;
             }
         }
         Ok((built, moved))
@@ -335,27 +316,20 @@ pub struct SplitSpec {
 
 /// Execute the AI split spec: resolve each parent and seal the children,
 /// if the original has a summary it becomes an outline (body replaced, resealed). Returns children actually split.
-pub fn split_exec<E: crate::memory::search::Embedder>(
-    keys: &crate::memory::SessionKeys,
-    embedder: &E,
+pub fn split_exec(
     store: &LocalStore,
     entry: &MemoryEntry,
     spec: &SplitSpec,
 ) -> Result<usize> {
-    let count = split_exec_with(store, entry, spec, |entry, owner| {
-        let stored = MemoryEngine::seal(keys, embedder, entry, owner)?;
-        store.put(&stored)?;
-        Ok(())
-    })?;
+    let count = store.write_transaction(|| split_in_transaction(store, entry, spec))?;
     notify_autosync();
     Ok(count)
 }
 
-pub(crate) fn split_exec_with(
+pub(crate) fn split_in_transaction(
     store: &LocalStore,
     entry: &MemoryEntry,
     spec: &SplitSpec,
-    mut write: impl FnMut(&MemoryEntry, &str) -> Result<()>,
 ) -> Result<usize> {
     if spec.items.is_empty() {
         return Err(crate::input_error::InputError("split spec has no children".into()).into());
@@ -367,16 +341,13 @@ pub(crate) fn split_exec_with(
     }
     crate::metadata_gate::ensure_write(store, entry)?;
     let user = entry.user.clone();
-    let catalog = if spec.items.iter().any(|op| !op.parent.is_empty() && op.parent != "\u{7eb2}") {
-        store.all(true)?
-    } else {
-        Vec::new()
-    };
+    let current = local_memory::read(store, &entry.id)?.ok_or(crate::transport::local::MemorySourceChanged)?;
+    ensure!(current.updated_at == entry.updated_at, crate::transport::local::MemorySourceChanged);
     for op in &spec.items {
         let parent_id = if op.parent.is_empty() || op.parent == "\u{7eb2}" {
             entry.id.clone()
         } else {
-            resolve_prefix(&catalog, &op.parent)?
+            resolve_local_id(store, &op.parent)?
         };
         let stamp = now_stamp();
         let child = MemoryEntry {
@@ -405,13 +376,13 @@ pub(crate) fn split_exec_with(
             parent_id,
             importance: entry.importance.clone(),
         };
-        write(&child, &user)?;
+        local_memory::create(store, &child, || true)?;
     }
     if let Some(summary) = &spec.summary {
-        let mut e = entry.clone();
-        e.content = summary.clone();
-        e.updated_at = store.edit_stamp(&entry.id)?;
-        write(&e, &user)?;
+        local_memory::update(store, &entry.id, |current| {
+            current.content.clone_from(summary);
+            Ok(())
+        })?.ok_or(crate::transport::local::MemorySourceChanged)?;
     }
     Ok(spec.items.len())
 }

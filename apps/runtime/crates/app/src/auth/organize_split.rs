@@ -2,7 +2,7 @@ use super::RuntimeLibrary;
 use crate::{
     service::{self, SplitSpec},
     transport::local::{LocalStore, MemorySourceChanged},
-    MemoryEngine, MemoryTransport, StoredMemory,
+    StoredMemory,
 };
 use anyhow::{ensure, Result};
 
@@ -23,26 +23,12 @@ impl RuntimeLibrary<'_> {
             "scoped split requires an outline and at least two direct children"
         );
         store.write_transaction(|| {
-            let row = store
-                .active_memory_exact(&source.id)?
-                .filter(|row| {
-                    row.user == owner
-                        && row.local_importance != "trivial"
-                        && row.updated_at == source.updated_at
-                        && row.ciphertext == source.ciphertext
-                        && row.nonce == source.nonce
-                })
-                .ok_or(MemorySourceChanged)?;
-            let entry = self.open_memory(&row)?;
-            ensure!(
-                entry.user == owner && entry.importance != "trivial",
-                MemorySourceChanged
-            );
-            service::split_exec_with(store, &entry, spec, |entry, owner| {
-                let sealed = MemoryEngine::seal_for_indexing(self.0, entry, owner)?;
-                ensure!(store.put(&sealed)?, "split write was not committed");
-                Ok(())
-            })?;
+            let record = store.read_record(&source.id)?.filter(|record| {
+                !record.deleted && record.user == owner && record.updated_at == source.updated_at
+            }).ok_or(MemorySourceChanged)?;
+            let entry = record.payload.into_entry(record.id).map_err(anyhow::Error::msg)?;
+            ensure!(entry.user == owner && entry.importance != "trivial", MemorySourceChanged);
+            service::split_in_transaction(store, &entry, spec)?;
             authorize_commit()
         })
     }

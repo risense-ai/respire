@@ -1,4 +1,4 @@
-    /// Split contract: attach children to the outline, reseal it, and preserve the body when no summary is supplied.
+    /// Split contract: attach children to the outline, update it, and preserve the body when no summary is supplied.
     /// Isolation: split_exec used to auto-sync at the end via remote_configured(), which reads the **real**
     /// ~/.rsrs/session.json — if the test machine is logged in, cloud data is pulled into the temp library,
     /// and the "two children" assert is polluted (2026-09-16: got 7 not 2). This test forces auto-sync off.
@@ -9,12 +9,10 @@
         std::env::set_var("RSRS_NO_AUTOSYNC", "1");
         let dir = tempfile::tempdir()?;
         let store = LocalStore::open(&dir.path().join("t.db"))?;
-        let keys = crate::memory::SessionKeys::from_urk([7u8; 32])?;
-        let embedder = crate::memory::search::HashingEmbedder::default();
+        store.install_structured_source()?;
         let mut entry = test_entry("\u{4e00}\u{5927}\u{5768}\u{6df7}\u{88c5}\u{5185}\u{5bb9}");
         entry.id = "11111111-parent".into();
-        let stored0 = MemoryEngine::seal(&keys, &embedder, &entry, "u")?;
-        store.put(&stored0)?;
+        local_memory::create(&store, &entry, || true)?;
         let spec = SplitSpec {
             summary: Some("\u{672c}\u{56de}\u{5408}\u{5ba1}\u{8ba1}\u{4e86} backend\u{ff08}\u{7eb2}\u{ff1a}\u{8be6}\u{60c5}\u{62c6}\u{89c1}\u{5b50}\u{679c}\u{ff09}".into()),
             items: vec![
@@ -34,7 +32,7 @@
                 },
             ],
         };
-        let n = split_exec(&keys, &embedder, &store, &entry, &spec)?;
+        let n = split_exec(&store, &entry, &spec)?;
         assert_eq!(n, 2);
         let kids = store.children("11111111-parent")?;
         assert_eq!(kids.len(), 2, "both children hang under the outline");
@@ -60,7 +58,10 @@
                 parent: "\u{7eb2}".into(),
             }],
         };
-        assert!(split_exec(&keys, &embedder, &store, &entry, &spec2).is_ok());
+        assert!(split_exec(&store, &entry, &spec2).is_err());
+        assert_eq!(store.children(&entry.id)?.len(), 2);
+        let current = local_memory::read(&store, &entry.id)?.context("missing outline")?;
+        split_exec(&store, &current, &spec2)?;
         match saved {
             Some(v) => std::env::set_var("RSRS_NO_AUTOSYNC", v),
             None => std::env::remove_var("RSRS_NO_AUTOSYNC"),
@@ -73,12 +74,10 @@
     fn split_exec_refuses_single_child_no_summary() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = LocalStore::open(&dir.path().join("t.db"))?;
-        let keys = crate::memory::SessionKeys::from_urk([7u8; 32])?;
-        let embedder = crate::memory::search::HashingEmbedder::default();
+        store.install_structured_source()?;
         let mut entry = test_entry("\u{5185}\u{5bb9}");
         entry.id = "22222222-single".into();
-        let stored0 = MemoryEngine::seal(&keys, &embedder, &entry, "u")?;
-        store.put(&stored0)?;
+        local_memory::create(&store, &entry, || true)?;
         let spec = SplitSpec {
             summary: None,
             items: vec![SplitOp {
@@ -89,7 +88,7 @@
                 parent: "\u{7eb2}".into(),
             }],
         };
-        assert!(split_exec(&keys, &embedder, &store, &entry, &spec).is_err());
+        assert!(split_exec(&store, &entry, &spec).is_err());
         Ok(())
     }
 

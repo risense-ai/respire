@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::Result;
-use respire_app::memory::{MemoryEngine, SessionKeys};
 use respire_app::service::{self, DeepenPlan, DeepenSubRoot, SplitOp, SplitSpec};
 use respire_app::transport::local::LocalStore;
 use respire_protocol::MemoryEntry;
@@ -49,9 +48,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
 
     let path = service::database_path(temp.path())?;
     let store = LocalStore::open(&path)?;
-    let keys = SessionKeys::from_urk([42; 32])?;
-    let provider = respire_core_sdk::search::HashingEmbedder::default();
-    let _defer = respire_core_sdk::defer_indexing();
+    store.install_structured_source()?;
     let root: MemoryEntry = serde_json::from_value(json!({
         "id":"fixture-root","kind":"Context","title":"Root","content":"Synthetic root",
         "tags":[],"user":"fixture","computer":"","project":"",
@@ -62,7 +59,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
     member.id = "fixture-member".into();
     member.parent_id = root.id.clone();
     for entry in [&root, &member] {
-        store.put_inner(&MemoryEngine::seal(&keys, &provider, entry, &entry.user)?, false)?;
+        service::local_memory::create(&store, entry, || true)?;
     }
     assert!(pending_ids(&path)?.is_empty());
 
@@ -81,7 +78,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
 
     // Standalone library invocation has no resident notifier: local receipt
     // and durable outgoing versions still succeed without starting a worker.
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&store, &root, &spec)?, 2);
     let standalone = pending_ids(&path)?;
     assert_eq!(standalone.len(), 2);
 
@@ -94,21 +91,20 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
         }],
         leftovers: Vec::new(),
     };
-    assert_eq!(service::deepen_apply(&keys, &provider, &store, &root.id, &plan, &["Cluster".into()])?, (1, 1));
+    assert_eq!(service::deepen_apply(&store, &root.id, &plan, &["Cluster".into()])?, (1, 1));
     let deepened = pending_ids(&path)?;
     assert_eq!(deepened.len(), 4);
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&store, &root, &spec)?, 2);
     let split = pending_ids(&path)?;
     assert_eq!(split.len(), 6);
 
-    assert!(service::deepen_apply(&keys, &provider, &store, &root.id, &plan, &[]).is_err());
-    assert!(service::split_exec(&keys, &provider, &store, &root, &SplitSpec {
+    assert!(service::deepen_apply(&store, &root.id, &plan, &[]).is_err());
+    assert!(service::split_exec(&store, &root, &SplitSpec {
         summary: None, items: Vec::new()
     }).is_err());
     assert_eq!(pending_ids(&path)?, split);
 
-    // Preserve the legacy split's partial-write failure: the earlier child
-    // stays queued, the original error is returned, and no success hint fires.
+    // A failed split must not leave an orphan child or publish a success hint.
     let partial = SplitSpec {
         summary: None,
         items: ["context", "invalid-kind"].into_iter().map(|kind| SplitOp {
@@ -119,22 +115,22 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
             parent: String::new(),
         }).collect(),
     };
-    let Err(error) = service::split_exec(&keys, &provider, &store, &root, &partial) else {
+    let Err(error) = service::split_exec(&store, &root, &partial) else {
         panic!("invalid second split child unexpectedly succeeded");
     };
     assert_eq!(error.to_string(), "unsupported_metadata: unknown memory kind");
-    assert_eq!(pending_ids(&path)?.len(), 7);
+    assert_eq!(pending_ids(&path)?, split);
 
     std::env::set_var("RSRS_NO_AUTOSYNC", "1");
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&store, &root, &spec)?, 2);
     let disabled = pending_ids(&path)?;
-    assert_eq!(disabled.len(), 9);
+    assert_eq!(disabled.len(), 8);
     std::env::set_var("RSRS_NO_AUTOSYNC", "0");
     std::env::set_var("RSRS_ADDR", "");
     assert!(!respire_app::sync::remote_configured());
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&store, &root, &spec)?, 2);
     let unconfigured = pending_ids(&path)?;
-    assert_eq!(unconfigured.len(), 11);
+    assert_eq!(unconfigured.len(), 10);
     assert_eq!(
         *NOTIFICATIONS.lock().unwrap_or_else(|error| error.into_inner()),
         vec![Ok(deepened), Ok(split)]
