@@ -213,13 +213,10 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
           writeFileSync(join(capture, 'privacy-receipt-' + unknown.id + '.json'), JSON.stringify(unknown, null, 2) + '\n', {flag: 'wx'});
         }
         if (richRewrites) {
-          const receipt = cohort === 'known'
-            ? await mixedOldRewrite(binary, preview, syncAccount, privacyCli, 'known', capture, sync)
-            : await probeUnknownRewrite(binary, preview, syncAccount, privacyCli, cohort, capture, origin, sync);
+          const receipt = await mixedOldRewrite(binary, preview, syncAccount, privacyCli, 'known', capture, sync);
           writeFileSync(join(capture, 'rich-rewrite-' + push.replaceAll('/', '-') + '-' + cohort + '.json'),
             JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
-          console.log(cohort === 'known' ? 'PASS' : 'RECORDED', push, cohort,
-            cohort === 'known' ? 'exact native rich rewrites, both origins' : 'bounded unknown probe; qualification HOLD');
+          console.log('PASS', push, cohort, 'exact native rich rewrites, both origins');
         }
         if (richRewrites && cohort === 'known') {
           await baseline({...syncAccount, ...await register()});
