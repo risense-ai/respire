@@ -4,7 +4,7 @@ use super::super::super::{
     registration::{bind, RouteSpec, Verb},
     rest_dispatch, transport, Problem, V1Result,
 };
-use super::super::{admit_device_write, memory_fields, missing_memory, notify, write_failure};
+use super::super::{admit_device_write, missing_memory, notify, write_failure};
 use axum::{
     extract::{ConnectInfo, Request, State},
     http::StatusCode,
@@ -83,31 +83,13 @@ async fn restore(
     request: Request,
 ) -> V1Result<Response> {
     let (scope, id) = authorize_target(bound, peer, request, "/restore").await?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_memory_write(scope, move |ctx, admission| {
         reads::with_memory_store(ctx, None, |store, device_local| {
             if service::off_mode() {
                 return Err(off_problem());
             }
-            let Some(stored) = store.memory_exact(&id).map_err(write_failure)? else {
-                return Err(missing_memory());
-            };
-            if stored.deleted && stored.ciphertext.is_empty() {
-                return Err(missing_memory());
-            }
-            if !stored.deleted {
-                return Ok(json!({"id": id, "restored": true}));
-            }
-            let mut entry = ctx.library.open_memory(&stored).map_err(write_failure)?;
-            store
-                .write_transaction(|| {
-                    entry.updated_at = store.edit_stamp(&id)?;
-                    entry.modified_by = service::device_tag();
-                    memory_fields::commit(&keys, store, &entry, None, || {
-                        admit_device_write(ctx, admission)
-                    })
-                })
-                .map_err(write_failure)?;
+            service::local_memory::restore(store, &id, || admit_device_write(ctx, admission))
+                .map_err(write_failure)?.ok_or_else(missing_memory)?;
             if !device_local {
                 notify();
             }
@@ -128,9 +110,6 @@ async fn purge(
         reads::with_memory_store(ctx, None, |store, device_local| {
             if service::off_mode() {
                 return Err(off_problem());
-            }
-            if store.memory_exact(&id).map_err(write_failure)?.is_none() {
-                return Err(missing_memory());
             }
             if !admit_device_write(ctx, admission) {
                 return Err(if ctx.scope.bearer_is_current() {
@@ -158,7 +137,6 @@ async fn promote(
     request: Request,
 ) -> V1Result<Response> {
     let (scope, id) = authorize_target(bound, peer, request, "/promote").await?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_memory_write(scope, move |ctx, admission| {
         reads::with_memory_store(ctx, None, |store, device_local| {
             if service::off_mode() {
@@ -187,7 +165,7 @@ async fn promote(
                     transport::unauthorized()
                 });
             }
-            service::reparent_exact(&keys, store, &me, &grandparent).map_err(write_failure)?;
+            service::reparent(store, &me.id, &grandparent).map_err(write_failure)?;
             if !device_local {
                 notify();
             }

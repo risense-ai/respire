@@ -140,6 +140,15 @@ pub fn resolve_prefix(all: &[crate::memory::model::StoredMemory], prefix: &str) 
         .filter(|s| !s.deleted && short_id(&s.id) == p8)
         .map(|s| s.id.clone())
         .collect();
+    unique_match(prefix, hits)
+}
+
+pub fn resolve_local_id(store: &LocalStore, prefix: &str) -> Result<String> {
+    let prefix = prefix.trim_start_matches('#');
+    unique_match(prefix, store.matching_active_ids(prefix)?)
+}
+
+fn unique_match(prefix: &str, hits: Vec<String>) -> Result<String> {
     match hits.len() {
         1 => Ok(hits[0].clone()),
         0 => Err(crate::input_error::InputError(format!("no such entry: {prefix}")).into()),

@@ -425,7 +425,7 @@ pub fn run_classify(
                     respire_app::metadata_gate::ensure_write(&store, &MemoryEngine::open(session, row)?)?;
                 }
                 for action in &result.actions {
-                    respire_app::service::reparent(session, &store, &action.id, &action.parent_id)?;
+                    respire_app::service::reparent(&store, &action.id, &action.parent_id)?;
                 }
                 Ok(())
             })?;
@@ -438,7 +438,7 @@ pub fn run_classify(
             Ok(result.actions.len())
         })?;
         if applied > 0 {
-            auto_sync(session, &store);
+            schedule_autosync();
         }
     }
 

@@ -99,22 +99,20 @@ async fn handle(
     let value = match mode {
         Mode::Preview => rest_dispatch::submit(scope, Access::Read, move |ctx| {
             reads::with_memory_store(ctx, space, |store, _| {
-                let outcome = service::resort_from_store(store, None, &ops, None)
+                let outcome = service::resort_from_store(store, &ops, None)
                     .map_err(resort_error)?;
                 serde_json::to_value(outcome).map_err(|err| write_failure(err.into()))
             })
         })
         .await?,
         Mode::Apply => {
-            let keys = transport::session_keys(scope.clone()).await?;
             let stamp = crate::util::now_stamp();
             rest_dispatch::submit_memory_write(scope, move |ctx, admission| {
                 reads::with_memory_store(ctx, space, |store, _| {
-                    service::resort_from_store(store, None, &ops, None).map_err(resort_error)?;
                     if !writes::admit_device_write(ctx, admission) {
                         return Err(transport::unavailable());
                     }
-                    let outcome = service::resort_from_store(store, Some(&keys), &ops, Some(&stamp))
+                    let outcome = service::resort_from_store(store, &ops, Some(&stamp))
                         .map_err(resort_error)?;
                     serde_json::to_value(outcome).map_err(|err| write_failure(err.into()))
                 })

@@ -239,8 +239,7 @@ impl App {
         let mut final_parent = req.parent.clone().unwrap_or_default();
         if req.merge_ids.is_none() && !final_parent.is_empty() {
             // Prefix resolve (full id first); if it fails, really empty = own root (same as CLI)
-            let all = self.store.all(true)?;
-            final_parent = resolve_prefix(&all, &final_parent).unwrap_or_default();
+            final_parent = self.resolve_id(&final_parent).unwrap_or_default();
         }
         let mut entry = MemoryEntry {
             metadata: req.metadata.clone(),
@@ -272,10 +271,6 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| "trivial".to_owned()),
         };
-        if req.merge_ids.is_none() {
-            crate::metadata_gate::ensure_write(&self.store, &entry)?;
-            crate::metadata_gate::ensure_sources(&self.store, &entry)?;
-        }
         if let Some(ids) = &req.merge_ids {
             merge_entries_with_metadata(
                 &self.keys,
@@ -290,14 +285,13 @@ impl App {
         } else if req.supersedes.is_some() || !req.see_also.is_empty() {
             store_related(&self.keys,&self.store,&self.embedder,&mut entry,req.supersedes.as_deref(),&req.see_also)?;
         } else {
-            let stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
-            self.store.put(&stored)?;
+            local_memory::create(&self.store, &entry, || true)?;
         }
         self.auto_sync();
         Ok(entry)
     }
 
-    /// Update an entry (any of title/body/tags/kind → decrypt, reseal, re-embed, LWW new stamp).
+    /// Update selected fields and advance the local stamp.
     pub fn update(
         &self,
         id: &str,
@@ -313,41 +307,31 @@ impl App {
         &self, id: &str, title: Option<String>, content: Option<String>,
         tags: Option<String>, kind: Option<String>, metadata: Option<&MetadataPatch>,
     ) -> Result<MemoryEntry> {
-        let all = self.store.all(true)?;
-        let full = resolve_prefix(&all, id)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == full && !m.deleted)
-            .ok_or_else(|| anyhow!("not found #{id}"))?;
-        let mut entry = MemoryEngine::open(&self.keys, stored)?;
-        if let Some(t) = title {
-            entry.title = t;
-        }
-        if let Some(c) = content {
-            entry.content = c;
-        }
-        if let Some(tg) = tags {
-            entry.tags = split_tags(&tg);
-        }
-        if let Some(k) = kind {
-            entry.kind = Kind::try_from_str(&k.trim().to_lowercase()).ok_or_else(|| anyhow!("unsupported_metadata: unknown memory kind"))?;
-        }
-        if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
-        crate::metadata_gate::ensure_write(&self.store, &entry)?;
-        crate::metadata_gate::ensure_sources(&self.store, &entry)?;
-        entry.updated_at = self.store.edit_stamp(&stored.id)?;
-        let user = entry.user.clone();
-        let new_stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &user)?;
-        self.store.put(&new_stored)?;
+        let full = self.resolve_id(id)?;
+        let entry = local_memory::update(&self.store, &full, |entry| {
+            if let Some(t) = title {
+                entry.title = t;
+            }
+            if let Some(c) = content {
+                entry.content = c;
+            }
+            if let Some(tg) = tags {
+                entry.tags = split_tags(&tg);
+            }
+            if let Some(k) = kind {
+                entry.kind = Kind::try_from_str(&k.trim().to_lowercase()).ok_or_else(|| anyhow!("unsupported_metadata: unknown memory kind"))?;
+            }
+            if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
+            Ok(())
+        })?.ok_or_else(|| anyhow!("not found #{id}"))?;
         self.auto_sync();
         Ok(entry)
     }
 
     /// Delete (tombstone, propagates with sync). Full id or 8-char prefix.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let all = self.store.all(true)?;
-        let full = resolve_prefix(&all, id)?;
-        let deleted = self.store.forget(&full)?;
+        let full = self.resolve_id(id)?;
+        let deleted = self.store.forget_memory_exact(&full)?;
         if deleted {
             self.auto_sync();
         }
@@ -356,20 +340,8 @@ impl App {
 
     /// Restore a tombstone: keep identity and content, republish with a new LWW stamp.
     pub fn restore(&self, id: &str) -> Result<MemoryEntry> {
-        let all = self.store.all(true)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == id)
+        let entry = local_memory::restore(&self.store, id, || true)?
             .ok_or_else(|| crate::input_error::InputError(format!("not found #{id}")))?;
-        let mut entry = MemoryEngine::open(&self.keys, stored)?;
-        if !stored.deleted {
-            return Ok(entry);
-        }
-        entry.updated_at = self.store.edit_stamp(&stored.id)?;
-        crate::metadata_gate::ensure_write(&self.store, &entry)?;
-        crate::metadata_gate::ensure_sources(&self.store, &entry)?;
-        let restored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
-        self.store.put(&restored)?;
         self.auto_sync();
         Ok(entry)
     }
@@ -378,18 +350,9 @@ impl App {
 
     /// Attach (shared by attach/demote): prefix resolve + cycle guard + no self-parent.
     pub fn attach(&self, id: &str, parent: &str) -> Result<(String, String)> {
-        let all = self.store.all(true)?;
-        let child = resolve_prefix(&all, id)?;
-        let parent_full = resolve_prefix(&all, parent)?;
-        if child == parent_full {
-            return Err(crate::input_error::InputError("cannot attach to self".into()).into());
-        }
-        for anc in self.store.ancestor_chain(&parent_full)? {
-            if anc == child {
-                return Err(crate::input_error::InputError("cycle: new parent is a descendant of this entry".into()).into());
-            }
-        }
-        reparent(&self.keys, &self.store, &child, &parent_full)?;
+        let child = self.resolve_id(id)?;
+        let parent_full = self.resolve_id(parent)?;
+        reparent(&self.store, &child, &parent_full)?;
         self.auto_sync();
         Ok((child, parent_full))
     }
@@ -417,7 +380,7 @@ impl App {
                 }
             })
             .unwrap_or_default();
-        reparent(&self.keys, &self.store, &full, &grandparent)?;
+        reparent(&self.store, &full, &grandparent)?;
         self.auto_sync();
         Ok((full, grandparent))
     }
@@ -465,18 +428,12 @@ impl App {
     }
 
     fn resolve_id(&self, prefix: &str) -> Result<String> {
-        let all = self.store.all(true)?;
-        resolve_prefix(&all, prefix)
+        resolve_local_id(&self.store, prefix)
     }
 
     fn resolve_entry(&self, prefix: &str) -> Result<MemoryEntry> {
-        let all = self.store.all(false)?;
-        let full = resolve_prefix(&all, prefix)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == full)
-            .ok_or_else(|| anyhow!("not found #{prefix}"))?;
-        MemoryEngine::open(&self.keys, stored)
+        local_memory::read(&self.store, &self.resolve_id(prefix)?)?
+            .ok_or_else(|| anyhow!("not found #{prefix}"))
     }
 }
 

@@ -515,7 +515,7 @@ pub fn run_repack() -> Result<()> {
         }
         Ok(pending.len())
     })?;
-    auto_sync(&session, &store);
+    schedule_autosync();
     emit_result(ResultEnvelope::new(
         "repack",
         OutputStatus::Ok,

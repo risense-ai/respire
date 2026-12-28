@@ -357,7 +357,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
             metadata::add_receipt(&mut result, metadata_receipt);
             result.details = serde_json::to_value(entry)?;
             emit_result(result)?;
-            schedule_autosync(&session, &store);
+            schedule_autosync();
         }
         // The commands above already returned at the top of this function (no embedder needed); this arm is unreachable - only to exhaust the match.
         Command::MemoryRevision

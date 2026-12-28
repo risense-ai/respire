@@ -2,7 +2,25 @@ use super::LocalStore;
 use anyhow::Result;
 use rusqlite::params;
 
+const MATCH_TITLE: &str = "SELECT id FROM memories WHERE deleted=0 AND title=?1 LIMIT 2";
+const MATCH_SHORT: &str = "SELECT id FROM memories WHERE deleted=0 AND substr(id,1,8)=?1";
+
 impl LocalStore {
+    /// Exact IDs win, then unique titles, then eight Unicode scalars of the ID.
+    pub fn matching_active_ids(&self, input: &str) -> Result<Vec<String>> {
+        if self.connection.prepare_cached("SELECT 1 FROM memories WHERE id=?1 AND deleted=0")?.exists([input])? {
+            return Ok(vec![input.to_owned()]);
+        }
+        let matches = |sql: &str, value: &str| -> Result<Vec<String>> {
+            let mut query = self.connection.prepare_cached(sql)?;
+            let rows = query.query_map([value], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let titles = matches(MATCH_TITLE, input)?;
+        if titles.len() == 1 { return Ok(titles); }
+        matches(MATCH_SHORT, &input.chars().take(8).collect::<String>())
+    }
+
     /// Walk only reachable required edges. The pending row replaces the stored root.
     pub fn has_required_cycle(&self, root: &str, refs: &[respire_protocol::SourceRef]) -> Result<bool> {
         let mut stack: Vec<_> = refs.iter().filter(|r| r.required).map(|r| (r.id.clone(), false)).collect();
@@ -93,6 +111,7 @@ impl LocalStore {
     /// The caller must hold verified write authority for this active library.
     pub fn forget_memory_exact(&self, full_id: &str) -> Result<bool> {
         self.write_transaction(|| {
+            if self.has_structured_records()? { return self.forget_record_exact(full_id); }
             let stamp = self.edit_stamp(full_id)?;
             Ok(self.connection.execute(
                 "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1 WHERE id = ?1 AND deleted = 0",
@@ -251,6 +270,26 @@ mod tests {
     use rusqlite::Connection;
 
     #[test]
+    fn scoped_resolution_uses_indexes_and_preserves_title_priority() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = LocalStore::open(&dir.path().join("library.db"))?;
+        store.install_structured_source()?;
+        store.connection.execute_batch("INSERT INTO memories(id,title,deleted,dirty) VALUES
+            ('abcdefgh-1','root',0,0),('abcdefgh-2','root',0,0),('third','abcdefgh',0,0),
+            ('fourth','third',0,0),('gone','root',1,0)")?;
+        assert_eq!(store.matching_active_ids("third")?, ["third"]);
+        assert_eq!(store.matching_active_ids("abcdefgh")?, ["third"]);
+        assert_eq!(store.matching_active_ids("abcdefgh-missing")?.len(), 2);
+        assert!(store.matching_active_ids("root")?.is_empty());
+        for sql in [MATCH_TITLE, MATCH_SHORT] {
+            let plan: String = store.connection.query_row(&format!("EXPLAIN QUERY PLAN {sql}"),
+                ["abcdefgh"], |row| row.get(3))?;
+            assert!(plan.contains("SEARCH memories USING INDEX"), "{plan}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn required_cycle_reads_only_reachable_active_edges() -> Result<()> {
         let connection = Connection::open_in_memory()?;
         connection.execute_batch("CREATE TABLE memories(id TEXT PRIMARY KEY, deleted INTEGER, source_refs TEXT);
@@ -362,10 +401,10 @@ mod tests {
             "SELECT deleted, dirty, updated_at FROM memories WHERE id = 'abc-first'",
             [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert!(deleted && dirty);
+        assert!(deleted && !dirty);
         assert!(crate::transport::timestamp_after(Some(&stamp)).is_ok());
         assert!(stamp.as_str() > "2026-01-01T00:00:00Z");
-        assert!(store.sync_counts()?.0 > 0);
+        assert_eq!(store.sync_counts()?.0, 0);
         Ok(())
     }
 

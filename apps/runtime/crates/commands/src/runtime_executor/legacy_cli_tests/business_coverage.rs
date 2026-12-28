@@ -239,12 +239,9 @@ fn worker_schedules_autosync_without_waiting_on_the_remote() -> anyhow::Result<(
             root.join("session.json"),
             format!(r#"{{"addr":"http://127.0.0.1:{port}","token":"hang"}}"#),
         )?;
-        // This scheduling fixture owns its temporary store, not the in-process runtime's boot profile.
-        let store = respire_app::transport::local::LocalStore::open(&root.join("onememory.db"))?;
-        let keys = respire_app::SessionKeys::from_urk([9u8; 32])?;
         crate::rpc_worker::set_worker_active(true);
         let started = std::time::Instant::now();
-        crate::engine::schedule_autosync(&keys, &store);
+        crate::engine::schedule_autosync();
         let elapsed = started.elapsed();
         crate::rpc_worker::set_worker_active(false);
         assert!(

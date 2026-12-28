@@ -102,7 +102,7 @@ fn append(
         entry.id = id;
         entry.created_at = created;
         entry.importance = "trivial".to_owned();
-        ctx.library.create_memory_with_admission(store, &entry, admit)?;
+        respire_app::service::local_memory::create(store, &entry, admit)?;
         return Ok(entry);
     };
     let mut entry = ctx.library.open_memory(primary)?;

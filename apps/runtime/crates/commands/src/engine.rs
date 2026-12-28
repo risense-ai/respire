@@ -346,7 +346,6 @@ pub fn run_resort(
         }
     }
     let spec = spec.ok_or_else(|| respire_app::input_error::InputError("need --spec (or --status to inspect the counter / --reset to zero it / --threshold to set it)".into()))?;
-    let session = build_session()?;
     let store = build_local()?;
     let v: serde_json::Value = serde_json::from_str(spec).map_err(|e| {
         respire_app::input_error::InputError(format!("spec JSON failed to parse: {e} (shape {{\"ops\":[{{\"id\":\"child\",\"parent\":\"parent\"}}]}})"))
@@ -368,9 +367,8 @@ pub fn run_resort(
     let stamp = now_stamp();
     let outcome = respire_app::service::resort_from_store(
         &store,
-        go.then_some(&session),
         &ops,
-        Some(&stamp),
+        go.then_some(stamp.as_str()),
     )?;
     let rows: Vec<OutputItem> = outcome
         .items
@@ -388,7 +386,7 @@ pub fn run_resort(
         })
         .collect();
     if outcome.applied && outcome.moved > 0 {
-        auto_sync(&session, &store);
+        schedule_autosync();
         emit_result(ResultEnvelope::new(
             "resort",
             OutputStatus::Ok,

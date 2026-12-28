@@ -17,53 +17,7 @@ impl RuntimeLibrary<'_> {
     pub fn memory_exact(&self, store: &crate::transport::local::LocalStore, id: &str)
         -> Result<Option<crate::MemoryEntry>>
     {
-        store.active_memory_exact(id)?.map(|row| crate::MemoryEngine::open(self.0, &row)).transpose()
-    }
-
-    pub fn create_memory(&self, store: &crate::transport::local::LocalStore, entry: &crate::MemoryEntry)
-        -> Result<()>
-    {
-        self.create_memory_with_admission(store, entry, || true)
-    }
-
-    pub fn update_memory_exact(
-        &self,
-        store: &crate::transport::local::LocalStore,
-        id: &str,
-        edit: impl FnOnce(&mut crate::MemoryEntry),
-    ) -> Result<Option<crate::MemoryEntry>> {
-        self.update_memory_with_admission(store, id, edit, || true)
-    }
-
-    pub fn update_memory_with_admission(
-        &self, store: &crate::transport::local::LocalStore, id: &str,
-        edit: impl FnOnce(&mut crate::MemoryEntry), admit: impl FnOnce() -> bool,
-    ) -> Result<Option<crate::MemoryEntry>> {
-        let Some(current) = store.active_memory_exact(id)? else { return Ok(None); };
-        let mut entry = crate::MemoryEngine::open(self.0, &current)?;
-        edit(&mut entry);
-        entry.updated_at = store.edit_stamp(id)?;
-        self.commit_memory_if(store, &entry, &current.user, Some(&current.ciphertext), admit)?;
-        Ok(Some(entry))
-    }
-
-    pub fn create_memory_with_admission(
-        &self, store: &crate::transport::local::LocalStore, entry: &crate::MemoryEntry,
-        admit: impl FnOnce() -> bool,
-    ) -> Result<()> {
-        self.commit_memory_if(store, entry, &entry.user, None, admit)
-    }
-
-    fn commit_memory_if(&self, store: &crate::transport::local::LocalStore,
-        entry: &crate::MemoryEntry, storage_user: &str, previous: Option<&str>,
-        admit: impl FnOnce() -> bool,
-    ) -> Result<()> {
-        crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(store, entry)?;
-        let sealed = crate::MemoryEngine::seal_for_indexing(self.0, entry, storage_user)?;
-        anyhow::ensure!(admit(), "memory commit was not admitted");
-        anyhow::ensure!(store.put_checked(&sealed, previous)?, "memory write was not committed");
-        Ok(())
+        crate::service::local_memory::read(store, id)
     }
 
     pub fn memory_page(&self, store: &crate::transport::local::LocalStore,

@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             // Hard-delete must handle **already-forgotten tombstones** (purge's point is to clear tombstone ciphertext) -
             // resolve_prefix always filter(!deleted), so this path uses a dedicated include-deleted resolver.
@@ -22,6 +21,6 @@
                 )],
             ))?;
             if purged {
-                auto_sync(&session, &store);
+                schedule_autosync();
             }
 }

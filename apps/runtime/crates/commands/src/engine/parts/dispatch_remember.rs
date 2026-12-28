@@ -335,7 +335,7 @@
                 metadata::add_receipt(&mut result, metadata_receipt);
                 result.details = serde_json::to_value(&entry)?;
                 emit_result(result)?;
-                schedule_autosync(&session, &store);
+                schedule_autosync();
                 return Ok(());
             }
 
@@ -439,5 +439,5 @@
             metadata::add_receipt(&mut result, metadata_receipt);
             result.details = serde_json::to_value(&entry)?;
             emit_result(result)?;
-            schedule_autosync(&session, &store);
+            schedule_autosync();
 }

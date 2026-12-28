@@ -217,7 +217,7 @@ pub fn run_taxonomy(list: bool, ensure: Option<&str>) -> Result<()> {
                 )?;
                 built.push((name.to_owned(), rid));
             }
-            auto_sync(&app.keys, &app.store);
+            schedule_autosync();
             let mut result = ResultEnvelope::new(
                 "taxonomy",
                 OutputStatus::Ok,
@@ -334,7 +334,7 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
     };
     let stored = MemoryEngine::seal(&app.keys, &app.embedder, &entry, &entry.user)?;
     app.store.put(&stored)?;
-    auto_sync(&app.keys, &app.store);
+    schedule_autosync();
     let mut result = ResultEnvelope::new(
         "root-create",
         OutputStatus::Ok,
@@ -381,7 +381,6 @@ pub fn run_tree_cure(
             }
             for suggestion in &report.suggests {
                 respire_app::service::reparent(
-                    &app.keys,
                     &app.store,
                     &suggestion.orphan.id,
                     &suggestion.target.id,
@@ -390,7 +389,7 @@ pub fn run_tree_cure(
             Ok(())
         })?;
         if !report.suggests.is_empty() {
-            auto_sync(&app.keys, &app.store);
+            schedule_autosync();
         }
         let items = report
             .suggests

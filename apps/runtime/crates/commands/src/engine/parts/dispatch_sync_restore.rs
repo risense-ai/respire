@@ -49,5 +49,5 @@
                 serde_json::json!({"restored":id,"pending_sync":true}),
                 vec![OutputItem::new("restored", OutputStatus::Pending, &id).action("sync")],
             ))?;
-            auto_sync(&session, &local);
+            schedule_autosync();
 }

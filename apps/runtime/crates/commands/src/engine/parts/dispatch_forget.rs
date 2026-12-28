@@ -1,9 +1,7 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
-            let all = store.all(true)?;
-            let full = respire_app::service::resolve_prefix(&all, &id)?;
-            let deleted = store.forget(&full)?;
+            let full = respire_app::service::resolve_local_id(&store, &id)?;
+            let deleted = store.forget_memory_exact(&full)?;
             report_orphans(&store, "forget");
             if deleted {
                 // Plugin hook post-forget: observe only
@@ -28,6 +26,6 @@
                 )],
             ))?;
             if deleted {
-                schedule_autosync(&session, &store);
+                schedule_autosync();
             }
 }

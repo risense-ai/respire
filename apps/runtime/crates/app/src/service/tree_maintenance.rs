@@ -150,7 +150,7 @@ impl App {
             }
             let mut applied = 0;
             for (child_id, new_parent) in &cands {
-                if reparent(&self.keys, &self.store, child_id, new_parent).is_ok() {
+                if reparent(&self.store, child_id, new_parent).is_ok() {
                     applied += 1;
                 }
             }
@@ -229,7 +229,7 @@ pub fn deepen_apply<E: crate::memory::search::Embedder>(
             store.put(&stored)?;
             built += 1;
             for mid in &sub.member_ids {
-                if reparent(keys, store, mid, &node.id).is_ok() {
+                if reparent(store, mid, &node.id).is_ok() {
                     moved += 1;
                 }
             }

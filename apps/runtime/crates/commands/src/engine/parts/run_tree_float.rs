@@ -316,13 +316,10 @@ pub fn background_sync_once() -> Result<bool> {
 
 /// Implicit synchronization only notifies the resident runtime after local commit.
 /// Direct writes leave durable work for an explicit sync or runtime recovery.
-pub fn schedule_autosync(_session: &SessionKeys, _local: &LocalStore) {
+pub fn schedule_autosync() {
     if rpc::worker_active() && respire_app::service::autosync_active() && remote_configured() {
         crate::rpc_serve::kick_autosync();
     }
-}
-pub fn auto_sync(session: &SessionKeys, local: &LocalStore) {
-    schedule_autosync(session, local);
 }
 
 

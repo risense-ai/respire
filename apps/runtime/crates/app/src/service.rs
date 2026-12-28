@@ -20,6 +20,7 @@ use crate::sync::{remote_configured, sync_all};
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
 
+pub mod local_memory;
 mod host_config_transaction;
 pub use host_config_transaction::{recover_host_config, HostConfigTransaction};
 mod deepen;

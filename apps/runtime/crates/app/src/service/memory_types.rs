@@ -173,52 +173,19 @@ pub fn candidate_report_page_for_model(
     )
 }
 
-fn reparent_stored(
-    keys: &SessionKeys,
-    store: &LocalStore,
-    stored: &crate::StoredMemory,
-    new_parent: &str,
-) -> Result<(String, String)> {
-    anyhow::ensure!(!stored.deleted, "cannot reparent deleted entry");
-    if stored.id == new_parent {
-        anyhow::bail!("cannot attach to self");
+/// Callers resolve prefixes before editing. Validate ancestry on the same revision as the write.
+pub fn reparent(store: &LocalStore, id: &str, new_parent: &str) -> Result<(String, String)> {
+    if id == new_parent {
+        return Err(crate::input_error::InputError("cannot attach to self".into()).into());
     }
-    for anc in store.ancestor_chain(new_parent)? {
-        if anc == stored.id {
-            anyhow::bail!("cycle: new parent is a descendant of this entry");
+    local_memory::update(store, id, |entry| {
+        if store.ancestor_chain(new_parent)?.iter().any(|ancestor| ancestor == id) {
+            return Err(crate::input_error::InputError("cycle: new parent is a descendant of this entry".into()).into());
         }
-    }
-    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
-    let stamp = store.edit_stamp(&stored.id)?;
-    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
-    store.put(&out)?;
-    Ok((stored.id.clone(), new_parent.to_owned()))
-}
-
-/// Exact-ID reparent without full-table scan or `#`/prefix resolution.
-pub fn reparent_exact(
-    keys: &SessionKeys,
-    store: &LocalStore,
-    stored: &crate::StoredMemory,
-    new_parent: &str,
-) -> Result<(String, String)> {
-    reparent_stored(keys, store, stored, new_parent)
-}
-
-/// Attach (change parent) — reseal ciphertext: payload.parent_id and the plaintext column change together so the two sources cannot drift.
-/// (Hit 2026-09-08: changing only the plaintext column left list/recall reading the old parent from payload; client tree broke, other devices too.)
-pub fn reparent(
-    keys: &SessionKeys,
-    store: &LocalStore,
-    id_prefix: &str,
-    new_parent: &str,
-) -> Result<(String, String)> {
-    let all = store.all(true)?;
-    let id = resolve_prefix(&all, id_prefix)?;
-    let Some(stored) = all.iter().find(|m| m.id == id && !m.deleted) else {
-        anyhow::bail!("no such entry: {id_prefix}");
-    };
-    reparent_stored(keys, store, stored, new_parent)
+        entry.parent_id = new_parent.to_owned();
+        Ok(())
+    })?.ok_or_else(|| anyhow!("no such entry: {id}"))?;
+    Ok((id.to_owned(), new_parent.to_owned()))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -246,7 +213,6 @@ pub struct ResortOutcome {
 
 pub fn resort_from_store(
     store: &LocalStore,
-    keys: Option<&SessionKeys>,
     ops: &[ResortOp],
     stamp: Option<&str>,
 ) -> Result<ResortOutcome> {
@@ -297,12 +263,16 @@ pub fn resort_from_store(
             .unwrap_or_default();
         resolved.push((child, parent, title));
     }
-    let applied = keys.is_some();
+    let applied = stamp.is_some();
+    if applied {
+        store.write_transaction(|| {
+            for (child, parent, _) in &resolved { reparent(store, child, parent)?; }
+            Ok(())
+        })?;
+    }
     let mut items = Vec::with_capacity(resolved.len());
     for (child, parent, title) in resolved {
-        if let Some(session) = keys {
-            reparent(session, store, &child, &parent)?;
-        }
+
         items.push(ResortItem {
             short_id: short_id(&child),
             parent_short_id: short_id(&parent),

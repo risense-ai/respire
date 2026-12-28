@@ -125,8 +125,7 @@ pub(in crate::runtime_http::v1::operations) async fn check(
             make_entry("split-short", "Too short".into()),
             make_entry("split-fence", format!("```\n{}\n```", "x".repeat(2_001))),
         ] {
-            ctx.library
-                .create_memory(ctx.store, &entry)
+            respire_app::service::local_memory::create(ctx.store, &entry, || true)
                 .map_err(|_| transport::unavailable())?;
         }
         Ok(())
@@ -319,8 +318,7 @@ async fn check_commit_errors(app: &Router, scope: RestScope) -> Result<()> {
             count
         );
 
-        ctx.library
-            .update_memory_exact(ctx.store, NODE, |entry| entry.title.push_str(" changed"))
+        respire_app::service::local_memory::update(ctx.store, NODE, |entry| { entry.title.push_str(" changed"); Ok(()) })
             .map_err(|_| transport::unavailable())?
             .ok_or_else(writes::missing_memory)?;
         let job = state::registry().begin(ctx.scope.clone(), "organize_split")?;
@@ -334,9 +332,9 @@ async fn check_commit_errors(app: &Router, scope: RestScope) -> Result<()> {
             ctx.store.count().map_err(|_| transport::unavailable())?,
             count
         );
-        ctx.library
-            .update_memory_exact(ctx.store, NODE, |entry| {
-                entry.title = "Preserved title".into()
+        respire_app::service::local_memory::update(ctx.store, NODE, |entry| {
+                entry.title = "Preserved title".into();
+                Ok(())
             })
             .map_err(|_| transport::unavailable())?
             .ok_or_else(writes::missing_memory)?;

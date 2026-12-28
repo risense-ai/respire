@@ -13,7 +13,7 @@ use axum::{
     response::Response,
     Router,
 };
-use respire_app::{input_error::InputError, MemoryEngine, MemoryTransport};
+use respire_app::{input_error::InputError, MemoryTransport};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashSet, net::SocketAddr};
@@ -267,7 +267,6 @@ async fn post_classify(
                 "Classification returned actions outside the requested scope",
             ));
         }
-        let keys = transport::session_keys(scope.clone()).await?;
         let (committed, reset_warning) = rest_dispatch::submit_publication(
             scope,
             move |ctx, admission| {
@@ -300,19 +299,8 @@ async fn post_classify(
                     }
                     store
                         .write_transaction(|| {
-                            let current = store.all(false)?;
                             for action in &actions_to_apply {
-                                let row = current
-                                    .iter()
-                                    .find(|row| row.id == action.id)
-                                    .ok_or_else(|| anyhow::anyhow!("classification memory disappeared"))?;
-                                respire_app::metadata_gate::ensure_write(
-                                    store,
-                                    &MemoryEngine::open(&keys, row)?,
-                                )?;
-                            }
-                            for action in &actions_to_apply {
-                                respire_app::service::reparent(&keys, store, &action.id, &action.parent_id)?;
+                                respire_app::service::reparent(store, &action.id, &action.parent_id)?;
                             }
                             Ok(())
                         })
