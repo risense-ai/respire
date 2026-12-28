@@ -54,7 +54,8 @@ async function stageRuntime(runtimeBinary, env) {
   }
   const bytes = await readFile(staged);
   assert(bytes.length > 0 && bytes.length <= MAX_MANAGED_BINARY_BYTES);
-  await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, bytes);
+  await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, bytes, runtimeBinary);
+  checkExit(await command(staged, ['--version'], env), 'Relocated managed Runtime version');
 }
 
 async function checkCustodyClean(env) {

@@ -23,7 +23,7 @@ export async function enablePrivacyMetadata(cli, binary, env, fixture, mode, inv
   await mkdir(dirname(staged), {recursive: true});
   await copyFile(binary, staged);
   if (process.platform !== 'win32') await chmod(staged, 0o700);
-  const digest = await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, await readFile(staged));
+  const digest = await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, await readFile(staged), binary);
   const args = ['--direct', '--json', 'metadata', 'enable', '--mode', mode];
   if (mode === 'controlled_writers') {
     const review = {operator: 'p409 automated synthetic fixture operator; no deployed baseline assertion',
