@@ -16,6 +16,7 @@
             })?;
             if let Some(binding) = binding.as_ref().filter(|_| remote) {
                 let transport = &binding.remote;
+                sync_phase(|| binding.local(|| Ok(())))?;
                 let cap = transport
                     .capabilities()?
                     .ok_or_else(|| anyhow!("server does not support revision history"))?;

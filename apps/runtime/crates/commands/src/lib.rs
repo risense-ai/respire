@@ -57,6 +57,9 @@ pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 mod guard_tests;
 
 #[cfg(test)]
+mod sync_inspection_tests;
+
+#[cfg(test)]
 use respire_app::transport::local as fixture_local;
 #[cfg(test)]
 #[path = "../../test_store.rs"]

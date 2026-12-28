@@ -7,14 +7,16 @@
                 } else {
                     let mut after = 0;
                     while let Some(next) =
-                        sync_phase(|| local.classify_conflicts_batch(&binding.keys, false, after))?
+                        sync_phase(|| binding.local(|| local.classify_conflicts_batch(&binding.keys, false, after)))?
                     {
                         after = next;
                     }
                 }
             }
-            let keys = binding.as_ref().map(|binding| &binding.keys);
-            let conflicts = sync_phase(|| local.list_conflicts(keys, id.as_deref(), all))?;
+            let conflicts = sync_phase(|| match &binding {
+                Some(binding) => binding.local(|| local.list_conflicts(Some(&binding.keys), id.as_deref(), all)),
+                None => local.list_conflicts(None, id.as_deref(), all),
+            })?;
             let status = if conflicts.is_empty() {
                 OutputStatus::Ok
             } else {
