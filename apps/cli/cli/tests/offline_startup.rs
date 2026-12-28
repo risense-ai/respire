@@ -16,7 +16,10 @@ fn keyless_host_startup() -> Result<()> {
     std::env::set_var("RSRS_DATA_DIR", dir.path());
     std::env::set_var("HOME", dir.path());
     std::env::set_var("USERPROFILE", dir.path());
-    std::env::set_var("RSRS_RPC_PORT", address.port().to_string());
+    // Keep another listener alive so a default-port probe cannot accidentally pass.
+    let configured_default = loopback_http::Server::bind()?;
+    ensure!(configured_default.addr() != address);
+    std::env::set_var("RSRS_RPC_PORT", configured_default.addr().port().to_string());
     std::env::set_var("RSRS_RPC_TOKEN", "synthetic-local-bearer");
     let owner = serde_json::from_value(json!({"server":"respire","bin":"fixture","pid":42,"v":1,
         "installation_root":dir.path(),"data_dir":dir.path(),"url":format!("http://{address}"),
@@ -27,10 +30,9 @@ fn keyless_host_startup() -> Result<()> {
         "capabilities":["readiness.v1"],
         "readiness":{"local":"ready","migration":"none","sync":"unbound"}});
     let startup = AccountRuntimeExpectation::Startup;
-    assert!(AccountRuntimeExpectation::LockedAfterFullLogout
-        .confirm_credentials(&owner)
-        .is_err());
-    for (field, value, allowed) in [
+    for (index, (field, value, allowed)) in [
+        ("generation", json!(8), false),
+        ("readiness", ready["readiness"].clone(), true),
         ("readiness", ready["readiness"].clone(), true),
         (
             "readiness",
@@ -56,17 +58,26 @@ fn keyless_host_startup() -> Result<()> {
         ("pid", json!(43), false),
         ("data_dir", json!(dir.path().join("other")), false),
         ("capabilities", json!([]), false),
-    ] {
+    ].into_iter().enumerate() {
+        let expectation = if index < 2 {
+            AccountRuntimeExpectation::LockedAfterFullLogout
+        } else { startup };
         let mut health = ready.clone();
         health[field] = value;
         std::thread::scope(|scope| -> Result<()> {
-            let worker = scope.spawn(|| startup.confirm_credentials(&owner));
-            let request = server
-                .recv_timeout(Duration::from_secs(3))?
-                .context("missing discovery")?;
-            ensure!(request.url() == "/v1/health");
-            ensure!(request.header("Authorization") == Some("Bearer synthetic-local-bearer"));
-            request.reply(health.to_string())?;
+            let worker = scope.spawn(|| expectation.confirm_credentials(&owner));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut requests = 0;
+            while !worker.is_finished() {
+                ensure!(std::time::Instant::now() < deadline, "discovery did not finish");
+                if let Some(request) = server.recv_timeout(Duration::from_millis(10))? {
+                    ensure!(request.url() == "/v1/health");
+                    ensure!(request.header("Authorization") == Some("Bearer synthetic-local-bearer"));
+                    request.reply(health.to_string())?;
+                    requests += 1;
+                }
+            }
+            ensure!(requests > 0, "missing discovery");
             let result = worker
                 .join()
                 .map_err(|_| anyhow::anyhow!("startup panicked"))?;

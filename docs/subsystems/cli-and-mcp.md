@@ -27,6 +27,8 @@ scope, and dispatches through the supported client transport. Results retain
 the command's exit status and JSON envelope. Long operations follow Runtime
 receipts and progress rather than transferring state machines into the CLI.
 
+Readiness uses the owner's validated numeric loopback endpoint, including its
+published port when it differs from the host default.
 For a ready store the host checks authenticated loopback `/v1/health` before
 accepting keyless startup. With `readiness.v1` the process, account, instance,
 generation and selected profile must match. Only local `ready` with migration

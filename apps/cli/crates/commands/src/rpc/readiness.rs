@@ -106,7 +106,7 @@ pub(super) fn verify_readiness(
 /// A ready legacy store may still require a session. Reuse the same scope for
 /// the subsequent operation so an owner replacement cannot receive the write.
 pub(super) fn verify_store(owner: &Health, scope: &RuntimeRequestScope) -> Result<bool> {
-    let address = SocketAddr::from(([127, 0, 0, 1], rpc_port()));
+    let address = local_address(owner)?;
     let Some(health) = scoped_health(address, scope, owner.pid)? else {
         return Ok(false);
     };
@@ -128,4 +128,43 @@ pub fn structured_store_ready(owner: &Health) -> Result<bool> {
         return Ok(false);
     }
     verify_store(owner, &request_scope(owner)?)
+}
+
+/// Use the published numeric loopback endpoint without changing host selection.
+pub(super) fn local_address(owner: &Health) -> Result<SocketAddr> {
+    let address: SocketAddr = owner.url.strip_prefix("http://")
+        .context("missing Runtime HTTP endpoint")?.trim_end_matches('/').parse()?;
+    anyhow::ensure!(owner.server == "respire" && owner.pid > 0
+        && address.ip().is_loopback() && address.port() != 0,
+        "expected a local-only Runtime");
+    Ok(address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertised_address_rejects_foreign_or_ambiguous_endpoints() -> Result<()> {
+        let mut owner: Health = serde_json::from_value(json!({
+            "server":"respire", "bin":"fixture", "pid":42, "v":1
+        }))?;
+        for url in ["http://127.0.0.1:27169/", "http://[::1]:27169"] {
+            owner.url = url.into();
+            assert_eq!(local_address(&owner)?.port(), 27169);
+        }
+        for url in ["http://192.0.2.1:27169", "http://127.0.0.1:0",
+            "https://127.0.0.1:27169", "http://localhost:27169",
+            "http://127.0.0.1:27169/path", "http://user@127.0.0.1:27169", ""] {
+            owner.url = url.into();
+            assert!(local_address(&owner).is_err(), "{url}");
+        }
+        owner.url = "http://127.0.0.1:27169".into();
+        owner.pid = 0;
+        assert!(local_address(&owner).is_err());
+        owner.pid = 42;
+        owner.server = "other".into();
+        assert!(local_address(&owner).is_err());
+        Ok(())
+    }
 }

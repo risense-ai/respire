@@ -11,20 +11,8 @@ pub fn create_library(endpoint: &Path, profile: &Path) -> Result<ResultEnvelope>
     ensure!(profile.is_absolute(), "confirm the absolute profile path");
     let owner: Health = serde_json::from_slice(&fs::read(endpoint)?)?;
     let scope = request_scope(&owner)?;
-    let address: SocketAddr = owner
-        .url
-        .strip_prefix("http://")
-        .context("missing Runtime HTTP endpoint")?
-        .trim_end_matches('/')
-        .parse()?;
-    ensure!(
-        owner.server == "respire"
-            && owner.pid > 0
-            && address.ip().is_loopback()
-            && address.port() != 0
-            && !owner.lan_enabled,
-        "expected a local-only Runtime"
-    );
+    let address = readiness::local_address(&owner)?;
+    ensure!(!owner.lan_enabled, "expected a local-only Runtime");
     ensure!(
         fs::canonicalize(profile)? == fs::canonicalize(&owner.data_dir)?,
         "confirmed profile differs from Runtime endpoint"
