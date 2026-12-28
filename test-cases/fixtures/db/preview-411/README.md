@@ -20,7 +20,7 @@ development Runtime and CLI executables; the harness never downloads packages.
 The evidence directory must not already exist. For the observed executable names:
 
 ```powershell
-py -3 -I apps/runtime/scripts/preview-recovery-rehearsal.py --storage-test E:/respire-preview-targets/psyncadmission/debug/deps/respire_storage-aafeca46c9b37038.exe --app-test E:/respire-preview-targets/psyncadmission/debug/deps/respire_app-d3aa878ae8563ac2.exe --runtime E:/respire-preview-targets/candidate/debug/rsrs-runtime.exe --cli E:/respire-preview-targets/psyncadmission/debug/rsrs.exe --target E:/respire-preview-targets/psyncadmission --evidence E:/respire-preview-targets/psyncadmission/receipts/p411/final
+py -3 -I apps/runtime/scripts/preview-recovery-rehearsal.py --storage-test E:/respire-preview-targets/psyncadmission/debug/deps/respire_storage-aafeca46c9b37038.exe --app-test E:/respire-preview-targets/psyncadmission/debug/deps/respire_app-d3aa878ae8563ac2.exe --runtime E:/respire-preview-targets/candidate/debug/rsrs-runtime.exe --cli E:/respire-preview-targets/psyncadmission/debug/rsrs.exe --target E:/respire-preview-targets/psyncadmission --evidence E:/respire-preview-targets/psyncadmission/receipts/p411/oracle-final
 ```
 
 The App child test is
@@ -45,9 +45,11 @@ There is no cloud server, account, model download, native keyring or live profil
    and reopen cold. Apply the unchanged Windows #365 conversion budgets.
 4. Use `LocalStore::put_record` for an offline edit, create, edit of that create,
    and reversible deletion. Require four new unsealed captures and their original
-   parent links. Retain the store handoff receipt and all original queue bytes.
+   parent links, exact per-version bodies, clocks and tombstone flags. Retain
+   the store handoff receipt and all original queue bytes.
 5. Archive the upgraded generation separately and restore into another new
-   destination. Compare every original table's schema, columns and typed values,
+   destination. Compare all source schema objects (including views, indexes and
+   triggers), plus every original table's columns and typed values,
    including full bodies, tombstones, BLOBs, pending payloads, witness ancestry
    and all meta/receipt values. The archive adds only its authenticated challenge
    table. Snapshot image and detached bytes must match the manifest digest.
@@ -82,32 +84,36 @@ restore or delivery convergence is inferred. New native pending data cannot be
 silently converted back to legacy envelopes: HOLD is the expected result.
 Keep #411 and the release gate open; no rollout or active-path switch is authorized.
 
-## First Windows development receipt
+## Windows development receipt after oracle review
 
 Observed on Windows 11 10.0.26300 with SQLite 3.49.1. The exact command above
-passed in 12.125 s. Conversion took 0.1733018 s, peak RSS was 20,123,648 bytes,
+passed in 12.016 s. Conversion took 0.1591743 s, peak RSS was 20,008,960 bytes,
 and sampled additional disk was 451,312 bytes. As in #395, sampled disk is a
 lower bound; this tiny fixture does not replace the full resource cohorts.
-The actual CLI/Runtime snapshot cases took 10.578 s. All 24 legacy and 25
+The actual CLI/Runtime snapshot cases took 10.594 s. All 24 legacy and 25
 upgraded original tables matched their restored typed manifests. Four new
 unsealed operations retained the original three operations unchanged.
 
 | Executable | SHA-256 |
 | --- | --- |
 | Storage test | `cf73caddfe3780c93ad0a9b1e3757c266ec7f3217505bd5f2f108e53a9917267` |
-| App test | `368a3b528f44067c0514f5ed86a14bda4d0d5732c95f021f4b9446a2e6d79af6` |
+| App test | `d9bc56111ae518a74766dcd713c0c9c27d2680097cbdefe3c06d28e69ad2a67a` |
 | Runtime development binary | `64ca28a02863d85b3d3c9331f80cac767fa3a1de25a304749353e3f0cbd886a2` |
 | CLI development binary | `6a9d86a5182a881811e6eb664b2449bb57b8fa362b5548ae44a37be520471665` |
 
 These hashes were equal before and after the run. The Runtime is a supplied
 main-worker development build; its source provenance is not inferred from the
 harness base. The App/Storage test executables were built in this worktree.
-Receipt/log root: `E:/respire-preview-targets/psyncadmission/receipts/p411/final`.
-Stop owner: driver PID 642364. Interrupted storage PID 636732, App child PIDs
-641168/635928 and Runtime PIDs 625948/643028 were joined and independently
+Receipt/log root: `E:/respire-preview-targets/psyncadmission/receipts/p411/oracle-final`.
+Windows stop owner: Kepler, through driver PID 643324. Interrupted storage PID
+646348, App child PIDs 645528/642516 and Runtime PIDs 641680/647028 were joined and independently
 observed absent after completion. The synthetic profile was retained at
-`E:/respire-preview-targets/psyncadmission/p411-waamapa_`.
+`E:/respire-preview-targets/psyncadmission/p411-vvl9l_g0`.
 
-The five existing `snapshot::preview_recovery::tests::` cases passed in 2.15 s
+The five existing `snapshot::preview_recovery::tests::` cases passed in 2.43 s
 with isolated HOME/USERPROFILE/RSRS_DATA_DIR. `node scripts/verify.mjs` reported
 94 passed, 1 skipped; `git diff --check` passed. No full Cargo suite was run.
+The expanded schema oracle detected a separate disposable copy with
+`DROP VIEW memory_entries` despite unchanged table values; the negative-control
+script and log are retained alongside the receipt directory. Both P2 oracle
+findings from the initial independent review were corrected before this replay.

@@ -89,11 +89,12 @@ fn synthetic_child() -> Result<()> {
         owner: "bound".into(),
     };
     store.install_store_scope(&scope, Some("synthetic-offline:no-network"))?;
-    let mut record = store.read_record("bound-000000")?.context("seed record")?;
-    record.payload.content = "offline edit Ω".repeat(257);
-    record.payload.updated_at = "2026-12-28T00:00:01Z".into();
-    record.updated_at = record.payload.updated_at.clone();
-    store.put_record(&record)?;
+    let mut edited = store.read_record("bound-000000")?.context("seed record")?;
+    edited.payload.content = "offline edit Ω".repeat(257);
+    edited.payload.updated_at = "2026-12-28T00:00:01Z".into();
+    edited.updated_at = edited.payload.updated_at.clone();
+    store.put_record(&edited)?;
+    let mut record = store.read_record(&edited.id)?.context("edited record")?;
     record.id = "offline-created".into();
     record.payload.content = "offline create Ω".repeat(257);
     store.put_record(&record)?;
@@ -123,7 +124,7 @@ fn synthetic_child() -> Result<()> {
     assert_eq!(fs::read(&unsupported)?, held_before);
     assert_eq!(fs::read(&path)?, active_before);
     let store = LocalStore::open_preview(&path)?;
-    for expected in [&record, &deleted] {
+    for expected in [&edited, &record, &deleted] {
         let restored = store.read_record(&expected.id)?.unwrap();
         assert_eq!(
             (

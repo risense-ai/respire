@@ -54,7 +54,9 @@ def manifest(path):
             rows = [list(map(typed, row)) for row in db.execute(f"SELECT * FROM {quoted} NOT INDEXED")]
             tables[name] = dict(sql=sql, columns=[row[1] for row in db.execute(f"PRAGMA table_info({quoted})")],
                                 rows=sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)))
-        return dict(version=db.execute("PRAGMA user_version").fetchone()[0], tables=tables)
+        schema = [list(row) for row in db.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")]
+        return dict(version=db.execute("PRAGMA user_version").fetchone()[0], schema=schema, tables=tables)
 
 
 def save(path, value):
@@ -86,6 +88,8 @@ def compare_generation(report, evidence, label):
     source, image, detached = map(local_path, (report["stagedSource"], report["image"], report["detached"]))
     expected, actual = manifest(source), manifest(detached)
     assert actual["version"] == expected["version"]
+    assert [row for row in actual["schema"] if row[:2] != ["table", "snapshot_key_check"]] == expected["schema"], (
+        label, "source schema objects changed")
     # The authenticated archive adds its own challenge; all original table
     # schemas, columns and typed values must match, including raw queue bytes.
     assert set(actual["tables"]) == set(expected["tables"]) | {"snapshot_key_check"}
@@ -169,12 +173,22 @@ def main():
         assert queue["rows"][:len(old_queue["rows"])] == old_queue["rows"], "original pending bytes drifted"
         assert len(queue["rows"]) == len(old_queue["rows"]) + 4
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-            operations = db.execute("SELECT op_id,id,parent_op_id,state,local_payload FROM sync_outbox ORDER BY seq").fetchall()
+            operations = db.execute("SELECT op_id,id,parent_op_id,state,local_payload,deleted,updated_at FROM sync_outbox ORDER BY seq").fetchall()
             assert len({row[0] for row in operations}) == len(operations)
-            assert operations[-2][2] == operations[-3][0], "created/edit ancestry lost"
-            assert all(row[3] == "unsealed" and row[4] for row in operations[-4:])
+            old_parents = {row[1]: row[0] for row in operations[:-4]}
+            expected = [("bound-000000", old_parents["bound-000000"], "offline edit Ω" * 257, 0, "01"),
+                        ("offline-created", None, "offline create Ω" * 257, 0, "01"),
+                        ("offline-created", operations[-3][0], "offline create then edit Ω" * 257, 0, "02"),
+                        ("bound-000001", old_parents["bound-000001"], "bound-000001".ljust(128, "X"), 1, "03")]
+            for operation, (ident, parent, body, deleted, second) in zip(operations[-4:], expected):
+                stamp = "2026-12-28T00:00:" + second + "Z"
+                assert (operation[1], operation[2], operation[3], operation[5], operation[6]) == (
+                    ident, parent, "unsealed", deleted, stamp), "pending identity/parent/tombstone/clock mismatch"
+                payload = json.loads(operation[4])
+                assert payload["content"] == body and payload["updated_at"] == stamp, "pending version lost"
             assert db.execute("SELECT deleted,content FROM memories WHERE id='bound-000001'").fetchone()[0] == 1
             assert db.execute("SELECT content FROM memories WHERE id='offline-created'").fetchone()[0] == "offline create then edit Ω" * 257
+            assert db.execute("SELECT content FROM memories WHERE id='bound-000000'").fetchone()[0] == "offline edit Ω" * 257
             assert db.execute("SELECT value FROM meta WHERE key='preview.store.scope.v1'").fetchone(), "missing store receipt"
         assert all(prior.snapshot(local_path(path)) == original for path in completed["originals"])
         assert completed["unsupportedHold"] and completed["incompleteHold"]
