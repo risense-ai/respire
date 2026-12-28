@@ -586,9 +586,17 @@ func TestStartupCancellationCleansServingChild(t *testing.T) {
 	t.Setenv("RESPIRE_TEST_STARTUP_CONTROL", "ok")
 	t.Setenv("RESPIRE_TEST_STARTUP_PENDING", "1")
 	startupFixtureHealth(t, m)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithCancel(startupTestContext(t))
 	defer cancel()
-	if _, err := m.startDetached(ctx, info); !errors.Is(err, context.DeadlineExceeded) {
+	transport := m.localClient.Transport
+	m.localClient.Transport = cliMetadataTransport(func(request *http.Request) (*http.Response, error) {
+		response, err := transport.RoundTrip(request)
+		if err == nil {
+			cancel()
+		}
+		return response, err
+	})
+	if _, err := m.startDetached(ctx, info); !errors.Is(err, context.Canceled) {
 		t.Fatalf("startup cancellation lost: %v", err)
 	}
 	requireFixtureServingExited(t, m)
