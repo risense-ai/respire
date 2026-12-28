@@ -304,47 +304,43 @@ Receipt candidate/handoff-0b89563/receipt.json records both executable hashes.
 Its appSourceCommit field records the harness checkout, not compilation identity.
 Both binaries were built at clean 7b4bdda and only the Python harness changed.
 
-Normal CI52350375539 passed at 17c77f6. Compiled CI52350375613 passed Windows
-x64, Windows ARM64 and macOS ARM64. Both Linux hosts passed scenarios, Golden,
-headless and native/private-package recovery, then failed Client2 host tests
-because a copied executable lacked adjacent native resources. Independently
-reviewed 5bd9262 reuses the extracted package and existing resource installer;
-fixed Linux replay remains pending. macOS Intel could not acquire a hosted
-runner and its single-job retry remains queued. None is counted as a pass.
-The Linux fail-first step at cd3c5a3 observed SQLite error 1550, restored and
-byte-compared source, then passed eight admission and two portable cases.
-Its enclosing job was cancelled. The combined libraries at 69877f3 passed
-862 tests with zero failures and 11 separately gated ignores.
+Normal CI52350375539 passed at 17c77f6. Its compiled Linux failure was traced to copied Runtime images missing adjacent
+resources. Reviewed 5bd9262 reuses the verified package. Run52369505328 at PR head2ec6be4 now passes compiled Linux
+x64/ARM64 and Windows x64. Windows ARM64 also passes; macOS Intel is pending. macOS ARM64 cancelled without a runner; a job retry
+must wait for the enclosing run to finish. These observations retain their named-job scope.
 
-The source-7b4bdda resource replay passed 48 cases, 63 verified backups, 96 cold
-opens and 18 interruptions with zero breaches. Maximum measured time was
-14.0510804 seconds, RSS 34,758,656 bytes and extra disk 634,948,568 bytes.
-Storage binary prefix is 91d1257e; raw evidence is
-p395/evidence-v0l9elps/observations.jsonl, SHA-256
-d0ae99c22349d06dfa50f6e1a304c7a8228c4230fae383960f6536425f1997e3.
-This precedes the owned-staging correction. Final-source performance and lean
-acceptance remain open. An extra workspace-wide rustfmt check reported broad
-formatting differences; no formatter pass or unrelated formatting change is claimed.
-Reviewed 0b3924c removes the Windows backup copy/hash work from the identity
-fence by reusing detached-source/proof handling. Ten native Windows cases pass,
-including cancellation, generation change, revoked Vault and source/stage custody;
-production net reduction is 120 lines. Three reviewed Storage trims reduce
-production by another 24 lines; author Storage228/App21 and five handoff
-boundaries pass. These scoped checks precede combined-head verification.
-Reviewed a77446e rejects Fetch-blocked fixture ports after closing reservations.
-Genuine failures returned 1720 and 4190; all 26 fixed Node checks pass. Reviewed
-c668b34 classifies unsupported old-Runtime identity without permitting maintenance.
-Its eight unit and one native case pass. Historical b66/851 metadata maintenance
-is explicit. Capture949e-03 completed three transports with Runtime949/80fa.
-Independent custody, typed multiset and scanner/control replay pass: 453 markers,
-six sinks, zero hits/errors, 3,483 rows across 20 tables, 3,247 historical rows.
-Six exposed controls are rejected; actual telemetry sends one enabled POST and
-zero opted-out POSTs. This predates the final combined source.
-All six same-account cells remain HOLD: both producer origins sync while default-off
-old readers refuse metadata. Receiver tables remain empty, establishing the baseline
-feature-gate constraint without successful rich reception or populated-library proof.
-Original-parity full App upgrade/restart passes edited and purged legacy heads.
-The unsupported cleared-snapshot fixture and its unnecessary bypass are retired.
-The 17c77f6 robot verdict is REJECT with 20 reported findings and incomplete
-cross-file coverage. Each finding requires validation and correction or evidence
-of refutation. Overall lean, compatibility, performance and final gates remain HOLD.
+Normal run52369505122 passes all required jobs and ci-gate. Linux ARM64 Runtime job161981972453 passes both
+genuine fail-first controls, restores source bytes, then passes eight admission and three portable cases. Its full Storage
+suite passes243 with eight gated ignores. Linux x64 also passes. GitHub executes merge checkout b40cefdd, whose parents are
+Preview5893ae5 and PR head2ec6be4. The earlier cancelled job retains its own separate scope.
+
+Combined libraries at1d31514 passed877, zero failures and11 gated ignores. The only delta to2ec6be4 is an inner test-only
+attribute. Its foreground case, 431-file panic guard and 1,173-source line ratchet pass. Repository verification at1d31514
+passes94 with one platform skip. Broad workspace rustfmt previously reported formatting differences. Windows package2ec6be4
+recovery passes16 verified files and four joined children. Fresh Golden9, frozen3, stock-SQLite17 rejection controls and
+five publication boundaries pass; all32 handoff process entries joined. Bacon independently reviewed these receipts. Native
+App interruption and packaged Runtime phases retain their distinct execution scopes.
+
+Final scan409-2ec6be4-01 completes three transports against unchanged fb370b2: 453 markers, six sinks, zero hits/errors,
+3,969 rows over20 tables and3,697 history rows. All six exposed controls reject; telemetry sends one enabled POST and zero
+opted-out POSTs. Five binary roles,16 sources and16 package files match before and after. The107-file receipt hash
+is805afa5e05bf47436224fccbd4fd671130f97ef0bc14947db52b8016d41ad1aa. All owned services and children are closed. Hegel passes typed SELECT/COPY multiset, custody and six-control replay review. Backup evidence remains data-only. Historical949-03 identity assertions require reconciliation against the retained invocation, closure and manifest.
+
+Default-off old receivers still refuse rich metadata; their memories remain empty. Separately, configured same-account
+receivers complete all six cells, each0-to9 exact originals, using harness21d823d and frozen Runtime2ec6be4. Hegel
+reviewed136 sealed files and all54 received routing/ciphertext/nonce tuples. These are configured empty-library first
+receives. Populated libraries, rich API rewrites, diary/tombstones and unknown recovery retain their gates.
+
+Resource replay13fde56 passes48 cases,63 verified backups,96 cold opens and18 interruptions, zero breaches. Max13.4202417s,
+RSS34,803,712B, disk634,948,568B. Observations p395/evidence-_3jlmigp/observations.jsonl hash is
+0c6ec3172e33cf08b0744ee66c6a897a5f70a30e08dcb7bad0f7a0a9d25f610f. Final write/status/queue/telemetry budgets remain
+separately under replay. Source-reviewed c5a730d and2f749ff test-gate the rollback facade and remove the unused model
+constructor wrapper, net six lines removed; four focused checks pass. Windows Runtime/package dace1c6 and Golden9 also pass
+after these changes. Source-reviewed dace1c6 adds CJK fonts to the existing Linux CI dependency step. Artifact18080933876
+retains82 paired screenshots,41 per language. Actual Client2 CI passes, but Chinese body/control glyphs are missing.
+Readable new screenshots remain required. Overall lean acceptance remains pending full review.
+
+Original receipt parity passes full App edited/purged upgrade and restart without a production bypass. All25 old inline
+threads have individual fix/refutation dispositions, including the baseline minted-ID import contract. Exact-head robot
+review is pending. The earlier17c77f6 REJECT and incomplete coverage are retained. Overall lean, compatibility, performance,
+deployment and final gates remain HOLD.

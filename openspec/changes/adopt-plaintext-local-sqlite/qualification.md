@@ -340,9 +340,11 @@ download reported. Final owned scenarios use loopback/local assets only.
 An earlier old-CLI stop hit the default Runtime and received 409. Its original
 process remained running. Subsequent work does not probe or stop that process.
 
-PR size has grown substantially. At 5bd9262 the file-level audit counts +45,636/
--6,559 lines, including +26,178/-1,412 in separate tests/fixtures and +16,196/
--4,973 in product files with inline tests. These are not production-only counts.
-Reviewed Storage and Windows backup trims remove 144 production lines, while
-the overall lean gate remains HOLD. Robot review at 17c77f6 is REJECT with 20
-reported findings. Final acceptance requires verified corrections or refutations.
+Published 2ec6be4 has +46,647/-6,586 lines. Explicit whole-file test proof moves
+609 additions into tests, leaving product paths +15,988/-4,995, still including
+inline tests. Overall lean acceptance remains HOLD. Combined libraries at 1d31514
+passed 877 with zero failures and 11 gated ignores. The two-line test-only delta
+at 2ec6be4 passes its targeted regression and the unchanged panic guard.
+Final Windows native/privacy evidence, the 13fde56 resource replay and platform
+CI are scoped in the reconciliation. The earlier 17c77f6 robot REJECT is retained;
+its threads have individual dispositions and exact-head review remains pending.
