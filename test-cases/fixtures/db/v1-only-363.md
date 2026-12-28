@@ -1,6 +1,6 @@
 # #363 V1-only package verification and Windows replay plan
 
-**Five byte matches. Behavioral qualification on HOLD.** The Preview roster at
+**Five byte matches. Linux loopback exercised. Deployment equivalence on HOLD.** The Preview roster at
 `031e68fdcbbd423acba0ff096adb8978b7c3daf6` (`test-cases/fixtures/db/support-roster.md`)
 identifies Linux x64 npm 0.1.0 as the earliest observed package and v0.2.1 as
 the earliest observed Windows x64 release. The support floor remains open.
@@ -44,6 +44,50 @@ Its `package/bin/1memory` is ELF64 x86-64 with PT_INTERP
 `/lib64/ld-linux-x86-64.so.2` (GNU), SHA-256
 `12b8c56b8835f807fc35e7a6cb3823af4d24e205ff480d767a6262f164c5fcb5`.
 
+## Linux 0.1.0 replay on 2026-12-28 UTC
+
+Use the verified ELF above with Debian amd64 6.12.117+deb13 in a disposable
+RAM-only QEMU 11.2.0 guest. TCG, max CPU, 2 vCPUs, 4096 MiB, no disks, no NIC,
+no shared directory, serial console only. The guest runs a synthetic V1 HTTP
+peer on 127.0.0.1:18369. The Windows host never runs the old client. The stock
+trixie initrd lacked GLIBC_2.43. Supply the loader, libc and libm from the
+Debian 2.44-7 package together, plus libstdc++ from 14.2.0-19.
+
+| Input | SHA-256 |
+| --- | --- |
+| qemu-system-x86_64.exe | c685be563d0e139596a8aa9ddb6be7236e205ab104b89a69a7798d1b319d11bc |
+| Debian trixie installer netboot linux | 14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed |
+| Debian trixie installer netboot initrd.gz | 8931fe75c6fefc90009f833afd6bb52d10e6f30d9723664eeee5f4258a7eabc3 |
+| libc6_2.44-7_amd64.deb | cc840db481ca03b3f9f124e099248c39ffc77355b81fffc194f9a8333badc0a0 |
+| libstdc++6_14.2.0-19_amd64.deb | ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0 |
+| bge-base-zh-v1.5 onnx/model.onnx | 5e5619f7cca7380b824d329c157dba10bee7cc00d0c139e82fdb7906051b8e4f |
+| tokenizer.json | 7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839 |
+| Guest initrd including test harness | e6507ca2088149895f830fea8ca28ec2b8fb038325f6104806ae4dea45a2fb4c |
+
+Use a new process per command. Set ONEMEMORY_MODEL_DIR to the guest model
+directory and ONEMEMORY_NO_AUTOSYNC=1. Generate the offline session inside A,
+copy just its session to blank B and suppress all keygen output. Remember one
+synthetic marker with --force. Supply the loopback address and synthetic bearer
+only after creation. Return blobs with user=local, increment the cursor on
+accepted writes and return a blob only to clients behind the current cursor.
+
+| Process and response | Observed request order and checks |
+| --- | --- |
+| A sync, HTTP 503 on push | GET /pull without since, POST /push, error exit |
+| A sync, replaced=true | GET without since, byte-identical POST body, GET since=0 returns cursor 1 |
+| B sync then show | GET without since, received one blob, decrypted marker present |
+| A forget, clone A to C before sync | Both start with cursor 1 and pending tombstone |
+| A sync, replaced=false | GET since=1, POST deleted=true, no cursor refetch |
+| A sync again | Only GET since=1. No retry of the rejected tombstone |
+| C sync, replaced=true | GET since=1, POST deleted=true, GET since=1 returns cursor 2 |
+| B sync then show | GET since=1, one blob, ID present in missing response, marker absent |
+
+Four POSTs had exactly id, ciphertext, nonce, embedding_enc, updated_at and
+deleted. Each carried a 6201-character encrypted vector. The literal marker
+was absent from all four bodies. Preserve the #359 empty embedding_enc on new
+V1 uploads. The old writer's vector is a legacy input case. This peer tests
+client behavior only. Server persistence and mixed-writer convergence remain open.
+
 ## Proposed Windows replay (unexecuted)
 
 Paths below refer to [v0.2.1 memory/src](https://github.com/one-memory/1memory/tree/9878e22672374c6ef9b2bfa2d87919e32d23847d/memory/src).
@@ -83,7 +127,6 @@ Paths below refer to [v0.2.1 memory/src](https://github.com/one-memory/1memory/t
    See `transport/remote.rs:21-131`, `transport/local.rs:140-154` and `sync.rs:46-85`.
    The npm revision's `src/sync.rs:69-85` shares this dirty-clearing behavior.
 
-Verification covered package identity and static source only. Source-to-binary
-reproducibility, guest dependencies, execution, real server compatibility, mixed
-writers, migration and independent replay remain unverified. No downloaded code
-ran, no package was installed and no live profile or production service was used.
+Windows verification covered package identity and static source only.
+Source-to-binary reproducibility, guest dependencies, Windows execution,
+real server compatibility, mixed writers and migration remain unverified.
