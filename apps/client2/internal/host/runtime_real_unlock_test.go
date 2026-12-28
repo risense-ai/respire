@@ -51,7 +51,7 @@ func migrateRealLegacyLibrary(t *testing.T, ctx context.Context, m *Manager, loc
 	if err != nil || !ready.StoreReady || ready.InstanceID != locked.InstanceID || ready.PID != locked.PID || ready.Generation <= locked.Generation {
 		t.Fatalf("explicit migration did not publish a refreshed ready scope: %v", err)
 	}
-	_, profile, account, err := m.startupScope()
+	_, profile, account, err := m.startupScope(ctx)
 	if err != nil || !samePath(profile, ready.DataDir) || account != ready.AccountID {
 		t.Fatalf("migrated serving identity disagrees with refreshed native scope: %v", err)
 	}
