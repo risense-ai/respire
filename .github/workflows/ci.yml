@@ -556,6 +556,32 @@ jobs:
             grep -F 'Error code 1550: SQLITE_CANTOPEN_SYMLINK' "$log"
             echo 'VERIFIED FAIL-FIRST owned SQLite staging: SQLITE_CANTOPEN_SYMLINK (1550)'
           )
+          (
+            source=apps/runtime/crates/storage/src/transport/local/portable.rs
+            saved=$(mktemp "$RUNNER_TEMP/portable-original.XXXXXXXX")
+            cp -- "$source" "$saved"
+            trap 'cp -- "$saved" "$source" && cmp -- "$saved" "$source" || exit 1; rm -f -- "$saved"' EXIT
+            node - "$source" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const path = process.argv[2];
+          const fixed = '        ensure!(\n            (opened.dev(), opened.ino()) == (inspected.dev(), inspected.ino()),\n            "backup source changed while opening"\n        );';
+          const parts = fs.readFileSync(path, 'utf8').split(fixed);
+          assert.equal(parts.length, 2, 'Expected exactly one opened-source inode check');
+          fs.writeFileSync(path, parts.join(''));
+          NODE
+            case_name=transport::local::portable::tests::restore_source_rejects_a_replaced_file_before_copying
+            log="$RUNNER_TEMP/portable-replaced-source-fail-first.log"
+            status=0
+            RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked -p respire_storage --lib "$case_name" -- --exact --test-threads=1 > "$log" 2>&1 || status=$?
+            cat "$log"
+            test "$status" -eq 101
+            grep -Fx 'running 1 test' "$log"
+            grep -Fx "    $case_name" "$log"
+            grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log"
+            grep -F 'assertion failed: restore_source(&source, &inspected).is_err()' "$log"
+            echo 'VERIFIED FAIL-FIRST portable restore: replaced source was admitted'
+          )
           test -z "$(git status --porcelain --untracked-files=no)"
           RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked -p respire_storage --lib transport::local::startup_schema::admission::tests:: -- --test-threads=1
           RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked -p respire_storage --lib transport::local::portable::tests:: -- --test-threads=1
