@@ -117,7 +117,7 @@ func TestRealRuntimeUnlockV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, profile, account, err := m.startupScope()
+	_, profile, account, err := m.startupScope(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -243,20 +243,34 @@ func startupScopePath(path string) (string, error) {
 	}
 }
 
-func (m *Manager) startupScope() (root, profile, account string, err error) {
+func (m *Manager) startupScope(ctx context.Context) (root, profile, account string, err error) {
+	root, profile, err = m.startupPaths(ctx)
+	if err != nil {
+		return
+	}
+	account, err = m.selectedProfileAccount(ctx, profile)
+	return
+}
+
+// Startup obtains serving identity from its pinned native Held/Finish exchange.
+// Resolve only host-owned paths here; no second identity helper or session hint.
+func (m *Manager) startupPaths(ctx context.Context) (root, profile string, err error) {
+	if err = ctx.Err(); err != nil {
+		return
+	}
 	root, err = startupScopePath(m.DataRoot)
 	if err != nil {
 		return
 	}
 	settings, err := readAgentSettingsObject(filepath.Join(root, "client.json"))
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	profile = root
 	if value, present := settings["data_dir"]; present {
 		directory, ok := value.(string)
 		if !ok {
-			return "", "", "", errors.New("Invalid selected startup profile")
+			return "", "", errors.New("Invalid selected startup profile")
 		}
 		if directory != "" {
 			profile = directory
@@ -266,14 +280,14 @@ func (m *Manager) startupScope() (root, profile, account string, err error) {
 	if err != nil {
 		return
 	}
-	account, err = m.selectedProfileAccount(profile)
-	if err != nil {
-		return "", "", "", err
-	}
+	err = ctx.Err()
 	return
 }
 
 func (m *Manager) acquireStartup(ctx context.Context, info InstalledRuntime) (guard *runtimeStartup, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	release, err := m.holdProfile()
 	if err != nil {
 		return nil, err
@@ -292,7 +306,7 @@ func (m *Manager) acquireStartup(ctx context.Context, info InstalledRuntime) (gu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, profile, account, err := m.startupScope()
+	root, profile, err := m.startupPaths(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +394,7 @@ func (m *Manager) acquireStartup(ctx context.Context, info InstalledRuntime) (gu
 	}
 	if held.SchemaVersion != 1 || !runtimeInstanceID.MatchString(held.GuardID) || held.GuardID[14] != '4' || !strings.ContainsRune("89ab", rune(held.GuardID[19])) ||
 		held.HelperPID != uint32(cmd.Process.Pid) || helperBirth == "" || held.HelperBirth != helperBirth ||
-		!samePath(held.InstallationRoot, root) || !samePath(held.Profile, profile) || held.AccountID != account {
+		!samePath(held.InstallationRoot, root) || !samePath(held.Profile, profile) || !validHash(held.AccountID) {
 		return guard, errors.New("Startup held receipt identity mismatch")
 	}
 	if err = verifyHostProcess(HealthInfo{PID: held.HelperPID, Exe: image}); err != nil {

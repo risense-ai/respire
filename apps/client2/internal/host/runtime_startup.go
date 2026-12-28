@@ -46,18 +46,19 @@ func (m *Manager) startWithStartupControl(ctx context.Context, info InstalledRun
 	}
 	defer func() { err = errors.Join(err, guard.Close()) }()
 	held := guard.Held()
+	ctx = guard.workCtx
 	return m.startDetachedComplete(guard.workCtx, info, func(h HealthInfo) error {
 		if err := m.verifyRuntimeSelection(info); err != nil {
 			return err
 		}
-		root, profile, account, err := m.startupScope()
+		root, profile, err := m.startupPaths(ctx)
 		if err != nil {
 			return err
 		}
-		if !samePath(root, held.InstallationRoot) || !samePath(profile, held.Profile) || account != held.AccountID {
+		if !samePath(root, held.InstallationRoot) || !samePath(profile, held.Profile) {
 			return errors.New("Startup scope changed while exclusion was held")
 		}
-		if err := m.verifyScopedRuntimeOwner(ctx, h, info, profile, account); err != nil {
+		if err := m.verifyScopedRuntimeOwner(ctx, h, info, profile, held.AccountID); err != nil {
 			return err
 		}
 		image, err := canonicalSessionDirectory(filepath.Join(m.runtimeDir(info.Version), runtimeBinary()))

@@ -59,7 +59,7 @@ func TestRealRuntimeLocalLibraryIdentity(t *testing.T) {
 	expected := controlDigest([]byte("local"))
 	verify := func() HealthInfo {
 		t.Helper()
-		root, profile, account, err := m.startupScope()
+		root, profile, account, err := m.startupScope(ctx)
 		if err != nil || account != expected {
 			t.Fatalf("native serving account: %s, %v", account, err)
 		}

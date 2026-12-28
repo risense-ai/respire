@@ -225,7 +225,7 @@ func cleanupRealRuntime(t *testing.T, m *Manager, info InstalledRuntime) {
 		return
 	}
 	defer process.Release()
-	_, profile, account, err := m.startupScope()
+	_, profile, account, err := m.startupScope(ctx)
 	if err == nil {
 		err = m.verifyScopedRuntimeOwner(ctx, health, info, profile, account)
 	}
@@ -285,7 +285,7 @@ func TestRealRuntimeColdLaunch(t *testing.T) {
 		t.Fatalf("real cold launch NOT accepted: %v", err)
 	}
 	health := m.directRuntime
-	root, profile, account, err := m.startupScope()
+	root, profile, account, err := m.startupScope(ctx)
 	if err != nil || !samePath(root, m.DataRoot) {
 		t.Fatalf("scope: %s, %v", root, err)
 	}

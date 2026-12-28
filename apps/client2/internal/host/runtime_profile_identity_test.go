@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // Legacy-only projection for the copied test executable, never host admission.
@@ -53,6 +54,18 @@ func profileIdentityFixture() int {
 	held := runtimeProfileIdentity{1, request.InstallationRoot,
 		request.Profile, account, uint32(os.Getpid()), birth}
 	mode := os.Getenv("RESPIRE_TEST_PROFILE_IDENTITY")
+	if err := writeJSON(filepath.Join(request.InstallationRoot, "fixture-profile-identity.json"),
+		map[string]int{"pid": os.Getpid()}); err != nil {
+		return 8
+	}
+	if mode == "wait" {
+		for {
+			if _, err := os.Stat(filepath.Join(request.InstallationRoot, "fixture-profile-release")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	switch mode {
 	case "schema":
 		held.SchemaVersion++

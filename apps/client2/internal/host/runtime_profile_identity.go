@@ -22,13 +22,24 @@ type runtimeProfileIdentity struct {
 
 // Runtime verifies the local catalog and SQLite owner. Session hints cannot
 // substitute for serving identity. This fixed read issues no launch authority.
-func (m *Manager) runtimeProfileAccount(ctx context.Context, image, digest, root, profile string) (string, error) {
+func (m *Manager) runtimeProfileAccount(ctx context.Context, image, digest, root, profile string) (account string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	defer func() {
+		if err != nil && ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			err = errors.Join(err, ctx.Err())
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	actual, err := fileHash(image)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err != nil || actual != digest {
 		return "", errors.New("Runtime identity image mismatch")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	birth, err := hostControlBirth(ctx)
 	if err != nil {
 		return "", err
@@ -94,21 +105,36 @@ func (m *Manager) runtimeProfileAccount(ctx context.Context, image, digest, root
 		!samePath(held.InstallationRoot, root) || !samePath(held.Profile, profile) {
 		return "", errors.New("Runtime profile identity response mismatch")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	actual, err = fileHash(image)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err != nil || actual != digest {
 		return "", errors.New("Runtime identity image changed")
 	}
 	return held.AccountID, nil
 }
 
-func (m *Manager) selectedProfileAccount(profile string) (string, error) {
+func (m *Manager) selectedProfileAccount(ctx context.Context, profile string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	info, err := m.Installed()
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := m.verifyRuntimeSelection(info); err != nil {
 		return "", err
 	}
-	return m.runtimeProfileAccount(context.Background(), filepath.Join(m.runtimeDir(info.Version), runtimeBinary()),
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return m.runtimeProfileAccount(ctx, filepath.Join(m.runtimeDir(info.Version), runtimeBinary()),
 		info.SHA256, m.DataRoot, profile)
 }

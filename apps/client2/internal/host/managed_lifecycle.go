@@ -61,7 +61,7 @@ func (m *Manager) stopSelectedDetached(ctx context.Context, h HealthInfo) error 
 	if err := m.verifyRuntimeSelection(selected); err != nil {
 		return err
 	}
-	_, profile, account, err := m.startupScope()
+	_, profile, account, err := m.startupScope(ctx)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (m *Manager) stopOwnedDetached(ctx context.Context, h HealthInfo) error {
 	if err := m.verifyInstalled(running); err != nil {
 		return err
 	}
-	_, profile, account, err := m.startupScope()
+	_, profile, account, err := m.startupScope(ctx)
 	if err != nil {
 		return err
 	}

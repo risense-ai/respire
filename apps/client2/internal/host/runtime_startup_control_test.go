@@ -79,6 +79,8 @@ func startupControlFixture() int {
 	case "bad-profile":
 		held.Profile = filepath.Join(request.Profile, "other")
 	case "bad-account":
+		held.AccountID = "invalid"
+	case "wrong-account":
 		held.AccountID = strings.Repeat("0", 64)
 	case "bad-root":
 		held.InstallationRoot = filepath.Dir(request.InstallationRoot)
