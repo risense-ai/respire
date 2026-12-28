@@ -266,11 +266,22 @@ pub(in crate::runtime_http::v1::operations) async fn check_worker(
         assert_eq!(std::fs::read(&target.path)?, bytes);
         assert_eq!(std::fs::read(&gated.path)?, bytes);
     }
+    respire_app::auth::clear_runtime_session()?;
+    let mut offline = resource(root.join("offline.onnx"), bytes);
+    offline.download = offline.download.map(|s| s.replace("weights.onnx", "offline.onnx"));
+    let completed = accept(vec![offline.clone()]).await?;
+    wait(completed, "completed").await?;
+    assert_eq!(std::fs::read(&offline.path)?, bytes);
+    std::fs::remove_file(&offline.path)?;
     let mut held = resource(root.join("held.onnx"), bytes);
     held.download = held.download.map(|s| s.replace("weights.onnx", "held.onnx"));
     let revoked = accept(vec![held.clone()]).await?;
-    wait(revoked, "running").await?;
+    wait(revoked.clone(), "running").await?;
     respire_app::auth::clear_runtime_session()?;
+    // Cloud logout retains local work; a different serving owner revokes it.
+    wait(revoked, "running").await?;
+    let replacement = tempfile::tempdir()?;
+    respire_app::service::install_runtime_profile(replacement.path().canonicalize()?);
     tokio::time::timeout(Duration::from_secs(5), async {
         while crate::rpc_serve::model_switch_running() {
             tokio::time::sleep(Duration::from_millis(5)).await;

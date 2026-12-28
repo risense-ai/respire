@@ -119,15 +119,26 @@ fn corrupt_oversized_and_linked_records_fail_closed() -> Result<()> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            // The system-created compatibility junction is a read-only fixture.
-            let home = std::env::var_os("USERPROFILE").context("Windows user profile")?;
-            let junction = std::path::PathBuf::from(home).join("Application Data");
-            assert_ne!(fs::symlink_metadata(&junction)?.file_attributes() & 0x400, 0);
-            std::env::set_var("RSRS_DATA_DIR", junction);
+            let runtime = path.parent().context("fixture runtime directory")?;
+            let profile = runtime.parent().context("fixture profile")?;
+            let target = profile.join("real-runtime");
+            fs::write(&path, &valid)?;
+            fs::rename(runtime, &target)?;
+            let output = std::process::Command::new("cmd.exe")
+                .current_dir(profile)
+                .args(["/d", "/c", "mklink", "/j", "runtime", "real-runtime"])
+                .output()?;
+            anyhow::ensure!(output.status.success(), "could not create fixture junction: {output:?}");
+            assert_ne!(fs::symlink_metadata(runtime)?.file_attributes() & 0x400, 0);
+            assert!(matches!(reset_lan_token(), Err(TokenManageError::Internal(_))));
+            assert!(matches!(revoke_lan_token(), Err(TokenManageError::Internal(_))));
+            assert_eq!(fs::read(target.join("lan_token.hash"))?, valid);
         }
         let error = require_lan_token_configured().expect_err("linked record");
         assert!(error.to_string().contains("symlink") || error.to_string().contains("reparse point"));
         assert!(verify_lan_token(&token).is_none());
+        #[cfg(windows)]
+        fs::remove_dir(path.parent().context("fixture junction")?)?;
         Ok(())
     })
 }

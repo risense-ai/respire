@@ -91,18 +91,36 @@ fn readiness_requires_current_loopback_bearer() -> Result<()> {
             }
             let root = respire_app::service::data_dir();
             assert!(!root.join("session.json").try_exists()?);
+            let local = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
+            assert!(local["account_id"].is_string());
             fs::write(root.join("session.json"), br#"{"user":"other"}"#)?;
             let changed = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
             assert_eq!(changed["readiness"]["sync"], "unbound");
+            assert_eq!(changed["account_id"], local["account_id"]);
             for malformed in ["{", "null", "[]"] {
                 fs::write(root.join("session.json"), malformed)?;
                 let offline = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
                 assert_eq!(offline["readiness"]["local"], "ready");
                 assert_eq!(offline["readiness"]["sync"], "unbound");
-                assert_ne!(offline["account_id"], changed["account_id"]);
+                assert_eq!(offline["account_id"], local["account_id"]);
             }
             fs::remove_file(root.join("session.json"))?;
-            respire_app::service::install_runtime_profile(root.join("different-owner"));
+            let connection = rusqlite::Connection::open(respire_app::service::database_path(&root)?)?;
+            let receipt: String = connection.query_row(
+                "SELECT value FROM meta WHERE key='preview.store.scope.v1'", [], |row| row.get(0),
+            )?;
+            let mut foreign: Value = serde_json::from_str(&receipt)?;
+            foreign["scope"]["owner"] = json!("different-owner");
+            connection.execute("UPDATE meta SET value=? WHERE key='preview.store.scope.v1'", [foreign.to_string()])?;
+            assert!(respire_app::auth::profile_identity(&root).is_err());
+            connection.execute("UPDATE meta SET value=? WHERE key='preview.store.scope.v1'", [&receipt])?;
+            drop(connection);
+            let restored = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 200).await?;
+            assert_eq!(restored["account_id"], local["account_id"]);
+            assert_eq!(restored["readiness"], local["readiness"]);
+            let replacement = root.join("different-owner");
+            fs::create_dir(&replacement)?;
+            respire_app::service::install_runtime_profile(replacement);
             let mismatch = payload(send(&app, route, LOOPBACK, &headers, Body::empty()).await?, 503).await?;
             assert!(mismatch.get("readiness").is_none());
             assert!(mismatch.get("account_id").is_none());

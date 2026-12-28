@@ -225,8 +225,18 @@ async fn check_memory_isolation(app: &Router, alpha: &str, beta: &str, local: bo
     if local {
         check_active_recall(app, alpha, beta, &alpha_entry, &beta_entry, &default).await?;
     } else {
-        let refusal = send(app, "PATCH", &format!("{BASE}/{beta}"), Some(TOKEN),
-            Some(json!({"name":"must not rename on unproved restore", "active":true}))).await?;
+        // Conversion proves the original local owner independently of cloud hints.
+        let selected = send(app, "PATCH", &format!("{BASE}/{beta}"), Some(TOKEN),
+            Some(json!({"active":true}))).await?;
+        assert_eq!(json_response(selected, StatusCode::OK).await?,
+            json!({"id":beta,"name":"offline beta","role":"owner","active":true}));
+        let restored = send(app, "PATCH", &format!("{BASE}/main"), Some(TOKEN),
+            Some(json!({"active":true}))).await?;
+        assert_eq!(json_response(restored, StatusCode::OK).await?,
+            json!({"id":"main","name":"main","role":"owner","active":true}));
+        // The original is not a mutable device catalog member, even when verified.
+        let refusal = send(app, "PATCH", &format!("{BASE}/main"), Some(TOKEN),
+            Some(json!({"name":"must not rename original", "active":true}))).await?;
         assert_eq!(refusal.headers()[header::CONTENT_TYPE], "application/problem+json");
         let refusal = json_response(refusal, StatusCode::CONFLICT).await?;
         assert_eq!(refusal["code"], "original_space_not_verified");
