@@ -6,9 +6,10 @@ This ledger records draft observations. Issue acceptance follows acceptance.md.
 ## Branch and execution boundary
 
 - Main source is 67d1dac, including merged #359 at 410c3cc.
-- Remote Preview currently contains baseline and planning evidence at aff115b.
-- Private combined work is in task/candidate. Per-issue work and independent
-  review use separate worktrees. No product candidate has been released.
+- Remote Preview currently contains baseline and planning evidence at 5893ae5.
+- Combined work is in task/candidate and draft PR #414, whose base is Preview.
+  Per-issue work and independent review use separate worktrees. The qualification
+  branch is task/plaintext-preview-qualification. No product release was published.
 - All observed Runtime and database operations use disposable synthetic profiles
   and owned loopback services. Production equivalence remains an external input.
 - Main thread and new workers use GPT-6.1 Sol with Medium effort after the user
@@ -20,11 +21,27 @@ This ledger records draft observations. Issue acceptance follows acceptance.md.
 | --- | --- | --- |
 | M20 | #361 inventory, #362 readers and #365 frozen budgets accepted. #359, Windows historic clients and disconnected Linux V1 writer exercised. | #363 active deployment artifact and effective configuration unknown. #364 and #366 cannot receive unconditional baseline acceptance. |
 | M21 | Structured CRUD, ordered import links, reversible deletion, permanent clearing, witness and keyless recall have focused passing checks. | Exact combined-head independent #374 replay and final lifecycle rerun. |
-| M22 | Version snapshots, delayed receipts, epoch archives, conflict decisions and restoration exercised. | Independent #380 audit on 7b3c2ce and pending-purge regression rerun. |
+| M22 | Version snapshots, delayed receipts, epoch archives, conflict decisions and restoration exercised. | Independent #380 review on 7b3c2ce passed 87 targeted checks and 16 independent SQL assertions on Windows synthetic data. Complete gate and final-head rerun remain open. |
 | M23 | Independent #387 review on db08852 passed 37 targeted checks and three transport modes against fb370b2. Later combined egress suite passed 21 cases. | Actual Runtime switching during single-record fallback, packaged matrix, prerequisite and deployment qualification. |
 | M24 | Frozen #359 comparison and Windows storage recovery receipts described below. Independent #397 found no loss in its synthetic ledger but its exact test build failed. | Corrected import is present in 7b3c2ce. Exact-head native audit, multi-store admission and supported-platform coverage remain open. |
-| M25 | Actual isolated CLI and MCP CRUD, mutual reads and recall; failed explicit sync preserved local reads. Bilingual Client2 and detached snapshot drafts exercised. | Child binding through actual HTTP, coordinated structured backup restore, model-switch regressions, final UI/runtime integration. |
+| M25 | Actual isolated CLI and MCP CRUD, mutual reads and recall; failed explicit sync preserved local reads. Bilingual Client2 and detached snapshot drafts exercised. | Draft fixes for coordinated structured backup restore, keyless shadow/non-shadow model switching and explicit native fixture creation are integrated through a6a50da. Independent review, child-binding follow-up and final UI/runtime integration remain open. |
 | M26 | Three #359/Preview transport rehearsals and three dual-client recovery tests. Five captured server sinks and separate Client2 telemetry fixture had zero body-tail marker matches. | Field-complete privacy captures, package/platform qualification, all frozen resource caps, independent #411 and recommendation #412. |
+
+## Native CI checkpoint
+
+The first dispatched native CI ran 21aa4d0 before rebasing the candidate onto
+Preview 5893ae5. Run 52268629046 completed with failure. Core, CLI, Client2,
+contracts, installer and four native owner-credential jobs succeeded. Linux x64
+and ARM64 App suites each had 289 passed, two failed and two ignored tests.
+
+The observed failures were test-file panic-guard classification, a YAML scalar
+unsupported by the minimal Mock parser, missing Mock library routes, implicit
+legacy initialization in owner-handshake fixtures and two Unix tests applying
+private-snapshot checks to ordinary live databases. Focused corrections are
+integrated through a6a50da. Repository verification at that head passed 94 checks,
+with one skip, and the source line ratchet. A new full native run is
+required. Mac ARM jobs were cancelled and have no passing receipt from this run.
+No native failure is waived by the Windows targeted evidence.
 
 ## Frozen conversion receipt
 
