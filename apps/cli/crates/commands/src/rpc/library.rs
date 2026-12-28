@@ -2,6 +2,7 @@
 use super::*;
 use crate::output::{ResultEnvelope, Status};
 use anyhow::ensure;
+use sha2::{Digest, Sha256};
 use respire_runtime_sdk::types::{
     LocalLibraryDestination, RuntimeReadinessLocal, RuntimeReadinessMigration,
 };
@@ -29,6 +30,7 @@ pub fn create_library(endpoint: &Path, profile: &Path) -> Result<ResultEnvelope>
         "confirmed profile differs from Runtime endpoint"
     );
     let token = read_token()?.context("existing local Runtime bearer required")?;
+    let process = runtime_process_identity(owner.pid)?;
     let client = api::client_with_timeout(
         &format!("http://{address}"),
         Some(token),
@@ -37,7 +39,7 @@ pub fn create_library(endpoint: &Path, profile: &Path) -> Result<ResultEnvelope>
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let discover = || -> Result<_> {
+    let discover = |expected: &respire_protocol::RuntimeRequestScope| -> Result<_> {
         let health = runtime
             .block_on(openapi_health(&client, Some(&scope.instance_id)))?
             .context("Runtime discovery unavailable")?;
@@ -45,7 +47,11 @@ pub fn create_library(endpoint: &Path, profile: &Path) -> Result<ResultEnvelope>
             health.capabilities.iter().any(|cap| cap == "readiness.v1"),
             "Runtime readiness required"
         );
-        readiness::verify_readiness(&health, &scope, owner.pid)?;
+        ensure!(runtime_process_identity(owner.pid)? == process, "Runtime process changed during creation");
+        let expected = if health.readiness.as_ref().is_some_and(|state| state.local == RuntimeReadinessLocal::Ready) {
+            expected
+        } else { &scope };
+        readiness::verify_readiness(&health, expected, owner.pid)?;
         let data_dir = health.data_dir.context("missing profile")?;
         ensure!(
             fs::canonicalize(&data_dir)? == fs::canonicalize(profile)?,
@@ -57,7 +63,7 @@ pub fn create_library(endpoint: &Path, profile: &Path) -> Result<ResultEnvelope>
             health.capabilities,
         ))
     };
-    let (data_dir, state, capabilities) = discover()?;
+    let (data_dir, state, capabilities) = discover(&scope)?;
     ensure!(
         capabilities.iter().any(|cap| cap == "library.create.v1")
             && state.local == RuntimeReadinessLocal::Uninitialized
@@ -69,9 +75,16 @@ pub fn create_library(endpoint: &Path, profile: &Path) -> Result<ResultEnvelope>
         instance_id: scope.instance_id.clone(),
         generation: scope.generation,
     };
+    // Explicit fresh creation publishes the local owner and advances exactly
+    // one generation. Ordinary discovery continues to require its original scope.
+    let created = respire_protocol::RuntimeRequestScope {
+        account_id: hex::encode(Sha256::digest(b"local")),
+        instance_id: scope.instance_id.clone(),
+        generation: scope.generation.checked_add(1).context("Runtime generation exhausted")?,
+    };
     let reply = runtime.block_on(client.create_local_library(&target));
     // A dropped connection can follow a committed write. Observe once, never replay.
-    let refreshed = discover()
+    let refreshed = discover(&created)
         .ok()
         .filter(|(path, _, _)| path == &target.data_dir);
     let local = refreshed.as_ref().map(|(_, state, _)| &state.local);

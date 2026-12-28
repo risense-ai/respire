@@ -16,6 +16,9 @@ read access to the library or a portable backup can read them.
 The running local Runtime must publish its endpoint, accept the existing
 loopback bearer and report an uninitialized library with `readiness.v1` and
 `library.create.v1`. After an uncertain reply the CLI checks health once.
+Confirmation accepts only the expected local owner and next generation on the
+same Runtime process, instance and profile, using the original loopback bearer.
+Lost replies remain unconfirmed and are never replayed automatically.
 Review `summary.local` and the selected profile before issuing another write.
 
 ### Preview backups and external SQLite readers
