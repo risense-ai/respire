@@ -370,3 +370,94 @@ fn unbound_changes_leave_pending_work_intact() -> Result<()> {
     assert_eq!(store.all_dirty()?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn manual_purge_of_dirty_migrated_record_retains_pending_history() -> Result<()> {
+    use crate::transport::local::{PreviewBinding, PreviewUpgrade, StoreScope};
+    use crate::{MemoryEngine, SessionKeys};
+
+    for deleted in [false, true] {
+        let dir = tempfile::tempdir()?;
+        #[cfg(windows)]
+        let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(
+            dir.path(),
+        )?;
+        #[cfg(not(windows))]
+        let root = dir.path().canonicalize()?;
+        let path = root.join("library.db");
+        let keys = SessionKeys::from_urk([12; 32])?;
+        let record = LocalRecord {
+            id: "entry".into(),
+            user: "owner".into(),
+            updated_at: OLD.into(),
+            deleted,
+            payload: serde_json::from_value(json!({
+                "kind":"context","tags":"","title":"original","content":"retained original",
+                "user":"owner","computer":"fixture","project":"","parent_id":"",
+                "updated_at":OLD,"created_at":OLD
+            }))?,
+        };
+        let blob = MemoryEngine::seal_record(&keys, record)?;
+        let legacy = LocalStore::open(&path)?;
+        assert!(legacy.put_inner(&blob, true)?);
+        drop(legacy);
+        LocalStore::upgrade_preview(
+            &path,
+            |_| {
+                Ok(PreviewUpgrade {
+                    keys: &keys,
+                    backup_budget: u64::MAX,
+                    binding: PreviewBinding::Bound { epoch: None },
+                    uncaptured: &[],
+                })
+            },
+            |_, _| Ok(()),
+        )?;
+        let store = LocalStore::open_existing(&path)?;
+        store.install_store_scope(
+            &StoreScope {
+                installation: root.clone(),
+                profile: root,
+                database: path.canonicalize()?,
+                generation: uuid::Uuid::new_v4().to_string(),
+                space: "parent".into(),
+                owner: "owner".into(),
+            },
+            Some("synthetic"),
+        )?;
+        derivatives(&store, "entry")?;
+        let before = store.outgoing()?;
+        assert_eq!(before.len(), 1);
+        assert!(store.purge_memory_exact("entry")?);
+        assert!(store.read_record("entry")?.is_none());
+        let after = store.outgoing()?;
+        assert_eq!(after.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&after[..1])?,
+            serde_json::to_value(&before)?
+        );
+        assert_eq!(
+            after[1].parent_op_id.as_deref(),
+            Some(before[0].op_id.as_str())
+        );
+        assert!(after[1].blob.deleted);
+        assert!(after[1].blob.ciphertext.is_empty() && after[1].blob.nonce.is_empty());
+        assert_eq!(store.all_dirty()?.len(), 1);
+        assert!(store.witness_verify()?.intact);
+        let revision = store.memory_revision()?;
+        assert!(store.purge_memory_exact("entry")?);
+        assert_eq!(store.memory_revision()?, revision);
+        assert_eq!(
+            serde_json::to_value(store.outgoing()?)?,
+            serde_json::to_value(&after)?
+        );
+        drop(store);
+        let reopened = LocalStore::open_existing(&path)?;
+        assert!(reopened.read_record("entry")?.is_none());
+        assert_eq!(
+            serde_json::to_value(reopened.outgoing()?)?,
+            serde_json::to_value(after)?
+        );
+    }
+    Ok(())
+}

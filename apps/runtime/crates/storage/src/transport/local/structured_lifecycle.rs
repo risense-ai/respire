@@ -151,7 +151,7 @@ impl LocalStore {
         let stamp = manual.then(|| self.edit_stamp(id)).transpose()?;
         // Updating deleted also runs clear_deleted_retrieval for chunks and generations.
         self.connection.execute(
-            "UPDATE memories SET deleted=1, updated_at=coalesce(?2, updated_at),
+            "UPDATE memories SET deleted=1, dirty=0, updated_at=coalesce(?2, updated_at),
              ciphertext='', nonce='', embedding_enc='', embedding=NULL, recall_count=0,
              content=NULL, payload_user=NULL, payload_updated_at=NULL, content_head='',
              title='', kind='', tags='', project='', computer='', created_at='', parent_id='',
