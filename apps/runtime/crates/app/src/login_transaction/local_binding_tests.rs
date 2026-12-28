@@ -3,6 +3,9 @@ use respire_protocol::credentials::CREDENTIAL_SCHEMA_V;
 use serde_json::json;
 use std::path::Path;
 
+#[path = "local_binding_device_tests.rs"]
+mod device;
+
 struct Reset;
 impl Drop for Reset {
     fn drop(&mut self) {

@@ -40,6 +40,18 @@ pub struct Worker {
 pub struct InitialPull(Worker, RemoteConfig);
 pub struct PulledHeads(Worker, HashSet<String>);
 
+/// Cloud authority ended; the local library and its operation receipts remain valid.
+#[derive(Debug)]
+pub struct ScopeChanged;
+
+impl std::fmt::Display for ScopeChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("selected sync authority changed")
+    }
+}
+
+impl std::error::Error for ScopeChanged {}
+
 /// The existing CLI and background workers own a separate connection. Verify
 /// its binding under the same selection fence at every storage and send boundary.
 pub struct BoundSync<'a> {
@@ -106,9 +118,9 @@ impl Selection<'_> {
                 && !Uuid::parse_str(&self.published.instance_id)?.is_nil(),
             "published owner changed"
         );
-        let (epoch, account, config) = auth::sync_session(&profile)?;
+        let (epoch, account, config) = auth::sync_session(&profile).context(ScopeChanged)?;
         ensure!(owner == account || (owner == "local" && self.selected.space == "parent"),
-            "sync owner changed");
+            ScopeChanged);
         let bound = self.store.bound_to(self.selected, &account, &config.address)?;
         action(
             Worker {
@@ -208,7 +220,7 @@ impl InitialPull {
 impl PulledHeads {
     pub fn publish(self, current: &Selection<'_>) -> Result<usize> {
         current.checked(|live, _, _| {
-            ensure!(live == self.0, "stale initial pull");
+            ensure!(live == self.0, ScopeChanged);
             service::ensure_writable()?;
             current
                 .store
@@ -220,7 +232,7 @@ impl PulledHeads {
 impl Worker {
     pub fn validate_binding(&self, current: &Selection<'_>) -> Result<()> {
         current.checked(|live, bound, _| {
-            ensure!(!bound && live == *self, "stale binding");
+            ensure!(!bound && live == *self, ScopeChanged);
             service::ensure_writable()
         })
     }
@@ -228,7 +240,7 @@ impl Worker {
     pub fn sync_local<T>(&self, current: &Selection<'_>,
         action: impl FnOnce(crate::sync::SyncLocal<'_>) -> Result<T>) -> Result<T> {
         self.apply(current, |store| {
-            let keys = auth::sync_keys(&self.scope.profile, self.epoch)?;
+            let keys = auth::sync_keys(&self.scope.profile, self.epoch).context(ScopeChanged)?;
             action(crate::sync::SyncLocal::new(store, &keys))
         })
     }
@@ -237,14 +249,14 @@ impl Worker {
     /// releases the publication fence before waiting for a reply.
     pub fn validate_send(&self, current: &Selection<'_>) -> Result<()> {
         current.checked(|live, bound, _| {
-            ensure!(bound && live == *self, "stale sync sender");
+            ensure!(bound && live == *self, ScopeChanged);
             service::ensure_writable()
         })
     }
 
     pub fn before_send(&self, current: &Selection<'_>) -> Result<RemoteTransport> {
         current.checked(|live, bound, config| {
-            ensure!(bound && live == *self, "stale sync sender");
+            ensure!(bound && live == *self, ScopeChanged);
             Ok(RemoteTransport::scoped(config))
         })
     }
@@ -257,7 +269,7 @@ impl Worker {
         commit: impl FnOnce(&LocalStore) -> Result<T>,
     ) -> Result<T> {
         current.checked(|live, bound, _| {
-            ensure!(bound && live == *self, "stale sync receipt");
+            ensure!(bound && live == *self, ScopeChanged);
             service::ensure_writable()?;
             commit(current.store)
         })
@@ -265,7 +277,7 @@ impl Worker {
 
     pub fn expired(&self, current: &Selection<'_>) -> Result<()> {
         current.checked(|live, _, _| {
-            ensure!(live == *self, "stale session expiry");
+            ensure!(live == *self, ScopeChanged);
             auth::clear_selected_session(Some(self.epoch))
         })
     }

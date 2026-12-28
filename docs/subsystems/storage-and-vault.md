@@ -46,7 +46,18 @@ must supply its live selection under the identity fence at worker admission,
 send and receipt application. Network waits happen outside that fence.
 See [storage cases](../../apps/runtime/crates/storage/src/transport/local/store_scope_tests.rs)
 and [loopback cases](../../apps/runtime/crates/app/src/login_transaction/local_binding_tests.rs).
-Verified handoff and dispatcher integration remain pending.
+The Preview HTTP sync draft resolves the active child through the existing
+owner receipt and lease on every dispatch. A child trigger must name its exact
+active ID; admission captures that child's outgoing boundary. Workers recheck
+publication, worker generation, store generation and login epoch before send or
+local application. Cloud expiry or logout cancels sync without revoking the
+local REST scope, operation receipt or terminal SSE event. [Migrated-child cases](../../apps/runtime/crates/app/src/login_transaction/local_binding_device_tests.rs)
+and [HTTP cases](../../apps/runtime/crates/commands/src/runtime_http/v1/operations/sync_child_tests.rs)
+cover this draft. Readiness and selection-route qualification remain with
+#400/#403. Independent prerequisite and integration gates remain open.
+Legacy discovery hints and native expected-account reconciliation remain a
+separate follow-up, including corrupt sessions and fresh owner `local`.
+This migrated-child draft does not enable binding fresh children owned by `local`.
 
 ### Preview external SQL readers
 

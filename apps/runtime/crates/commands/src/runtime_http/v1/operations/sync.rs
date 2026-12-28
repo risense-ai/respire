@@ -10,9 +10,13 @@ use anyhow::Result;
 use axum::{http::StatusCode, response::Response};
 use respire_app::{
     sync::{self, SyncAccess, SyncLocal},
-    login_transaction::local_binding::{InitialPull, Selection, Worker},
+    login_transaction::local_binding::{InitialPull, ScopeChanged, Selection, Worker},
 };
 use serde::Deserialize;
+
+#[cfg(test)]
+#[path = "sync_child_tests.rs"]
+mod child_tests;
 
 #[derive(Deserialize)]
 pub(super) struct Trigger {
@@ -22,14 +26,14 @@ pub(super) struct Trigger {
 
 fn selected<T>(ctx: &LibraryContext<'_>, action: impl FnOnce(&Selection<'_>) -> Result<T>) -> Result<T> {
     use sha2::{Digest, Sha256};
-    anyhow::ensure!(ctx.library.active_device_space(ctx.ownership)?.is_none(), "active device-only space");
-    let scope = ctx.library.local_scope().ok_or_else(|| anyhow::anyhow!("missing local authority"))?;
     let publication = respire_protocol::runtime::RuntimeRequestScope {
         account_id: hex::encode(Sha256::digest(ctx.scope.account.as_bytes())),
         instance_id: ctx.scope.instance.to_string(),
         generation: ctx.scope.generation,
     };
-    action(&Selection { ownership: ctx.ownership, store: ctx.store, selected: scope, published: &publication })
+    ctx.library.with_selected_local_store(ctx.ownership, ctx.store, |store, scope| {
+        action(&Selection { ownership: ctx.ownership, store, selected: scope, published: &publication })
+    })
 }
 
 enum Admission {
@@ -42,19 +46,35 @@ pub(super) async fn enqueue(
     request: Option<Trigger>,
 ) -> V1Result<Response> {
     rest_dispatch::submit(scope, Access::Write, move |ctx| {
-        // Device-local content never reaches the profile's remote transport.
         let bind = request.as_ref().and_then(|r| r.bind_account_id.as_deref());
-        reads::check_space(ctx, request.as_ref().and_then(|r| r.space_id.clone()))?;
+        let requested = request.as_ref().and_then(|r| r.space_id.as_deref());
         check_mode()?;
         let admission = selected(ctx, |selection| {
+            if requested.is_none() && selection.selected.space != "parent" {
+                return Ok(Err(Problem::new(StatusCode::CONFLICT, "space_operation_unavailable",
+                    "This operation requires an explicit active space")));
+            }
+            let expected = if selection.selected.space == "parent" {
+                reads::space_id(ctx).map_err(|_| anyhow::anyhow!("parent space unavailable"))?
+            } else {
+                selection.selected.space.clone()
+            };
+            if selection.selected.space == "parent" && requested.is_some_and(|id| id != expected) {
+                return Ok(Err(Problem::new(StatusCode::NOT_FOUND, "space_not_found", "Space not found")));
+            }
+            anyhow::ensure!(
+                requested == Some(expected.as_str())
+                    || (requested.is_none() && selection.selected.space == "parent"),
+                "explicit active space required"
+            );
             if let Some(account) = bind {
                 anyhow::ensure!(ctx.scope.is_local(), "local confirmation required");
                 if let Some(pull) = selection.begin_binding(account)? {
-                    return Ok(Admission::Bind(pull));
+                    return Ok(Ok(Admission::Bind(pull)));
                 }
             }
-            Ok(Admission::Bound(selection.admit_worker()?, ctx.store.outgoing_boundary()?))
-        }).map_err(|_| Problem::new(StatusCode::CONFLICT, "sync_unconfigured", "Remote sync is unavailable"))?;
+            Ok(Ok(Admission::Bound(selection.admit_worker()?, selection.store.outgoing_boundary()?)))
+        }).map_err(|_| Problem::new(StatusCode::CONFLICT, "sync_unconfigured", "Remote sync is unavailable"))??;
         let job = state::registry().begin(ctx.scope.clone(), "sync")?;
         let receipt = transport::json_response(StatusCode::ACCEPTED, job.accepted()?)?;
         crate::rpc_serve::enqueue_v1_sync(PendingSync {
@@ -97,7 +117,7 @@ impl PendingSync {
             let (worker, boundary) = match self.admission {
                 Admission::Bound(worker, boundary) => (worker, boundary),
                 Admission::Bind(pull) => {
-                    let control = DispatchSync(&self.job, pull.worker());
+                    let control = DispatchSync(&self.job, pull.worker(), self.generation);
                     let heads = control.handle_expiry(pull.pull(|| control.dispatch(Worker::validate_binding)))?;
                     control.dispatch(move |_, selection| {
                         heads.publish(selection)?;
@@ -105,12 +125,14 @@ impl PendingSync {
                     })?
                 }
             };
-            let control = DispatchSync(&self.job, worker);
+            let control = DispatchSync(&self.job, worker, self.generation);
             let remote = control.dispatch(|worker, selection| worker.before_send(selection))?;
             let result = sync::sync_with_access(&remote, &control, Some(boundary));
             control.handle_expiry(result)
         })();
-        let cancelled = result.as_ref().is_err_and(|error| error.is::<Cancelled>());
+        let cancelled = result.as_ref().is_err_and(|error| {
+            error.is::<Cancelled>() || error.is::<ScopeChanged>()
+        });
         crate::sync_flow::record_sync_result(self.generation, (!cancelled).then_some(&result));
         match result {
             Ok(stats) => {
@@ -145,12 +167,13 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-struct DispatchSync<'a>(&'a Job, Worker);
+struct DispatchSync<'a>(&'a Job, Worker, usize);
 
 impl DispatchSync<'_> {
     fn handle_expiry<T>(&self, result: Result<T>) -> Result<T> {
         if result.as_ref().is_err_and(|e| e.is::<respire_app::transport::remote::SyncExpired>()) {
             self.dispatch(Worker::expired)?;
+            return Err(ScopeChanged.into());
         }
         result
     }
@@ -160,9 +183,12 @@ impl DispatchSync<'_> {
     ) -> Result<T> {
         let worker = self.1.clone();
         let entry = self.0.entry();
+        let generation = self.2;
         rest_dispatch::submit_sync(self.0.scope().clone(), move |ctx| {
             check_mode()?;
-            if entry.cancelled()? { return Ok(Err(Cancelled.into())); }
+            if entry.cancelled()? || crate::rpc_worker::global_generation() != generation {
+                return Ok(Err(Cancelled.into()));
+            }
             Ok(selected(ctx, |selection| action(&worker, selection)))
         }).map_err(|_| anyhow::anyhow!("sync admission unavailable"))?
     }
@@ -196,7 +222,7 @@ impl SyncAccess for DispatchSync<'_> {
     }
 
     fn begin_epoch(&self, epoch: String) -> Result<bool> {
-        let generation = crate::rpc_worker::sync_generation();
+        let generation = self.2;
         self.local(move |local| {
             let requeued = local.begin_epoch(&epoch)?;
             if requeued {

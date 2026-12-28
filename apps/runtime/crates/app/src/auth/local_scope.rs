@@ -136,6 +136,28 @@ impl LocalParent {
 }
 
 impl RuntimeLibrary<'_> {
+    /// Resolve the active local authority while retaining its existing receipt
+    /// and lease. Call again at every dispatch; never retain a child connection.
+    pub fn with_selected_local_store<T>(
+        &self,
+        ownership: &LibraryLock,
+        parent_store: &LocalStore,
+        run: impl FnOnce(&LocalStore, &StoreScope) -> Result<T>,
+    ) -> Result<T> {
+        let parent = self.3.context("missing local authority")?;
+        ensure!(ownership.protects(&parent.scope.profile)?, "profile ownership changed");
+        parent_store.verified_store_owner(&parent.scope)?;
+        match self.active_device_space(ownership)? {
+            None => run(parent_store, &parent.scope),
+            Some(raw) => self.with_device_space_store(ownership, &raw, || true, |store| {
+                let database = store.database_path().context("missing child database")?;
+                let path = database.parent().context("missing child directory")?;
+                let scope = parent.child(&raw, path);
+                run(store, &scope)
+            })?.context("active child unavailable")?,
+        }
+    }
+
     pub fn local_scope(&self) -> Option<&StoreScope> {
         self.3.map(|parent| &parent.scope)
     }
