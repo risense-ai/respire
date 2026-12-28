@@ -252,7 +252,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 .into_data_stream();
             loop {
                 let frame = tokio::time::timeout(WAIT, stream.next())
-                    .await?
+                    .await.context("initial sync terminal event")?
                     .context("stream ended before terminal failure")??;
                 if std::str::from_utf8(&frame)?.contains("event: failed") {
                     assert!(std::str::from_utf8(&frame)?.contains("\"state\":\"failed\""));
@@ -303,7 +303,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 .is_ok());
             fs::write(&token, NEXT_TOKEN)?;
             assert_eq!(request(&app, "GET", "/v1/spaces/main/members", Some(TOKEN)).await?.status(), StatusCode::UNAUTHORIZED);
-            assert!(tokio::time::timeout(WAIT, revoked.next()).await?.is_none());
+            assert!(tokio::time::timeout(WAIT, revoked.next()).await.context("revoked bearer stream closure")?.is_none());
             assert_eq!(
                 request(&app, "GET", &pending, Some(TOKEN)).await?.status(),
                 StatusCode::UNAUTHORIZED
@@ -334,7 +334,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             unlock()?;
             // Cloud expiry invalidates the queued worker, while local receipts remain readable.
             drop(hold.take());
-            while let Some(frame) = tokio::time::timeout(WAIT, revoked.next()).await? {
+            while let Some(frame) = tokio::time::timeout(WAIT, revoked.next()).await.context("expired cloud worker terminal event")? {
                 let frame = frame?;
                 let text = std::str::from_utf8(&frame)?;
                 assert!(!text.contains("event: completed"));
@@ -355,7 +355,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 .context("pending event")?
                 .is_ok());
             crate::rpc_serve::advance_generation(crate::rpc_worker::sync_generation())?;
-            assert!(tokio::time::timeout(WAIT, revoked.next()).await?.is_none());
+            assert!(tokio::time::timeout(WAIT, revoked.next()).await.context("generation stream closure")?.is_none());
             assert_eq!(
                 request(&app, "GET", &pending, Some(NEXT_TOKEN))
                     .await?
