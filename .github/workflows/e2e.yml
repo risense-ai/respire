@@ -32,9 +32,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, suffix: ''}
-          - {os: macos-15, target: aarch64-apple-darwin, suffix: ''}
-          - {os: windows-2025, target: x86_64-pc-windows-msvc, suffix: '.exe'}
+          - {os: ubuntu-24.04, arch: x64, target: x86_64-unknown-linux-gnu, suffix: ''}
+          - {os: ubuntu-24.04-arm, arch: arm64, target: aarch64-unknown-linux-gnu, suffix: ''}
+          - {os: macos-15, arch: arm64, target: aarch64-apple-darwin, suffix: ''}
+          - {os: macos-15-intel, arch: x64, target: x86_64-apple-darwin, suffix: ''}
+          - {os: windows-2025, arch: x64, target: x86_64-pc-windows-msvc, suffix: '.exe'}
+          - {os: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc, suffix: '.exe'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -47,9 +50,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.14.0'
+          architecture: ${{ matrix.arch }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: apps/client2/go.mod
+          architecture: ${{ matrix.arch }}
           cache-dependency-path: |
             apps/client2/go.sum
             packages/runtime-sdk-go/go.sum
@@ -74,6 +79,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node -e 'require("assert").strictEqual(process.arch,process.env.RUNNER_ARCH.toLowerCase())'
+          rustup set default-host "$TARGET"
           rustup toolchain install 1.95.0 --profile minimal
           test "$(rustc +1.95.0 -vV | sed -n 's/^host: //p')" = "$TARGET"
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -82,9 +89,23 @@ jobs:
             export ORT_SKIP_DOWNLOAD=1 ORT_PREFER_DYNAMIC_LINK=1
             export RUSTFLAGS="-C target-feature=-crt-static -C embed-bitcode=no"
           fi
+          if [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+            test "$(/usr/bin/xcodebuild -version)" = $'Xcode 16.4\nBuild version 16F6'
+            test "$(/usr/bin/xcrun --sdk macosx --show-sdk-version)" = 15.5
+            export ORT_LIB_PATH="$RUNNER_TEMP/intel-provider"
+            mkdir "$ORT_LIB_PATH"
+            DOTNET_CLI_UI_LANGUAGE=en-US DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 python3 -I apps/runtime/scripts/inspect-intel-nuget.py "$ORT_LIB_PATH"
+            export ORT_SKIP_DOWNLOAD=1 ORT_PREFER_DYNAMIC_LINK=1
+            echo "RESPIRE_INTEL_PROVIDER=$ORT_LIB_PATH" >> "$GITHUB_ENV"
+          fi
           cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --bin rsrs-runtime --message-format=json-render-diagnostics > "$RUNNER_TEMP/preview-runtime-cargo.jsonl"
           cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --target-dir "$RUNNER_TEMP/e2e-loopback-target" --bin rsrs-runtime --features e2e-loopback-mirror
           cargo +1.95.0 build --locked --manifest-path apps/cli/Cargo.toml --target "$TARGET" --bin rsrs
+          if [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            cp "$ORT_LIB_PATH/libonnxruntime.dylib" "apps/runtime/target/$TARGET/debug/libonnxruntime.1.20.1.dylib"
+            cp "$ORT_LIB_PATH/libonnxruntime.dylib" "$RUNNER_TEMP/e2e-loopback-target/$TARGET/debug/libonnxruntime.1.20.1.dylib"
+          fi
           runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/runtime/target/$TARGET/debug/rsrs-runtime$EXE")
           cli=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/cli/target/$TARGET/debug/rsrs$EXE")
           node -e 'for(const p of process.argv.slice(1))console.log(require("crypto").createHash("sha256").update(require("fs").readFileSync(p)).digest("hex"),p)' "$runtime" "$cli"

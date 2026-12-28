@@ -19,9 +19,11 @@ const version = /^version = "([^"]+)"/m.exec(manifest)?.[1];
 assert(version, 'Runtime version missing');
 await mkdir(resolve(outputArgument), {recursive: true});
 const outputParent = nativeRealpath(resolve(outputArgument));
+const intelProvider = target === 'x86_64-apple-darwin'
+  ? nativeRealpath(process.env.RESPIRE_INTEL_PROVIDER) : undefined;
 const batch = await stageRuntimeCargo({root, tag: `runtime-v${version}`, source, target,
   targetDir: nativeRealpath(resolve(targetArgument)), cargoLog: nativeRealpath(resolve(logArgument)),
-  outputParent, buildProfile: 'debug'});
+  outputParent, buildProfile: 'debug', intelProvider});
 const manifestPath = join(batch.directory, `runtime-build-${target}.json`);
 if (process.platform === 'linux') {
   const dynamic = execFileSync('readelf', ['-d', join(batch.directory, `rsrs-runtime-${target}`)], {encoding: 'utf8'});

@@ -23,7 +23,7 @@ test('relocated managed image retains adjacent native files and authenticates ev
   await writeFile(image, bytes);
   await copyFile(image, join(installed, name));
   const native = ['libonnxruntime.so', 'libonnxruntime.so.1', 'libonnxruntime_providers_shared.so',
-    'DirectML.dll', 'onnxruntime.dll', 'libonnxruntime.dylib', 'mlx.metallib'];
+    'DirectML.dll', 'onnxruntime.dll', 'libonnxruntime.dylib', 'libonnxruntime.1.20.1.dylib', 'mlx.metallib'];
   for (const file of [...native, 'unrelated.dll', 'source-build.json']) {
     await writeFile(join(source, file), Buffer.from('synthetic ' + file));
   }

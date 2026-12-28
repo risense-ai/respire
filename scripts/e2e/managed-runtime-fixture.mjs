@@ -15,7 +15,7 @@ export async function writeManagedRuntimeInventory(binDirectory, version, bytes,
   const sha256 = value => createHash('sha256').update(value).digest('hex');
   const digest = sha256(bytes);
   const installed = join(binDirectory, 'runtime', version);
-  const native = /^(?:DirectML\.dll|onnxruntime(?:_providers_[A-Za-z0-9_]+)?\.dll|libonnxruntime(?:\.so(?:\.[0-9]+)*|\.dylib|_providers_[A-Za-z0-9_]+\.(?:so|dylib))|mlx\.metallib)$/;
+  const native = /^(?:DirectML\.dll|onnxruntime(?:_providers_[A-Za-z0-9_]+)?\.dll|libonnxruntime(?:\.so(?:\.[0-9]+)*|(?:\.[0-9]+)*\.dylib|_providers_[A-Za-z0-9_]+\.(?:so|dylib))|mlx\.metallib)$/;
   const files = [];
   for (const entry of await readdir(dirname(runtimeBinary), {withFileTypes: true})) {
     if (!native.test(entry.name)) continue;
