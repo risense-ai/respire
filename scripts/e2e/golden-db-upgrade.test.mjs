@@ -58,6 +58,9 @@ const binary = process.env.RESPIRE_GOLDEN_RUNTIME;
 test('native Golden explicit migration, custody, preservation and keyless restart',
   {skip: !binary && 'Set RESPIRE_GOLDEN_RUNTIME to an isolated native candidate binary', timeout: 120_000},
   async () => verifyGoldenDbUpgrade(binary));
+test('native Golden onememory.db positive migration, full backup parity and keyless cold restart',
+  {skip: !binary && 'Set RESPIRE_GOLDEN_RUNTIME to an isolated native candidate binary', timeout: 120_000},
+  async () => verifyGoldenDbUpgrade(binary, 'onememory.db'));
 for (const schema of ['unknown', 'newer']) {
   test(`native Golden ${schema} schema refuses startup without source mutation`,
     {skip: !binary && 'Set RESPIRE_GOLDEN_RUNTIME to an isolated native candidate binary', timeout: 60_000},

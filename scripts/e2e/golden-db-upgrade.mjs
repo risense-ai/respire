@@ -4,7 +4,7 @@ import {createCipheriv, createHash, hkdfSync, randomBytes, randomUUID} from 'nod
 import {copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
@@ -160,7 +160,7 @@ async function call(base, token, path, body) {
   return {status: response.status, data: await response.json()};
 }
 
-async function explicitMigration(base, runtime, env, synthetic, token) {
+async function explicitMigration(base, runtime, env, synthetic, token, path) {
   const profile = env.RSRS_DATA_DIR;
   const deadline = Date.now() + 30_000;
   let endpoint, health;
@@ -187,7 +187,7 @@ async function explicitMigration(base, runtime, env, synthetic, token) {
   assert.equal(health.readiness.local, 'locked');
   assert.equal(health.store_ready, false);
   assert(health.capabilities.includes('library.migrate.v1'));
-  const path = join(profile, 'rsrs.db');
+  await assertDatabaseSelection(path);
   const before = goldenSnapshot(path);
   const bytes = await readFile(path);
   const session = await readFile(join(profile, 'session.json'));
@@ -197,7 +197,8 @@ async function explicitMigration(base, runtime, env, synthetic, token) {
     assert.deepEqual(goldenSnapshot(path), before, 'Deferred/refused migration changed source');
     assert.deepEqual(await readFile(path), bytes, 'Deferred/refused migration changed database bytes');
     assert.deepEqual(await readFile(join(profile, 'session.json')), session, 'Original credential custody changed');
-    assert.deepEqual(await listBackups(profile), [], 'Refusal must not publish a backup');
+    assert.deepEqual(await listBackups(path), [], 'Refusal must not publish a backup');
+    await assertDatabaseSelection(path);
   }
   assert.equal((await migrate()).status, 409, 'Migration requires explicit factors');
   await unchanged();
@@ -218,7 +219,8 @@ async function explicitMigration(base, runtime, env, synthetic, token) {
   assert.equal(migrated.status, 200, `Explicit Golden conversion: ${JSON.stringify(migrated.data)}`);
   assert.equal(migrated.data.local, 'ready');
   assert.equal((await migrate()).status, 409, 'Repeated migration must be refused');
-  const backups = await listBackups(profile);
+  await assertDatabaseSelection(path);
+  const backups = await listBackups(path);
   assert.equal(backups.length, 1, 'Exactly one pre-DDL backup');
   assert.deepEqual(goldenSnapshot(join(profile, backups[0])), before, 'Full pre-DDL backup parity');
   assertConverted(path, before);
@@ -228,7 +230,7 @@ async function explicitMigration(base, runtime, env, synthetic, token) {
   return health.instance_id;
 }
 
-async function startAndVerify(binary, root, env, synthetic, token) {
+async function startAndVerify(binary, root, env, synthetic, token, path) {
   const port = Number(env.RSRS_RPC_PORT);
   const base = `http://127.0.0.1:${port}`;
   const runtime = ownedProcess(
@@ -238,7 +240,7 @@ async function startAndVerify(binary, root, env, synthetic, token) {
   );
   const diagnostics = startupDiagnostics(runtime.child);
   try {
-    const unlockedInstance = synthetic ? await explicitMigration(base, runtime, env, synthetic, token) : undefined;
+    const unlockedInstance = synthetic ? await explicitMigration(base, runtime, env, synthetic, token, path) : undefined;
     const deadline = Date.now() + 30_000;
     let health;
     while (!health) {
@@ -272,12 +274,20 @@ async function startAndVerify(binary, root, env, synthetic, token) {
   }
 }
 
-async function listBackups(dataDir) {
-  const entries = await readdir(dataDir);
-  return entries.filter(name => /^rsrs\.db\.bak-pre-/.test(name));
+async function listBackups(path) {
+  const entries = await readdir(dirname(path));
+  return entries.filter(name => name.startsWith(basename(path) + '.bak-pre-'));
 }
 
-async function withGoldenFixture(runtimeBinary, run) {
+async function assertDatabaseSelection(path) {
+  assert((await stat(path)).isFile(), 'Selected source must remain at its original path');
+  const other = basename(path) === 'rsrs.db' ? 'onememory.db' : 'rsrs.db';
+  assert.deepEqual((await readdir(dirname(path))).filter(name => name.startsWith(other)), [],
+    'Must not create an alternate database, sidecar or backup');
+}
+
+async function withGoldenFixture(runtimeBinary, run, databaseName = 'rsrs.db') {
+  assert(['rsrs.db', 'onememory.db'].includes(databaseName), 'Expected a supported database filename');
   await assertBinary(runtimeBinary, 'Runtime');
   const root = await mkdtemp(join(tmpdir(), 'respire-golden-db-'));
   await withCleanup(async () => {
@@ -287,8 +297,11 @@ async function withGoldenFixture(runtimeBinary, run) {
     await mkdir(env.RSRS_DATA_DIR);
     const fixture = await prepareModernReady(root, env, token, {deviceLocal: true});
     const synthetic = await goldenSession(env.RSRS_DATA_DIR, fixture);
-    const row = await seedGolden(join(env.RSRS_DATA_DIR, 'rsrs.db'));
-    await run({root, token, port1, env, synthetic, row});
+    const path = join(env.RSRS_DATA_DIR, databaseName);
+    const row = await seedGolden(path);
+    await assertDatabaseSelection(path);
+    await run({root, token, port1, env, synthetic, row, path});
+    await assertDatabaseSelection(path);
   }, async () => {
     await rm(root, {recursive: true, force: true, maxRetries: process.platform === 'win32' ? 3 : 0, retryDelay: 100});
   });
@@ -297,8 +310,7 @@ async function withGoldenFixture(runtimeBinary, run) {
 
 export async function verifyGoldenDbRefusal(runtimeBinary, schema) {
   assert(['unknown', 'newer'].includes(schema), 'Expected a named schema refusal control');
-  await withGoldenFixture(runtimeBinary, async ({root, env}) => {
-    const path = join(env.RSRS_DATA_DIR, 'rsrs.db');
+  await withGoldenFixture(runtimeBinary, async ({root, env, path}) => {
     const sessionPath = join(env.RSRS_DATA_DIR, 'session.json');
     const db = new DatabaseSync(path);
     try {
@@ -327,7 +339,7 @@ export async function verifyGoldenDbRefusal(runtimeBinary, schema) {
       assert.deepEqual(goldenSnapshot(path), before, 'Schema refusal changed original logical state');
       assert.deepEqual(await readFile(path), bytes, 'Schema refusal changed original bytes');
       assert.deepEqual(await readFile(sessionPath), session, 'Schema refusal changed wrapped credential custody');
-      assert.deepEqual(await listBackups(env.RSRS_DATA_DIR), [], 'Schema refusal must precede backup/DDL');
+      assert.deepEqual(await listBackups(path), [], 'Schema refusal must precede backup/DDL');
       console.log(`Golden: ${schema} schema refused at startup; original bytes, schema, rows and custody retained`);
     } finally {
       timer.abort();
@@ -336,10 +348,10 @@ export async function verifyGoldenDbRefusal(runtimeBinary, schema) {
   });
 }
 
-export async function verifyGoldenDbUpgrade(runtimeBinary) {
-  await withGoldenFixture(runtimeBinary, async ({root, token, port1, env, synthetic, row}) => {
+export async function verifyGoldenDbUpgrade(runtimeBinary, databaseName = 'rsrs.db') {
+  await withGoldenFixture(runtimeBinary, async ({root, token, port1, env, synthetic, row, path}) => {
     let created;
-    const run1 = await startAndVerify(runtimeBinary, root, env, synthetic, token);
+    const run1 = await startAndVerify(runtimeBinary, root, env, synthetic, token, path);
     try {
       const seeded = await call(run1.base, token, `/v1/memories/${encodeURIComponent(row.id)}`);
       assert.equal(seeded.status, 200);
@@ -363,16 +375,17 @@ export async function verifyGoldenDbUpgrade(runtimeBinary) {
       await run1.runtime.stop();
     }
     await rm(join(env.RSRS_DATA_DIR, 'runtime', 'endpoint.json'), {force: true});
-    const backupsAfterUpgrade = await listBackups(env.RSRS_DATA_DIR);
+    await assertDatabaseSelection(path);
+    const backupsAfterUpgrade = await listBackups(path);
     assert.ok(backupsAfterUpgrade.length >= 1, 'Expected pre-DDL upgrade backup file in data dir');
-    const upgraded = goldenSnapshot(join(env.RSRS_DATA_DIR, 'rsrs.db'));
+    const upgraded = goldenSnapshot(path);
     const backup = goldenSnapshot(join(env.RSRS_DATA_DIR, backupsAfterUpgrade[0]));
 
     const port2 = await loopbackPort();
     const env2 = {...env, RSRS_RPC_PORT: String(port2)};
     assert.notEqual(port2, 15169);
     assert.notEqual(port2, port1);
-    const run2 = await startAndVerify(runtimeBinary, root, env2, undefined, token);
+    const run2 = await startAndVerify(runtimeBinary, root, env2, undefined, token, path);
     try {
       const readRes = await fetch(`${run2.base}/v1/memories/${encodeURIComponent(created.id)}`, {
         redirect: 'error',
@@ -387,16 +400,16 @@ export async function verifyGoldenDbUpgrade(runtimeBinary) {
     }
     assert.notEqual(run2.pid, run1.pid, 'Restart must spawn a distinct Runtime process');
     assert.ok(run2.localTotal >= run1.localTotal + 1, 'Memory count must include post-upgrade write');
-    const backupsAfterRestart = await listBackups(env.RSRS_DATA_DIR);
+    const backupsAfterRestart = await listBackups(path);
     assert.deepEqual(
       backupsAfterRestart.sort(),
       backupsAfterUpgrade.sort(),
       'Clean restart must not create duplicate upgrade backups',
     );
-    assert.deepEqual(goldenSnapshot(join(env.RSRS_DATA_DIR, 'rsrs.db')), upgraded,
+    assert.deepEqual(goldenSnapshot(path), upgraded,
       'Clean keyless restart must preserve the full committed state');
     assert.deepEqual(goldenSnapshot(join(env.RSRS_DATA_DIR, backupsAfterUpgrade[0])), backup,
       'Post-upgrade writes and restart must preserve the original rollback generation');
-    console.log('Golden: seeded full read, post-upgrade write, keyless cold restart, exact committed state and backup idempotence');
-  });
+    console.log(`Golden ${databaseName}: seeded full read, post-upgrade write, keyless cold restart, exact committed state and backup idempotence`);
+  }, databaseName);
 }
