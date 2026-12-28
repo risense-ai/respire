@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use anyhow::{ensure, Result};
 use respire_app::service;
 use rusqlite::{Connection, OpenFlags};

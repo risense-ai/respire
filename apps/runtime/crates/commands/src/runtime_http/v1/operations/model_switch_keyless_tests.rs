@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::{model_progress, rpc_serve};
 use respire_app::{auth, core_sdk::profiles, MemoryTransport};

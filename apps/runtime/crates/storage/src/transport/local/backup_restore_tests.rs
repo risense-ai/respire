@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::transport::local::{register_witness_functions, StoreScope};
 use respire_protocol::LocalRecord;
