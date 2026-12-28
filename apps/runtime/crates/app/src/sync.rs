@@ -238,6 +238,9 @@ pub fn sync_with_access(
             })?;
         }
         if had_outgoing {
+            // Reclaim acknowledged versions before persisting their incoming echoes.
+            // Maintenance retains pending ancestry and recovery dependencies.
+            control.local(move |local| local.store.maintain_sync_storage())?;
             pull_pages(remote, control, &cap.epoch, false, &mut stats)?;
         }
         let mut materialized_after = String::new();
