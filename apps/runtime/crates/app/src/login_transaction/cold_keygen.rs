@@ -250,20 +250,51 @@ mod tests {
 
     #[test]
     fn cold_keygen_initializes_empty_local_library_without_enabling_memory() -> Result<()> {
+        for mode in ["off", "readonly"] {
+            let isolated = crate::test_lock::Isolate::new()?;
+            let _credentials = keygen_existing_protocol::memory_keyring();
+            let root = isolated.path().canonicalize()?;
+            let config = serde_json::to_vec(&json!({"service_mode": mode}))?;
+            fs::write(crate::service::client_config_path(), &config)?;
+            let owner = AuthOwnership::acquire(&root, &root)?;
+            let operation = uuid::Uuid::new_v4().to_string();
+            let material = keygen_existing_protocol::host_material()?;
+            let result = owner.cold_keygen(&operation, &operation, false, &material)?;
+            assert_eq!(result.outcome, HostAuthOutcome::Committed);
+            assert_eq!(fs::read(crate::service::client_config_path())?, config);
+            assert_eq!(crate::service::off_mode(), mode == "off");
+            assert_eq!(crate::service::readonly_mode(), mode == "readonly");
+            let local = crate::transport::local::LocalStore::open_preview(&root.join("rsrs.db"))?;
+            assert_eq!(local.local_owner()?, "local");
+            assert_eq!(local.catalog_counts()?.0, 0);
+            assert!(local.local_history(None)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cold_keygen_provisioning_failure_retains_original_without_publishing_session() -> Result<()> {
         let isolated = crate::test_lock::Isolate::new()?;
         let _credentials = keygen_existing_protocol::memory_keyring();
         let root = isolated.path().canonicalize()?;
-        fs::write(crate::service::client_config_path(), br#"{"service_mode":"off"}"#)?;
+        let config = b"invalid synthetic client configuration";
+        fs::write(crate::service::client_config_path(), config)?;
         let owner = AuthOwnership::acquire(&root, &root)?;
         let operation = uuid::Uuid::new_v4().to_string();
         let material = keygen_existing_protocol::host_material()?;
-        let result = owner.cold_keygen(&operation, &operation, false, &material)?;
-        assert_eq!(result.outcome, HostAuthOutcome::Committed);
-        assert!(crate::service::off_mode());
-        let local = crate::transport::local::LocalStore::open_preview(&root.join("rsrs.db"))?;
-        assert_eq!(local.local_owner()?, "local");
-        assert_eq!(local.catalog_counts()?.0, 0);
-        assert!(local.local_history(None)?.is_empty());
+        assert!(owner.cold_keygen(&operation, &operation, false, &material).is_err());
+        assert_eq!(fs::read(crate::service::client_config_path())?, config);
+        assert!(!root.join("session.json").exists());
+        assert!(!root.join("rsrs.db").exists());
+        let journal = load_journal()?;
+        assert!(journal.active.is_none());
+        assert_eq!(journal.operations.len(), 1);
+        assert!(journal.operations[0].phase == AuthPhase::RolledBack);
+        let query = owner.cold_keygen(&operation, &operation, true, &material)?;
+        assert_eq!(query.outcome, HostAuthOutcome::RolledBack);
+        assert!(query.session_sha256.is_none());
+        assert_eq!(fs::read(crate::service::client_config_path())?, config);
+        assert!(!root.join("session.json").exists());
         Ok(())
     }
 
