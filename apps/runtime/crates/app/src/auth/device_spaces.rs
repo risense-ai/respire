@@ -17,6 +17,7 @@ mod lease;
 mod promotion;
 #[path = "device_space_state.rs"]
 mod state;
+#[cfg(test)]
 #[path = "device_rollback.rs"]
 mod rollback;
 pub use state::{DeviceSpacePatch, DeviceSpaceRetirement};
