@@ -25,6 +25,7 @@ use std::net::SocketAddr;
 
 #[path = "memory_lifecycle.rs"]
 mod memory_lifecycle;
+#[cfg(test)]
 #[path = "memory_merge.rs"]
 mod memory_merge;
 
@@ -436,12 +437,20 @@ async fn merge(
                 return replay(ctx, admission, receipt);
             }
             // Resolve is an explicit endpoint; merge accepts exact IDs only.
+            let revision = store.memory_revision().map_err(super::write_failure)?;
             let sources = ids
                 .iter()
                 .map(|id| {
-                    service::local_memory::read(store, id)
-                        .map_err(super::write_failure)?
-                        .ok_or_else(super::missing_memory)
+                    let source = service::local_memory::read(store, id)
+                        .map_err(super::write_failure)?.ok_or_else(super::missing_memory)?;
+                    if let Some(expected) = &source_revisions {
+                        let current = super::memory_review_gate::entry_record_revision(&source)
+                            .map_err(super::write_failure)?;
+                        if expected.get(id) != Some(&current) {
+                            return Err(super::write_failure(respire_app::transport::local::MemorySourceChanged.into()));
+                        }
+                    }
+                    Ok(source)
                 })
                 .collect::<V1Result<Vec<_>>>()?;
             if let Some(parent) = input.parent_id.as_deref().filter(|p| !p.is_empty()) {
@@ -468,11 +477,11 @@ async fn merge(
             entry.tags = input.tags;
             let patch = input.fields.metadata_patch()?;
             input.fields.apply(&mut entry)?;
-            let mut item = memory_merge::commit(
+            let mut item = service::merge_exact(
                 store,
                 &mut entry,
                 &ids,
-                source_revisions.as_ref(),
+                &revision,
                 input.parent_id.as_deref().unwrap_or_default(),
                 false,
                 patch.as_ref(),

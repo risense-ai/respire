@@ -26,7 +26,7 @@ pub use host_config_transaction::{recover_host_config, HostConfigTransaction};
 mod deepen;
 pub use deepen::{deepen_plan, deepen_suggestions, scoped_deepen_plan, DeepenAuto, DeepenRoot};
 mod merge;
-pub use merge::{merge_entries, merge_entries_with_metadata, merge_entries_with_metadata_revision};
+pub use merge::{merge_entries, merge_exact};
 
 /// Shared candidate receipt contract for agent and client consumers.
 pub fn write_decision_actions() -> &'static [&'static str] {
@@ -40,7 +40,7 @@ pub fn write_decision_actions() -> &'static [&'static str] {
     ]
 }
 mod related;
-pub use related::{store_related, remap_relations};
+pub use related::{store_related, remap_relations, update_relations};
 
 static RUNTIME_PROFILE: OnceLock<PathBuf> = OnceLock::new();
 

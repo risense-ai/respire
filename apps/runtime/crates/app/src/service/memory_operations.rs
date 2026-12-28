@@ -276,10 +276,8 @@ impl App {
                 .unwrap_or_else(|| "trivial".to_owned()),
         };
         if let Some(ids) = &req.merge_ids {
-            merge_entries_with_metadata(
-                &self.keys,
+            merge_entries(
                 &self.store,
-                &self.embedder,
                 &mut entry,
                 ids,
                 req.parent.as_deref().unwrap_or_default(),
@@ -287,7 +285,7 @@ impl App {
                 req.merge_metadata.as_ref(),
             )?;
         } else if req.supersedes.is_some() || !req.see_also.is_empty() {
-            store_related(&self.keys,&self.store,&self.embedder,&mut entry,req.supersedes.as_deref(),&req.see_also)?;
+            store_related(&self.store,&mut entry,req.supersedes.as_deref(),&req.see_also)?;
         } else {
             local_memory::create(&self.store, &entry, || true)?;
         }

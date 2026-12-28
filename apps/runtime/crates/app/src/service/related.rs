@@ -1,107 +1,132 @@
-//! Explicit association edits share the existing encrypted local transaction.
-use super::{device_tag, resolve_prefix};
-use crate::memory::search::Embedder;
-use crate::memory::{MemoryEngine, SessionKeys};
-use crate::transport::{local::LocalStore, MemoryTransport};
-use crate::{MemoryEntry, StoredMemory};
-use anyhow::{ensure, Context, Result};
-use std::collections::{BTreeMap, HashSet};
+//! Maintain reverse edges in the memory-and-receipt publication transaction.
+use crate::metadata_gate::WriteError;
+use crate::{service::local_memory, transport::local::LocalStore, MemoryEntry};
+use anyhow::{ensure, Result};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-pub fn store_related<E: Embedder>(
-    keys: &SessionKeys,
+pub fn update_relations(
     store: &LocalStore,
-    embedder: &E,
+    entry: &MemoryEntry,
+    previous: Option<&MemoryEntry>,
+) -> Result<()> {
+    let old_supersedes = previous
+        .map(|old| old.supersedes.as_str())
+        .unwrap_or_default();
+    let old_links: BTreeSet<_> = previous
+        .into_iter()
+        .flat_map(|old| &old.see_also)
+        .map(String::as_str)
+        .collect();
+    let links: BTreeSet<_> = entry.see_also.iter().map(String::as_str).collect();
+    ensure!(
+        entry.importance == "important"
+            || (entry.supersedes.is_empty() && entry.superseded_by.is_empty() && links.is_empty()),
+        WriteError::InvalidMetadata("associations require important memory")
+    );
+    if old_supersedes == entry.supersedes && old_links == links {
+        return Ok(());
+    }
+    crate::core_sdk::require_associations()?;
+    let mut targets = old_links.union(&links).copied().collect::<BTreeSet<_>>();
+    targets.extend(
+        [old_supersedes, &entry.supersedes]
+            .into_iter()
+            .filter(|id| !id.is_empty()),
+    );
+    for target in targets {
+        let required = target == entry.supersedes || links.contains(target);
+        let missing = WriteError::InvalidMetadata("association target is missing");
+        ensure!(target != entry.id, missing);
+        let Some(mut other) = local_memory::read(store, target)? else {
+            ensure!(!required, missing);
+            continue;
+        };
+        let mut changed = false;
+        if target == old_supersedes
+            && old_supersedes != entry.supersedes
+            && other.superseded_by == entry.id
+        {
+            other.superseded_by.clear();
+            changed = true;
+        }
+        if target == entry.supersedes {
+            ensure!(
+                other.importance == "important",
+                WriteError::InvalidMetadata("cannot supersede diary memory")
+            );
+            let successor = &other.superseded_by;
+            if !successor.is_empty() && successor != &entry.id {
+                ensure!(
+                    !local_memory::read(store, successor)?
+                        .is_some_and(|row| row.supersedes == target),
+                    WriteError::InvalidMetadata("memory already has an active replacement")
+                );
+            }
+            if successor != &entry.id {
+                other.superseded_by.clone_from(&entry.id);
+                changed = true;
+            }
+        }
+        if old_links.contains(target)
+            && !links.contains(target)
+            && other.see_also.contains(&entry.id)
+        {
+            other.see_also.retain(|id| *id != entry.id);
+            changed = true;
+        }
+        if links.contains(target) {
+            ensure!(
+                other.importance == "important",
+                WriteError::InvalidMetadata("cannot link diary memory")
+            );
+            if !other.see_also.contains(&entry.id) {
+                other.see_also.push(entry.id.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            let saved = local_memory::update(store, target, |current| {
+                current.superseded_by = other.superseded_by;
+                current.see_also = other.see_also;
+                current.modified_by = crate::service::device_tag();
+                Ok(())
+            })?;
+            ensure!(saved.is_some(), "association target was not saved");
+        }
+    }
+    Ok(())
+}
+
+pub fn store_related(
+    store: &LocalStore,
     entry: &mut MemoryEntry,
     supersedes: Option<&str>,
     see_also: &[String],
-) -> Result<StoredMemory> {
-    crate::core_sdk::require_associations()?;
-    ensure!(
-        entry.importance == "important",
-        "associations require important memory"
-    );
+) -> Result<()> {
     store.write_transaction(|| {
-        let all = store.all(false)?;
-        ensure!(
-            !all.iter().any(|r| r.id == entry.id),
-            "association replacement already exists"
-        );
-        let mut edits = BTreeMap::<String, (&StoredMemory, MemoryEntry)>::new();
-        if let Some(old) = supersedes {
-            let old = resolve_prefix(&all, old)?;
-            ensure!(old != entry.id, "cannot supersede itself");
-            let row = all
-                .iter()
-                .find(|r| r.id == old)
-                .context("missing superseded memory")?;
-            let mut previous = MemoryEngine::open(keys, row)?;
-            if previous.importance != "important" {
-                return Err(crate::input_error::InputError("cannot supersede diary memory".into()).into());
-            }
-            ensure!(
-                !all.iter()
-                    .filter(|r| r.id != entry.id)
-                    .map(|r| MemoryEngine::open(keys, r))
-                    .collect::<Result<Vec<_>>>()?
-                    .iter()
-                    .any(|e| e.supersedes == old),
-                "memory already has an active replacement"
-            );
-            let mut cursor = previous.supersedes.clone();
-            let mut visited = HashSet::from([old.clone()]);
-            while !cursor.is_empty() {
+        if let Some(id) = supersedes {
+            entry.supersedes = super::resolve_local_id(store, id)?;
+            let mut current = entry.supersedes.clone();
+            let mut seen = HashSet::from([entry.id.clone()]);
+            while !current.is_empty() {
                 ensure!(
-                    cursor != entry.id && visited.insert(cursor.clone()),
+                    seen.insert(current.clone()),
                     "supersedes chain contains a cycle"
                 );
-                let Some(row) = all.iter().find(|r| r.id == cursor) else {
+                let Some(row) = local_memory::read(store, &current)? else {
                     break;
                 };
-                cursor = MemoryEngine::open(keys, row)?.supersedes;
-            }
-            entry.supersedes = old.clone();
-            previous.superseded_by = entry.id.clone();
-            edits.insert(old, (row, previous));
-        }
-        let mut linked = std::collections::BTreeSet::new();
-        for id in see_also {
-            let full = resolve_prefix(&all, id)?;
-            ensure!(full != entry.id, "cannot link itself");
-            if !linked.insert(full.clone()) {
-                continue;
-            }
-            let row = all
-                .iter()
-                .find(|r| r.id == full)
-                .context("missing association target")?;
-            if !edits.contains_key(&full) {
-                edits.insert(full.clone(), (row, MemoryEngine::open(keys, row)?));
-            }
-            let (_, other) = edits.get_mut(&full).context("missing association edit")?;
-            if other.importance != "important" {
-                return Err(crate::input_error::InputError("cannot link diary memory".into()).into());
-            }
-            if !other.see_also.contains(&entry.id) {
-                other.see_also.push(entry.id.clone());
+                current = row.supersedes;
             }
         }
-        entry.see_also = linked.into_iter().collect();
-        crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(store, entry)?;
-        for (_, other) in edits.values() { crate::metadata_gate::ensure_write(store, other)?; }
-        let sealed = MemoryEngine::seal(keys, embedder, entry, &entry.user)?;
-        ensure!(store.put(&sealed)?, "association entry was not saved");
-        for (id, (row, other)) in edits {
-            let stamp = store.edit_stamp(&id)?;
-            let updated = MemoryEngine::reseal_edges(keys, row, &stamp, |p| {
-                p.supersedes = other.supersedes;
-                p.superseded_by = other.superseded_by;
-                p.see_also = other.see_also;
-                p.modified_by = device_tag();
-            })?;
-            ensure!(store.put(&updated)?, "association target changed: {id}");
-        }
-        Ok(sealed)
+        entry.see_also = see_also
+            .iter()
+            .map(|id| super::resolve_local_id(store, id))
+            .collect::<Result<BTreeSet<_>>>()?
+            .into_iter()
+            .collect();
+        update_relations(store, entry, None)?;
+        local_memory::create(store, entry, || true)
     })
 }
 

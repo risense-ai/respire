@@ -11,9 +11,6 @@ use respire_app::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[path = "memory_relations.rs"]
-pub(in crate::runtime_http::v1) mod relations;
-
 #[derive(Default, Deserialize, Serialize)]
 pub(in crate::runtime_http::v1) struct Fields {
     importance: Option<String>,
@@ -242,7 +239,7 @@ pub(in crate::runtime_http::v1) fn commit(
     };
     respire_app::metadata_gate::ensure_write(store, entry)?;
     respire_app::metadata_gate::ensure_sources(store, entry)?;
-    relations::update(store, entry, current.as_ref().map(|(old, _)| old))?;
+    respire_app::service::update_relations(store, entry, current.as_ref().map(|(old, _)| old))?;
     let record = match current {
         Some((_, origin)) => origin.apply(entry),
         None => respire_app::memory::model::LocalRecord::from_entry(entry, &entry.user),

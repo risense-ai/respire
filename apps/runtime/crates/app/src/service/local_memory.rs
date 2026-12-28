@@ -96,8 +96,17 @@ impl EditOrigin {
     pub fn open(record: LocalRecord) -> Result<(MemoryEntry, Self)> {
         let raw_kind = record.payload.kind.clone();
         let raw_tags = record.payload.tags.clone();
-        let entry = record.payload.into_entry(record.id).map_err(anyhow::Error::msg)?;
-        let origin = Self { owner: record.user, raw_kind, raw_tags, kind: entry.kind, tags: entry.tags.clone() };
+        let entry = record
+            .payload
+            .into_entry(record.id)
+            .map_err(anyhow::Error::msg)?;
+        let origin = Self {
+            owner: record.user,
+            raw_kind,
+            raw_tags,
+            kind: entry.kind,
+            tags: entry.tags.clone(),
+        };
         Ok((entry, origin))
     }
 

@@ -1,272 +1,331 @@
+//! Merge publication retains the existing promotion and relation semantics.
+//! The REST receipt participates in the same transaction as the replacement.
+use crate::metadata_gate::WriteError;
+use crate::{
+    service::local_memory,
+    transport::local::{LocalStore, MemorySourceChanged},
+    MemoryEntry,
+};
+use anyhow::{anyhow, bail, Result};
+use respire_protocol::LocalRecord;
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{anyhow, bail, Result};
-
-use super::resolve_prefix;
-use crate::memory::search::Embedder;
-use crate::transport::local::LocalStore;
-use crate::{MemoryEngine, MemoryEntry, MemoryTransport, SessionKeys, StoredMemory};
-
-/// Replace the selected entries atomically. Surviving children keep the existing
-/// promotion semantics: skip merged ancestors, rather than attach to the new row.
-/// CLI inherits the first source's importance; App preserves the request's value.
-pub fn merge_entries<E: Embedder>(
-    keys: &SessionKeys, store: &LocalStore, embedder: &E, entry: &mut MemoryEntry,
-    ids: &[String], explicit_parent: &str, inherit_importance: bool,
-) -> Result<Vec<String>> {
-    merge_entries_with_metadata(keys, store, embedder, entry, ids, explicit_parent, inherit_importance, None)
-}
-
-pub fn merge_entries_with_metadata<E: Embedder>(
-    keys: &SessionKeys, store: &LocalStore, embedder: &E, entry: &mut MemoryEntry,
-    ids: &[String], explicit_parent: &str, inherit_importance: bool,
-    metadata: Option<&super::MetadataPatch>,
-) -> Result<Vec<String>> {
-    Ok(merge_entries_with_metadata_revision(keys, store, embedder, entry, ids, explicit_parent,
-        inherit_importance, metadata)?.0)
-}
-
-pub fn merge_entries_with_metadata_revision<E: Embedder>(
-    keys: &SessionKeys,
+pub fn merge_entries(
     store: &LocalStore,
-    embedder: &E,
     entry: &mut MemoryEntry,
     ids: &[String],
-    explicit_parent: &str,
+    parent: &str,
     inherit_importance: bool,
     metadata: Option<&super::MetadataPatch>,
 ) -> Result<(Vec<String>, Option<String>)> {
+    let revision = store.memory_revision()?;
+    let mut resolved = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::new();
+    for id in ids {
+        let full = super::resolve_local_id(store, id)?;
+        if seen.insert(full.clone()) {
+            resolved.push(full);
+        }
+    }
+    let parent = if parent.is_empty() {
+        String::new()
+    } else {
+        super::resolve_local_id(store, parent)?
+    };
+    let record_revision = merge_exact(
+        store,
+        entry,
+        &resolved,
+        &revision,
+        &parent,
+        inherit_importance,
+        metadata,
+        |_, revision| Ok(revision.map(str::to_owned)),
+    )?;
+    Ok((resolved, record_revision))
+}
+
+pub fn merge_exact<T>(
+    store: &LocalStore,
+    entry: &mut MemoryEntry,
+    ids: &[String],
+    revision: &str,
+    explicit_parent: &str,
+    inherit_importance: bool,
+    metadata: Option<&crate::service::MetadataPatch>,
+    publish_receipt: impl FnOnce(&MemoryEntry, Option<&str>) -> Result<T>,
+) -> Result<T> {
     store.write_transaction(|| {
-        let all = store.all(true)?;
-        let by_id: HashMap<&str, &StoredMemory> =
-            all.iter().map(|row| (row.id.as_str(), row)).collect();
-        if by_id.contains_key(entry.id.as_str()) {
+        anyhow::ensure!(store.memory_revision()? == revision, MemorySourceChanged);
+        if store.updated_at_of(&entry.id)?.is_some() {
             bail!("merge replacement id already exists: {}", entry.id);
         }
         let mut selected = HashSet::new();
-        let mut resolved = Vec::new();
+        let mut selected_entries = Vec::new();
         for id in ids {
-            let full = match by_id.get(id.as_str()).filter(|row| !row.deleted) {
-                Some(row) => row.id.clone(),
-                None => resolve_prefix(&all, id)?,
-            };
-            if selected.insert(full.clone()) {
-                resolved.push(full);
+            if !selected.insert(id.clone()) {
+                continue;
             }
+            let opened = local_memory::read(store, id)?
+                .ok_or_else(|| anyhow!("missing merge source: {id}"))?;
+            crate::metadata_gate::ensure_write(store, &opened)?;
+            selected_entries.push(opened);
         }
-        let first = resolved
+        let source = selected_entries
             .first()
             .ok_or_else(|| anyhow!("merge needs at least one live entry"))?;
-        let source = by_id
-            .get(first.as_str())
-            .ok_or_else(|| anyhow!("missing merge source"))?;
-        // Select once. An empty parent is a valid root, not an uninitialized value.
-        let mut parents = SurvivingParents {
-            by_id: &by_id,
-            selected: &selected,
-            cache: HashMap::new(),
-        };
-        let final_parent = if explicit_parent.is_empty() {
-            parents.resolve(&source.local_parent_id)?
-        } else {
-            let full = resolve_prefix(&all, explicit_parent)?;
-            if selected.contains(&full) {
-                bail!("merge parent is also a merge target: {full}");
-            }
-            full
-        };
-
-        let mut moves = Vec::new();
-        for row in all
+        let parents: HashMap<_, _> = selected_entries
             .iter()
-            .filter(|row| !row.deleted && !selected.contains(&row.id))
-        {
-            if selected.contains(&row.local_parent_id) {
-                moves.push((row, parents.resolve(&row.local_parent_id)?));
-            }
-        }
-        // Validate the resulting ancestry, including promoted children. Existing
-        // broken ancestry must fail before any write, not silently become a root.
-        let projected: HashMap<&str, &str> = moves
-            .iter()
-            .map(|(row, parent)| (row.id.as_str(), parent.as_str()))
+            .map(|old| (old.id.as_str(), old.parent_id.as_str()))
             .collect();
-        let mut checked = HashSet::new();
-        for start in std::iter::once(final_parent.as_str())
-            .chain(moves.iter().map(|(row, _)| row.id.as_str()))
-        {
-            validate_chain(start, &by_id, &selected, &projected, &mut checked)?;
-        }
-
-        entry.parent_id = final_parent;
+        let mut cache = HashMap::new();
+        entry.parent_id = if explicit_parent.is_empty() {
+            surviving_parent(&source.parent_id, &parents, &mut cache)?.to_owned()
+        } else {
+            anyhow::ensure!(
+                !selected.contains(explicit_parent),
+                "merge parent is also a merge target: {explicit_parent}"
+            );
+            explicit_parent.to_owned()
+        };
         if inherit_importance {
-            entry.importance = source.local_importance.clone();
+            entry.importance.clone_from(&source.importance);
         }
-        let selected_entries = resolved.iter().map(|id| {
-            MemoryEngine::open(keys,by_id.get(id.as_str()).copied().ok_or_else(|| anyhow!("missing merge source"))?)
-        }).collect::<Result<Vec<_>>>()?;
-        for old in &selected_entries { crate::metadata_gate::ensure_write(store, old)?; }
-        if selected_entries.iter().any(|old| old.metadata.memory_contract == 1) || entry.metadata.memory_contract == 1 || metadata.is_some() {
+        let mut moves = std::collections::BTreeMap::new();
+        for old in &selected_entries {
+            for child in store.children(&old.id)? {
+                if !selected.contains(&child.id) {
+                    moves.insert(child.id, surviving_parent(&old.id, &parents, &mut cache)?);
+                }
+            }
+        }
+        let mut checked = HashSet::new();
+        for start in std::iter::once(&entry.parent_id).chain(moves.keys()) {
+            validate_chain(store, start, &selected, &moves, &mut checked)?;
+        }
+        if selected_entries
+            .iter()
+            .any(|old| old.metadata.memory_contract == 1)
+            || entry.metadata.memory_contract == 1
+            || metadata.is_some()
+        {
             let kind = &selected_entries[0].kind;
-            anyhow::ensure!(entry.kind == *kind && selected_entries.iter().all(|old| old.kind == *kind),
-                "invalid_metadata: merge requires the same kind");
+            anyhow::ensure!(
+                entry.kind == *kind && selected_entries.iter().all(|old| old.kind == *kind),
+                WriteError::InvalidMetadata("merge requires the same kind")
+            );
             entry.metadata.memory_contract = 1;
             entry.metadata.verification = None;
             entry.metadata.summary = None;
-            let mut refs = std::collections::BTreeMap::<String, crate::memory::model::SourceRef>::new();
-            for source in selected_entries.iter().flat_map(|old| &old.metadata.source_refs) {
+            let mut refs =
+                std::collections::BTreeMap::<String, crate::memory::model::SourceRef>::new();
+            for source in selected_entries
+                .iter()
+                .flat_map(|old| &old.metadata.source_refs)
+            {
                 if let Some(previous) = refs.get_mut(&source.id) {
-                    anyhow::ensure!(previous.revision == source.revision, "invalid_metadata: merge source revision conflict: {}", source.id);
+                    anyhow::ensure!(
+                        previous.revision == source.revision,
+                        WriteError::InvalidMetadata("merge source revision conflict")
+                    );
                     previous.required |= source.required;
-                } else { refs.insert(source.id.clone(), source.clone()); }
+                } else {
+                    refs.insert(source.id.clone(), source.clone());
+                }
             }
             entry.metadata.source_refs = refs.into_values().collect();
-            entry.metadata.valid_until = selected_entries.iter().filter_map(|old| old.metadata.valid_until.as_ref()).min().cloned();
-            entry.metadata.review_at = selected_entries.iter().filter_map(|old| old.metadata.review_at.as_ref()).min().cloned();
+            entry.metadata.valid_until = selected_entries
+                .iter()
+                .filter_map(|old| old.metadata.valid_until.as_ref())
+                .min()
+                .cloned();
+            entry.metadata.review_at = selected_entries
+                .iter()
+                .filter_map(|old| old.metadata.review_at.as_ref())
+                .min()
+                .cloned();
             let artifact = &selected_entries[0].metadata.artifact;
             if metadata.and_then(|patch| patch.artifact.as_ref()).is_none() {
-                anyhow::ensure!(selected_entries.iter().all(|old| old.metadata.artifact == *artifact),
-                    "invalid_metadata: merge artifacts differ; explicitly select the final artifact");
+                anyhow::ensure!(
+                    selected_entries
+                        .iter()
+                        .all(|old| old.metadata.artifact == *artifact),
+                    WriteError::InvalidMetadata(
+                        "merge artifacts differ; explicitly select the final artifact"
+                    )
+                );
             }
             entry.metadata.artifact = artifact.clone();
         }
-        if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
+        if let Some(patch) = metadata {
+            patch.apply(&mut entry.metadata);
+        }
         crate::metadata_gate::ensure_write(store, entry)?;
         crate::metadata_gate::ensure_sources(store, entry)?;
-        let mut links = std::collections::BTreeSet::new();
-        let mut replaces = std::collections::BTreeSet::new();
+        let mut links = HashSet::new();
+        entry.see_also.extend(
+            selected_entries
+                .iter()
+                .flat_map(|old| old.see_also.iter().cloned()),
+        );
+        entry
+            .see_also
+            .retain(|id| !selected.contains(id) && links.insert(id.clone()));
         for old in &selected_entries {
-            links.extend(old.see_also.iter().filter(|id| !selected.contains(*id)).cloned());
-            if !old.supersedes.is_empty() && !selected.contains(&old.supersedes) { replaces.insert(old.supersedes.clone()); }
+            if !old.supersedes.is_empty() && !selected.contains(&old.supersedes) {
+                anyhow::ensure!(
+                    entry.supersedes.is_empty() || entry.supersedes == old.supersedes,
+                    "merge would combine distinct supersedes chains"
+                );
+                entry.supersedes.clone_from(&old.supersedes);
+            }
         }
-        anyhow::ensure!(replaces.len() <= 1, "merge would combine distinct supersedes chains");
-        entry.supersedes = replaces.into_iter().next().unwrap_or_default();
-        entry.see_also = links.into_iter().collect();
         // Collapsing nonadjacent versions must not close a replacement cycle.
         let mut cursor = entry.supersedes.clone();
         let mut seen = HashSet::new();
         while !cursor.is_empty() {
-            anyhow::ensure!(cursor != entry.id && seen.insert(cursor.clone()),
-                "merge would create a supersedes cycle");
-            let Some(row) = by_id.get(cursor.as_str()).filter(|row| !row.deleted) else { break };
-            cursor = MemoryEngine::open(keys, row)?.supersedes;
-            if selected.contains(&cursor) { cursor = entry.id.clone(); }
-        }
-        for (row, _) in &moves {
-            crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, row)?)?;
-        }
-        let mut successors = HashSet::new();
-        for row in all.iter().filter(|row| !row.deleted && !selected.contains(&row.id)) {
-            let current = MemoryEngine::open(keys, row)?;
-            if selected.contains(&current.supersedes) {
-                successors.insert(row.id.clone());
-            }
-            if selected.contains(&current.supersedes) || selected.contains(&current.superseded_by)
-                || current.see_also.iter().any(|id| selected.contains(id)) {
-                crate::metadata_gate::ensure_write(store, &current)?;
+            anyhow::ensure!(
+                cursor != entry.id && seen.insert(cursor.clone()),
+                "merge would create a supersedes cycle"
+            );
+            let Some(row) = local_memory::read(store, &cursor)? else {
+                break;
+            };
+            cursor = row.supersedes;
+            if selected.contains(&cursor) {
+                cursor = entry.id.clone();
             }
         }
-        anyhow::ensure!(successors.len() <= 1, "merge would combine competing active replacements");
-        entry.superseded_by = successors.into_iter().next().unwrap_or_default();
-        let record_revision = if entry.metadata.memory_contract == 1 {
-            let validated: serde_json::Value = crate::core_sdk::execute("memory_metadata_validate", serde_json::json!({"entry":entry}))?;
-            let revision = validated["record_revision"].as_str().ok_or_else(|| anyhow!("Core omitted record_revision"))?;
-            crate::memory::model::metadata::validate_revision(revision)?;
-            Some(revision.to_owned())
-        } else { None };
-        let replacement = MemoryEngine::seal(keys, embedder, entry, &entry.user)?;
-        for (row, parent) in moves {
-            let moved =
-                MemoryEngine::reseal_parent(keys, row, &parent, &store.edit_stamp(&row.id)?)?;
-            if !store.put(&moved)? {
-                bail!("merge child changed during write: {}", row.id);
+        // Follow the reverse edges maintained by relations::update.
+        entry.superseded_by.clear();
+        for old in &selected_entries {
+            let id = &old.superseded_by;
+            if id.is_empty() || selected.contains(id) {
+                continue;
+            }
+            if let Some(next) = local_memory::read(store, id)? {
+                anyhow::ensure!(
+                    selected.contains(&next.supersedes),
+                    "inconsistent merge successor"
+                );
+                anyhow::ensure!(
+                    entry.superseded_by.is_empty() || entry.superseded_by == *id,
+                    "merge would combine competing active replacements"
+                );
+                entry.superseded_by.clone_from(id);
             }
         }
-        if !store.put(&replacement)? {
-            bail!("merge replacement was not written: {}", entry.id);
+        let validated: serde_json::Value = crate::core_sdk::execute(
+            "memory_metadata_validate",
+            serde_json::json!({"entry":entry}),
+        )?;
+        let record_revision = validated["record_revision"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Core omitted record_revision"))?;
+        crate::memory::model::metadata::validate_revision(record_revision)?;
+        store.put_record(&LocalRecord::from_entry(entry, &entry.user))?;
+        // A promoted child can also be a peer. Publish both changes in one version.
+        let mut affected = moves.keys().collect::<std::collections::BTreeSet<_>>();
+        affected.extend(&entry.see_also);
+        if !entry.superseded_by.is_empty() {
+            affected.insert(&entry.superseded_by);
         }
-        // Read after parent edits so relation resealing cannot revert a reparent.
-        for row in store.all(false)?.iter().filter(|r| r.id != entry.id && !selected.contains(&r.id)) {
-            let current = MemoryEngine::open(keys,row)?;
-            if selected.contains(&current.supersedes) || selected.contains(&current.superseded_by)
-                || current.see_also.iter().any(|id| selected.contains(id)) {
-                let updated = MemoryEngine::reseal_edges(keys,row,&store.edit_stamp(&row.id)?,|p| {
-                    if selected.contains(&p.supersedes) { p.supersedes = entry.id.clone(); }
-                    if selected.contains(&p.superseded_by) { p.superseded_by = entry.id.clone(); }
-                    p.see_also = p.see_also.iter().map(|id| if selected.contains(id) { entry.id.clone() } else { id.clone() })
-                        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-                    p.modified_by = super::device_tag();
-                })?;
-                anyhow::ensure!(store.put(&updated)?, "merge association was not saved");
-            }
+        if !entry.supersedes.is_empty() {
+            affected.insert(&entry.supersedes);
         }
-        for id in &resolved {
-            if !store.forget(id)? {
-                bail!("merge source was not deleted: {id}");
-            }
+        for id in affected {
+            let saved = local_memory::update(store, id, |other| {
+                if let Some(parent) = moves.get(id) {
+                    other.parent_id = (*parent).to_owned();
+                }
+                if redirect(other, &selected, &entry.id) {
+                    other.modified_by = crate::service::device_tag();
+                }
+                Ok(())
+            })?;
+            anyhow::ensure!(saved.is_some(), "missing merge target: {id}");
         }
-        Ok((resolved, record_revision))
+        for source in &selected_entries {
+            let mut row = store.read_record(&source.id)?.ok_or(MemorySourceChanged)?;
+            row.deleted = true;
+            row.updated_at = store.edit_stamp(&source.id)?;
+            store.put_record(&row)?;
+        }
+        super::update_relations(store, entry, None)?;
+        publish_receipt(entry, Some(record_revision))
     })
 }
 
-struct SurvivingParents<'a> {
-    by_id: &'a HashMap<&'a str, &'a StoredMemory>,
-    selected: &'a HashSet<String>,
-    cache: HashMap<String, String>,
-}
-
-impl SurvivingParents<'_> {
-    fn resolve(&mut self, start: &str) -> Result<String> {
-        let mut current = start.to_owned();
-        let mut path = HashSet::new();
-        while !current.is_empty() {
-            if let Some(parent) = self.cache.get(&current) {
-                current = parent.clone();
-                break;
-            }
-            if !path.insert(current.clone()) {
-                bail!("cycle in merge ancestry: {current}");
-            }
-            let row = self
-                .by_id
-                .get(current.as_str())
-                .filter(|row| !row.deleted)
-                .ok_or_else(|| anyhow!("missing or deleted merge ancestor: {current}"))?;
-            if !self.selected.contains(&current) {
-                break;
-            }
-            current = row.local_parent_id.clone();
+fn redirect(other: &mut MemoryEntry, selected: &HashSet<String>, replacement: &str) -> bool {
+    let mut changed = false;
+    for edge in [&mut other.supersedes, &mut other.superseded_by] {
+        if selected.contains(edge) {
+            replacement.clone_into(edge);
+            changed = true;
         }
-        for id in path {
-            if self.selected.contains(&id) {
-                self.cache.insert(id, current.clone());
-            }
-        }
-        Ok(current)
     }
+    let mut linked = other.see_also.iter().any(|id| id == replacement);
+    other.see_also.retain_mut(|id| {
+        if !selected.contains(id) {
+            return true;
+        }
+        changed = true;
+        if linked {
+            return false;
+        }
+        replacement.clone_into(id);
+        linked = true;
+        true
+    });
+    changed
 }
 
-fn validate_chain<'a>(
-    start: &'a str,
-    by_id: &HashMap<&'a str, &'a StoredMemory>,
-    selected: &HashSet<String>,
-    projected: &HashMap<&'a str, &'a str>,
-    checked: &mut HashSet<&'a str>,
-) -> Result<()> {
-    let mut current = start;
+fn surviving_parent<'a>(
+    mut current: &'a str,
+    parents: &HashMap<&'a str, &'a str>,
+    cache: &mut HashMap<&'a str, &'a str>,
+) -> Result<&'a str> {
     let mut path = HashSet::new();
-    while !current.is_empty() && !checked.contains(current) {
-        if !path.insert(current) {
-            bail!("cycle in merged tree: {current}");
+    while let Some(&parent) = parents.get(current) {
+        if let Some(&resolved) = cache.get(current) {
+            current = resolved;
+            break;
         }
-        let row = by_id
-            .get(current)
-            .filter(|row| !row.deleted && !selected.contains(current))
-            .ok_or_else(|| anyhow!("missing or deleted merged parent: {current}"))?;
-        current = projected
-            .get(current)
-            .copied()
-            .unwrap_or(&row.local_parent_id);
+        anyhow::ensure!(path.insert(current), "cycle in merge ancestry: {current}");
+        current = parent;
+    }
+    cache.extend(path.into_iter().map(|id| (id, current)));
+    Ok(current)
+}
+
+fn validate_chain(
+    store: &LocalStore,
+    start: &str,
+    selected: &HashSet<String>,
+    moves: &std::collections::BTreeMap<String, &str>,
+    checked: &mut HashSet<String>,
+) -> Result<()> {
+    let mut current = start.to_owned();
+    let mut path = HashSet::new();
+    while !current.is_empty() && !checked.contains(&current) {
+        anyhow::ensure!(
+            path.insert(current.clone()),
+            "cycle in merged tree: {current}"
+        );
+        anyhow::ensure!(
+            !selected.contains(&current),
+            "deleted merged parent: {current}"
+        );
+        current = if let Some(parent) = moves.get(&current) {
+            (*parent).to_owned()
+        } else {
+            store
+                .read_record(&current)?
+                .filter(|row| !row.deleted)
+                .ok_or_else(|| anyhow!("missing or deleted merged parent: {current}"))?
+                .payload
+                .parent_id
+        };
     }
     checked.extend(path);
     Ok(())

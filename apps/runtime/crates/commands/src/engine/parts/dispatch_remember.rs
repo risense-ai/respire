@@ -95,7 +95,7 @@
                             OutputStatus::Ok,
                             serde_json::json!({
                                 "action": "diary_appended",
-                                "index_state": if stored.local_artifact.is_empty() { "pending" } else { "ready" },
+                                "index_state": "pending",
                                 "id": stored.id,
                                 "title": e.title,
                             }),
@@ -259,11 +259,10 @@
                 let kind = if explicit_kind {
                     requested_kind
                 } else {
-                    let all = store.all(false)?;
                     let first = to_merge.first().ok_or_else(|| anyhow!("merge needs at least one live entry"))?;
-                    let full = respire_app::service::resolve_prefix(&all, first)?;
-                    let row = all.iter().find(|row| row.id == full).ok_or_else(|| anyhow!("missing merge source"))?;
-                    MemoryEngine::open(&session, row)?.kind
+                    let full = respire_app::service::resolve_local_id(&store, first)?;
+                    respire_app::service::local_memory::read(&store, &full)?
+                        .ok_or_else(|| anyhow!("missing merge source"))?.kind
                 };
                 let mut entry = respire_app::MemoryEntry {
                     metadata: Default::default(),
@@ -292,8 +291,8 @@
                     device: respire_app::service::device_tag(),
                     modified_by: respire_app::service::device_tag(),
                 };
-                let (merged_full, record_revision) = respire_app::service::merge_entries_with_metadata_revision(
-                    &session, &store, embedder!(), &mut entry, &to_merge, &parent, true,
+                let (merged_full, record_revision) = respire_app::service::merge_entries(
+                    &store, &mut entry, &to_merge, &parent, true,
                     metadata_patch.as_ref(),
                 )?;
                 let metadata_receipt = record_revision.as_deref().map(|revision| metadata::receipt(&entry, revision))
@@ -394,16 +393,16 @@
             } else {
                 Vec::new()
             };
-            let stored = if supersedes.is_some() || !see_also.is_empty() {
-                respire_app::service::store_related(&session,&store,embedder!(),&mut entry,supersedes.as_deref(),&see_also)?
-            } else {
-                let sealed = MemoryEngine::seal(&session, embedder!(), &entry, &entry.user)?;
-                anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_checked(&sealed, None))?, "memory was not saved");
-                sealed
-            };
+            commit_prepared_write(short_write, write_generation, || {
+                if supersedes.is_some() || !see_also.is_empty() {
+                    respire_app::service::store_related(&store, &mut entry, supersedes.as_deref(), &see_also)
+                } else {
+                    respire_app::service::local_memory::create(&store, &entry, || true)
+                }
+            })?;
             crate::hooks::record(
                 crate::hooks::HookEvent::PostRemember,
-                crate::hooks::remember_done_payload(&stored.id, &entry.title, &entry.importance),
+                crate::hooks::remember_done_payload(&entry.id, &entry.title, &entry.importance),
             );
             // Adoption: explicit attach (--parent) adopts that cause node; --force with no hang is not adoption
             if !parent_id.is_empty() {
@@ -420,7 +419,7 @@
                 status,
                 serde_json::json!({
                     "action": "created",
-                    "index_state": if stored.local_artifact.is_empty() { "pending" } else { "ready" },
+                    "index_state": "pending",
                     "id": entry.id,
                     "parent": parent_id,
                     "maintenance_hint": hint,
