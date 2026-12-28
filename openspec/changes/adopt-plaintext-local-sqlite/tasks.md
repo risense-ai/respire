@@ -8,13 +8,13 @@ Requires lists direct prerequisites. All must pass independently. Issue numbers 
 
 Freeze authority, fixtures, compatibility and budgets at #359. Gate #366 — All 11 requirements mapped, every source and endpoint classified, old builds pinned, corruption controls detected and numeric budgets frozen.
 
-- [ ] 1.1 [M20.01 · #361](https://github.com/risense-ai/respire/issues/361) Freeze the architecture and review rules
+- [x] 1.1 [M20.01 · #361](https://github.com/risense-ai/respire/issues/361) Freeze the architecture and review rules
   - Requires — None beyond separate implementation authorization
   - Scope — AGENTS.md and docs/subsystems/storage-and-vault.md
   - Goal — Lock the four local-first decisions and distinguish plan review, implementation authorization and release.
   - Acceptance — Trace all 11 OpenSpec requirements to an owner path, an observable check and a phase verdict. All 52 tasks remain open after a plan pass.
   - Independent audit — Compare AGENTS and subsystem boundaries. Reject premature activation, external SQL writes or any claim of product qualification from a document check.
-- [ ] 1.2 [M20.02 · #362](https://github.com/risense-ai/respire/issues/362) Inventory every stored field and wire path
+- [x] 1.2 [M20.02 · #362](https://github.com/risense-ai/respire/issues/362) Inventory every stored field and wire path
   - Requires — None beyond separate implementation authorization
   - Scope — protocol, storage, app and commands
   - Goal — Produce one authority and lifecycle map for every SQLite field, stored payload and network path at #359.
@@ -32,7 +32,7 @@ Freeze authority, fixtures, compatibility and budgets at #359. Gate #366 — All
   - Goal — Establish independent expected values for the entire upgrade.
   - Acceptance — On synthetic copies compare frozen #359 reads plus raw decrypted payloads and source SQL to independent target SQL. A clean control matches. Independently corrupt a tail, raw kind, null, link, nested key, operation order and pending row. Every mutation must fail.
   - Independent audit — Trace both readers. Reject a shared migration mapper, shared normalization or count-only checks. Reuse verified crypto and keep this oracle test-only.
-- [ ] 1.5 [M20.05 · #365](https://github.com/risense-ai/respire/issues/365) Measure the merged write and status paths
+- [x] 1.5 [M20.05 · #365](https://github.com/risense-ai/respire/issues/365) Measure the merged write and status paths
   - Requires — None beyond separate implementation authorization
   - Scope — scoped_metadata.rs, light_snapshot.rs and Client2 telemetry
   - Goal — Freeze repeatable #359 performance and resource limits before implementation.
