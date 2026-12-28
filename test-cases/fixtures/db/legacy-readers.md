@@ -25,7 +25,7 @@ monorepo 2.x stable and preview families in scope. Client2 and thin CLI
 use Runtime for storage. The existing released-old pair includes
 respire-cli v1.0.21-dev.6 (425f397db2a64347d3d27fa93db630fad6b9b520)
 and respire-runtime v1.0.21-dev.17 (1d8a1bda4b6c43ec4df0dad8f4578908e13ba322).
-Pair execution, other packages and other platforms remain UNTESTED here.
+The Windows x64 pair ran together below. Other platforms remain UNTESTED.
 
 The earliest V1-capable Windows CLI found in these feeds is v1.0.6-dev.37036634228.
 Its [transport](https://github.com/risense-ai/respire-cli/blob/ea5015df651dd0bcc225b6176f2d343e061b4479/crates/app/src/transport/remote.rs)
@@ -49,22 +49,46 @@ local RPC. Server sync negotiation requires its own receipt.
 
 | Repository and tag | Mode | Observed |
 | --- | --- | --- |
-| respire-cli v1.0.6-dev.37036634228 | --onememory | Direct show passed v1 and v4 unmarked |
-| respire-cli v1.0.7 | --onememory | Direct show passed v1 and v4 unmarked |
-| respire-runtime v1.0.21-dev.17 | --dev17 | Six exact RPC reads across v1, v2 and v4. Marked v4 attach then show returned the new parent and identical body |
+| respire-cli v1.0.6-dev.37036634228 | --onememory | Direct show matched v1, v2 and v3 unmarked |
+| respire-cli v1.0.7 | --onememory | Direct show matched v1, v2 and v3 unmarked |
+| respire-cli v1.0.10-dev.4 | --onememory | Direct show matched v1, v2 and v3 unmarked |
+| respire-runtime v1.0.21-dev.17 with respire-cli v1.0.21-dev.6 | --dev17 CLI_PATH | Eight exact RPC reads and eight matching CLI reads across v1¨Cv4, both domains. Marked v4 RPC attach then show returned the new parent and identical body |
 | respire runtime-v2.0.4 | default | Eight exact RPC reads, eight wrong factors returned 409 and stayed locked, eight correct unlocks returned 200 and ready |
 | respire runtime-v2.0.5-dev.1 | default | Same eight reads and 409/200 pairs. Release source 67d1dac36606546f55dbfd42adc0036266a7c6ed |
 
-Legacy modes return 2 for incomplete coverage, 1 on assertion failure.
-The early CLI uses ONEMEMORY_DATA_DIR and onememory.db. An initial show
-without --direct attempted /api/runtime/stop on default loopback port 15169
-and received 409. Discard that run. Replay exclusively with --direct and
-a dedicated ONEMEMORY_RPC_PORT as in the probe. CLI v2 and dev.17 v3
-factor delivery attempts failed with a missing login factor. CLI v3 also
-needs a legacy session factor. Those reads remain UNTESTED with the
-credential-free session. The early CLI only exercises its original namespace.
-Dev.17 starts ready and returned 404 for HTTP unlock. Its environment-based
-reads provide no HTTP wrong-factor verdict. No native keyring coverage.
+### Synthetic factor replay on Windows x64
+
+Probe revision based on cedb4e6f1dcf9c0c51c7813a6c302600dda59f0e.
+The [v1.0.10 tag](https://github.com/risense-ai/respire-cli/tree/v1.0.10)
+and [v1.0.10-dev.4 release](https://github.com/risense-ai/respire-cli/releases/tag/v1.0.10-dev.4)
+both resolve to 08e57d648248f7d79f9d711bd4315471be2c39c7. The release API
+returned 404 for v1.0.10. The tested executable was the dev.4 asset
+(SHA-256 90a535a799fd19aa1016c2b0ad590ab57784027140ab7d891850477c6bdaddc4).
+A separately packaged stable binary remains UNTESTED.
+
+Use the CSV x86_64-pc-windows-msvc.exe digest for each reader. Append the
+absolute CLI path after --dev17 for paired replay. The probe checks both
+image hashes before launch. Each case has a fresh synthetic home, profile,
+DB copy and ephemeral loopback port. Use --direct exclusively. Discard the
+prior run without that flag that attempted a stop on default port 15169.
+The early CLI uses ONEMEMORY_DATA_DIR, onememory.db and ONEMEMORY_RPC_PORT.
+The [dev.6 frontend](https://github.com/risense-ai/respire-cli/blob/425f397db2a64347d3d27fa93db630fad6b9b520/cli/src/frontend.rs)
+forwards --direct to the resident Runtime. With RSRS_RPC_PORT set and
+autostart disabled, the same verified dev.17 PID, image, data directory
+and instance served before and after each CLI show. The pair exited 0.
+Dev.17 starts ready and lacks HTTP unlock. Wrong-factor HTTP checks are
+inapplicable to this mode.
+
+The [early reader](https://github.com/risense-ai/respire-cli/blob/08e57d648248f7d79f9d711bd4315471be2c39c7/crates/app/src/auth.rs)
+resolves login before selecting the Vault version. The disposable session
+supplies public synthetic pass and secret for v1, an unused synthetic pass
+for later versions, super for v2 and v3, and secret_key for v3. Dev.17 v4
+uses RSRS_SUPER before native lookup. The early [keystore](https://github.com/risense-ai/respire-cli/blob/08e57d648248f7d79f9d711bd4315471be2c39c7/crates/app/src/keystore.rs)
+checks native credentials before ONEMEMORY_SUPER. Each standalone run exited
+2 with three exact reads and v4 UNTESTED. Earlier v4 reads on the first two
+CLIs do not establish credential isolation. Assertion failures exit 1.
+The probe removes each case directory on completion. Restart from the
+pinned DB and vector files below. Independent replay remains pending.
 
 ## Offline fixture receipts
 

@@ -6,10 +6,11 @@ import {createServer} from 'node:net';
 import {spawnSync} from 'node:child_process';
 import {assertBinary, ownedProcess, withCleanup} from '../../targets.mjs';
 
-const [tempPath,binary,sha,seed,mode]=process.argv.slice(2);
+const [tempPath,binary,sha,seed,mode,cli]=process.argv.slice(2);
 assert(mode===undefined || mode==='--dev17' || mode==='--onememory');
 const standalone=mode==='--onememory';
 if(standalone) assert([
+  '90a535a799fd19aa1016c2b0ad590ab57784027140ab7d891850477c6bdaddc4',
   '3041f924bfed5103cc0695a6621ff7400aec88aba05e74d0dd5c5402499b5d26',
   'c708bc5317cb1e29f4640550995b0656fb661439a1e554155a383a0fc849ac64',
 ].includes(sha));
@@ -24,7 +25,14 @@ const base=new URL('../db/respire-1x-synthetic.db',import.meta.url);
 const vectorPath=new URL('./vault-v1-v4.json',import.meta.url);
 const digest=value=>createHash('sha256').update(value).digest('hex');
 assert.equal(digest(readFileSync(binary)),sha);
-const fixtures=JSON.parse(readFileSync(vectorPath,'utf8'));
+if(cli){
+  assert(dev17,'Only dev.17 accepts the paired dev.6 CLI');
+  await assertBinary(cli,'dev.6 CLI');
+  assert.equal(digest(readFileSync(cli)),'c3f340948683dcc8416468d742ba2d8a3279169730f79823c67093681860c146');
+}
+const vectorBytes=readFileSync(vectorPath);
+assert.equal(digest(vectorBytes),'e7b82d4180c32960149f6a2ea1ca41f09e52b76d754f63bec6da7d242fec1e92');
+const fixtures=JSON.parse(vectorBytes.toString('utf8'));
 assert.equal(fixtures.synthetic,true);
 assert.equal(fixtures.vectors.length,8);
 assert.equal(digest(readFileSync(base)),'a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d');
@@ -50,7 +58,15 @@ async function exercise(v,root){
   mkdirSync(join(root,'runtime'));
   const db=join(root,standalone?'onememory.db':'rsrs.db');
   copyFileSync(base,db);
-  const session=JSON.stringify({user,addr:'https://card018.invalid',vault_version:version,kdf_salt:v.kdf_salt,urk_nonce:v.urk_nonce,wrapped_urk:v.wrapped_urk});
+  // Legacy readers resolve login before Vault selection, even for v2-v4.
+  const factors={};
+  if(standalone || dev17){
+    factors.pass=version === 1 ? v.unlock_factor : 'synthetic-unused-login';
+    if(version === 1) factors.secret=v.account_secret;
+    if(version === 2 || version === 3) factors.super=v.unlock_factor;
+    if(version === 3) factors.secret_key=v.secret_key;
+  }
+  const session=JSON.stringify({...factors,user,addr:'https://card018.invalid',vault_version:version,kdf_salt:v.kdf_salt,urk_nonce:v.urk_nonce,wrapped_urk:v.wrapped_urk});
   writeFileSync(join(root,'session.json'),session,{mode:0o600,flag:'wx'});
   const hostToken=randomBytes(32).toString('hex');
   writeFileSync(join(root,'runtime','token'),hostToken,{mode:0o600,flag:'wx'});
@@ -82,33 +98,26 @@ async function exercise(v,root){
   await new Promise((resolve,reject)=>socket.listen(0,'127.0.0.1',resolve).once('error',reject));
   const port=socket.address().port;
   await new Promise(resolve=>socket.close(resolve));
-  if(standalone){
-    Object.assign(env,{ONEMEMORY_RPC_PORT:String(port),ONEMEMORY_RPC_TOKEN:hostToken,
-      ONEMEMORY_DATA_DIR:root,ONEMEMORY_NO_AUTOSYNC:'1'});
-    if(version === 1) Object.assign(env,{
-      ONEMEMORY_PASS:v.unlock_factor,ONEMEMORY_SECRET:v.account_secret,ONEMEMORY_KDF_SALT:v.kdf_salt,
-      ONEMEMORY_WRAPPED_URK:v.wrapped_urk,ONEMEMORY_URK_NONCE:v.urk_nonce,
-    });
-    else env.ONEMEMORY_SUPER=v.unlock_factor;
-    const result=spawnSync(binary,['--direct','--json','show',id],{cwd:root,env,encoding:'utf8',timeout:15000,windowsHide:true});
+  assert.notEqual(port,15169);
+  env.RSRS_RPC_PORT=String(port);
+  function directShow(exe,env){
+    const result=spawnSync(exe,['--direct','--json','show',id],{cwd:root,env,encoding:'utf8',timeout:15000,windowsHide:true});
     assert.equal(result.status,0);
     const output=JSON.parse(result.stdout);
     assert.equal(output.command,'show');
     const entry=output.details.entry;
     assert.equal(entry.id,id);
     assert.equal(entry.content,v.data.expected_utf8);
+  }
+  if(standalone){
+    directShow(binary,{...env,ONEMEMORY_RPC_PORT:String(port),ONEMEMORY_RPC_TOKEN:hostToken,
+      ONEMEMORY_DATA_DIR:root,ONEMEMORY_NO_AUTOSYNC:'1'});
     console.log([version,domain,'NA,NA,NA,NA,direct-show-exact-utf8,NA'].join(','));
     return;
   }
   const endpoint='http://127.0.0.1:'+port;
   // The published dev.17 reader predates the HTTP unlock endpoint.
-  if(dev17){
-    if(version===1) Object.assign(env,{
-      RSRS_PASS:v.unlock_factor,RSRS_SECRET:v.account_secret,RSRS_KDF_SALT:v.kdf_salt,
-      RSRS_WRAPPED_URK:v.wrapped_urk,RSRS_URK_NONCE:v.urk_nonce,
-    });
-    else env.RSRS_SUPER=v.unlock_factor;
-  }
+  if(dev17 && version === 4) env.RSRS_SUPER=v.unlock_factor;
   const runner=ownedProcess(binary,['serve','--host','127.0.0.1','--port',String(port),'--data-dir',root],{cwd:dirname(binary),env,stdio:['ignore','ignore','pipe']});
   const worker=runner.child;
   worker.stderr.resume();
@@ -184,6 +193,10 @@ async function exercise(v,root){
     const {entry}=await rpc('card018-vault-show',['show',id]);
     assert.equal(entry.id,id);
     assert.equal(entry.content,v.data.expected_utf8);
+    if(cli){
+      directShow(cli,{...env,RSRS_CLIENT_ONLY:'1',RSRS_NO_AUTOSTART:'1',RSRS_RUNTIME_BIN:binary});
+      assert.equal((await health()).instance_id,initial.instance_id);
+    }
     if(moveCase){
       await rpc('legacy-attach',['attach',id,'--parent',parent]);
       const moved=await rpc('legacy-read-moved',['show',id]);
@@ -192,7 +205,8 @@ async function exercise(v,root){
       assert.equal(moved.entry.content,v.data.expected_utf8);
     }
     const unlock=dev17 ? 'NA,NA,NA,ready' : '409,locked,200,ready';
-    console.log([version,domain,unlock,moveCase?'legacy-show-attach-show':'legacy-show-exact-utf8',initial.capabilities.join('|')].join(','));
+    const retrieval=moveCase?'legacy-show-attach-show':'legacy-show-exact-utf8';
+    console.log([version,domain,unlock,cli?'paired-direct+'+retrieval:retrieval,initial.capabilities.join('|')].join(','));
   }finally{
     await runner.stop();
   }
@@ -201,11 +215,12 @@ console.log('version,domain,wrong_factor,wrong_post_state,correct_factor,correct
 let failures=0;
 for(const v of fixtures.vectors){
   if(standalone && v.domain!=='onememory') continue;
-  if((standalone && [2,3].includes(v.version)) || (dev17 && v.version === 3)){
-    console.log([v.version,v.domain,'NA,NA,NA,NA,UNTESTED-legacy-session-factor,NA'].join(','));
+  // These CLIs consult the native store before ONEMEMORY_SUPER for v4.
+  if(standalone && v.version === 4){
+    console.log([v.version,v.domain,'NA,NA,NA,NA,UNTESTED-native-store-first,NA'].join(','));
     continue;
   }
   try{await run(v)}catch(err){failures++;console.error('FAIL',v.version,v.domain,err.message)}
 }
 if(failures)process.exitCode=1;
-else if(dev17 || standalone)process.exitCode=2;
+else if(standalone)process.exitCode=2;
