@@ -242,6 +242,30 @@ fn cancel_after_child_commit_restores_verified_set() -> Result<()> {
 }
 
 #[test]
+fn invalid_member_manifest_stops_before_any_conversion() -> Result<()> {
+    let fx = Fixture::new()?;
+    let lock = LibraryLock::try_acquire(&fx.root)?;
+    let paths = fx.stores();
+    let db = Connection::open(paths.last().unwrap())?;
+    db.execute("INSERT INTO meta(key,value) VALUES(NULL,'preserve')", [])?;
+    drop(db);
+    let error = lock
+        .migrate_preview(&fx.request(), Some(&fx.material), || false)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "null migration identity");
+    for path in paths {
+        assert_eq!(
+            version(&path)?,
+            1,
+            "{} converted before admission",
+            path.display()
+        );
+    }
+    assert!(!lock.preview_migration_pending()?);
+    Ok(())
+}
+
+#[test]
 fn hold_on_ambiguous_claim_or_changed_committed_rows() -> Result<()> {
     let fx = Fixture::new()?;
     let lock = LibraryLock::try_acquire(&fx.root)?;
