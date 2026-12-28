@@ -7,7 +7,7 @@ callbacks without opening a database or discovering files itself.
 ## Source of truth
 
 The [structured SQLite proposal](../../openspec/changes/adopt-plaintext-local-sqlite/proposal.md)
-describes the candidate after #359. The requirements here describe the shipped path.
+defines the Preview candidate after #359. The requirements here describe the shipped path.
 The [acceptance matrix](../../openspec/changes/adopt-plaintext-local-sqlite/acceptance.md)
 tracks the evidence needed to change that path.
 

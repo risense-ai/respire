@@ -69,7 +69,12 @@ Run the relevant component tests and exercise the changed behavior.
 ## SQLite and profile compatibility
 
 The [structured local SQLite plan](openspec/changes/adopt-plaintext-local-sqlite/proposal.md)
-tracks the proposed transition from #359. Apply the rules below to shipped formats.
+governs Preview development from #359. Apply the rules below to shipped formats.
+Runtime owns structured plaintext and all supported writes. External SQL readers
+use the read-only `memory_entries` view. Local CRUD, recall and diary require
+neither cloud identity nor Vault keys. Only explicit binding permits sync.
+Seal business content on-device using existing V1/V2 formats. Preserve legacy
+key access for conversion and keep the server unchanged.
 For the candidate, preserve legacy evidence and sync behavior through the
 [migration gates](openspec/changes/adopt-plaintext-local-sqlite/migration.md).
 Keep conversion isolated from live profiles pending the M26 release decision.

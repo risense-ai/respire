@@ -27,19 +27,19 @@ Remove superseded candidate logic with its replacement. A temporary adapter need
 
 ## Requirement traceability
 
-| Requirement | Implementation | Test and independent decision |
+| Requirement | Runtime owner and implementation | Test and independent decision |
 | --- | --- | --- |
-| LOC-1 Structured authority | #367–#371 | #364 field oracle, #374 CRUD and stock SQLite |
-| LOC-2 Independent readiness | #398–#403 | #405 real CLI, MCP, GUI, access and switch cases |
-| LOC-3 Portable access | #370, #404 | #405 read-only WAL reader and isolated offline restore |
-| LOC-4 Scoped performance | #365, #372–#373 | #374 and #410 query plans, polling and telemetry |
-| SYN-1 Durable versions | #375–#379 | #380 ordering, crash and delayed receipts |
-| SYN-2 Ciphertext egress | #381–#382, #386 | #387 contract review and #409 server-side canaries |
-| SYN-3 Inbound recovery | #383–#385 | #387 and #408 replay, conflict and restore |
-| SYN-4 Mixed writers | #363, #406–#407 | #408 convergence and #412 release decision |
-| MIG-1 Verified admission | #388–#390 | #395 and #397 original preservation |
-| MIG-2 Transactional parity | #391–#394 | #395–#397 manifests and retry |
-| MIG-3 Recovery and release | #396, #411 | #397 native restore and #412 independent hold or go |
+| LOC-1 Structured authority | [storage/src/transport/local.rs](../../../apps/runtime/crates/storage/src/transport/local.rs) - #367–#371 | #364 field oracle, #374 CRUD and stock SQLite |
+| LOC-2 Independent readiness | [app/src/service/session_access.rs](../../../apps/runtime/crates/app/src/service/session_access.rs) - #398–#403 | #405 real CLI, MCP, GUI, access and switch cases |
+| LOC-3 Portable access | [app/src/snapshot/backup_archive.rs](../../../apps/runtime/crates/app/src/snapshot/backup_archive.rs) - #370, #404 | #405 read-only WAL reader and isolated offline restore |
+| LOC-4 Scoped performance | [storage/src/transport/local/scoped_metadata.rs](../../../apps/runtime/crates/storage/src/transport/local/scoped_metadata.rs) - #365, #372–#373 | #374 and #410 query plans, polling and telemetry |
+| SYN-1 Durable versions | [storage/src/transport/local/sync.rs](../../../apps/runtime/crates/storage/src/transport/local/sync.rs) - #375–#379 | #380 ordering, crash and delayed receipts |
+| SYN-2 Ciphertext egress | [app/src/transport/remote.rs](../../../apps/runtime/crates/app/src/transport/remote.rs) - #381–#382, #386 | #387 contract review and #409 server-side canaries |
+| SYN-3 Inbound recovery | [app/src/sync.rs](../../../apps/runtime/crates/app/src/sync.rs) - #383–#385 | #387 and #408 replay, conflict and restore |
+| SYN-4 Mixed writers | [app/src/transport/remote.rs](../../../apps/runtime/crates/app/src/transport/remote.rs) - #363, #406–#407 | #408 convergence and #412 release decision |
+| MIG-1 Verified admission | [storage/src/transport/local/startup_schema.rs](../../../apps/runtime/crates/storage/src/transport/local/startup_schema.rs) - #388–#390 | #395 and #397 original preservation |
+| MIG-2 Transactional parity | [storage/src/transport/local/schema.rs](../../../apps/runtime/crates/storage/src/transport/local/schema.rs) - #391–#394 | #395–#397 manifests and retry |
+| MIG-3 Recovery and release | [storage/src/transport/local/migration_backup.rs](../../../apps/runtime/crates/storage/src/transport/local/migration_backup.rs) - #396, #411 | #397 native restore and #412 independent hold or go |
 
 #361 owns rule reconciliation, #362 the inventory and #366 the initial baseline audit. Use [tasks.md](tasks.md) for the complete dependency graph.
 

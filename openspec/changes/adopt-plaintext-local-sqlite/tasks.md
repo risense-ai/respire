@@ -1,6 +1,6 @@
 # Delivery plan
 
-**Planning only.** A passing plan review grants no implementation or release authority. [Project 5](https://github.com/orgs/risense-ai/projects/5) tracks all 52 open tasks. [Acceptance](acceptance.md) applies once implementation is separately authorized.
+**Preview implementation authorized.** [Project 5](https://github.com/orgs/risense-ai/projects/5) tracks 52 tasks. Integrate reviewed work only into `Preview`. [Acceptance](acceptance.md) governs closure. Production rollout and merges to main or Develop are outside this authorization.
 
 Requires lists direct prerequisites. All must pass independently. Issue numbers are identifiers. Siblings may proceed independently when their inputs are ready. A phase ends with a separate review of every task in its dependency closure. #376 precedes #375 because the identity decision governs capture. Use one coordinated integration change for coupled contract and client updates.
 
