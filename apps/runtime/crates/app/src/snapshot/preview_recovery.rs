@@ -97,3 +97,6 @@ pub fn restore_detached(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod rehearsal;
