@@ -20,6 +20,9 @@ struct Fixture {
     _isolate: crate::test_lock::Isolate,
 }
 const ADDRESS: &str = "https://fixture.invalid";
+
+#[path = "preview_handoff_rehearsal.rs"]
+mod handoff_rehearsal;
 fn read(path: &Path) -> Result<Connection> {
     Ok(Connection::open_with_flags(
         path,

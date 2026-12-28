@@ -1,5 +1,8 @@
 # Preview #411 recovery rehearsal
 
+The [native publication and claim-handoff extension](handoff.md) exercises the
+five existing multi-store publication callbacks and the normal Runtime entrypoint.
+
 This harness connects the existing #395 test-only interruption boundary to the
 App snapshot/recovery code and the actual CLI/Runtime snapshot harness. It adds
 no production protocol or recovery machinery. Run only on disposable profiles.
@@ -75,8 +78,10 @@ the exact distributed artifacts are available and independently rehearsed on
 their target hosts. This driver currently uses the Windows #395 observer only.
 
 The interruption is at a native test-only storage boundary, not an external kill
-of a distributed Runtime in mid-conversion. The #395 fixture does not publish
-App active-space selection or claim handoff; that publication crash is UNTESTED.
+of a distributed Runtime in mid-conversion. The archive driver's #395 fixture
+does not publish App active-space selection or claim handoff. The linked handoff
+extension exercises those App callbacks with process stops and actual Runtime
+admission. Killing a packaged Runtime during publication remains UNTESTED.
 The actual CLI snapshot cases independently verify their own serving profile.
 This is one small v1/v4 bound fixture, not a replay of every #395 schema/Vault,
 large-library, multi-space or resource cell. No cloud acknowledgment, remote
