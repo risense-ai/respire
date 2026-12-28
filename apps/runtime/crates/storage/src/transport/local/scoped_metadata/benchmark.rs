@@ -113,7 +113,7 @@ fn perf365_writes() -> Result<()> {
             store.write_transaction(|| {
                 for index in 0..count {
                     let row = sealed(&keys, &format!("perf-{index:06}"), 0, 128, &mut hash)?;
-                    store.write_received(&MemoryEngine::open_record(&keys, &row)?)?;
+                    store.write_received(&keys, &MemoryEngine::open_record(&keys, &row)?)?;
                 }
                 Ok(())
             })?;
@@ -210,7 +210,7 @@ fn preview_expiry_range() -> Result<()> {
             if index == 1 {
                 record.updated_at = "2024-12-31T23:30:00-01:00".into();
             }
-            store.write_received(&record)?;
+            super::super::structured_record::write(&store.connection, &record, Some(false))?;
         }
         Ok(())
     })?;

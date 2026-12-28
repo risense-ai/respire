@@ -3,6 +3,9 @@
 use super::*;
 use serde_json::json;
 
+#[path = "compatibility_tests.rs"]
+mod compatibility;
+
 fn fixture(path: &std::path::Path) -> Result<LocalStore> {
     let store = LocalStore::create_preview(path)?;
     let root = path.parent().unwrap().canonicalize()?;

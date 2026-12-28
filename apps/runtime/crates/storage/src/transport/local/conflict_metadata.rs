@@ -46,7 +46,9 @@ retained AS (
     LEFT JOIN sync_resolution_outbox o ON o.epoch = i.epoch AND o.conflict_rev = i.rev
     WHERE i.status IN ('conflict_saved', 'legacy_rejected')
       AND (?1 IS NULL OR i.id = ?1)
-      AND (?2 OR (i.epoch = active.epoch AND r.conflict_rev IS NULL))
+      AND (?2 OR ((i.epoch = active.epoch OR EXISTS (
+          SELECT 1 FROM sync_conflict_analysis a WHERE a.epoch=i.epoch AND a.rev=i.rev
+              AND a.reason='incoming_compatibility_field_loss')) AND r.conflict_rev IS NULL))
     ORDER BY i.rev DESC, i.epoch DESC
     LIMIT 200
 ),

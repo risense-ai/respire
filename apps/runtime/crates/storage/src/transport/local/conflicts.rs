@@ -475,7 +475,7 @@ impl LocalStore {
             LEFT JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
             LEFT JOIN sync_resolution_outbox o ON o.epoch=i.epoch AND o.conflict_rev=i.rev
             WHERE i.status IN ('conflict_saved','legacy_rejected') AND (?1 IS NULL OR i.id=?1)
-            AND (?2 OR (i.epoch=?3 AND r.conflict_rev IS NULL)) ORDER BY i.rev DESC LIMIT 200")?;
+            AND (?2 OR ((i.epoch=?3 OR a.reason='incoming_compatibility_field_loss') AND r.conflict_rev IS NULL)) ORDER BY i.rev DESC LIMIT 200")?;
         let rows = stmt
             .query_map(params![id, include_processed, epoch], |r| {
                 Ok((

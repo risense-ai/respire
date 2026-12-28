@@ -120,7 +120,7 @@ impl LocalStore {
                     }
                 }
                 if let Some(record) = record {
-                    self.write_received(&record)?;
+                    self.write_received(keys, &record)?;
                 } else {
                     tx.execute(
                         "INSERT INTO memories(id,user,updated_at,deleted,dirty,kind,importance)

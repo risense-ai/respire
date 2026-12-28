@@ -282,7 +282,7 @@ fn history_preserves_pending_and_undecodable_evidence() -> Result<()> {
 }
 
 #[test]
-fn historical_rewrite_cannot_discard_richer_fields() -> Result<()> {
+fn historical_rewrite_retains_complete_original_before_applying() -> Result<()> {
     for field in ["kind", "links", "metadata", "extensions"] {
         for v2 in [false, true] {
             let (_dir, store, keys) = build_fixture(true)?;
@@ -308,6 +308,7 @@ fn historical_rewrite_cannot_discard_richer_fields() -> Result<()> {
             }
             crate::transport::local::structured_record::write(&store.connection, &rich, Some(false))?;
             let old = sealed(&keys, "old writer", "2026-12-12T00:00:00Z")?;
+            let expected = MemoryEngine::open_record(&keys, &old)?;
             let result = if v2 {
                 store.apply_page(
                     &keys,
@@ -330,16 +331,23 @@ fn historical_rewrite_cannot_discard_richer_fields() -> Result<()> {
             } else {
                 store.apply_legacy(&keys, vec![old], 4)
             };
-            assert!(result.unwrap_err().to_string().contains("conflict"));
+            assert_eq!(result?, 1);
             assert_eq!(
                 serde_json::to_value(store.read_record("entry")?.unwrap().payload)?,
-                serde_json::to_value(rich.payload)?
+                serde_json::to_value(expected.payload)?
             );
+            let originals: Vec<_> = store.sync_history(Some("entry"))?.into_iter()
+                .filter(|value| value["epoch"].as_str().is_some_and(|epoch| epoch.starts_with("local:compatibility:")))
+                .collect();
+            assert_eq!(originals.len(), 1);
+            let saved: StoredMemory = serde_json::from_value(originals[0]["blob"].clone())?;
+            let payload: serde_json::Value = serde_json::from_str(&keys.decrypt_content(&saved.ciphertext, &saved.nonce)?)?;
+            assert_eq!(payload, serde_json::to_value(rich.payload)?);
             assert_eq!(
                 store.meta_get("sync_v2_cursor")?.as_deref(),
-                v2.then_some("3")
+                v2.then_some("4")
             );
-            assert!(store.meta_get("sync_cursor")?.is_none());
+            assert_eq!(store.meta_get("sync_cursor")?.as_deref(), (!v2).then_some("4"));
         }
     }
     Ok(())

@@ -85,6 +85,16 @@ backups remain intact; local reads and subsequent startup require no Vault key.
 
 ## Runtime paths
 
+The isolated Preview [inbound compatibility draft](../../apps/runtime/crates/storage/src/transport/local/sync/compatibility.rs)
+preserves a complete structured original in the existing encrypted conflict inbox
+before applying a rewrite with normalization or field-loss signatures. Both V1
+receive and V2 deferred publication use the same transaction. Local recovery
+namespaces are separate from server revisions and never enter the outgoing queue.
+Sync counts and conflict inspection expose `incoming_compatibility_field_loss`.
+Opaque nested metadata remains retained, but existing metadata validation can
+refuse its ordinary restore. [Synthetic evidence and boundaries](../../test-cases/fixtures/db/compatibility-407loss.md)
+do not qualify #407; prerequisite and packaged-client gates remain open.
+
 An authenticated request captures the live owner scope, then uses Runtime's
 serving store. On startup, `startup_schema::open` checks supported schema versions,
 opens an immediate transaction, validates existing tables, publishes a pre-DDL

@@ -328,7 +328,7 @@ fn same_owner_and_id_do_not_share_scope_or_imply_binding() -> Result<()> {
 }
 
 #[test]
-fn remote_loss_guard_does_not_block_local_link_removal() -> Result<()> {
+fn received_link_removal_preserves_original_and_local_removal_stays_direct() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = fixture(&dir.path().join("links.db"))?;
     let mut original = record()?;
@@ -336,8 +336,15 @@ fn remote_loss_guard_does_not_block_local_link_removal() -> Result<()> {
     store.put_record(&original)?;
     let mut edit = store.read_record(&original.id)?.unwrap();
     edit.payload.see_also.remove(1);
-    assert!(store.write_received(&edit).is_err());
-    assert_eq!(store.read_record(&edit.id)?.unwrap().payload.see_also, original.payload.see_also);
+    let keys = crate::SessionKeys::from_urk([3; 32])?;
+    let tx = store.connection.unchecked_transaction()?;
+    store.write_received(&keys, &edit)?;
+    tx.commit()?;
+    let history = store.sync_history(Some(&edit.id))?;
+    assert_eq!(history.len(), 1);
+    let blob: crate::StoredMemory = serde_json::from_value(history[0]["blob"].clone())?;
+    let saved: Value = serde_json::from_str(&keys.decrypt_content(&blob.ciphertext, &blob.nonce)?)?;
+    assert_eq!(saved["see_also"], json!(original.payload.see_also));
     edit.payload.see_also.clear();
     store.put_record(&edit)?;
     assert!(store.read_record(&edit.id)?.unwrap().payload.see_also.is_empty());

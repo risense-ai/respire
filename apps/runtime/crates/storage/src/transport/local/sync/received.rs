@@ -7,6 +7,9 @@ use respire_protocol::LocalRecord;
 #[path = "received_tests.rs"]
 mod tests;
 
+#[path = "compatibility.rs"]
+mod compatibility;
+
 pub(super) enum Received {
     Legacy(StoredMemory),
     Body(LocalRecord),
@@ -39,21 +42,12 @@ impl Received {
 impl LocalStore {
     // Only incoming heads can lose fields through an older writer. Offline
     // edits also use dirty=0, so a table trigger cannot distinguish them.
-    pub(in crate::transport::local) fn write_received(&self, record: &LocalRecord) -> Result<()> {
-        let payload = &record.payload;
-        let lossy = self.connection.prepare_cached(
-            "SELECT 1 FROM memories WHERE id=?1 AND content IS NOT NULL AND (
-                (kind<>?2 AND lower(trim(kind))=?2)
-                OR memory_contract>?3 OR (artifact IS NOT NULL AND ?4)
-                OR (extensions<>'{}' AND extensions<>?5)
-                OR (see_also<>'[]' AND EXISTS (
-                    SELECT old.value FROM json_each(see_also) old GROUP BY old.value
-                    HAVING count(*) > (SELECT count(*) FROM json_each(?6) incoming WHERE incoming.value=old.value)
-                )))"
-        )?.exists(params![record.id, payload.kind, payload.metadata.memory_contract,
-            payload.metadata.artifact.is_none(), serde_json::to_string(&payload.unknown_fields)?,
-            serde_json::to_string(&payload.see_also)?])?;
-        anyhow::ensure!(!lossy, "sync conflict: incoming version would discard richer fields");
+    pub(in crate::transport::local) fn write_received(
+        &self,
+        keys: &SessionKeys,
+        record: &LocalRecord,
+    ) -> Result<()> {
+        self.preserve_compatibility_original(keys, record)?;
         super::super::structured_record::write(&self.connection, record, Some(false))
     }
 
@@ -79,6 +73,7 @@ impl LocalStore {
 
     pub(super) fn publish_received(
         &self,
+        keys: &SessionKeys,
         blob: &StoredMemory,
         received: Received,
         rev: i64,
@@ -104,7 +99,7 @@ impl LocalStore {
                 {
                     return Ok(());
                 }
-                self.write_received(&record)?;
+                self.write_received(keys, &record)?;
             }
             Received::Purge => {
                 self.connection.execute(

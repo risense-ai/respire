@@ -397,7 +397,7 @@ impl LocalStore {
                     params![blob.id,change.rev,wire,change.op_id,error],
                 )?;
                 if let (1, Ok(received)) = (current, decoded) {
-                    self.publish_received(blob, received, change.rev)?;
+                    self.publish_received(keys, blob, received, change.rev)?;
                 }
             }
         }
@@ -466,7 +466,7 @@ impl LocalStore {
                 continue;
             }
             let received = received::Received::decode(keys, &blob, structured)?;
-            self.publish_received(&blob, received, rev)?;
+            self.publish_received(keys, &blob, received, rev)?;
         }
         tx.commit()?;
         Ok(next)
@@ -481,7 +481,9 @@ impl LocalStore {
                 |r| r.get(0),
             )?,
             self.connection.query_row(
-                "SELECT count(*) FROM sync_inbox i WHERE i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch')
+                "SELECT count(*) FROM sync_inbox i WHERE (i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch')
+                    OR EXISTS(SELECT 1 FROM sync_conflict_analysis a WHERE a.epoch=i.epoch AND a.rev=i.rev
+                        AND a.reason='incoming_compatibility_field_loss'))
                 AND i.status IN ('conflict_saved','legacy_rejected') AND NOT EXISTS(SELECT 1 FROM sync_resolutions r WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev)",
                 [],
                 |r| r.get(0),
