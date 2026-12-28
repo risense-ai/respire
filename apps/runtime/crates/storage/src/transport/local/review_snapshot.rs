@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use respire_protocol::MemoryEntry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{LocalStore, MemoryTransport};
 
@@ -122,6 +122,10 @@ impl LocalStore {
         let transaction = self.connection.unchecked_transaction()?;
         let mut snapshot = self.review_snapshot_inner()?;
         snapshot.memories.retain(|row| row.user == owner);
+        let authorized: HashSet<_> = snapshot.memories.iter().map(|row| row.id.as_str()).collect();
+        snapshot
+            .unavailable_ids
+            .retain(|id| authorized.contains(id.as_str()));
         let mut entries = HashMap::with_capacity(snapshot.memories.len());
         for row in &snapshot.memories {
             if !row.deleted {

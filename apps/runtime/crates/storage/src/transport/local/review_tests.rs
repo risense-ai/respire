@@ -162,5 +162,29 @@ fn structured_review_validates_and_rolls_back_all_effects() -> Result<()> {
     rejected(&store, &revision, &record, &review)?; // Replay uses a stale snapshot.
     record.updated_at = "2026-10-01T00:00:00.000Z".into();
     rejected(&store, &revision, &record, &review)?; // Older callers also retain their stale revision.
+
+    let mut extra = store.read_record("review")?.unwrap();
+    extra.id = "owner-deleted".into();
+    extra.deleted = true;
+    store.put_record(&extra)?;
+    extra.id = "foreign".into();
+    extra.deleted = false;
+    extra.user = "other-owner".into();
+    store.put_record(&extra)?;
+    for id in ["review", "owner-deleted", "foreign", "absent"] {
+        store.connection.execute(
+            "INSERT INTO sync_remote_heads(id,rev,wire,decode_error)
+             VALUES(?1,1,?2,'unavailable key')",
+            [id, r#"{"user":"cloud-owner"}"#],
+        )?;
+    }
+    let global = store.review_snapshot()?.unavailable_ids;
+    assert_eq!(global, ["absent", "foreign", "owner-deleted", "review"]);
+    let (snapshot, entries) = store.structured_review_snapshot("owner")?;
+    assert_eq!(snapshot.unavailable_ids, ["owner-deleted", "review"]);
+    assert_eq!(snapshot.memories.len(), 2);
+    assert_eq!(entries.len(), 1);
+    assert!(entries.contains_key("review"));
+    assert_eq!(store.review_snapshot()?.unavailable_ids, global);
     Ok(())
 }
