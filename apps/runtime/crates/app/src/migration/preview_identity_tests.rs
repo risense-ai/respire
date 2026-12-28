@@ -2,6 +2,143 @@
 
 use super::*;
 
+#[test]
+fn parent_only_dispatch_resumes_before_conversion_proof() -> Result<()> {
+    use respire_protocol::credentials::{RuntimeUnlock, CREDENTIAL_SCHEMA_V};
+    const CHILD: &str = "RESPIRE_TEST_PENDING_SQLITE_CHILD";
+    if let Some(profile) = std::env::var_os(CHILD) {
+        let db = Connection::open(PathBuf::from(profile).join("rsrs.db"))?;
+        crate::transport::local::register_witness_functions(&db)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE;
+            UPDATE memories SET title='uncommitted' WHERE id='parent'",
+        )?;
+        db.cache_flush()?;
+        // Model process loss with SQLite's flushed, uncommitted pages and its
+        // genuine hot journal intact. No Rust destructor may roll it back.
+        std::process::exit(0);
+    }
+    let isolate = crate::test_lock::Isolate::new()?;
+    let root = isolate.path().canonicalize()?;
+    #[cfg(windows)]
+    let root = LocalSpaceNamespace::make_fixture_installation(&root)?;
+    std::env::set_var("RSRS_DATA_DIR", &root);
+    let (factor, urk, salt, wrapped, nonce) = auth::new_vault_v4()?;
+    let bytes = serde_json::to_vec(&json!({"user":"alice","vault_version":4,
+        "kdf_salt":salt,"wrapped_urk":wrapped,"urk_nonce":nonce}))?;
+    fs::write(root.join("session.json"), &bytes)?;
+    let session_sha256 = digest(&bytes);
+    let identity = HostAuthIdentity::Bound {
+        account_id: digest("alice"),
+        session_sha256: session_sha256.clone(),
+    };
+    let material = HostAuthSessionMaterial {
+        session_sha256: session_sha256.clone(),
+        factors: HostAuthVaultFactors::V4 {
+            super_password: factor.clone(),
+        },
+    };
+    seed(
+        &root.join("rsrs.db"),
+        &SessionKeys::from_urk(urk)?,
+        "parent",
+    )?;
+    Connection::open(root.join("rsrs.db"))?.execute_batch("PRAGMA journal_mode=DELETE")?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let aliases = BTreeMap::new();
+    let uncaptured = BTreeMap::new();
+    let request = PreviewMigration {
+        installation: &root,
+        profile: &root,
+        identity: &identity,
+        aliases: &aliases,
+        selected: None,
+        destination: None,
+        epoch: None,
+        uncaptured: &uncaptured,
+        backup_budget: u64::MAX,
+    };
+    let journal_bytes = std::cell::RefCell::new(None);
+    let error = lock
+        .run_preview(&request, Some(&material), &|| {
+            if fs::read_dir(&root)?.any(|item| {
+                item.is_ok_and(|item| {
+                    item.file_name()
+                        .to_string_lossy()
+                        .starts_with("rsrs.db.bak-pre-v2-")
+                })
+            }) {
+                *journal_bytes.borrow_mut() = Some(fs::read(root.join("rsrs.db-journal"))?);
+                anyhow::bail!("before conversion proof");
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "before conversion proof");
+    assert!(lock.preview_migration_pending()?);
+    assert_eq!(version(&root.join("rsrs.db"))?, 1);
+    // Replay the actual SQLite sidecar captured at the interrupted writer,
+    // rather than inventing a recovery journal or a metadata receipt.
+    fs::write(
+        root.join("rsrs.db-journal"),
+        journal_bytes
+            .into_inner()
+            .context("missing rollback journal")?,
+    )?;
+    assert!(LocalStore::preview_ready(&root.join("rsrs.db")).is_err());
+    auth::supply_runtime_session(RuntimeUnlock {
+        schema_version: CREDENTIAL_SCHEMA_V,
+        profile: root.clone(),
+        session_sha256,
+        instance_id: Uuid::new_v4().to_string(),
+        generation: 1,
+        super_password: Some(factor),
+        login_password: None,
+        legacy_secret: None,
+        provider_credentials: Vec::new(),
+    })?;
+    let database = root.join("rsrs.db");
+    let sidecar = root.join("rsrs.db-journal");
+    let original = fs::read(&database)?;
+    let rollback = fs::read(&sidecar)?;
+    {
+        let db = Connection::open(&database)?;
+        crate::transport::local::register_witness_functions(&db)?;
+        db.execute("UPDATE memories SET title='tampered' WHERE id='parent'", [])?;
+    }
+    fs::write(&sidecar, &rollback)?;
+    let changed = fs::read(&database)?;
+    assert_ne!(changed, original);
+    assert!(lock.migrate_selected_preview(|| false).is_err());
+    assert_eq!(fs::read(&database)?, changed);
+    assert_eq!(fs::read(&sidecar)?, rollback);
+    assert!(RuntimeLibrary::local_profile_owner(&root).is_err());
+    fs::write(&database, &original)?;
+    let area = LocalSpaceNamespace::open(&root)?;
+    Journal::read(&area)?
+        .context("missing migration journal")?
+        .recover_legacy_journals(&lock, &area, &Location::current(&lock)?)?;
+    assert_eq!(fs::read(&database)?, original);
+    assert!(!sidecar.try_exists()?);
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "migration::preview::tests::identity_tests::parent_only_dispatch_resumes_before_conversion_proof", "--nocapture"])
+        .env(CHILD, &root).output()?;
+    ensure!(child.status.success(), "SQLite interruption child failed");
+    assert!(sidecar.try_exists()?);
+    assert_ne!(fs::read(&database)?, original);
+    Journal::read(&area)?
+        .context("missing migration journal")?
+        .recover_legacy_journals(&lock, &area, &Location::current(&lock)?)?;
+    assert_eq!(fs::read(&database)?, original);
+    assert!(!sidecar.try_exists()?);
+    // Replaying the same native sidecar also exercises the public dispatcher.
+    fs::write(&sidecar, rollback)?;
+    let result = lock.migrate_selected_preview(|| false);
+    auth::clear_runtime_session()?;
+    result?;
+    Ok(())
+}
+
 fn discover_locked(fx: &Fixture, lock: &LibraryLock) -> Result<()> {
     assert!(lock.preview_migration_pending()?);
     assert_eq!(auth::profile_identity(&fx.root)?, digest("alice"));

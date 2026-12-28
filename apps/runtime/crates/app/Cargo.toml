@@ -36,6 +36,7 @@ sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1.0", features = ["v4"] }
 whoami = "2.1"
+tempfile = "3.15"
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "=0.0.28", features = ["advapi"] }
@@ -46,7 +47,6 @@ rustix = { version = "1.1", features = ["fs"] }
 [dev-dependencies]
 keyring = { version = "3", features = ["linux-native", "sync-secret-service", "vendored", "windows-native", "apple-native"] }
 respire_spawn = { path = "../../spawn", features = ["test-private-space-root"] }
-tempfile = "3.15"
 tiny_http = "0.12"
 
 [lints.rust]

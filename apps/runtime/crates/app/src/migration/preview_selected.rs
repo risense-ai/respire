@@ -80,6 +80,13 @@ impl LibraryLock {
         let location = Location::current(self)?;
         let database = service::database_path(&location.profile)?;
         ensure!(database.canonicalize()? == database, "legacy parent moved");
+        if let Some(area) = LocalSpaceNamespace::open_configured(&location.root)? {
+            if let Some(journal) = Journal::read(&area)?.filter(|j| j.phase.pending()) {
+                let _root = location.guard_root()?;
+                let _auth = login_transaction::preview_auth_guard()?;
+                journal.recover_legacy_journals(self, &area, &location)?;
+            }
+        }
         if store::version(&store::reader(&database)?)? == 2 {
             if self.preview_migration_pending()? {
                 if cancelled() && !RuntimeLibrary::has_local_parent(&location.profile)? {

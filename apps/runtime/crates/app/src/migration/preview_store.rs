@@ -120,6 +120,55 @@ fn backups(path: &Path) -> Result<BTreeSet<String>> {
 }
 
 impl Evidence {
+    fn recover_legacy_journal(&self, path: &Path) -> Result<()> {
+        let mut journal = path.as_os_str().to_owned();
+        journal.push("-journal");
+        let journal = PathBuf::from(journal);
+        match std::fs::symlink_metadata(&journal) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => ensure!(result?.is_file(), "unidentified rollback journal"),
+        }
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            ensure!(
+                !Path::new(&sidecar).try_exists()?,
+                "ambiguous recovery sidecars"
+            );
+        }
+        // SQLite interprets its own journal. Authenticate the recovered private
+        // copy before allowing it to recover the selected live generation.
+        let stage = tempfile::tempdir()?;
+        let copy = stage.path().join("library.db");
+        std::fs::copy(path, &copy)?;
+        std::fs::copy(&journal, stage.path().join("library.db-journal"))?;
+        let recover = |selected: &Path| -> Result<()> {
+            let mut db = Connection::open_with_flags(
+                selected,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+            ensure!(
+                fingerprint(&tx, None)? == self.original,
+                "recovered legacy generation changed"
+            );
+            tx.commit()?;
+            // A cold journal may survive SQLite's rollback. Let SQLite retire
+            // it without changing data; never unlink recovery evidence ourselves.
+            for mode in ["TRUNCATE", "DELETE"] {
+                let actual: String =
+                    db.pragma_update_and_check(None, "journal_mode", mode, |row| row.get(0))?;
+                ensure!(
+                    actual.eq_ignore_ascii_case(mode),
+                    "rollback journal mode changed"
+                );
+            }
+            Ok(())
+        };
+        recover(&copy)?;
+        recover(path)
+    }
+
     pub fn legacy(path: &Path) -> Result<(Self, u64)> {
         // Stop at storage's verified, read-only preparation boundary. All children
         // must be admissible before the first write to any member of the set.
@@ -227,6 +276,21 @@ impl Evidence {
 }
 
 impl Journal {
+    pub fn recover_legacy_journals(
+        &self,
+        lock: &LibraryLock,
+        area: &LocalSpaceNamespace,
+        location: &Location,
+    ) -> Result<()> {
+        self.verify(lock, area, location)?;
+        for raw in self.members() {
+            let path = self.path(area, &raw)?;
+            let _lease = self.acquire(&raw, &path)?;
+            self.stores[&raw].recover_legacy_journal(&path)?;
+        }
+        Ok(())
+    }
+
     pub fn upgrade(
         &mut self,
         area: &LocalSpaceNamespace,

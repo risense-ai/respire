@@ -205,6 +205,7 @@ impl LibraryLock {
                     j.request == fingerprint && j.phase != Phase::RollingBack,
                     "different migration or rollback pending"
                 );
+                j.recover_legacy_journals(self, &area, &location)?;
                 j
             }
             other => {
