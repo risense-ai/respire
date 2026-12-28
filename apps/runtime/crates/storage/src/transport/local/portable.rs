@@ -126,10 +126,8 @@ pub fn export_portable(source: &Path, destination: &Path) -> Result<()> {
 /// evidence stays detached. A device handoff requires separate reconciliation.
 pub fn restore_portable_offline(source: &Path, profile: &Path) -> Result<PathBuf> {
     check_sidecars(source)?;
-    ensure!(
-        fs::symlink_metadata(source)?.is_file(),
-        "expected a regular backup file"
-    );
+    let inspected = fs::symlink_metadata(source)?;
+    let mut input = restore_source(source, &inspected)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -141,7 +139,6 @@ pub fn restore_portable_offline(source: &Path, profile: &Path) -> Result<PathBuf
     let result = (|| -> Result<()> {
         let stage_parent = profile.canonicalize()?;
         let mut output = tempfile::NamedTempFile::new_in(&stage_parent)?;
-        let mut input = fs::File::open(source)?;
         let size = input.metadata()?.len();
         ensure!(
             size > 0 && std::io::copy(&mut input, &mut output)? == size,
@@ -161,6 +158,39 @@ pub fn restore_portable_offline(source: &Path, profile: &Path) -> Result<PathBuf
         return Err(error);
     }
     Ok(path)
+}
+
+fn restore_source(source: &Path, inspected: &fs::Metadata) -> Result<fs::File> {
+    ensure!(inspected.is_file(), "expected a regular backup file");
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let input = options.open(source)?;
+    let opened = input.metadata()?;
+    ensure!(opened.is_file(), "expected a regular backup file");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        ensure!(
+            opened.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "backup source became a reparse point"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            (opened.dev(), opened.ino()) == (inspected.dev(), inspected.ino()),
+            "backup source changed while opening"
+        );
+    }
+    Ok(input)
 }
 
 // This accepts only the detached, exclusively-created backup, not the

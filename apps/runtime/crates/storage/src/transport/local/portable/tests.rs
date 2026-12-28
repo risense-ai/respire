@@ -72,3 +72,28 @@ fn detached_restore_stages_beneath_an_aliased_profile_ancestor() -> Result<()> {
     assert!(!actual.join("refused").exists());
     Ok(())
 }
+
+#[test]
+fn restore_source_rejects_a_replaced_file_before_copying() -> Result<()> {
+    use std::io::Read;
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("backup.db");
+    fs::write(&source, b"original backup bytes")?;
+    let inspected = fs::symlink_metadata(&source)?;
+    let mut original = restore_source(&source, &inspected)?;
+    let retained = root.path().join("retained.db");
+    fs::rename(&source, &retained)?;
+    fs::write(&source, b"replacement backup bytes")?;
+    assert!(restore_source(&source, &inspected).is_err());
+    fs::remove_file(&source)?;
+    let replacement = root.path().join("replacement.db");
+    fs::write(&replacement, b"different backup bytes")?;
+    std::os::unix::fs::symlink(&replacement, &source)?;
+    assert!(restore_source(&source, &inspected).is_err());
+    let mut bytes = Vec::new();
+    original.read_to_end(&mut bytes)?;
+    assert_eq!(bytes, b"original backup bytes");
+    assert_eq!(fs::read(&retained)?, b"original backup bytes");
+    assert_eq!(fs::read(&replacement)?, b"different backup bytes");
+    Ok(())
+}
