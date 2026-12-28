@@ -190,6 +190,26 @@ impl RuntimeLibrary<'_> {
         self.3.map(|parent| &parent.scope)
     }
 
+    pub(crate) fn has_bound_local_store(&self, ownership: &LibraryLock) -> Result<bool> {
+        let parent = self.3.context("verified local authority required")?;
+        let store = LocalStore::open_read_only(&parent.scope.database)?;
+        store.require_preview_generation()?;
+        if store.sync_destination(&parent.scope)?.is_some() {
+            return Ok(true);
+        }
+        for space in self.list_device_spaces(ownership)? {
+            let (raw, _) = space.into_legacy_alias();
+            let bound = super::device_spaces::with_device_space_reader(self,
+                &parent.scope.installation, &raw, || true, |store| -> Result<bool> {
+                    let database = store.backup_target()?;
+                    let scope = parent.child(&raw, database.parent().context("missing child directory")?);
+                    Ok(store.sync_destination(&scope)?.is_some())
+                }, LocalStore::open_read_only, false)?.context("local child unavailable")??;
+            if bound { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     /// Presence is independent of database existence. A prior receipt forbids creation.
     pub fn has_local_parent(profile: &Path) -> Result<bool> {
         let profile = profile.canonicalize()?;

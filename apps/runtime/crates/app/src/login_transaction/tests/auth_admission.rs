@@ -329,13 +329,17 @@
         assert_eq!(control_account_rollback(ownership, &HostAuthIdentity::Absent, &legacy_id, &legacy_id)?.outcome,
             HostAuthAccountOutcome::RolledBack);
 
-        keygen_overwrite_guard(&root, None, false)?;
+        let overwrite_guard = |force| -> Result<()> {
+            let ownership = AuthOwnership::acquire(&root, &root)?;
+            keygen_overwrite_guard(&root, None, force, &ownership._root_lock)
+        };
+        overwrite_guard(false)?;
         let database_path = crate::service::database_path(&root)?;
         assert!(!database_path.exists(), "overwrite guard initialized a store");
         let database = rusqlite::Connection::open(&database_path)?;
         database.execute_batch("CREATE TABLE memories(deleted INTEGER); INSERT INTO memories VALUES(0);")?;
         drop(database);
-        assert!(keygen_overwrite_guard(&root, None, false).is_err());
+        assert!(overwrite_guard(false).is_err());
         let original_database = std::fs::read(&database_path)?;
         assert!(!root.join("session.json").exists());
         let ownership = AuthOwnership::acquire(&root, &root)?;
@@ -362,10 +366,10 @@
         assert_eq!(std::fs::read(&database_path)?, original_database);
         assert!(!root.join("session.json").exists());
         drop(ownership);
-        keygen_overwrite_guard(&root, None, true)?;
+        overwrite_guard(true)?;
         std::fs::remove_file(&database_path)?;
         std::fs::write(&database_path, b"invalid database")?;
-        assert!(keygen_overwrite_guard(&root, None, false).is_err());
+        assert!(overwrite_guard(false).is_err());
         std::fs::remove_file(database_path)?;
 
         std::fs::write(root.join("session.json"), b"{")?;

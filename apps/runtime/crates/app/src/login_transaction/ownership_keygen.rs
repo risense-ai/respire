@@ -212,7 +212,8 @@ fn auth_result(record: &AuthRecord, material: Option<&respire_protocol::HostAuth
     })
 }
 
-fn keygen_overwrite_guard(profile: &Path, original: Option<&[u8]>, force: bool) -> Result<()> {
+fn keygen_overwrite_guard(profile: &Path, original: Option<&[u8]>, force: bool,
+    ownership: &crate::lock::LibraryLock) -> Result<()> {
     let session: Value = match original {
         Some(bytes) => serde_json::from_slice(bytes).context("invalid keygen session; original files preserved")?,
         None => json!({}),
@@ -229,8 +230,7 @@ fn keygen_overwrite_guard(profile: &Path, original: Option<&[u8]>, force: bool) 
             let unbound = crate::auth::with_runtime_library(profile, |_, _, library| -> Result<bool> {
                 let scope = library.local_scope().context("verified local authority required")?;
                 ensure!(scope.database == path.canonicalize()?, "keygen library changed");
-                let store = crate::transport::local::LocalStore::open_read_only(&path)?;
-                Ok(store.sync_destination(scope)?.is_none())
+                Ok(!library.has_bound_local_store(ownership)?)
             })?.context("verified local authority required")??;
             ensure!(unbound, "bound sync requires its original keys or explicit force");
             return Ok(());
@@ -339,7 +339,8 @@ fn control_keygen_with_fingerprint(
         fingerprint, root: ownership.root.clone(), profile: ownership.profile.clone(), original_sha256: original.as_deref().map(digest),
         candidate: None, candidate_backup: None, candidate_sha256: None, restored: None, alias: alias.clone(), backend: None, phase: AuthPhase::Admitted, account: None, identity: None, key_operation: None, space_operation: None, profile_remove: None });
     save_journal(&mut journal)?;
-    if keygen_overwrite_guard(&ownership.profile, original.as_deref(), force).is_err() {
+    if keygen_overwrite_guard(&ownership.profile, original.as_deref(), force,
+        ownership._profile_lock.as_ref().unwrap_or(&ownership._root_lock)).is_err() {
         recover_keygen(&mut journal, &ownership.root, &ownership.profile, Some(material))?;
         return auth_result(&journal.operations[index], Some(material));
     }

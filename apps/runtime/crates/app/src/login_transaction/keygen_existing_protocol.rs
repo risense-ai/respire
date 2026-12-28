@@ -167,3 +167,74 @@ fn first_keygen_preserves_a_bound_library_without_source_keys() -> Result<()> {
     assert!(local.local_history(None)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn first_keygen_preserves_a_bound_nonselected_child_without_source_keys() -> Result<()> {
+    let isolated = crate::test_lock::Isolate::new()?;
+    let _credentials = memory_keyring();
+    let root = isolated.path().canonicalize()?;
+    let ownership = AuthOwnership::acquire(&root, &root)?;
+    let local = crate::service::create_local_library(&ownership._root_lock)?;
+    let scope = crate::auth::RuntimeLibrary::open_local_parent(&ownership._root_lock, &local)?;
+    let child = crate::auth::with_runtime_library(&root, |_, _, library| -> Result<_> {
+        let (id, _) = library.create_device_space(&ownership._root_lock,
+            "bound child".into(), || true, || true)?.into_legacy_alias();
+        assert!(library.active_device_space(&ownership._root_lock)?.is_none());
+        library.with_device_space_store(&ownership._root_lock, &id, || true, |store| -> Result<()> {
+            let child_scope = crate::transport::local::StoreScope {
+                database: store.backup_target()?, space: id.clone(), ..scope.clone()
+            };
+            store.bind_after_pull(&child_scope, "existing-cloud", "http://127.0.0.1:9",
+                &Default::default())?;
+            Ok(())
+        })?.context("child missing")??;
+        Ok(id)
+    })?.context("local library missing")??;
+    assert!(local.sync_destination(&scope)?.is_none());
+    let operation = uuid::Uuid::new_v4().to_string();
+    let material = host_material()?;
+    let result = control_keygen(&ownership, &HostAuthIdentity::Absent, &operation, &operation,
+        false, false, Some(&material))?;
+    assert_eq!(result.outcome, HostAuthOutcome::RolledBack);
+    assert!(!root.join("session.json").exists());
+    crate::auth::with_runtime_library(&root, |_, _, library| -> Result<()> {
+        library.with_device_space_store(&ownership._root_lock, &child, || true, |store| -> Result<()> {
+            let child_scope = crate::transport::local::StoreScope {
+                database: store.backup_target()?, space: child.clone(), ..scope.clone()
+            };
+            assert_eq!(store.sync_destination(&child_scope)?,
+                Some(("existing-cloud".into(), "http://127.0.0.1:9".into())));
+            assert!(store.local_history(None)?.is_empty());
+            Ok(())
+        })?.context("child missing")?
+    })?.context("local library missing")??;
+    Ok(())
+}
+
+#[test]
+fn first_keygen_accepts_unbound_children_and_refuses_unreadable_children() -> Result<()> {
+    let isolated = crate::test_lock::Isolate::new()?;
+    let _credentials = memory_keyring();
+    let root = isolated.path().canonicalize()?;
+    let ownership = AuthOwnership::acquire(&root, &root)?;
+    let local = crate::service::create_local_library(&ownership._root_lock)?;
+    let child = crate::auth::with_runtime_library(&root, |_, _, library| -> Result<_> {
+        let (id, _) = library.create_device_space(&ownership._root_lock,
+            "unbound child".into(), || true, || true)?.into_legacy_alias();
+        library.with_device_space_store(&ownership._root_lock, &id, || true,
+            |store| store.backup_target())?.context("child missing")?
+    })?.context("local library missing")??;
+    keygen_overwrite_guard(&root, None, false, &ownership._root_lock)?;
+    std::fs::write(&child, b"deliberately invalid child database")?;
+    let original = std::fs::read(&child)?;
+    let operation = uuid::Uuid::new_v4().to_string();
+    let material = host_material()?;
+    let result = control_keygen(&ownership, &HostAuthIdentity::Absent, &operation, &operation,
+        false, false, Some(&material))?;
+    assert_eq!(result.outcome, HostAuthOutcome::RolledBack);
+    assert!(!root.join("session.json").exists());
+    assert_eq!(std::fs::read(&child)?, original);
+    assert!(local.local_history(None)?.is_empty());
+    keygen_overwrite_guard(&root, None, true, &ownership._root_lock)?;
+    Ok(())
+}
