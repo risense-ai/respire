@@ -56,7 +56,7 @@ fn preview_recovery_device_set() -> Result<()> {
         };
         let key = crypto::derive_subkey(&keys.urk, DOMAIN)?;
         let (nonce, sealed) = crypto::encrypt_bytes(&key, &serde_json::to_vec(&claim)?)?;
-        child.publish(&serde_json::to_vec(&[nonce, sealed])?, || Ok(()))?;
+        child.publish(&serde_json::to_vec(&[nonce, sealed])?, |_| Ok(()))?;
         Ok(format!("local-{}", id.simple()))
     };
     let alpha = create("first")?;

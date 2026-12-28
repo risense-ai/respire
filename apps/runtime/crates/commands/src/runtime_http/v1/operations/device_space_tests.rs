@@ -92,7 +92,7 @@ pub(in super::super) async fn check(app: &Router, root: &Path, local: bool) -> R
     let foreign = uuid::Uuid::new_v4().simple().to_string();
     let foreign_key = crypto::derive_subkey(&crypto::generate_key(), b"rsrs:device-local-space-owner:1")?;
     let (nonce, sealed) = crypto::encrypt_bytes(&foreign_key, b"{\"version\":1}")?;
-    storage.fresh(&foreign)?.publish(&serde_json::to_vec(&[nonce, sealed])?, || Ok(()))?;
+    storage.fresh(&foreign)?.publish(&serde_json::to_vec(&[nonce, sealed])?, |_| Ok(()))?;
     let mut occupied = Vec::new();
     for _ in 0..16 {
         occupied.push(storage.fresh(&uuid::Uuid::new_v4().simple().to_string())?);

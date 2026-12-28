@@ -29,6 +29,12 @@ impl MigrationCopy {
         Ok(result)
     }
 
+    /// Keep this exclusively created file after its external owner receipt
+    /// has been published. Until then Drop retains cleanup custody.
+    pub fn preserve(mut self) {
+        self.published = true;
+    }
+
     pub fn source_identity(&self, leaf: &str) -> io::Result<[u64; 2]> {
         source_at(&self.parent, leaf)
     }

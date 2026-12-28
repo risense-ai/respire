@@ -364,3 +364,56 @@ fn copied_local_receipt_does_not_admit_legacy_header() -> Result<()> {
     assert!(!reached.get());
     Ok(())
 }
+
+#[test]
+fn failed_parent_receipt_publication_allows_explicit_creation_retry() -> Result<()> {
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    drop(LocalSpaceNamespace::open(&root)?);
+    let blocked = root.join(".respire-local-spaces-v1")
+        .join(format!(".state-{}.pending", slot(&root)?));
+    fs::create_dir(&blocked)?;
+    let failed = service::create_local_library(&lock);
+    assert!(failed.is_err(), "invalid pending state path must refuse publication");
+    assert!(!RuntimeLibrary::has_local_parent(&root)?);
+    assert!(RuntimeLibrary::local_profile_owner(&root)?.is_none());
+    fs::remove_dir(&blocked)?;
+    let store = service::create_local_library(&lock)?;
+    let scope = RuntimeLibrary::open_local_parent(&lock, &store)?;
+    assert_eq!(store.local_owner()?, "local");
+    assert_eq!(store.verified_store_owner(&scope)?, "local");
+    assert!(store.all(true)?.is_empty());
+    assert!(!root.join("session.json").exists());
+    Ok(())
+}
+
+#[test]
+fn failed_child_scope_installation_never_publishes_a_visible_child() -> Result<()> {
+    let (_isolate, root) = isolated()?;
+    let lock = LibraryLock::try_acquire(&root)?;
+    let _store = service::create_local_library(&lock)?;
+    with_runtime_library(&root, |_, _, library| -> Result<()> {
+        assert!(library.list_device_spaces(&lock)?.is_empty());
+        let created = library.create_device_space(&lock, "failed child".into(), || true, || {
+            // Fault the actual identity check after creation captured the ID.
+            // The admission callback runs before the native directory rename.
+            let pending = root.join(".respire-local-spaces-v1/.pending");
+            let changed = (|| -> Result<()> {
+                let path = fs::read_dir(&pending)?.collect::<std::io::Result<Vec<_>>>()?
+                    .into_iter().map(|entry| entry.path().join("onememory.db"))
+                    .find(|path| path.is_file()).context("staged child missing")?;
+                let db = rusqlite::Connection::open(path)?;
+                assert_eq!(db.execute("UPDATE meta SET value=?1 WHERE key='witness_library_id_v1'",
+                    [Uuid::new_v4().to_string()])?, 1);
+                Ok(())
+            })();
+            assert!(changed.is_ok(), "identity fault setup failed: {changed:?}");
+            true
+        });
+        assert!(created.is_err());
+        assert!(library.list_device_spaces(&lock)?.is_empty(),
+            "failed creation left a visible child without a usable store scope");
+        Ok(())
+    })?.context("local authority missing")??;
+    Ok(())
+}

@@ -60,10 +60,10 @@ pub use windows::model_stage::{same_model_file, ModelStage};
 #[cfg(windows)]
 pub use windows::{create_owner_credential, read_owner_credential, OwnerCredential};
 #[cfg(windows)]
-pub use windows::local_spaces::LocalSpaceNamespace;
+pub use windows::local_spaces::{FreshLocalSpace, LocalSpaceNamespace};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use unix::local_spaces::LocalSpaceNamespace;
+pub use unix::local_spaces::{FreshLocalSpace, LocalSpaceNamespace};
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn is_local_space_id(id: &str) -> bool {

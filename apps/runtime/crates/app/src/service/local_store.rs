@@ -61,10 +61,23 @@ pub(crate) fn create_owned_local_library(ownership: &crate::lock::LibraryLock) -
     let root = data_dir().canonicalize()?;
     anyhow::ensure!(ownership.protects(&root)?, "local creation unavailable");
     require_unused_profile(&root)?;
-    let path = root.join("rsrs.db");
     respire_core_sdk::set_index_root(&root)?;
-    let store = LocalStore::create_preview_with_model(&path, initial_model()?)?;
-    crate::auth::RuntimeLibrary::initialize_local_parent(ownership, &store)?;
+    let reservation = respire_spawn::owner_credential::MigrationCopy::create(&root, "rsrs.db")?;
+    let store = LocalStore::create_preview_reserved(&reservation, initial_model()?)?;
+    let initialized = crate::auth::RuntimeLibrary::initialize_local_parent(ownership, &store);
+    // A published or unreadable claim must retain its database even when
+    // publication reports an error. Only an unpublished fresh file is removed.
+    match crate::auth::RuntimeLibrary::has_local_parent(&root) {
+        Ok(false) => {
+            initialized?;
+            anyhow::bail!("new library receipt was not published");
+        }
+        published => {
+            reservation.preserve();
+            published?;
+            initialized?;
+        }
+    }
     Ok(finish_runtime_open(store, None)?.0)
 }
 

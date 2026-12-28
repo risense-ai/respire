@@ -80,6 +80,10 @@ impl LocalStore {
     }
 
     fn selected(&self, scope: &StoreScope) -> Result<Receipt> {
+        self.selected_at(scope, &scope.database)
+    }
+
+    fn selected_at(&self, scope: &StoreScope, current: &std::path::Path) -> Result<Receipt> {
         let receipt = self.receipt()?.context("store handoff required")?;
         ensure!(
             &receipt.scope == scope
@@ -87,7 +91,7 @@ impl LocalStore {
                     .database_path()
                     .context("missing database")?
                     .canonicalize()?
-                    == scope.database,
+                    == current,
             "store selection changed"
         );
         Ok(receipt)
@@ -96,6 +100,21 @@ impl LocalStore {
     /// Called only by verified handoff, before publishing the selection. Existing
     /// cloud queues retain their destination. Device history is never promoted.
     pub fn install_store_scope(&self, scope: &StoreScope, destination: Option<&str>) -> Result<()> {
+        self.install_store_scope_at(scope, destination, &scope.database)
+    }
+
+    /// Bind the final native destination while its unpublished stage is still
+    /// owned by the publication callback. Ordinary handoff remains path-exact.
+    pub fn install_staged_store_scope(&self, scope: &StoreScope,
+        staged: &respire_spawn::owner_credential::FreshLocalSpace) -> Result<()> {
+        ensure!(scope.database == staged.publication_path()?.join("onememory.db"),
+            "staged store destination changed");
+        let current = staged.path().join("onememory.db").canonicalize()?;
+        self.install_store_scope_at(scope, None, &current)
+    }
+
+    fn install_store_scope_at(&self, scope: &StoreScope, destination: Option<&str>,
+        current: &std::path::Path) -> Result<()> {
         let install = || {
             ensure!(
                 scope.installation.is_absolute()
@@ -104,7 +123,7 @@ impl LocalStore {
                         .database_path()
                         .context("missing database")?
                         .canonicalize()?
-                        == scope.database
+                        == current
                     && !scope.generation.trim().is_empty()
                     && !scope.space.trim().is_empty()
                     && !scope.owner.trim().is_empty()
@@ -113,7 +132,7 @@ impl LocalStore {
             );
             if self.receipt()?.is_some() {
                 ensure!(
-                    self.selected(scope)?.destination.as_ref().map(|d| (d.account.as_str(), d.address.as_str())) == destination.map(|address| (scope.owner.as_str(), address)),
+                    self.selected_at(scope, current)?.destination.as_ref().map(|d| (d.account.as_str(), d.address.as_str())) == destination.map(|address| (scope.owner.as_str(), address)),
                     "binding changed"
                 );
                 return Ok(());

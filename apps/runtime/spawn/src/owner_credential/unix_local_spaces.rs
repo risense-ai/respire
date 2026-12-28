@@ -355,8 +355,13 @@ impl FreshLocalSpace {
         &self.path
     }
 
+    pub fn publication_path(&self) -> io::Result<PathBuf> {
+        let catalog = self.path.parent().and_then(Path::parent).ok_or_else(denied)?;
+        Ok(catalog.join(std::ffi::OsStr::from_bytes(self.final_name.as_bytes())))
+    }
+
     pub fn publish(
-        mut self, bytes: &[u8], admit: impl FnOnce() -> io::Result<()>,
+        mut self, bytes: &[u8], admit: impl FnOnce(&Self) -> io::Result<()>,
     ) -> io::Result<()> {
         if bytes.is_empty() || bytes.len() > MAX_RECEIPT {
             return Err(denied());
@@ -367,7 +372,7 @@ impl FreshLocalSpace {
         if !self.identity.still_names(self.parent.as_raw_fd(), &self.stage_name) {
             return Err(denied());
         }
-        admit()?;
+        admit(&self)?;
         super::model_stage::no_replace_between(
             self.parent.as_raw_fd(), &self.stage_name, self.catalog.as_raw_fd(), &self.final_name,
         )?;

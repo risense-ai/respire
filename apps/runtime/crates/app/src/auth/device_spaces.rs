@@ -180,37 +180,31 @@ impl RuntimeLibrary<'_> {
             // Windows requires staged SQLite children to be closed before the
             // native directory move. The serving profile stays fenced.
             drop(child_lock);
-            let published = child.publish(&receipt, || {
-                if confirm_current() && admit() {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        DeviceSpaceAuthorityChanged,
-                    ))
+            let published = child.publish(&receipt, |staged| {
+                if !confirm_current() || !admit() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied, DeviceSpaceAuthorityChanged));
                 }
+                if let Some(parent) = self.3 {
+                    let prepare = || -> Result<()> {
+                        let _lease = lease::acquire(staged.path(), true)?;
+                        let scope = parent.child(&format!("local-{}", id.simple()),
+                            &staged.publication_path()?);
+                        let store = LocalStore::open_existing_device_space(&database)?;
+                        store.require_preview_generation()?;
+                        ensure!(store.resident_library_id()? == library_id, "staged child changed");
+                        store.install_staged_store_scope(&scope, staged)
+                    };
+                    prepare().map_err(std::io::Error::other)?;
+                }
+                if !confirm_current() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied, DeviceSpaceAuthorityChanged));
+                }
+                Ok(())
             });
             crate::transport::local::invalidate_status_snapshot();
             published?;
-            // The native rename changes the canonical path. Install the scope
-            // only against the exact published claim and staged database.
-            if let Some(parent) = self.3 {
-                area.with_library_receipt(
-                    &id.simple().to_string(),
-                    |bytes| bytes == receipt,
-                    |path| -> Result<()> {
-                        let _lease = lease::acquire(path, true)?;
-                        let scope = parent.child(&format!("local-{}", id.simple()), path);
-                        let store = LocalStore::open_preview(&scope.database)?;
-                        ensure!(
-                            store.resident_library_id()? == library_id,
-                            "staged child changed"
-                        );
-                        store.install_store_scope(&scope, None)
-                    },
-                )?
-                .context("published local space unavailable")??;
-            }
             Ok(item(id, name))
         })
     }

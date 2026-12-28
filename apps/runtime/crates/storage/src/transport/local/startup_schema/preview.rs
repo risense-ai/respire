@@ -138,8 +138,31 @@ impl LocalStore {
         path: &Path,
         selection: Option<respire_core_sdk::profiles::Selection>,
     ) -> Result<Self> {
-        let known = references()?;
         let reservation = admission::reserve_unused(path)?;
+        let store = Self::initialize_preview_file(path, selection)?;
+        drop(reservation);
+        Ok(store)
+    }
+
+    /// Initialize an exclusively created native file while the caller retains
+    /// cleanup custody until the library receipt is published.
+    pub fn create_preview_reserved(
+        reservation: &respire_spawn::owner_credential::MigrationCopy,
+        selection: Option<respire_core_sdk::profiles::Selection>,
+    ) -> Result<Self> {
+        let path = reservation.path();
+        let parent = respire_spawn::owner_credential::MigrationSource::open(
+            path.parent().context("missing new library directory")?, false)?;
+        let leaf = path.file_name().and_then(|name| name.to_str())
+            .context("invalid new library filename")?;
+        drop(reservation.open_verified_peer(leaf, parent.identity()?,
+            reservation.source_identity(leaf)?, 0)?);
+        Self::initialize_preview_file(path, selection)
+    }
+
+    fn initialize_preview_file(path: &Path,
+        selection: Option<respire_core_sdk::profiles::Selection>) -> Result<Self> {
+        let known = references()?;
         let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -165,7 +188,6 @@ impl LocalStore {
         tx.commit()?;
         db.execute_batch("PRAGMA journal_mode=WAL")?;
         drop(db);
-        drop(reservation);
         Self::open_existing(path)
     }
 }

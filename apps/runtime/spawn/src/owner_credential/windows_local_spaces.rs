@@ -305,8 +305,14 @@ impl FreshLocalSpace {
         &self.path
     }
 
+    pub fn publication_path(&self) -> io::Result<PathBuf> {
+        let catalog = self.path.parent().and_then(Path::parent)
+            .ok_or_else(|| denied("missing local space catalog"))?;
+        Ok(catalog.join(&self.name))
+    }
+
     pub fn publish(
-        mut self, bytes: &[u8], admit: impl FnOnce() -> io::Result<()>,
+        mut self, bytes: &[u8], admit: impl FnOnce(&Self) -> io::Result<()>,
     ) -> io::Result<()> {
         if bytes.is_empty() || bytes.len() > MAX_RECEIPT {
             return Err(denied("private space receipt is outside limits"));
@@ -315,7 +321,7 @@ impl FreshLocalSpace {
         self.user.verify_new_managed_directory(directory)?;
         publish(directory, ".owner-receipt.pending", FINAL, &self.user, bytes)?;
         self.user.verify_new_managed_directory(self.catalog.as_raw_handle())?;
-        admit()?;
+        admit(&self)?;
         rename_relative(directory, self.catalog.as_raw_handle(), OsStr::new(&self.name), 0)?;
         self.published = true;
         Ok(())
