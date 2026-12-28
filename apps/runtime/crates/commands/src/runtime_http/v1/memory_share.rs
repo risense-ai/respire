@@ -141,10 +141,9 @@ async fn get(
     if !query.is_empty() {
         return Err(invalid());
     }
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| {
         reads::with_memory_store(ctx, space, |store, _| {
-            let (payload, encoded) = service::export_subtree_payload_from_store(store, &keys, &root)
+            let (payload, encoded) = service::export_subtree_payload_from_store(store, &root)
                 .map_err(share_error)?;
             let prompt = respire_app::share::build_prompt(&payload, &encoded);
             Ok(json!({
@@ -174,13 +173,12 @@ async fn preview_import(
     require_json_media_type(&parts.headers)?;
     let req: PreviewImportRequest = transport::json(body, SHARE_IMPORT_LIMIT).await?;
     let payload = decode_share_payload(&req.payload, req.title.as_deref())?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| {
         reads::with_memory_store(ctx, req.space_id, |store, _| {
             let selection = store.active_selection().map_err(|_| transport::unavailable())?;
             respire_app::core_sdk::profiles::scoped(selection, || {
                 let model = store.retrieval_model()?;
-                service::share_candidates_from_store(store, &keys, &payload, &model)
+                service::share_candidates_from_store(store, &payload, &model)
             })
             .map_err(share_error)
         })
@@ -202,7 +200,6 @@ async fn apply_import(
     require_json_media_type(&parts.headers)?;
     let req: ImportRequest = transport::json(body, SHARE_IMPORT_LIMIT).await?;
     let payload = decode_share_payload(&req.payload, req.title.as_deref())?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let parent = req.parent.unwrap_or_default();
     let force = req.force.unwrap_or(false);
     let space = req.space_id;
@@ -213,15 +210,13 @@ async fn apply_import(
                 let selection = store.active_selection().map_err(|_| transport::unavailable())?;
                 respire_app::core_sdk::profiles::scoped(selection, || {
                     let model = store.retrieval_model()?;
-                    let report = service::import_share_payload_into_store::<respire_app::memory::bge::BgeEmbedder>(
+                    let report = service::import_share_payload_into_store(
                         store,
-                        &keys,
                         &ctx.scope.account,
                         &payload,
                         &parent,
                         force,
                         &model,
-                        None,
                         || ctx.may_commit() && admission.admit(),
                     )?;
                     if !device_local && report.imported > 0 {
@@ -262,7 +257,7 @@ mod tests {
         memory::search::Embedder,
         service::{self, ShareImportConflict},
         transport::local::LocalStore,
-        Kind, MemoryEngine, MemoryEntry, MemoryTransport, SessionKeys,
+        Kind, MemoryEntry,
     };
 
     #[test]
@@ -283,8 +278,8 @@ mod tests {
         let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir()?;
         let store = LocalStore::open(&dir.path().join("share.db"))?;
-        let keys = SessionKeys::from_urk([43; 32])?;
-        let embedder = HashingEmbedder::new(8);
+        store.install_structured_source()?;
+        let embedder = HashingEmbedder::new(32);
         let existing = MemoryEntry {
             metadata: Default::default(), unknown_fields: Default::default(),
             id: "existing-root".into(), kind: Kind::Context, tags: vec![],
@@ -295,27 +290,27 @@ mod tests {
             device: "d".into(), modified_by: "d".into(),
             supersedes: String::new(), superseded_by: String::new(), see_also: vec![],
         };
-        let sealed = MemoryEngine::seal(&keys, &embedder, &existing, "owner")?;
-        assert!(store.put(&sealed)?);
-        let (_, encoded) = service::export_subtree_payload_from_store(&store, &keys, "existing-root")?;
+        service::local_memory::create(&store, &existing, || true)?;
+        store.index_record(&existing.id, &crate::engine::TestIndex)?;
+        let (_, encoded) = service::export_subtree_payload_from_store(&store, "existing-root")?;
         let payload = decode_share_payload(&encoded, Some("Custom Root"))?;
 
-        let preview = service::share_candidates_from_store(&store, &keys, &payload, embedder.model_name())?;
+        let preview = service::share_candidates_from_store(&store, &payload, embedder.model_name())?;
         assert_eq!(preview["root_title"], "Custom Root");
         assert_eq!(preview["count"], 1);
 
-        let missing = service::import_share_payload_into_store::<HashingEmbedder>(
-            &store, &keys, "owner", &payload, "missing-id", false, embedder.model_name(), None, || true,
+        let missing = service::import_share_payload_into_store(
+            &store, "owner", &payload, "missing-id", false, embedder.model_name(), || true,
         ).unwrap_err();
         assert_eq!(share_error(missing).into_response().status(), StatusCode::NOT_FOUND);
 
-        let cancelled = service::import_share_payload_into_store::<HashingEmbedder>(
-            &store, &keys, "owner", &payload, "existing-root", false, embedder.model_name(), None, || false,
+        let cancelled = service::import_share_payload_into_store(
+            &store, "owner", &payload, "existing-root", false, embedder.model_name(), || false,
         );
         assert!(cancelled.is_err());
 
-        let report = service::import_share_payload_into_store::<HashingEmbedder>(
-            &store, &keys, "owner", &payload, "existing-root", false, embedder.model_name(), None, || true,
+        let report = service::import_share_payload_into_store(
+            &store, "owner", &payload, "existing-root", false, embedder.model_name(), || true,
         )?;
         assert_eq!(report.imported, 1);
 

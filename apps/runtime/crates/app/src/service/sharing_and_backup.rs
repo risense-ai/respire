@@ -1,20 +1,14 @@
 /// Export a subtree as a share payload (plaintext, for someone else to import).
 ///
 /// Walk order = root then descendants (parent before child), so the payload is self-contained: the importer need not topo-sort.
-/// Skip a bad row (corrupt ciphertext) rather than abort — half a tree is better than none.
-///
-/// Do not load BGE: share export only decrypts, never searches; loading the model for seconds is waste (2026-09-21).
 pub fn export_subtree_payload(root_prefix: &str) -> Result<(crate::share::SharePayload, String)> {
-    let keys = auth::load_local_session()
-        .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
-    export_subtree_payload_from_store(&store, &keys, root_prefix)
+    export_subtree_payload_from_store(&store, root_prefix)
 }
 
-/// Export a subtree from an already-opened store and session keys.
+/// Export a subtree from an already-opened store.
 pub fn export_subtree_payload_from_store(
     store: &LocalStore,
-    keys: &crate::memory::SessionKeys,
     root_prefix: &str,
 ) -> Result<(crate::share::SharePayload, String)> {
     let all = store.all(false)?;
@@ -33,33 +27,7 @@ pub fn export_subtree_payload_from_store(
     let order = subtree_preorder(&root_id, &members, &children_of);
     let by_id: HashMap<&str, &crate::memory::model::StoredMemory> =
         all.iter().map(|m| (m.id.as_str(), m)).collect();
-    let lookup = |id: &str| -> Option<MemoryEntry> {
-        by_id
-            .get(id)
-            .and_then(|s| MemoryEngine::open(&keys, s).ok())
-            .map(|entry| MemoryEntry {
-                metadata: entry.metadata,
-                unknown_fields: entry.unknown_fields,
-                supersedes: entry.supersedes,
-                superseded_by: entry.superseded_by,
-                see_also: entry.see_also,
-                id: entry.id,
-                kind: entry.kind,
-                tags: entry.tags,
-                title: entry.title,
-                content: entry.content,
-                user: entry.user,
-                computer: entry.computer,
-                project: entry.project,
-                created_at: entry.created_at,
-                updated_at: entry.updated_at,
-                emotion: entry.emotion,
-                parent_id: entry.parent_id,
-                importance: entry.importance,
-                device: entry.device,
-                modified_by: entry.modified_by,
-            })
-    };
+    let lookup = |id: &str| local_memory::read(store, id).ok().flatten();
     let root_title = by_id
         .get(root_id.as_str())
         .map(|m| {
@@ -72,7 +40,7 @@ pub fn export_subtree_payload_from_store(
         .unwrap_or_else(|| short_id(&root_id));
     let items = crate::share::items_from(&root_id, &order, &lookup, &members);
     if items.is_empty() {
-        anyhow::bail!("no shareable memories in this subtree ({root_id}) \u{2014} empty subtree or entries cannot be decrypted");
+        anyhow::bail!("no shareable memories in this subtree ({root_id}) \u{2014} empty subtree or entries cannot be read");
     }
     let payload = crate::share::SharePayload {
         v: 1,
@@ -113,25 +81,20 @@ pub fn share_candidates_with(
     payload: &crate::share::SharePayload,
     embedder: &BgeEmbedder,
 ) -> Result<serde_json::Value> {
-    let keys = auth::load_local_session()
-        .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
-    share_candidates_from_store(&store, &keys, payload, embedder.model_name())
+    share_candidates_from_store(&store, payload, embedder.model_name())
 }
 
 pub fn share_candidates_from_store(
     store: &LocalStore,
-    keys: &SessionKeys,
     payload: &crate::share::SharePayload,
     model: &str,
 ) -> Result<serde_json::Value> {
-    let all = store.all(false)?;
-    let eligible = eligible_dedup_candidates(&all);
+    let source = CandidateSource::ready(store)?;
     let query = crate::share::mount_query(payload);
     let mut out: Vec<serde_json::Value> = Vec::new();
-    if !eligible.is_empty() {
-        require_candidates_ready(store, &eligible)?;
-        let report = candidate_report_for_model(keys, store, model, &eligible, &query)?;
+    if !source.eligible.is_empty() {
+        let report = source.report(store, model, &query)?;
         for (bucket, verdict) in [
             (&report.merge, "same-topic/merge"),
             (&report.parent, "attach-under"),
@@ -174,58 +137,46 @@ pub fn import_share_payload(
     force: bool,
     embedder: &BgeEmbedder,
 ) -> Result<ImportReport> {
-    let keys = auth::load_local_session()
-        .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
     let report = import_share_payload_into_store(
         &store,
-        &keys,
         &current_user(),
         payload,
         attach_parent,
         force,
         embedder.model_name(),
-        Some(embedder),
         || true,
     )?;
-    // Auto-sync after write: same as App::auto_sync (existing env assembly entry)
-    if autosync_active() && remote_configured() {
-        if let Err(e) =
-            crate::sync::build_remote_from_env().and_then(|remote| sync_all(&keys, &store, &remote))
-        {
-            eprintln!("warning: auto-sync failed (saved locally; retry later): {e}");
-        }
+    if report.imported > 0 {
+        notify_index();
+        notify_autosync();
     }
     Ok(report)
 }
 
-pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
+pub fn import_share_payload_into_store(
     store: &LocalStore,
-    keys: &SessionKeys,
     owner: &str,
     payload: &crate::share::SharePayload,
     attach_parent: &str,
     force: bool,
     model: &str,
-    embedder: Option<&E>,
     admit: impl FnOnce() -> bool,
 ) -> Result<ImportReport> {
+    let revision = store.memory_revision()?;
     // Resolve the attach point first (prefix ok); fail loudly, do not silently become a root
     let parent = if attach_parent.trim().is_empty() {
         String::new()
     } else {
-        let all = store.all(true)?;
-        resolve_prefix(&all, attach_parent.trim())?
+        resolve_local_id(store, attach_parent.trim())?
     };
     // Ask Core to identify conflicts before importing.
     // Block only when attach is not explicit: `--parent` means "I know where"; same-topic is then expected
     // (e.g. hanging the shared subtree under a same-topic local entry as a supplement) — same as attach skipping store-judge.
     if !force && parent.is_empty() {
-        let all = store.all(false)?;
-        let eligible = eligible_dedup_candidates(&all);
+        let source = CandidateSource::ready(store)?;
         let mut conflicts: Vec<serde_json::Value> = Vec::new();
-        if !eligible.is_empty() {
-            require_candidates_ready(store, &eligible)?;
+        if !source.eligible.is_empty() {
             for it in &payload.items {
                 let q = if it.content.trim().is_empty() {
                     it.title.clone()
@@ -235,7 +186,7 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
                 if q.trim().is_empty() {
                     continue;
                 }
-                let report = candidate_report_for_model(keys, store, model, &eligible, &q)?;
+                let report = source.report(store, model, &q)?;
                 for s in &report.merge {
                     conflicts.push(serde_json::json!({
                         "incoming": it.title,
@@ -363,21 +314,14 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
         crate::metadata_gate::ensure_write(store, entry)?;
         crate::metadata_gate::ensure_sources(store, entry)?;
     }
-    let stored = entries
-        .iter()
-        .map(|e| match embedder {
-            Some(emb) => MemoryEngine::seal(keys, emb, e, &e.user),
-            None => MemoryEngine::seal_for_indexing(keys, e, &e.user),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if !admit() {
-        anyhow::bail!("share import admission cancelled");
-    }
-    store.import_batch(&stored)?;
-    if embedder.is_none() && !stored.is_empty() {
-        crate::service::notify_index();
-        crate::service::notify_autosync();
-    }
+    store.write_transaction(|| {
+        ensure!(store.memory_revision()? == revision, crate::transport::local::MemorySourceChanged);
+        ensure!(admit(), "share import admission cancelled");
+        for entry in &entries {
+            store.put_record(&crate::memory::model::LocalRecord::from_entry(entry, &entry.user))?;
+        }
+        Ok(())
+    })?;
     Ok(report)
 }
 

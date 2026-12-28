@@ -1,19 +1,7 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
-            let all = dedup_candidates_ready(&store)?;
-            let report = if all.is_empty() {
-                respire_app::service::CandidateReport {
-                    merge: Vec::new(),
-                    parent: Vec::new(),
-                    limit: respire_app::service::DEFAULT_CANDIDATE_LIMIT,
-                    truncated: false,
-                    total_candidates: 0,
-                    next_offset: None,
-                }
-            } else {
-                respire_app::service::candidate_report(&session, &store, embedder!(), &all, &content)?
-            };
+            let source = respire_app::service::CandidateSource::ready(&store)?;
+            let report = source.report(&store, &store.retrieval_model()?, &content)?;
             let mut result = ResultEnvelope::new(
                 "candidates",
                 OutputStatus::Ok,

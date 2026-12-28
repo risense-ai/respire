@@ -167,14 +167,6 @@ pub fn scoped_candidates(store: &LocalStore) -> Result<Vec<respire_app::StoredMe
     Ok(candidates)
 }
 
-pub fn dedup_candidates_ready(store: &LocalStore) -> Result<Vec<respire_app::StoredMemory>> {
-    let eligible = respire_app::service::eligible_dedup_candidates(&store.all(false)?);
-    if !eligible.is_empty() {
-        respire_app::service::require_candidates_ready(store, &eligible)?;
-    }
-    Ok(eligible)
-}
-
 pub fn candidates_preview(store: &LocalStore) -> Result<Vec<respire_app::StoredMemory>> {
     scoped_candidates(store)
 }
@@ -465,25 +457,27 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/dispatch_light.r
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/run_local_inner.rs"));
 
 #[cfg(test)]
+pub(crate) struct TestIndex;
+
+#[cfg(test)]
+impl respire_app::memory::search::Embedder for TestIndex {
+    fn model_name(&self) -> &str { "m3" }
+    fn dims(&self) -> usize { 32 }
+    fn prepare(&self, entry: &respire_app::MemoryEntry) -> Result<respire_app::core_sdk::Prepared> {
+        respire_app::memory::search::HashingEmbedder::new(self.dims()).prepare(entry)
+    }
+}
+
+#[cfg(test)]
 mod dedup_candidates_ready_tests {
     use super::*;
-    use respire_app::{
-        memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys, StoredMemory,
-    };
+    use respire_app::service::CandidateSource;
 
     #[test]
     fn dedup_candidates_ready_ignores_unindexed_trivial_and_fails_closed_for_important() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = LocalStore::open(&dir.path().join("test.db"))?;
-        let keys = SessionKeys::from_urk([7u8; 32])?;
-        let embedder = HashingEmbedder::default();
-
-        let mut trivial = StoredMemory::new_pending("triv-1".into(), "tester".into());
-        trivial.local_importance = "trivial".into();
-        trivial.local_title = "trivial".into();
-        trivial.local_content_head = "trivial".into();
-        store.put(&trivial)?;
-        assert!(dedup_candidates_ready(&store)?.is_empty());
+        store.install_structured_source()?;
 
         let imp_entry = respire_app::MemoryEntry {
             id: "imp-1".into(),
@@ -507,18 +501,22 @@ mod dedup_candidates_ready_tests {
             metadata: Default::default(),
             unknown_fields: Default::default(),
         };
-        let sealed = MemoryEngine::seal(&keys, &embedder, &imp_entry, "tester")?;
-        store.put(&sealed)?;
-        let mixed = dedup_candidates_ready(&store)?;
-        assert_eq!(mixed.len(), 1);
-        assert_eq!(mixed[0].id, "imp-1");
-
-        let mut pending_imp = StoredMemory::new_pending("imp-pending".into(), "tester".into());
-        pending_imp.local_importance = "important".into();
-        pending_imp.local_title = "pending".into();
-        pending_imp.local_content_head = "pending".into();
-        store.put(&pending_imp)?;
-        assert!(dedup_candidates_ready(&store).is_err());
+        let mut trivial = imp_entry.clone();
+        trivial.id = "triv-1".into();
+        trivial.importance = "trivial".into();
+        respire_app::service::local_memory::create(&store, &trivial, || true)?;
+        assert!(CandidateSource::ready(&store)?.eligible.is_empty());
+        respire_app::service::local_memory::create(&store, &imp_entry, || true)?;
+        assert!(CandidateSource::ready(&store).is_err());
+        store.index_record(&imp_entry.id, &TestIndex)?;
+        let mixed = CandidateSource::ready(&store)?;
+        assert_eq!(mixed.eligible.len(), 1);
+        assert_eq!(mixed.eligible[0].id, "imp-1");
+        respire_app::service::local_memory::update(&store, "imp-1", |entry| {
+            entry.content.push_str(" changed");
+            Ok(())
+        })?;
+        assert!(CandidateSource::ready(&store).is_err());
         Ok(())
     }
 }

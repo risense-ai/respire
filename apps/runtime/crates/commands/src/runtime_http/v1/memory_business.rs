@@ -164,8 +164,8 @@ pub(super) fn classify_candidates_snapshot(
 ) -> V1Result<CandidatePage> {
     let decoded_cursor = cursor.map(decode_candidates_cursor).transpose()?;
     let library_key = library_key(store, account).map_err(super::write_failure)?;
-    let (retrieval_revision, all, _) = store.retrieval_delta(None).map_err(super::write_failure)?;
-    let eligible = service::eligible_dedup_candidates(&all);
+    let service::CandidateSource { revision: retrieval_revision, eligible, snapshots } =
+        service::CandidateSource::read(store).map_err(super::write_failure)?;
     let model = store.retrieval_model().map_err(super::write_failure)?;
     let query = MemoryQuery::new(content).limit(limit);
     let mut query_settings =
@@ -224,11 +224,6 @@ pub(super) fn classify_candidates_snapshot(
         });
     }
     service::require_candidates_ready(store, &eligible).map_err(super::write_failure)?;
-    let snapshots = eligible.iter().map(|row| {
-        let entry = service::local_memory::read(store, &row.id)?
-            .ok_or(respire_app::transport::local::MemorySourceChanged)?;
-        Ok(respire_app::core_sdk::Snapshot::new(row, Some(entry)))
-    }).collect::<anyhow::Result<Vec<_>>>().map_err(super::write_failure)?;
     let report = respire_app::core_sdk::execute::<service::CandidateReport>(
         "candidate_report",
         json!({

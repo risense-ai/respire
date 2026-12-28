@@ -118,59 +118,48 @@ pub struct SyncOutcome {
     pub converged: bool,
 }
 
-/// Filter out deleted and trivial entries before candidate readiness or scoring.
-pub fn eligible_dedup_candidates(
-    all: &[crate::memory::model::StoredMemory],
-) -> Vec<crate::memory::model::StoredMemory> {
-    all.iter()
-        .filter(|m| !m.deleted && m.local_importance != "trivial")
-        .cloned()
-        .collect()
+/// Candidate scoring and review evidence must describe one SQLite revision.
+pub struct CandidateSource {
+    pub revision: i64,
+    pub eligible: Vec<crate::StoredMemory>,
+    pub snapshots: Vec<crate::core_sdk::Snapshot>,
 }
 
-/// Store-candidate report shared by App and CLI, produced by the private Core.
-pub fn candidate_report<E: crate::memory::search::Embedder>(
-    keys: &crate::memory::SessionKeys,
-    store: &LocalStore,
-    embedder: &E,
-    all: &[crate::memory::model::StoredMemory],
-    content: &str,
-) -> Result<CandidateReport> {
-    candidate_report_for_model(keys, store, embedder.model_name(), all, content)
-}
+impl CandidateSource {
+    pub fn read(store: &LocalStore) -> Result<Self> {
+        let generation = store.active_generation_key()?;
+        let (revision, rows, _) = store.resident_delta(None, &generation)?;
+        let (eligible, snapshots) = rows.into_iter()
+            .filter(|(row, _)| row.local_importance != "trivial")
+            .map(|(row, entry)| {
+                let snapshot = crate::core_sdk::Snapshot::new(&row, Some(entry));
+                (row, snapshot)
+            })
+            .unzip();
+        ensure!(store.active_generation_key()? == generation, crate::transport::local::MemorySourceChanged);
+        Ok(Self { revision, eligible, snapshots })
+    }
 
-pub fn candidate_report_for_model(
-    keys: &crate::memory::SessionKeys,
-    store: &LocalStore,
-    model: &str,
-    all: &[crate::memory::model::StoredMemory],
-    content: &str,
-) -> Result<CandidateReport> {
-    candidate_report_page_for_model(keys, store, model, all, content, DEFAULT_CANDIDATE_LIMIT, 0)
-}
+    pub fn ready(store: &LocalStore) -> Result<Self> {
+        let source = Self::read(store)?;
+        require_candidates_ready(store, &source.eligible)?;
+        Ok(source)
+    }
 
-pub fn candidate_report_page_for_model(
-    keys: &crate::memory::SessionKeys,
-    store: &LocalStore,
-    model: &str,
-    all: &[crate::memory::model::StoredMemory],
-    content: &str,
-    limit: usize,
-    offset: usize,
-) -> Result<CandidateReport> {
-    let query = MemoryQuery::new(content).limit(limit);
-    let query_settings = crate::feedback::query_settings(store, &query, all)?;
-    respire_core_sdk::execute(
-        "candidate_report",
-        serde_json::json!({
-            "model": model,
-            "snapshots": respire_crypto::engine::snapshots(keys, all)?,
-            "content": content,
-            "query_settings": query_settings,
-            "limit": limit,
-            "offset": offset,
-        }),
-    )
+    pub fn report(&self, store: &LocalStore, model: &str, content: &str) -> Result<CandidateReport> {
+        if self.eligible.is_empty() {
+            return Ok(CandidateReport {
+                merge: Vec::new(), parent: Vec::new(), limit: DEFAULT_CANDIDATE_LIMIT,
+                truncated: false, total_candidates: 0, next_offset: None,
+            });
+        }
+        let query = MemoryQuery::new(content).limit(DEFAULT_CANDIDATE_LIMIT);
+        let settings = crate::feedback::query_settings(store, &query, &self.eligible)?;
+        respire_core_sdk::execute("candidate_report", serde_json::json!({
+            "model": model, "snapshots": self.snapshots, "content": content,
+            "query_settings": settings, "limit": DEFAULT_CANDIDATE_LIMIT, "offset": 0,
+        }))
+    }
 }
 
 /// Callers resolve prefixes before editing. Validate ancestry on the same revision as the write.
