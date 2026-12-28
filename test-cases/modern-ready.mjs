@@ -8,8 +8,13 @@ import {promisify} from "node:util";
 
 // Mirrors monorepo apps/runtime/scripts/smoke-owner-handshake.mjs and
 // runtime-release-smoke-helpers.mjs. All keys and profile bytes are disposable.
-export async function prepareModernReady(root, env, token, {deviceLocal = false} = {}) {
+export async function prepareModernReady(root, env, token, {deviceLocal = false, syncAccount} = {}) {
   assert(typeof deviceLocal === "boolean", "Invalid synthetic profile mode");
+  if (syncAccount) {
+    const address = new URL(syncAccount.addr);
+    assert(!deviceLocal && address.protocol === "http:" && address.hostname === "127.0.0.1" &&
+      address.origin === syncAccount.addr && Number(address.port) > 1023, "Expected isolated loopback sync");
+  }
   assert(!deviceLocal || (!env.RSRS_ADDR && !env.RSRS_TOKEN), "Device-local fixture cannot use a remote login");
   const profile = env.RSRS_DATA_DIR;
   if ((await readdir(profile)).length || (await readdir(root)).includes("empty-models")) {
@@ -39,8 +44,10 @@ export async function prepareModernReady(root, env, token, {deviceLocal = false}
   const superPassword = "A3-" + entropy.toString("hex");
   const kek = hkdfSync("sha256", entropy, salt, Buffer.from("onememory:kek:v4"), 32);
   const cipher = createCipheriv("aes-256-gcm", kek, nonce);
-  const wrapped = Buffer.concat([cipher.update(randomBytes(32)), cipher.final(), cipher.getAuthTag()]);
-  const session = Buffer.from(JSON.stringify({user: "runtime-smoke", ...(!deviceLocal && {addr: "https://smoke.invalid"}),
+  const wrapped = Buffer.concat([cipher.update(syncAccount?.urk ?? randomBytes(32)), cipher.final(), cipher.getAuthTag()]);
+  const identity = syncAccount ? {user: syncAccount.user, addr: syncAccount.addr, token: syncAccount.token}
+    : {user: "runtime-smoke", ...(!deviceLocal && {addr: "https://smoke.invalid"})};
+  const session = Buffer.from(JSON.stringify({...identity,
     vault_version: 4, kdf_salt: salt.toString("hex"), urk_nonce: nonce.toString("hex"), wrapped_urk: wrapped.toString("hex")}));
   await mkdir(join(profile, "runtime"), {recursive: true, mode: 0o700});
   await writeFile(join(profile, "session.json"), session, {flag: "wx", mode: 0o600});

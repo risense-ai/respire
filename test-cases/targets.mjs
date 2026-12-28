@@ -364,7 +364,7 @@ export async function probeReadiness(base, pid, releasedOld = false, profile) {
   return health;
 }
 
-export async function withRuntime(binary, fixture, run, {releasedOld = false, junction = false, deviceLocal = false, downloadMirrorPort} = {}) {
+export async function withRuntime(binary, fixture, run, {releasedOld = false, junction = false, deviceLocal = false, downloadMirrorPort, syncAccount} = {}) {
   assert(!deviceLocal || (fixture?.syntheticReady === true && !releasedOld && !fixture.profile),
     "Device-local setup requires an owned synthetic ready fixture");
   assert(!fixture?.syntheticReady || (!releasedOld && !fixture.profile),
@@ -397,7 +397,7 @@ export async function withRuntime(binary, fixture, run, {releasedOld = false, ju
         }
       });
     } else await mkdir(env.RSRS_DATA_DIR);
-    const synthetic = fixture?.syntheticReady ? await prepareModernReady(root, env, token, {deviceLocal}) : undefined;
+    const synthetic = fixture?.syntheticReady ? await prepareModernReady(root, env, token, {deviceLocal, syncAccount}) : undefined;
     if (synthetic) console.log("FIXTURE SYNTHETIC MODERN READY: disposable Vault v4 session, local host unlock, no user configuration");
     if (downloadMirrorPort !== undefined) {
       env.RSRS_E2E_LOOPBACK_MIRROR = "http://127.0.0.1:" + downloadMirrorPort;

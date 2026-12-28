@@ -33,6 +33,20 @@ in mixed-client tests. An unsupported nested artifact field blocks both mutation
 The probe compares pending operations before and after reopening the database.
 It tests the old library directly. Packaged-client sync requires a separate run.
 
+### Two-device loopback replay
+
+Start a disposable respire-server at revision `fb370b2a49193db64d2530c9af9a2a3895fd231c`
+with an isolated PostgreSQL database, loopback binding and mail disabled. Run
+`node test-cases/fixtures/db/sync-359.mjs <absolute-359-runtime-path> <server-port>`.
+The test registers three synthetic accounts. Discard the test database afterward.
+
+Each pair has independent Runtime roots and Vault v4 wrapping keys for a shared
+synthetic library. A loopback relay returns 404 for unavailable capabilities and
+batch push in the legacy cases. Require V2, V1 batch and V1 single to each carry
+create, edit, reparent and delete across the pair. Check that a marker beyond
+character 500 survives and stays out of request bodies. Server logs, backups and
+the full field set require the separate #409 audit.
+
 ## Native storage upgrade and restore probe
 
 `legacy-encrypted-row.json` is a byte-for-byte copy of
