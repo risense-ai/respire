@@ -528,6 +528,38 @@ jobs:
           export RUSTFLAGS='-C target-feature=-crt-static -C embed-bitcode=no'
           export RSRS_DATA_DIR="$RUNNER_TEMP/respire-runtime-data"
           mkdir -- "$RSRS_DATA_DIR"
+          # Retain the Unix regression while reverting only its production fix.
+          (
+            source=apps/runtime/crates/storage/src/transport/local/startup_schema/admission.rs
+            saved=$(mktemp "$RUNNER_TEMP/admission-original.XXXXXXXX")
+            cp -- "$source" "$saved"
+            trap 'cp -- "$saved" "$source" && cmp -- "$saved" "$source" || exit 1; rm -f -- "$saved"' EXIT
+            node - "$source" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const path = process.argv[2];
+          const bytes = fs.readFileSync(path);
+          const fixed = 'staging.path().canonicalize()?.join("library.db")';
+          const parts = bytes.toString('utf8').split(fixed);
+          assert.equal(parts.length, 2, 'Expected exactly one owned staging-path expression');
+          fs.writeFileSync(path, parts.join('staging.path().join("library.db")'));
+          NODE
+            case_name=transport::local::startup_schema::admission::tests::inspection_accepts_owned_staging_beneath_a_symlinked_temp_ancestor
+            log="$RUNNER_TEMP/admission-symlink-fail-first.log"
+            status=0
+            RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked -p respire_storage --lib "$case_name" -- --exact --test-threads=1 > "$log" 2>&1 || status=$?
+            cat "$log"
+            test "$status" -eq 101
+            grep -Fx 'running 1 test' "$log"
+            grep -Fx "    $case_name" "$log"
+            grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log"
+            grep -F 'Error code 1550: SQLITE_CANTOPEN_SYMLINK' "$log"
+            echo 'VERIFIED FAIL-FIRST owned SQLite staging: SQLITE_CANTOPEN_SYMLINK (1550)'
+          )
+          test -z "$(git status --porcelain --untracked-files=no)"
+          RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked -p respire_storage --lib transport::local::startup_schema::admission::tests:: -- --test-threads=1
+          RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked -p respire_storage --lib transport::local::portable::tests:: -- --test-threads=1
+          test -z "$(git status --porcelain --untracked-files=no)"
           # Existing storage and migration tests opt into synthetic Core inference.
           RSRS_CORE_TEST_MODE=1 cargo test --manifest-path apps/runtime/Cargo.toml --locked --workspace --lib --tests --bins
           node --test apps/runtime/scripts/test-v1-route-parity.test.mjs
