@@ -1,0 +1,162 @@
+//! Preview #369. The caller owns the transaction, lifecycle and sync policy.
+use anyhow::{ensure, Result};
+use respire_protocol::{LocalRecord, MemoryMeta, PayloadV2};
+use rusqlite::{named_params, Connection, Row, Transaction};
+
+#[path = "structured_record_tests.rs"]
+mod tests;
+
+/// Supply the new dirty flag for a store, or None to preserve it on an existing row.
+/// The conversion caller reconciles legacy projections before supplying the record.
+pub(super) fn write(tx: &Transaction<'_>, record: &LocalRecord, dirty: Option<bool>) -> Result<()> {
+    let payload = &record.payload;
+    let meta = &payload.metadata;
+    ensure!(payload.emotion.is_finite(), "non-finite emotion");
+    let head_end = payload
+        .content
+        .char_indices()
+        .nth(500)
+        .map_or(payload.content.len(), |(offset, _)| offset);
+    let changed = tx.prepare_cached(
+        "INSERT INTO memories (
+            id, user, updated_at, deleted, dirty, kind, tags, title, content, payload_user,
+            payload_updated_at, computer, project, created_at, parent_id, importance, device,
+            modified_by, emotion, supersedes, superseded_by, see_also, content_head,
+            memory_contract, summary, source_refs, valid_until, review_at, artifact,
+            verification, extensions)
+         SELECT
+            :id, :user, :updated_at, :deleted, coalesce(:dirty,0), :kind, :tags, :title, :content,
+            :payload_user, :payload_updated_at, :computer, :project, :created_at, :parent_id,
+            :importance, :device, :modified_by, :emotion, :supersedes, :superseded_by,
+            :see_also, :content_head, :memory_contract, :summary, :source_refs, :valid_until,
+            :review_at, :artifact, :verification, :extensions
+         WHERE :dirty IS NOT NULL OR EXISTS (SELECT 1 FROM memories WHERE id=:id)
+         ON CONFLICT(id) DO UPDATE SET
+            user=:user, updated_at=:updated_at, deleted=:deleted, dirty=coalesce(:dirty,memories.dirty),
+            kind=:kind, tags=:tags, title=:title, content=:content, payload_user=:payload_user,
+            payload_updated_at=:payload_updated_at, computer=:computer, project=:project,
+            created_at=:created_at, parent_id=:parent_id, importance=:importance,
+            device=:device, modified_by=:modified_by, emotion=:emotion, supersedes=:supersedes,
+            superseded_by=:superseded_by, see_also=:see_also, content_head=:content_head,
+            memory_contract=:memory_contract, summary=:summary, source_refs=:source_refs,
+            valid_until=:valid_until, review_at=:review_at, artifact=:artifact,
+            verification=:verification, extensions=:extensions",
+    )?.execute(named_params! {
+        ":id": record.id,
+        ":user": record.user,
+        ":updated_at": record.updated_at,
+        ":deleted": record.deleted,
+        ":dirty": dirty,
+        ":kind": payload.kind,
+        ":tags": payload.tags,
+        ":title": payload.title,
+        ":content": payload.content,
+        ":payload_user": payload.user,
+        ":payload_updated_at": payload.updated_at,
+        ":computer": payload.computer,
+        ":project": payload.project,
+        ":created_at": payload.created_at,
+        ":parent_id": payload.parent_id,
+        ":importance": payload.importance,
+        ":device": payload.device,
+        ":modified_by": payload.modified_by,
+        ":emotion": payload.emotion,
+        ":supersedes": payload.supersedes,
+        ":superseded_by": payload.superseded_by,
+        ":see_also": serde_json::to_string(&payload.see_also)?,
+        ":content_head": &payload.content[..head_end],
+        ":memory_contract": meta.memory_contract,
+        ":summary": meta.summary,
+        ":source_refs": serde_json::to_string(&meta.source_refs)?,
+        ":valid_until": meta.valid_until,
+        ":review_at": meta.review_at,
+        ":artifact": meta.artifact.as_ref().map(serde_json::to_string).transpose()?,
+        ":verification": meta.verification.as_ref().map(serde_json::to_string).transpose()?,
+        ":extensions": serde_json::to_string(&payload.unknown_fields)?,
+    })?;
+    ensure!(changed == 1, "missing record for update");
+    Ok(())
+}
+
+fn json<'a>(row: &'a Row<'_>, name: &str) -> Result<&'a str> {
+    Ok(row.get_ref(name)?.as_str()?)
+}
+
+pub(super) fn read(db: &Connection, id: &str) -> Result<Option<LocalRecord>> {
+    let mut query = db.prepare_cached(
+        "SELECT
+            id, user, updated_at, deleted, kind, tags, title, content, payload_user, payload_updated_at,
+            computer, project, created_at, parent_id, importance, device, modified_by, emotion,
+            supersedes, superseded_by, see_also, memory_contract, summary, source_refs,
+            valid_until, review_at, artifact, verification, extensions
+         FROM memories WHERE id=?1",
+    )?;
+    let mut rows = query.query([id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let deleted = row.get::<_, u8>("deleted")?;
+    ensure!(deleted <= 1, "invalid deletion flag");
+    let Some(content) = row.get("content")? else {
+        ensure!(
+            deleted == 1
+                && row.get_ref("payload_user")?.as_str_or_null()?.is_none()
+                && row
+                    .get_ref("payload_updated_at")?
+                    .as_str_or_null()?
+                    .is_none(),
+            "incomplete structured record"
+        );
+        return Ok(None);
+    };
+    let emotion = row.get::<_, f64>("emotion")?;
+    ensure!(
+        emotion.is_finite() && f64::from(emotion as f32) == emotion,
+        "invalid stored emotion"
+    );
+    let metadata = MemoryMeta {
+        memory_contract: row.get("memory_contract")?,
+        summary: row.get("summary")?,
+        source_refs: serde_json::from_str(json(row, "source_refs")?)?,
+        valid_until: row.get("valid_until")?,
+        review_at: row.get("review_at")?,
+        artifact: row
+            .get_ref("artifact")?
+            .as_str_or_null()?
+            .map(serde_json::from_str)
+            .transpose()?,
+        verification: row
+            .get_ref("verification")?
+            .as_str_or_null()?
+            .map(serde_json::from_str)
+            .transpose()?,
+    };
+    let payload = PayloadV2 {
+        kind: row.get("kind")?,
+        tags: row.get("tags")?,
+        title: row.get("title")?,
+        content,
+        user: row.get("payload_user")?,
+        updated_at: row.get("payload_updated_at")?,
+        computer: row.get("computer")?,
+        project: row.get("project")?,
+        created_at: row.get("created_at")?,
+        parent_id: row.get("parent_id")?,
+        importance: row.get("importance")?,
+        device: row.get("device")?,
+        modified_by: row.get("modified_by")?,
+        emotion: emotion as f32,
+        supersedes: row.get("supersedes")?,
+        superseded_by: row.get("superseded_by")?,
+        see_also: serde_json::from_str(json(row, "see_also")?)?,
+        metadata,
+        unknown_fields: serde_json::from_str(json(row, "extensions")?)?,
+    };
+    Ok(Some(LocalRecord {
+        id: row.get("id")?,
+        user: row.get("user")?,
+        updated_at: row.get("updated_at")?,
+        deleted: deleted == 1,
+        payload,
+    }))
+}

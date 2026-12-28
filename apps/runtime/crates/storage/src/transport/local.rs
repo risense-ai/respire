@@ -500,6 +500,8 @@ mod diagnostics;
 mod query_log_daily;
 mod entries;
 mod schema;
+#[cfg(test)]
+mod structured_record;
 
 #[cfg(test)]
 use schema::migrate;
