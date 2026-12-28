@@ -2,6 +2,39 @@ use super::*;
 
 #[test]
 #[ignore = "requires RSRS_TEST_RUNTIME_BINARY pointing to a freshly built Runtime"]
+fn real_worker_preserves_metadata_error_type_and_stays_healthy() -> Result<()> {
+    let binary = std::path::PathBuf::from(std::env::var_os("RSRS_TEST_RUNTIME_BINARY")
+        .context("fresh Runtime binary required")?);
+    let root = tempfile::tempdir()?;
+    struct Cleanup;
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = shutdown(); } }
+    let _cleanup = Cleanup;
+    {
+        let mut slot = PROCESS.lock().map_err(|_| anyhow::anyhow!("worker poisoned"))?;
+        start_process(&mut slot, None, Some(&binary))?;
+    }
+    crate::set_index_root(root.path())?;
+    let payload: respire_protocol::PayloadV2 = serde_json::from_value(json!({
+        "kind":"context","tags":"","title":"fixture","content":"complete source",
+        "user":"author","computer":"","project":"","created_at":"","updated_at":"",
+        "memory_contract":1,"artifact":{"path":"fixture"}
+    }))?;
+    let entry = payload.into_entry("fixture".into()).map_err(anyhow::Error::msg)?;
+    let known = json!({"entry":entry});
+    let mut unknown = known.clone();
+    unknown["entry"]["artifact"]["future"] = json!({"private":"opaque"});
+    assert!(execute("memory_metadata_validate", &known, None)?["record_revision"].is_string());
+    let error = execute("memory_metadata_validate", &unknown, None).unwrap_err();
+    assert_eq!(error.downcast_ref::<respire_protocol::MetadataError>().unwrap().code, "unsupported_metadata");
+    assert!(execute("memory_metadata_validate", &known, None)?["record_revision"].is_string());
+    assert!(!execute("memory_metadata_validate", &Value::Null, None).unwrap_err().is::<respire_protocol::MetadataError>());
+    assert!(execute("memory_metadata_validate", &known, None)?["record_revision"].is_string());
+    println!("real worker: known revision=true unsupported_metadata=typed malformed=generic healthy_neighbor=true");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires RSRS_TEST_RUNTIME_BINARY pointing to a freshly built Runtime"]
 fn real_worker_inference_updates_host_atomic_without_status_rpc() -> Result<()> {
     const CHILD: &str = "RESPIRE_TEST_BINARY_TIMESTAMP";
     if std::env::var_os(CHILD).is_none() {

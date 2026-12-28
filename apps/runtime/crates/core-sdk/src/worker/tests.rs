@@ -88,6 +88,7 @@
                 "error",
                 ResponseBody::Error {
                     error: String::from("synthetic error"),
+                    metadata_code: None,
                 },
             ),
             (

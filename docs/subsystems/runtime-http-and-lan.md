@@ -50,6 +50,14 @@ the current item without changing `updated_at` or storing a write receipt, even 
 supplies an operation ID or idempotency key. The production-router regression is
 `empty_patch_preserves_memory_on_production_router`.
 
+A historical row whose metadata Core cannot interpret returns nonretryable
+`409 unsupported_metadata` through the existing problem contract. This is a
+row compatibility failure, not an unready library; neighboring supported rows
+remain readable. Typed metadata errors survive native Core and worker IPC, while
+unknown write validation remains enforced. Malformed stored values and genuine
+runtime/store failures remain redacted retryable 503 responses. The production
+router regression is `unsupported_rich_row_is_a_nonretryable_conflict_on_production_router`.
+
 The recall queue holds up to 32 requests, including up to eight active workers.
 Waiting for a worker and owner dispatch share one two-second admission budget.
 The owner captures the verified scope, Vault, model selection, database, and

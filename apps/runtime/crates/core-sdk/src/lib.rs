@@ -4,6 +4,7 @@
 
 pub mod env;
 mod feedback_contract;
+mod metadata_error;
 mod host;
 mod backend_probe;
 pub use backend_probe::backend_load_probe;
@@ -166,7 +167,7 @@ impl Core {
             worker::inference_completed(completed);
         }
         if code != 0 {
-            bail!("Core error {code}: {}", response["error"]["message"]);
+            return metadata_error::failure(&response, code, &request_id);
         }
         validate_response_identity(&response, &request_id)?;
         response_result(&mut response)

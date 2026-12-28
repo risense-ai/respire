@@ -457,6 +457,11 @@ pub(super) fn write_failure(error: anyhow::Error) -> Problem {
         Err(error) => error,
     };
     use respire_app::metadata_gate::WriteError;
+    if error.downcast_ref::<respire_protocol::MetadataError>()
+        .is_some_and(|error| error.code == "unsupported_metadata") {
+        return Problem::new(StatusCode::CONFLICT, "unsupported_metadata",
+            "This memory contains unsupported metadata; retain its original data for recovery");
+    }
     if matches!(error.downcast_ref::<WriteError>(), Some(WriteError::Disabled)) {
         return Problem::new(
             StatusCode::CONFLICT,

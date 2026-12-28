@@ -160,6 +160,7 @@ pub fn run() -> Result<()> {
                     Ok(value) => ResponseBody::Result { result: value },
                     Err(error) => ResponseBody::Error {
                         error: format!("{error:#}"),
+                        metadata_code: error.downcast_ref::<respire_protocol::MetadataError>().map(|error| error.code),
                     },
                 };
                 let response = CompletionFrame { id, last_inference_unix: last_inference_unix(), body };

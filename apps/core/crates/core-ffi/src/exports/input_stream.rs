@@ -6,12 +6,12 @@ use super::*;
 // Structural rejection leaves pending input untouched. Once a matching ticket
 // is taken, commit consumes it on every outcome, including a caught panic.
 fn input_operation(core: &mut Core, run: impl FnOnce(&mut Core) -> Result<Value, Failure>) -> (i32, Vec<u8>) {
-    if core.poisoned { return response("", Err(Failure { code: PANIC, message: "Core handle is poisoned; destroy and recreate it".into() })); }
+    if core.poisoned { return response("", Err(Failure { metadata_code: None, code: PANIC, message: "Core handle is poisoned; destroy and recreate it".into() })); }
     let result = match catch_unwind(AssertUnwindSafe(|| run(core))) {
         Ok(result) => result,
         Err(_) => {
             core.poisoned = true;
-            Err(Failure { code: PANIC, message: "Core model input operation panicked".into() })
+            Err(Failure { metadata_code: None, code: PANIC, message: "Core model input operation panicked".into() })
         }
     };
     response("", result)
@@ -78,7 +78,7 @@ pub unsafe extern "C" fn rs_core_model_input_commit(core: *mut Core, ticket: u64
         #[cfg(feature = "cpu-owned-ort-experiment")]
         let result = core.business.load_owned(&config, model, tokenizer).map_err(Failure::engine);
         #[cfg(not(feature = "cpu-owned-ort-experiment"))]
-        let result = { let _ = (config, model, tokenizer); Err(Failure { code: UNSUPPORTED_OPERATION, message: "CPU owned model input is unavailable in this build".into() }) };
+        let result = { let _ = (config, model, tokenizer); Err(Failure { metadata_code: None, code: UNSUPPORTED_OPERATION, message: "CPU owned model input is unavailable in this build".into() }) };
         // Keep reservation through all native construction and failure cleanup.
         drop(reservation);
         result

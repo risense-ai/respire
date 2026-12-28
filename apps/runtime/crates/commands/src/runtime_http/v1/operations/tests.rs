@@ -14,6 +14,8 @@ use std::{fs, net::SocketAddr, process::Command, thread, time::Duration};
 use tower::ServiceExt;
 
 mod main_create_tests;
+#[path = "rich_read_tests.rs"]
+mod rich_read_tests;
 #[path = "resource_route_tests.rs"] mod resource_route_tests;
 use resource_route_tests::check_resource_routes;
 #[path = "../recall_health_tests.rs"]
@@ -117,6 +119,11 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
     let dispatcher = thread::spawn(move || -> Result<()> {
         let lock = respire_app::lock::LibraryLock::acquire(&profile, WAIT)?;
         let (store, _) = service::open_runtime_store(&lock)?;
+        if test == rich_read_tests::TEST {
+            respire_app::metadata_gate::enable(&profile, &lock, "sse-fixture",
+                &respire_app::SessionKeys::from_urk(urk)?, respire_app::metadata_gate::Deployment::Isolated)?;
+            rich_read_tests::seed(&store)?;
+        }
         if test == DEEPEN_TEST {
             seed_deepen(&store)?;
         }
@@ -158,6 +165,10 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         .build()?
         .block_on(async {
             let app = crate::runtime_http::router(BOUND);
+            if test == rich_read_tests::TEST {
+                crate::rpc_serve::mark_http_fixture_ready();
+                return rich_read_tests::check(&app).await;
+            }
             if test == recall_health_tests::TEST {
                 crate::rpc_serve::mark_http_fixture_ready();
                 return recall_health_tests::check(&app).await;

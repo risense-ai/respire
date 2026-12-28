@@ -535,7 +535,14 @@ pub(crate) fn execute(
                 return Err(error);
             }
         } else if let Some(error) = frame["error"].as_str() {
-            let error = anyhow::anyhow!("{error}");
+            let error = if !process.retired.load(Ordering::Acquire) && process.generation == generation() {
+                match crate::metadata_error::from_worker_error(&frame) {
+                    Some(metadata) => anyhow::Error::new(metadata).context(error.to_owned()),
+                    None => anyhow::anyhow!("{error}"),
+                }
+            } else {
+                anyhow::anyhow!("{error}")
+            };
             return Err(if process.retired.load(Ordering::Acquire) {
                 unconfirmed_model_load(operation, error)
             } else {

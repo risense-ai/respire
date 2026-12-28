@@ -37,7 +37,7 @@ impl Pending {
         let reservation = Reservation { bytes: expected };
         let ticket = NEXT_TICKET.fetch_update(Ordering::AcqRel, Ordering::Acquire, |next| next.checked_add(1))
             .map_err(|_| Failure::invalid("model input ticket space exhausted"))?;
-        let upload = reserve(expected).map_err(|message| Failure { code: ENGINE_FAILURE, message })?;
+        let upload = reserve(expected).map_err(|message| Failure { metadata_code: None, code: ENGINE_FAILURE, message })?;
         Ok(Self { ticket, expected, upload, reservation })
     }
 
@@ -48,7 +48,7 @@ impl Pending {
         }
         // Capacity was fallibly reserved at begin. This cannot reallocate.
         if !self.upload.append(chunk) {
-            return Err(Failure { code: ENGINE_FAILURE, message: "model input capacity was not reserved".into() });
+            return Err(Failure { metadata_code: None, code: ENGINE_FAILURE, message: "model input capacity was not reserved".into() });
         }
         Ok(self.upload.bytes().len())
     }

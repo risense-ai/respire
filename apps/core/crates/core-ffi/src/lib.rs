@@ -73,6 +73,7 @@ struct Request {
 struct Failure {
     code: i32,
     message: String,
+    metadata_code: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -80,11 +81,14 @@ mod failure_tests;
 
 impl Failure {
     fn engine(error: anyhow::Error) -> Self {
-        Self { code: ENGINE_FAILURE, message: format!("{error:#}") }
+        let metadata_code = error.downcast_ref::<respire_core::metadata::MetadataError>()
+            .map(|error| error.code);
+        Self { code: ENGINE_FAILURE, message: format!("{error:#}"), metadata_code }
     }
 
     fn invalid(message: impl Into<String>) -> Self {
         Self {
+            metadata_code: None,
             code: INVALID_ARGUMENT,
             message: message.into(),
         }
@@ -153,7 +157,7 @@ impl Core {
         if self.poisoned {
             return response(
                 "",
-                Err(Failure {
+                Err(Failure { metadata_code: None,
                     code: PANIC,
                     message: "Core handle is poisoned; destroy and recreate it".into(),
                 }),
@@ -166,7 +170,7 @@ impl Core {
         if request.schema_version != 1 {
             return response(
                 &request.request_id,
-                Err(Failure {
+                Err(Failure { metadata_code: None,
                     code: ABI_MISMATCH,
                     message: "unsupported schema version".into(),
                 }),
@@ -218,7 +222,7 @@ impl Core {
                 "inference_sessions": {"foreground":1,"background":1,"run_concurrency_per_session":1},
                 "operations": ABI_OPERATIONS
             })),
-            None => Err(Failure {
+            None => Err(Failure { metadata_code: None,
                 code: UNSUPPORTED_OPERATION,
                 message: "unsupported operation".into(),
             }),
@@ -232,13 +236,16 @@ fn response(request_id: &str, result: Result<Value, Failure>) -> (i32, Vec<u8>) 
             OK,
             json!({"schema_version": 1, "request_id": request_id, "result": result}),
         ),
-        Err(error) => (
-            error.code,
-            json!({
+        Err(error) => {
+            let mut body = json!({
                 "schema_version": 1, "request_id": request_id,
                 "error": {"code": error.code, "message": error.message}
-            }),
-        ),
+            });
+            if let Some(code) = error.metadata_code {
+                body["error"]["metadata_code"] = json!(code);
+            }
+            (error.code, body)
+        },
     };
     if let Some(completed) = respire_core::inference_activity::last_inference_unix() {
         body["last_inference_unix"] = json!(completed);

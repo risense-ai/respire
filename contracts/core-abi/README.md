@@ -15,3 +15,11 @@ errors. Inspection, cached results, lexical retrieval, and test hashing carry
 prior evidence without advancing time. Runtime merges evidence from replies
 and worker heartbeats into its relaxed process-local atomic and exposes it in
 the cached `inference` health snapshot.
+
+An engine failure retains numeric error code `6`. When its cause is a typed
+metadata validation failure, the existing `error` object also carries optional
+`metadata_code` (`unsupported_metadata` or `invalid_metadata`). Runtime checks
+the response identity and numeric code before reconstructing its existing typed
+metadata error, and preserves that classification across its owned worker IPC.
+Message text is diagnostic only. Missing, malformed or unknown classifications
+remain generic failures; consumers must not infer a metadata code from text.

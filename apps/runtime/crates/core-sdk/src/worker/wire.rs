@@ -21,7 +21,11 @@ pub(super) struct ResponseFrame<'a> {
 #[serde(untagged)]
 pub(super) enum ResponseBody<'a> {
     Result { result: &'a Value },
-    Error { error: String },
+    Error {
+        error: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metadata_code: Option<&'static str>,
+    },
     Callback { callback: &'a Value },
     CallbackResult { callback_result: &'a Value },
     CallbackError { callback_error: String },

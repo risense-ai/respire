@@ -121,7 +121,7 @@ pub unsafe extern "C" fn rs_core_create(
             return OK;
         }
         Ok(Err(error)) => error,
-        Err(_) => Failure {
+        Err(_) => Failure { metadata_code: None,
             code: PANIC,
             message: "Core creation panicked".into(),
         },
@@ -163,7 +163,7 @@ pub unsafe extern "C" fn rs_core_call(
             core.poisoned = true;
             response(
                 "",
-                Err(Failure {
+                Err(Failure { metadata_code: None,
                     code: PANIC,
                     message: "Core call panicked".into(),
                 }),
@@ -212,7 +212,7 @@ pub unsafe extern "C" fn rs_core_model_load_with_host(
     if core.is_null() { return INVALID_ARGUMENT; }
     let core = unsafe { &mut *core };
     if core.poisoned {
-        let (code, bytes) = response("", Err(Failure { code: PANIC, message: "Core handle is poisoned; destroy and recreate it".into() }));
+        let (code, bytes) = response("", Err(Failure { metadata_code: None, code: PANIC, message: "Core handle is poisoned; destroy and recreate it".into() }));
         unsafe { ptr::write(out_response, Buffer::from_bytes(bytes)) };
         return code;
     }
@@ -237,7 +237,7 @@ pub unsafe extern "C" fn rs_core_model_load_with_host(
         Ok(result) => result,
         Err(_) => {
             core.poisoned = true;
-            Err(Failure { code: PANIC, message: "Core model loading panicked".into() })
+            Err(Failure { metadata_code: None, code: PANIC, message: "Core model loading panicked".into() })
         }
     };
     let (code, bytes) = response("", result);
@@ -264,7 +264,7 @@ pub unsafe extern "C" fn rs_core_register_providers(
     if core.is_null() { return INVALID_ARGUMENT; }
     let core = unsafe { &mut *core };
     if core.poisoned {
-        let (code, bytes) = response("", Err(Failure { code: PANIC, message: "Core handle is poisoned; destroy and recreate it".into() }));
+        let (code, bytes) = response("", Err(Failure { metadata_code: None, code: PANIC, message: "Core handle is poisoned; destroy and recreate it".into() }));
         unsafe { ptr::write(out_response, Buffer::from_bytes(bytes)) };
         return code;
     }
@@ -279,7 +279,7 @@ pub unsafe extern "C" fn rs_core_register_providers(
         Ok(result) => result,
         Err(_) => {
             core.poisoned = true;
-            Err(Failure { code: PANIC, message: "Core provider registration panicked".into() })
+            Err(Failure { metadata_code: None, code: PANIC, message: "Core provider registration panicked".into() })
         }
     };
     let (code, bytes) = response("", result);
@@ -320,7 +320,7 @@ pub unsafe extern "C" fn rs_core_call_with_transport(
         Ok(result) => result,
         Err(_) => {
             core.poisoned = true;
-            response("", Err(Failure { code: PANIC, message: "Core call panicked".into() }))
+            response("", Err(Failure { metadata_code: None, code: PANIC, message: "Core call panicked".into() }))
         }
     };
     unsafe { ptr::write(out_response, Buffer::from_bytes(bytes)) };

@@ -1,0 +1,218 @@
+{
+  "payload": {
+    "kind": "context",
+    "tags": "6717da6d-65d0-4faf-8d3f-dbe2e90ff628,b5703b05-455b-4909-a6b9-6b1227f14eee",
+    "title": "b8c1e81e-4e2f-415b-9b31-7ae889b6d60e",
+    "content": "a1fa85d6-3002-4d18-8ef2-817e30e8d743xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx03daedd9-c27e-4c42-a429-c3ef5509068e",
+    "user": "2d577863-4ec6-4371-9d92-77b9020c1665",
+    "computer": "19928d3c-6bbf-423b-8bc4-d3f98b30c35c",
+    "project": "91bf5cc1-d98e-401a-9d62-c0488cdf6179",
+    "created_at": "2031-01-01T00:02:41.091Z",
+    "updated_at": "2031-01-01T00:04:10.332Z",
+    "emotion": 0.625,
+    "parent_id": "87e056ec-5c2e-4d8b-b901-5f8a305b9c0e",
+    "importance": "trivial",
+    "device": "29e06252-afd1-41a7-882a-f8a1a4c1a2fb",
+    "modified_by": "405c4cb6-385d-4108-a418-5b6bac17cb48",
+    "supersedes": "3f922acd-dbe7-47bf-86a5-cd55ed771fc6",
+    "superseded_by": "60f959cd-7e2d-4b0a-b3df-33968a1ca973",
+    "see_also": [
+      "f62842f4-d68c-43dc-a4de-d375f6f2189f",
+      "5241e912-b83d-4668-a1bc-ee1b4d78ce4b"
+    ],
+    "memory_contract": 1,
+    "summary": "91ac4f51-ee87-4ca9-a8d8-77c7c52d49c4",
+    "source_refs": [
+      {
+        "id": "c6ca8d05-1e72-434a-8c52-56f5471b1868",
+        "revision": "sha256:520514fee040e7ab8952f6e37ba855b185cba85e219bae306b1c1530be7e067b",
+        "required": false,
+        "future": {
+          "text": "bbdb4599-af2a-4ce3-bbe3-a56a5490980f",
+          "null_value": null,
+          "values": [
+            17,
+            true
+          ]
+        }
+      }
+    ],
+    "valid_until": "2031-01-01T00:05:13.063Z",
+    "review_at": "2031-01-01T00:07:08.404Z",
+    "artifact": {
+      "path": "6b924487-cf69-4a14-94a9-0924acb6cc2e",
+      "repo": "586ed0b4-7edb-4068-bd64-2587d6441fc3",
+      "commit": "b82818dc-4776-4388-be66-8e2e351f03bf",
+      "purpose": "41da12fe-59a2-4d7d-a606-aea8a946528d",
+      "future": {
+        "text": "c917c534-04f9-4893-8f11-27be2b0315b2",
+        "null_value": null,
+        "values": [
+          17,
+          true
+        ]
+      }
+    },
+    "verification": {
+      "record_revision": "sha256:b32e233f5e1324fe18f9bb1d820d0a68523011e4cac2ce9a10fcdc76192353d1",
+      "claim": "cf536ec2-e6a3-4edc-b709-f41e787be332",
+      "scope": {
+        "project": "888e082e-e152-45a1-8b30-5a86befd6b31",
+        "device": "daf1a38e-1bb3-4700-8c69-bbb36ffc9cfc",
+        "version": "c3385f9e-64cd-4937-96b5-6a0d8fed805a",
+        "from": "2031-01-01T00:08:23.759Z",
+        "until": "2031-01-01T00:10:07.204Z",
+        "future": {
+          "text": "3c3f37d3-a6d9-440d-99b0-5701914f1360",
+          "null_value": null,
+          "values": [
+            17,
+            true
+          ]
+        }
+      },
+      "evidence": [
+        {
+          "kind": "memory",
+          "id": "74f0017c-4e1e-408d-976c-fe4242824367",
+          "revision": "sha256:f31ea1ae6aa1f417950e92dbe6ceff2888c27bf64e9e8a96a64ce2b803ebea61",
+          "future": {
+            "text": "45973558-62f7-4718-833b-67129ed1cbe2",
+            "null_value": null,
+            "values": [
+              17,
+              true
+            ]
+          }
+        },
+        {
+          "kind": "user",
+          "locator": "bf6e5e40-1bfb-44e4-bf4d-21868bb9b6ad",
+          "revision": "sha256:401713ecc65f0a02deaaef73e36f446f71745b20dbae04b581722c87baeffefe",
+          "future": {
+            "text": "a6bc5990-1414-44d9-bda7-25f5eabe0e1c",
+            "null_value": null,
+            "values": [
+              17,
+              true
+            ]
+          }
+        },
+        {
+          "kind": "primary",
+          "locator": "8fe5669e-58e8-4de2-b280-a495883dccfd",
+          "revision": "sha256:80c6711bbff7298acfe2646a0e876f3fbdec046379e1e1da241e86ff70e9f73e",
+          "future": {
+            "text": "53b9bb61-e117-47b5-a5c3-e4baf70e33de",
+            "null_value": null,
+            "values": [
+              17,
+              true
+            ]
+          }
+        },
+        {
+          "kind": "run",
+          "locator": "050d02a5-5971-4904-b23e-89522d429958",
+          "revision": "sha256:f975723a9f59835b2ea5a0c33c961c48a4e9adfa6198ebc0326730ce2dae6d14",
+          "future": {
+            "text": "b2d666ed-935e-44b8-95d5-70a7c06d27bb",
+            "null_value": null,
+            "values": [
+              17,
+              true
+            ]
+          }
+        }
+      ],
+      "method": "604f453c-6888-49da-8c21-57c4f2663b77",
+      "confirmed_by": {
+        "kind": "human",
+        "id": "a261829e-d489-42f5-9f2f-963223699d07",
+        "event_id": "9753640b-04cd-4a15-8461-32fab94b8bd0",
+        "future": {
+          "text": "bf3e71f9-4987-4b9b-918e-f95db947a072",
+          "null_value": null,
+          "values": [
+            17,
+            true
+          ]
+        }
+      },
+      "confirmed_at": "2031-01-01T00:12:02.558Z",
+      "future": {
+        "text": "e26f7876-dc90-40eb-a180-c128f990cc7f",
+        "null_value": null,
+        "values": [
+          17,
+          true
+        ]
+      }
+    },
+    "future": {
+      "text": "feb7999b-9cc8-4119-a854-837c27ac9a50",
+      "null_value": null,
+      "values": [
+        17,
+        true
+      ]
+    }
+  },
+  "markers": [
+    "6717da6d-65d0-4faf-8d3f-dbe2e90ff628",
+    "b5703b05-455b-4909-a6b9-6b1227f14eee",
+    "b8c1e81e-4e2f-415b-9b31-7ae889b6d60e",
+    "a1fa85d6-3002-4d18-8ef2-817e30e8d743",
+    "03daedd9-c27e-4c42-a429-c3ef5509068e",
+    "2d577863-4ec6-4371-9d92-77b9020c1665",
+    "19928d3c-6bbf-423b-8bc4-d3f98b30c35c",
+    "91bf5cc1-d98e-401a-9d62-c0488cdf6179",
+    "2031-01-01T00:02:41.091Z",
+    "2031-01-01T00:04:10.332Z",
+    "87e056ec-5c2e-4d8b-b901-5f8a305b9c0e",
+    "29e06252-afd1-41a7-882a-f8a1a4c1a2fb",
+    "405c4cb6-385d-4108-a418-5b6bac17cb48",
+    "3f922acd-dbe7-47bf-86a5-cd55ed771fc6",
+    "60f959cd-7e2d-4b0a-b3df-33968a1ca973",
+    "f62842f4-d68c-43dc-a4de-d375f6f2189f",
+    "5241e912-b83d-4668-a1bc-ee1b4d78ce4b",
+    "91ac4f51-ee87-4ca9-a8d8-77c7c52d49c4",
+    "c6ca8d05-1e72-434a-8c52-56f5471b1868",
+    "sha256:520514fee040e7ab8952f6e37ba855b185cba85e219bae306b1c1530be7e067b",
+    "bbdb4599-af2a-4ce3-bbe3-a56a5490980f",
+    "2031-01-01T00:05:13.063Z",
+    "2031-01-01T00:07:08.404Z",
+    "6b924487-cf69-4a14-94a9-0924acb6cc2e",
+    "586ed0b4-7edb-4068-bd64-2587d6441fc3",
+    "b82818dc-4776-4388-be66-8e2e351f03bf",
+    "41da12fe-59a2-4d7d-a606-aea8a946528d",
+    "c917c534-04f9-4893-8f11-27be2b0315b2",
+    "sha256:b32e233f5e1324fe18f9bb1d820d0a68523011e4cac2ce9a10fcdc76192353d1",
+    "cf536ec2-e6a3-4edc-b709-f41e787be332",
+    "888e082e-e152-45a1-8b30-5a86befd6b31",
+    "daf1a38e-1bb3-4700-8c69-bbb36ffc9cfc",
+    "c3385f9e-64cd-4937-96b5-6a0d8fed805a",
+    "2031-01-01T00:08:23.759Z",
+    "2031-01-01T00:10:07.204Z",
+    "3c3f37d3-a6d9-440d-99b0-5701914f1360",
+    "74f0017c-4e1e-408d-976c-fe4242824367",
+    "sha256:f31ea1ae6aa1f417950e92dbe6ceff2888c27bf64e9e8a96a64ce2b803ebea61",
+    "45973558-62f7-4718-833b-67129ed1cbe2",
+    "bf6e5e40-1bfb-44e4-bf4d-21868bb9b6ad",
+    "sha256:401713ecc65f0a02deaaef73e36f446f71745b20dbae04b581722c87baeffefe",
+    "a6bc5990-1414-44d9-bda7-25f5eabe0e1c",
+    "8fe5669e-58e8-4de2-b280-a495883dccfd",
+    "sha256:80c6711bbff7298acfe2646a0e876f3fbdec046379e1e1da241e86ff70e9f73e",
+    "53b9bb61-e117-47b5-a5c3-e4baf70e33de",
+    "050d02a5-5971-4904-b23e-89522d429958",
+    "sha256:f975723a9f59835b2ea5a0c33c961c48a4e9adfa6198ebc0326730ce2dae6d14",
+    "b2d666ed-935e-44b8-95d5-70a7c06d27bb",
+    "604f453c-6888-49da-8c21-57c4f2663b77",
+    "a261829e-d489-42f5-9f2f-963223699d07",
+    "9753640b-04cd-4a15-8461-32fab94b8bd0",
+    "bf3e71f9-4987-4b9b-918e-f95db947a072",
+    "2031-01-01T00:12:02.558Z",
+    "e26f7876-dc90-40eb-a180-c128f990cc7f",
+    "feb7999b-9cc8-4119-a854-837c27ac9a50"
+  ]
+}
