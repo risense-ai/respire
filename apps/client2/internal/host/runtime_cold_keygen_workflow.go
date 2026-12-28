@@ -69,7 +69,17 @@ func (m *Manager) desktopOfflineKeygenWithStore(ctx context.Context, id string, 
 		if current != binding {
 			return runtimeAccountControl{}, errors.New("Selected cold keygen scope changed")
 		}
-		return m.prepareRuntimeControlGrant(ctx, binding.Image, binding.ImageSHA, binding.Profile, nil, nil, "Paused")
+		control, err := m.prepareRuntimeControlGrant(ctx, binding.Image, binding.ImageSHA, binding.Profile, nil, nil, "Paused")
+		if err != nil {
+			return runtimeAccountControl{}, err
+		}
+		account, err := m.runtimeProfileAccount(ctx, binding.Image, binding.ImageSHA, control.binding.InstallationRoot, binding.Profile)
+		if err != nil {
+			return runtimeAccountControl{}, err
+		}
+		// Serving ownership is independent of the unbound auth expectation.
+		control.grant["account_id"] = account
+		return control, nil
 	}
 	probe, err := grant()
 	if err != nil {

@@ -342,17 +342,20 @@ fn private_cold_keygen_commits_and_queries_the_same_synthetic_receipt() -> Resul
     let binary_digest = hash(&fs::read(&binary)?);
     let pid = std::process::id();
     let birth = process_birth(pid)?;
-    let call = |method: &str| -> Result<Value> {
+    let call = |method: &str, account: &str, changed_grant: Option<(&str, Value)>| -> Result<Value> {
         let grant_id = uuid::Uuid::new_v4().to_string();
         let request_id = uuid::Uuid::new_v4().to_string();
         let issued = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
-        let grant = json!({
+        let mut grant = json!({
             "schema_version":1, "protocol_version":1, "nonce":grant_id, "instance_id":grant_id,
-            "installation_root":fixture.0, "installation_id":id, "profile":fixture.0, "account_id":id,
+            "installation_root":fixture.0, "installation_id":id, "profile":fixture.0, "account_id":account,
             "sync_generation":0, "image_path":binary, "image_sha256":binary_digest, "supervisor_pid":pid,
             "supervisor_birth":birth, "managed_id":null, "registration_sha256":null, "maintenance":null,
             "port":port, "issued_at_ms":issued, "expires_at_ms":issued+60_000,
         });
+        if let Some((field, value)) = changed_grant {
+            grant[field] = value;
+        }
         let capability = method == "control.auth.cold_keygen_capability";
         let binding = json!({"installation_root":fixture.0,"profile":fixture.0,
             "launch_id":grant_id,"expected_account_id":null});
@@ -385,19 +388,19 @@ fn private_cold_keygen_commits_and_queries_the_same_synthetic_receipt() -> Resul
     };
 
     assert!(!fixture.0.join("runtime").exists());
-    let negotiated = call("control.auth.cold_keygen_capability")?;
+    let negotiated = call("control.auth.cold_keygen_capability", &id, None)?;
     assert!(negotiated["ok"] == true);
     assert_eq!(negotiated["envelope"]["command"], "keygen-capability");
     assert_eq!(negotiated["envelope"]["summary"], json!({"protocol":"cold_keygen.v1"}));
     assert!(!fixture.0.join("runtime").exists() && !fixture.0.join("session.json").exists());
 
     let lifetime = LibraryLock::acquire(&fixture.0.join("runtime"), Duration::ZERO)?;
-    let blocked = call(HOST_AUTH_KEYGEN_METHOD)?;
+    let blocked = call(HOST_AUTH_KEYGEN_METHOD, &id, None)?;
     assert_eq!(blocked["code"], "auth_ownership_unavailable");
     assert!(!fixture.0.join("session.json").exists());
     drop(lifetime);
 
-    let committed = call(HOST_AUTH_KEYGEN_METHOD)?;
+    let committed = call(HOST_AUTH_KEYGEN_METHOD, &id, None)?;
     anyhow::ensure!(committed["ok"] == true,
         "cold keygen receipt failed: code={}, session_present={}, database_present={}",
         committed["code"], fixture.0.join("session.json").try_exists()?,
@@ -408,7 +411,34 @@ fn private_cold_keygen_commits_and_queries_the_same_synthetic_receipt() -> Resul
     assert_eq!(receipt["outcome"], "committed");
     assert_eq!(receipt["session_sha256"], hash(&original));
     assert!(receipt["super_password"].is_null());
-    let recovered = call(HOST_AUTH_RESULT_METHOD)?;
+    let mut identity = Process(fixture.command(port).arg("--profile-identity-internal").spawn()?);
+    send(identity.0.stdin.as_mut().context("identity fixture input")?, &fixture.request(fixture.0.clone())?)?;
+    drop(identity.0.stdin.take());
+    let current: Value = receive(identity.0.stdout.as_mut().context("identity fixture output")?)?;
+    anyhow::ensure!(wait(&mut identity.0)?.success(), "identity fixture failed");
+    let account = current["account_id"].as_str().context("missing verified serving identity")?;
+    assert_ne!(account, id);
+    for (field, value) in [
+        ("account_id", json!(hash(b"foreign account"))),
+        ("image_sha256", json!(hash(b"foreign image"))),
+        ("image_path", json!(fixture.0.join("foreign-runtime"))),
+        ("profile", json!(fixture.0.join("foreign-profile"))),
+        ("installation_root", json!(fixture.0.join("foreign-root"))),
+        ("supervisor_birth", json!("foreign-birth")),
+    ] {
+        let refused = call("control.auth.cold_keygen_capability", account, Some((field, value)))?;
+        assert!(refused["ok"] == false && refused["code"] == "unauthorized", "accepted substituted {field}");
+        assert_eq!(fs::read(&session)?, original);
+    }
+    let mut substituted: Value = serde_json::from_slice(&original)?;
+    substituted["auth_operation_id"] = json!(uuid::Uuid::new_v4().to_string());
+    let substituted = serde_json::to_vec(&substituted)?;
+    fs::write(&session, &substituted)?;
+    let refused = call(HOST_AUTH_RESULT_METHOD, account, None)?;
+    assert!(refused["ok"] == false);
+    assert_eq!(fs::read(&session)?, substituted);
+    fs::write(&session, &original)?;
+    let recovered = call(HOST_AUTH_RESULT_METHOD, account, None)?;
     assert!(recovered["ok"] == true);
     assert_eq!(recovered["envelope"]["summary"], *receipt);
     assert_eq!(fs::read(session)?, original);

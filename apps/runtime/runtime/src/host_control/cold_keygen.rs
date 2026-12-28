@@ -53,7 +53,7 @@ pub(super) fn execute(
                 root == params.binding.installation_root && profile == params.binding.profile,
                 "cold keygen exclusion belongs to another profile"
             );
-            verify()?;
+            let launched = verify()?;
             admitted = true;
             let result = owner.cold_keygen(
                 request
@@ -67,7 +67,7 @@ pub(super) fn execute(
                 request.method == HOST_AUTH_RESULT_METHOD,
                 material,
             )?;
-            verify()?;
+            crate::startup_identity::verify_cold_keygen_result(&grant, &params.binding, &launched, &result)?;
             Ok(result)
         })
         .map_err(|_| {

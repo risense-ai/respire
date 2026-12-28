@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static STARTUP: OnceLock<Startup> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct LaunchContext {
+pub(crate) struct LaunchContext {
     root: PathBuf,
     profile: PathBuf,
     account_id: String,
@@ -169,19 +169,50 @@ fn verify_managed_boot_inner(check_login_recovery: bool) -> Result<()> {
 pub(crate) fn verify_cold_keygen_launch(
     grant: &LaunchGrant,
     binding: &respire_protocol::ControlBinding,
-) -> Result<()> {
+) -> Result<LaunchContext> {
     respire_commands::runtime_policy::require_host("private cold keygen")?;
     respire_spawn::verify_control_parent(grant.supervisor_pid)?;
     respire_app::service::validate_client_config()?;
     let context = current_context(respire_commands::net_rpc::rpc_port())?;
+    verify_cold_keygen_context(grant, binding, &context)?;
+    Ok(context)
+}
+
+/// App has matched this result to the original operation, material and session.
+/// Only its verified local owner may change the captured serving context.
+pub(crate) fn verify_cold_keygen_result(
+    grant: &LaunchGrant,
+    binding: &respire_protocol::ControlBinding,
+    launched: &LaunchContext,
+    result: &respire_protocol::HostAuthResult,
+) -> Result<()> {
+    respire_spawn::verify_control_parent(grant.supervisor_pid)?;
+    respire_app::service::validate_client_config()?;
+    anyhow::ensure!(result.path == launched.profile.join("session.json"), "cold keygen receipt profile changed");
+    let mut expected = launched.clone();
+    if result.outcome == respire_protocol::HostAuthOutcome::Committed {
+        let identity = respire_protocol::HostAuthIdentity::Unbound {
+            operation_id: result.operation_id.clone(),
+            session_sha256: result.session_sha256.clone().context("cold keygen receipt has no session digest")?,
+        };
+        respire_app::login_transaction::verify_locked_auth_identity(&launched.root, &launched.profile, &identity)?;
+        if let Some(owner) = respire_app::auth::RuntimeLibrary::local_profile_owner(&launched.profile)? {
+            expected.account_id = hash(owner.as_bytes());
+        }
+    }
+    anyhow::ensure!(current_context(launched.port)? == expected, "cold keygen changed fields outside its owned result");
+    verify_cold_keygen_context(grant, binding, launched)
+}
+
+fn verify_cold_keygen_context(grant: &LaunchGrant, binding: &respire_protocol::ControlBinding, context: &LaunchContext) -> Result<()> {
     anyhow::ensure!(
         grant.maintenance.is_none() && grant.managed_id.is_none()
             && !matches!(respire_client_host::identity::auth_session_identity(&context.profile, hash)?,
                 respire_client_host::identity::AuthSessionIdentity::Bound { .. }),
         "cold keygen requires an unbound, unmanaged profile"
     );
-    validate_grant(grant, &context, false, &grant.nonce, now_ms()?)?;
-    control::validate_control_binding(binding, &context, grant, None)?;
+    validate_grant(grant, context, false, &grant.nonce, now_ms()?)?;
+    control::validate_control_binding(binding, context, grant, None)?;
     // An old host may have published its journal before the Paused marker.
     // Do not inspect or implicitly recover any legacy transaction here.
     let control = context.root.join("runtime").join("autostart");
@@ -194,7 +225,7 @@ pub(crate) fn verify_cold_keygen_launch(
             Ok(_) => anyhow::bail!("another host control operation must be recovered first"),
         }
     }
-    verify_authority_for_mode(Some(grant), &context, false)
+    verify_authority_for_mode(Some(grant), context, false)
 }
 
 
