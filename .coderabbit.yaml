@@ -71,6 +71,7 @@ reviews:
     drafts: false
     base_branches:
       - 'main'
+      - 'Preview'
 
   finishing_touches:
     docstrings:
