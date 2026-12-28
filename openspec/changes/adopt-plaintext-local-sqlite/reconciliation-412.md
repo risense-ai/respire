@@ -313,8 +313,8 @@ fixed Linux replay remains pending. macOS Intel could not acquire a hosted
 runner and its single-job retry remains queued. None is counted as a pass.
 The Linux fail-first step at cd3c5a3 observed SQLite error 1550, restored and
 byte-compared source, then passed eight admission and two portable cases.
-Its enclosing job was cancelled. The combined libraries at c8a0498 passed
-854 tests with zero failures and 11 separately gated ignores.
+Its enclosing job was cancelled. The combined libraries at 69877f3 passed
+862 tests with zero failures and 11 separately gated ignores.
 
 The source-7b4bdda resource replay passed 48 cases, 63 verified backups, 96 cold
 opens and 18 interruptions with zero breaches. Maximum measured time was
@@ -334,8 +334,17 @@ boundaries pass. These scoped checks precede combined-head verification.
 Reviewed a77446e rejects Fetch-blocked fixture ports after closing reservations.
 Genuine failures returned 1720 and 4190; all 26 fixed Node checks pass. Reviewed
 c668b34 classifies unsupported old-Runtime identity without permitting maintenance.
-Its eight unit and one native case pass. Historical b66/851 maintenance remains
-explicit in privacy and six-cell same-account captures; neither capture is complete.
+Its eight unit and one native case pass. Historical b66/851 metadata maintenance
+is explicit. Capture949e-03 completed three transports with Runtime949/80fa.
+Independent custody, typed multiset and scanner/control replay pass: 453 markers,
+six sinks, zero hits/errors, 3,483 rows across 20 tables, 3,247 historical rows.
+Six exposed controls are rejected; actual telemetry sends one enabled POST and
+zero opted-out POSTs. This predates the final combined source.
+All six same-account cells remain HOLD: both producer origins sync while default-off
+old readers refuse metadata. Receiver tables remain empty, establishing the baseline
+feature-gate constraint without successful rich reception or populated-library proof.
+Original-parity full App upgrade/restart passes edited and purged legacy heads.
+The unsupported cleared-snapshot fixture and its unnecessary bypass are retired.
 The 17c77f6 robot verdict is REJECT with 20 reported findings and incomplete
 cross-file coverage. Each finding requires validation and correction or evidence
 of refutation. Overall lean, compatibility, performance and final gates remain HOLD.
