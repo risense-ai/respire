@@ -514,7 +514,7 @@ func TestStartupArchivesStaleEndpointUnderStartupControl(t *testing.T) {
 	m := standaloneTestManager(t)
 	info := standaloneTestSelection(t, m)
 	path, original := startupEndpointFixture(t, m)
-	if m.hostAuthority != nil {
+	if !m.usesStartupControl() {
 		t.Fatal("expected production startup control wiring")
 	}
 	health, err := m.startDetached(startupTestContext(t), info)

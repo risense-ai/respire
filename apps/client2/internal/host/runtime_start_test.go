@@ -211,6 +211,7 @@ func TestStandaloneColdStartVerifiesSelectionBeforeAuthority(t *testing.T) {
 
 func TestStandaloneMaintenanceWithoutHostAuthority(t *testing.T) {
 	m := standaloneTestManager(t)
+	m.hostAuthority = nil
 	before := standaloneTestSnapshot(t, m.DataRoot)
 	m.localClient.Transport = cliMetadataTransport(func(r *http.Request) (*http.Response, error) {
 		t.Fatalf("unadmitted maintenance reached HTTP: %s", r.URL)

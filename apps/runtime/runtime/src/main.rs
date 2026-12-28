@@ -17,6 +17,7 @@ mod model_control;
 mod profile_maintenance;
 mod snapshot_authority;
 mod space_control;
+mod host_lock;
 mod startup_control;
 mod startup_identity;
 
@@ -130,6 +131,13 @@ fn run(boot_token: Option<String>) -> Result<i32> {
     if std::env::args().nth(1).as_deref() == Some("--host-soft-logout-internal") {
         anyhow::ensure!(boot_token.is_none() && std::env::args_os().count() == 2, "invalid native logout invocation");
         return native_soft_logout();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--host-lock-internal") {
+        anyhow::ensure!(
+            boot_token.is_none() && std::env::args_os().count() == 2,
+            "private host lock accepts no boot token or public runtime arguments"
+        );
+        return host_lock::run();
     }
     if std::env::args().nth(1).as_deref() == Some("--startup-control-internal") {
         anyhow::ensure!(

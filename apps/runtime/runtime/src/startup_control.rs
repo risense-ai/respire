@@ -1,7 +1,7 @@
 //! Hold only the historical installation startup exclusion for a local host.
 //! The same OS user already has access to this installation lock.
 //! This grants no maintenance, launch, credential, or business authority.
-mod hold;
+pub(crate) mod hold;
 pub(crate) mod keygen_exclusion;
 #[cfg(test)]
 mod tests;
@@ -138,7 +138,7 @@ fn configured_scope() -> Result<(PathBuf, PathBuf)> {
     ))
 }
 
-fn checked_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn checked_path(path: &Path) -> Result<PathBuf> {
     anyhow::ensure!(path.is_absolute(), "startup scope must be absolute");
     // Verbatim Windows paths otherwise keep forward slashes inside a single component.
     #[cfg(windows)]
@@ -176,9 +176,7 @@ fn checked_path(path: &Path) -> Result<PathBuf> {
     anyhow::bail!("startup scope has no existing ancestor")
 }
 
-fn takeover_directory(root: &Path) -> Result<PathBuf> {
-    let root = checked_path(root)?;
-    let directory = root.join("runtime/takeover");
+pub(crate) fn verify_lock_files(directory: &Path) -> Result<()> {
     for name in ["lock.db", "lock.db-journal", "lock.db-wal", "lock.db-shm"] {
         let file = directory.join(name);
         anyhow::ensure!(checked_path(&file)? == file, "startup lock path changed");
@@ -188,6 +186,13 @@ fn takeover_directory(root: &Path) -> Result<PathBuf> {
             Err(error) => return Err(error.into()),
         }
     }
+    Ok(())
+}
+
+pub(crate) fn takeover_directory(root: &Path) -> Result<PathBuf> {
+    let root = checked_path(root)?;
+    let directory = root.join("runtime/takeover");
+    verify_lock_files(&directory)?;
     Ok(directory)
 }
 
@@ -398,7 +403,7 @@ fn wire_birth(birth: &str) -> String {
     format!("{prefix}-{birth}")
 }
 
-fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> Result<T> {
+pub(crate) fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> Result<T> {
     let mut length = [0; 4];
     input
         .read_exact(&mut length)
@@ -415,7 +420,7 @@ fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> Result<T> {
     serde_json::from_slice(&bytes).context("invalid startup control JSON")
 }
 
-fn write_frame(output: &mut impl Write, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write_frame(output: &mut impl Write, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     anyhow::ensure!(
         bytes.len() <= MAX_FRAME,
