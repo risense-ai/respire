@@ -7,13 +7,28 @@ This ledger records draft observations. Issue acceptance follows acceptance.md.
 
 - Main source is 67d1dac, including merged #359 at 410c3cc.
 - Remote Preview currently contains baseline and planning evidence at 5893ae5.
-- Combined work is in task/candidate and draft PR #414, whose base is Preview.
+- Combined work is in task/candidate and PR #414, whose base is Preview.
   Per-issue work and independent review use separate worktrees. The qualification
   branch is task/plaintext-preview-qualification. No product release was published.
 - All observed Runtime and database operations use disposable synthetic profiles
   and owned loopback services. Production equivalence remains an external input.
 - Main thread and new workers use GPT-6.1 Sol with Medium effort after the user
   requested a model change. Existing completed receipts retain their authorship.
+
+## Required PR review
+
+Every submitted commit is pushed through a PR targeting Preview. PR #414 was
+marked ready and its head 1cd82ee received an in-progress acknowledgement from
+asura-reviewer[bot]. CodeRabbit automatic incremental review now includes
+Preview. Each later head needs fresh bot review and affected test evidence.
+No direct Preview integration is accepted in place of this review.
+
+Windows full suites at 5e02df0 passed 297 App and 217 Storage tests, with no
+failures. Seven Storage resource/fixture cases require separate execution.
+Independent audit found raw JSON normalization in the compatibility export;
+that finding remains open until exact-byte recovery and independent replay.
+Count and history namespace fixes are integrated at 221ce5a and 995c6d6,
+with five focused storage cases passing on the candidate.
 
 ## Milestone evidence
 
