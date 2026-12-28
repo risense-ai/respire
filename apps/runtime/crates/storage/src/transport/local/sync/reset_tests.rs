@@ -45,9 +45,43 @@ fn raw_queue(store: &LocalStore) -> Result<Vec<Value>> {
 }
 
 #[test]
+fn sync_reset_reconciles_missing_v1_winner_without_reuploading_rejection() -> Result<()> {
+    let (_dir, store, keys, _) = fixture()?;
+    store.connection.execute("DELETE FROM meta WHERE key LIKE 'sync_v2_%'", [])?;
+    let seal = store.prepare_outbox_seal(&keys, store.outgoing_boundary()?)?.unwrap();
+    store.commit_outbox_seal(seal)?;
+    let rejected = store.outgoing()?;
+    store.acknowledge_legacy(&rejected, &[false])?;
+    let evidence = raw_queue(&store)?;
+    assert!(store.apply_legacy(&keys, Vec::new(), 3).unwrap_err()
+        .to_string().contains("V1 winner missing from refetch"));
+    store.meta_set("sync_cursor", "77")?;
+    store.connection.execute_batch(
+        "CREATE TEMP TRIGGER abort_refetch_reset AFTER DELETE ON meta
+         WHEN OLD.key GLOB 'sync_v1_refetch:*'
+         BEGIN SELECT RAISE(ABORT,'refetch reset interrupted'); END;",
+    )?;
+    assert!(store.reset_sync_snapshot(&keys).unwrap_err().to_string().contains("refetch reset interrupted"));
+    assert_eq!(raw_queue(&store)?, evidence);
+    assert_eq!(store.meta_get("sync_cursor")?.as_deref(), Some("77"));
+    assert_eq!(store.meta_get("sync_v1_refetch:entry")?.as_deref(), Some(rejected[0].op_id.as_str()));
+    store.connection.execute_batch("DROP TRIGGER abort_refetch_reset")?;
+    store.reset_sync_snapshot(&keys)?;
+    store.apply_legacy(&keys, Vec::new(), 3)?;
+    store.apply_legacy(&keys, Vec::new(), 4)?;
+    assert_eq!(raw_queue(&store)?, evidence);
+    assert!(store.outgoing()?.is_empty());
+    assert_eq!(store.legacy_fetch_cursor()?, Some(4));
+    assert_eq!(store.read_record("entry")?.unwrap().payload.content, "A");
+    assert_eq!(store.local_history(None)?[0]["status"], "legacy_rejected");
+    Ok(())
+}
+
+#[test]
 fn sync_reset_failure_rolls_back_seals_lineage_and_epoch() -> Result<()> {
     let (_dir, store, keys, _) = fixture()?;
     store.meta_set("sync_cursor", "77")?;
+    store.meta_set("sync_v1_refetch:entry", "old-rejected-operation")?;
     let before = raw_queue(&store)?;
     let revision = store.memory_revision()?;
     store.connection.execute_batch(
@@ -62,10 +96,12 @@ fn sync_reset_failure_rolls_back_seals_lineage_and_epoch() -> Result<()> {
     assert_eq!(raw_queue(&store)?, before);
     assert_eq!(store.meta_get("sync_v2_epoch")?.as_deref(), Some("old"));
     assert_eq!(store.meta_get("sync_cursor")?.as_deref(), Some("77"));
+    assert_eq!(store.meta_get("sync_v1_refetch:entry")?.as_deref(), Some("old-rejected-operation"));
     assert_eq!(store.memory_revision()?, revision);
     store.connection.execute_batch("DROP TRIGGER abort_reset")?;
     store.reset_sync_snapshot(&keys)?;
     assert_eq!(store.meta_get("sync_cursor")?, None);
+    assert_eq!(store.meta_get("sync_v1_refetch:entry")?, None);
     assert_eq!(store.outgoing()?.len(), 1);
     Ok(())
 }

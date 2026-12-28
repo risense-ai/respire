@@ -508,8 +508,13 @@ impl LocalStore {
         self.connection.execute("DELETE FROM sync_base", [])?;
         self.connection
             .execute("DELETE FROM sync_remote_heads", [])?;
-        self.connection
-            .execute("DELETE FROM meta WHERE key LIKE 'sync_v2_%' OR key='sync_cursor'", [])?;
+        // Explicit snapshot reset retires fetch obligations against the old
+        // server state. Rejected envelopes remain local recovery evidence;
+        // they do not become pending uploads or an assumed remote winner.
+        self.connection.execute(
+            "DELETE FROM meta WHERE key LIKE 'sync_v2_%' OR key='sync_cursor'
+             OR key GLOB 'sync_v1_refetch:*'", [],
+        )?;
         tx.commit()?;
         Ok(())
     }

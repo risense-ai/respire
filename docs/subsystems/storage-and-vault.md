@@ -124,6 +124,10 @@ session epoch and keys, including the selected store's snapshot quarantine.
 An Alice-bound queue refuses reset under Bob's session without changing bytes.
 Explicit reset invalidates both V1 and V2 cursors while retaining remote wire
 evidence and current content; a restored lower V1 cursor can then be fetched.
+It also retires V1 winner-refetch obligations against the old server snapshot.
+Rejected versions remain exact local recovery evidence and never become uploads
+or an assumed winner merely because reset was requested. Ordinary sync still
+refuses a missing required winner until that explicit reset.
 The admission fixture's `child-reset` and `parent-reset` cases verify deferred
 sealing, sibling isolation and zero network requests through the owned binary.
 
