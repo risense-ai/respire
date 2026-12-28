@@ -12,13 +12,14 @@
                 return Ok(());
             }
             let binding = sync_phase(|| BoundSync::open(&local))?;
-            let id = match sync_phase(|| {
+            let id = match sync_phase(|| binding.local(|| {
                 local.restore_sync_version(&binding.keys, op_id.as_deref(), rev, epoch.as_deref())
-            }) {
+            })) {
                 Ok(id) => id,
                 Err(error) if error.is::<respire_app::transport::local::SyncVersionNotFound>()
                     && !epoch.as_deref().is_some_and(|value| value.starts_with("local:compatibility:")) => {
                     let transport = &binding.remote;
+                    sync_phase(|| binding.local(|| Ok(())))?;
                     let cap = transport
                         .capabilities()?
                         .ok_or_else(|| anyhow!("server does not support revision history"))?;
@@ -43,7 +44,7 @@
                         total: 0,
                         alive: 0,
                     };
-                    sync_phase(|| {
+                    sync_phase(|| binding.local(|| {
                         local.cache_history(&page)?;
                         local.restore_sync_version(
                             &binding.keys,
@@ -51,7 +52,7 @@
                             rev,
                             epoch.as_deref(),
                         )
-                    })?
+                    }))?
                 }
                 Err(error) => return Err(error),
             };

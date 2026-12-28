@@ -106,6 +106,12 @@ fn capture_scope(bearer: AuthCred) -> V1Result<RestScope> {
     }).unwrap_or_else(|| Err(unavailable()))
 }
 
+/// Resident sync uses the serving LocalBearer and the ordinary scoped dispatcher.
+pub(super) fn capture_sync_scope() -> V1Result<RestScope> {
+    let bearer = current_bearers().next().ok_or_else(unauthorized)?;
+    capture_scope(AuthCred::LocalBearer(bearer))
+}
+
 pub(super) fn has_live_scope_for(loopback: bool, allow_lan: bool) -> bool {
     use super::super::lan_auth::{lan_token_source, LanTokenSource};
 

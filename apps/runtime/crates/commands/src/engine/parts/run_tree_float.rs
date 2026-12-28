@@ -297,21 +297,31 @@ fn run_runtime_doctor(check_remote: bool) -> Result<()> {
 }
 
 /// One bounded network pass on the runtime synchronization worker.
-pub fn background_sync_once() -> Result<bool> {
-    if respire_app::service::service_paused() { return Ok(false); }
-    let configured = sync_phase(|| Ok(respire_app::service::autosync_active() && remote_configured()))?;
-    if !configured {
-        return Ok(false);
-    }
-    let local = sync_phase(build_local)?;
-    let binding = sync_phase(|| BoundSync::open(&local))?;
-    let stats = sync_with_retry(&binding)?;
+pub(crate) fn background_sync_once(control: crate::runtime_http::DispatchSync<'_>, boundary: i64) -> Result<bool> {
+    let stats = control.with_retry(boundary)?;
     crate::rpc_serve::deliver_post_sync(stats.pulled, stats.pushed)?;
     eprintln!(
         "command=sync status=ok mode=auto pulled={} pushed={}",
         stats.pulled, stats.pushed
     );
     Ok(true)
+}
+
+fn sync_local_report(local: &LocalStore, mut stats: respire_app::sync::SyncStats)
+    -> Result<(respire_app::sync::SyncStats, usize, usize, usize, usize)> {
+    let purge_days = service::read_agent_config().get("purge_days")
+        .and_then(|value| value.as_i64()).unwrap_or(30);
+    let purged = if purge_days >= 0 && !service::readonly_mode() {
+        local.auto_purge_old(purge_days)?
+    } else { 0 };
+    if purged > 0 {
+        // Maintenance must not extend the admitted upload boundary.
+        schedule_autosync();
+        stats.pending = local.sync_counts()?.0;
+    }
+    let index_pending = local.missing_embedding()?.len();
+    let (total, alive) = local.catalog_counts()?;
+    Ok((stats, purged, index_pending, total, alive))
 }
 
 /// Implicit synchronization only notifies the resident runtime after local commit.

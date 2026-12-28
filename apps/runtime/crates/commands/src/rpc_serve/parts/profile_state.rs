@@ -388,19 +388,13 @@ fn enqueue_manual(job: Job) {
     }
 }
 
-fn automatic_sync_boundary(generation: usize, enabled: bool) -> Result<Option<i64>> {
+fn automatic_sync_boundary(generation: usize, enabled: bool) -> Result<Option<(crate::runtime_http::DispatchSync<'static>, i64)>> {
     // A startup timer may fire even with autosync disabled. Do not take the
     // shared writer gate just to discover there is no automatic work to do.
     if !enabled {
         return Ok(None);
     }
-    sync_local(generation, || {
-        anyhow::ensure!(
-            !respire_app::service::service_paused(),
-            "background sync paused by service mode"
-        );
-        crate::engine::build_local()?.outgoing_boundary()
-    }).map(Some)
+    crate::runtime_http::DispatchSync::admit(generation).map(Some)
 }
 
 fn flight_loop() {
@@ -482,7 +476,7 @@ fn flight_loop() {
                     continue;
                 }
             };
-            let boundary = if boundary < 0 {
+            let boundary = if boundary < 0 && command_name(&job.args) != Some("sync") {
                 let gate = shared_exclusive();
                 let held = gate.acquire(true);
                 let snapshot = if job.deadline.expired() {
@@ -515,6 +509,9 @@ fn flight_loop() {
                 continue;
             }
             SYNC_CONTEXT.with(|context| context.set(Some((generation, boundary))));
+            // Each local phase revalidates under the identity fence. Network
+            // waits and retry backoff must leave cloud logout available.
+            drop(_scope_held);
             let result = capture_authorized_locked(&job.scope, job.args, job.mcp.as_ref());
             if result.as_ref().is_ok_and(|captured| captured.exit == 0) {
                 let mut state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
@@ -528,10 +525,10 @@ fn flight_loop() {
             let generation = GENERATION.load(Ordering::Acquire);
             let enabled = respire_app::service::autosync_active()
                 && respire_app::sync::remote_configured();
-            let result = automatic_sync_boundary(generation, enabled).and_then(|boundary| {
-                let Some(boundary) = boundary else { return Ok(false) };
+            let result = automatic_sync_boundary(generation, enabled).and_then(|admission| {
+                let Some((control, boundary)) = admission else { return Ok(false) };
                 SYNC_CONTEXT.with(|context| context.set(Some((generation, boundary))));
-                crate::engine::background_sync_once()
+                crate::engine::background_sync_once(control, boundary)
             });
             let mut state = SYNC_KICK.lock().unwrap_or_else(|e| e.into_inner());
             let current_generation = GENERATION.load(Ordering::Acquire);

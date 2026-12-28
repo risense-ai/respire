@@ -169,6 +169,8 @@ impl respire_app::sync::SyncControl for RuntimeSyncControl<'_> {
     }
     fn local<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
         if rpc::worker_active() {
+            let _identity = crate::rpc_serve::SCOPE_EXECUTION.try_read()
+                .map_err(|_| anyhow!("sync identity is changing"))?;
             rpc::sync_local(self.generation, || self.binding.local(action))
         } else {
             self.binding.local(action)
@@ -181,6 +183,8 @@ impl respire_app::sync::SyncControl for RuntimeSyncControl<'_> {
 }
 pub fn sync_phase<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
     if rpc::worker_active() {
+        let _identity = crate::rpc_serve::SCOPE_EXECUTION.try_read()
+            .map_err(|_| anyhow!("sync identity is changing"))?;
         rpc::sync_local(rpc::sync_generation(), action)
     } else {
         action()
@@ -229,6 +233,7 @@ pub fn read_remote_sync_history(
         use respire_app::transport::MemoryTransport;
         sync_phase(|| binding.local(|| Ok(())))?;
         let page = binding.remote.pull_v2(epoch, after, until, false)?;
+        sync_phase(|| binding.local(|| Ok(())))?;
         if page.epoch != epoch
             || page.cursor < after
             || page.cursor > page.until

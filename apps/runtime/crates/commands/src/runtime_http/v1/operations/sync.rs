@@ -117,7 +117,7 @@ impl PendingSync {
             let (worker, boundary) = match self.admission {
                 Admission::Bound(worker, boundary) => (worker, boundary),
                 Admission::Bind(pull) => {
-                    let control = DispatchSync(&self.job, pull.worker(), self.generation);
+                    let control = DispatchSync(Some(&self.job), self.job.scope().clone(), pull.worker(), self.generation);
                     let heads = control.handle_expiry(pull.pull(|| control.dispatch(Worker::validate_binding)))?;
                     control.dispatch(move |_, selection| {
                         heads.publish(selection)?;
@@ -125,10 +125,8 @@ impl PendingSync {
                     })?
                 }
             };
-            let control = DispatchSync(&self.job, worker, self.generation);
-            let remote = control.dispatch(|worker, selection| worker.before_send(selection))?;
-            let result = sync::sync_with_access(&remote, &control, Some(boundary));
-            control.handle_expiry(result)
+            let control = DispatchSync(Some(&self.job), self.job.scope().clone(), worker, self.generation);
+            control.sync(boundary)
         })();
         let cancelled = result.as_ref().is_err_and(|error| {
             error.is::<Cancelled>() || error.is::<ScopeChanged>()
@@ -167,9 +165,46 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-struct DispatchSync<'a>(&'a Job, Worker, usize);
+pub(crate) struct DispatchSync<'a>(Option<&'a Job>, transport::RestScope, Worker, usize);
+
+impl DispatchSync<'static> {
+    /// Capture the selected worker and its boundary together under the existing
+    /// serving lease. No connection or child authority survives this callback.
+    pub(crate) fn admit(generation: usize) -> Result<(Self, i64)> {
+        crate::rpc_worker::check_sync_context(generation)?;
+        let scope = transport::capture_sync_scope()
+            .map_err(|_| anyhow::anyhow!("sync admission unavailable"))?;
+        let (worker, boundary) = rest_dispatch::submit_sync(scope.clone(), move |ctx| {
+            check_mode()?;
+            if crate::rpc_worker::global_generation() != generation {
+                return Ok(Err(ScopeChanged.into()));
+            }
+            Ok(selected(ctx, |selection| {
+                Ok((selection.admit_worker()?, selection.store.outgoing_boundary()?))
+            }))
+        }).map_err(|_| anyhow::anyhow!("sync admission unavailable"))??;
+        Ok((Self(None, scope, worker, generation), boundary))
+    }
+}
 
 impl DispatchSync<'_> {
+    fn sync(&self, boundary: i64) -> Result<sync::SyncStats> {
+        let remote = self.dispatch(|worker, selection| worker.before_send(selection))?;
+        self.handle_expiry(sync::sync_with_access(&remote, self, Some(boundary)))
+    }
+
+    pub(crate) fn with_retry(&self, boundary: i64) -> Result<sync::SyncStats> {
+        let result = crate::sync_flow::run_sync_attempts(|| self.sync(boundary));
+        crate::sync_flow::record_sync_result(self.3, Some(&result));
+        result
+    }
+
+    pub(crate) fn with_store<T: Send + 'static>(&self,
+        action: impl FnOnce(&respire_app::transport::local::LocalStore) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.dispatch(move |worker, selection| worker.apply(selection, action))
+    }
+
     fn handle_expiry<T>(&self, result: Result<T>) -> Result<T> {
         if result.as_ref().is_err_and(|e| e.is::<respire_app::transport::remote::SyncExpired>()) {
             self.dispatch(Worker::expired)?;
@@ -181,12 +216,13 @@ impl DispatchSync<'_> {
     fn dispatch<T: Send + 'static>(&self,
         action: impl FnOnce(&Worker, &Selection<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let worker = self.1.clone();
-        let entry = self.0.entry();
-        let generation = self.2;
-        rest_dispatch::submit_sync(self.0.scope().clone(), move |ctx| {
+        let worker = self.2.clone();
+        let entry = self.0.map(Job::entry);
+        let generation = self.3;
+        rest_dispatch::submit_sync(self.1.clone(), move |ctx| {
             check_mode()?;
-            if entry.cancelled()? || crate::rpc_worker::global_generation() != generation {
+            if entry.as_ref().map(|entry| entry.cancelled()).transpose()?.unwrap_or(false)
+                || crate::rpc_worker::global_generation() != generation {
                 return Ok(Err(Cancelled.into()));
             }
             Ok(selected(ctx, |selection| action(&worker, selection)))
@@ -205,7 +241,7 @@ impl SyncAccess for DispatchSync<'_> {
             "verify" => 95,
             _ => return,
         };
-        let _ = self.0.progress(percent);
+        if let Some(job) = self.0 { let _ = job.progress(percent); }
     }
 
     fn local<T: Send + 'static>(
@@ -222,7 +258,7 @@ impl SyncAccess for DispatchSync<'_> {
     }
 
     fn begin_epoch(&self, epoch: String) -> Result<bool> {
-        let generation = self.2;
+        let generation = self.3;
         self.local(move |local| {
             let requeued = local.begin_epoch(&epoch)?;
             if requeued {

@@ -64,6 +64,14 @@ Account-transaction expected-account checks remain cloud-account checks, with
 the existing session revision, private parent, image and one-shot grant fences.
 Native soft logout journals the cloud identity under the existing local owner
 lock and identity fence, clears cloud credentials and retains local REST scope.
+Resident legacy `sync` and automatic sync share the HTTP worker's selected-store
+admission and phase dispatcher under the serving LocalBearer. Admission captures
+the selected worker and outgoing boundary together; an active child never uses
+the parent's queue boundary. Legacy sync releases the identity fence during
+network waits and retries. Restore and resolve recheck the captured cloud epoch
+inside their local commit phases. The [admission fixture](../../test-cases/fixtures/db/selected-sync-admission.mjs)
+exercises automatic and legacy child uploads plus native logout during a delayed
+legacy parent pull against an owned Runtime and synthetic loopback cloud.
 
 The standalone [owned-child fixture](../../test-cases/fixtures/db/owned-child-bind.mjs)
 creates a fresh library and alpha/beta entirely through HTTP. It checks explicit

@@ -1,31 +1,20 @@
 {
             progress::phase("\u{8bfb}\u{53d6}\u{8d26}\u{6237}\u{548c}\u{5f85}\u{540c}\u{6b65}\u{6570}\u{636e}", "Reading account and pending sync data");
-            let local = sync_phase(build_local)?;
-            let binding = sync_phase(|| BoundSync::open(&local))?;
-            let mut stats = sync_with_retry(&binding)?;
-            let mut purged = 0usize;
-            // Auto-purge old tombstones (purge_days from agent.json; 0=immediate, default 30)
-            let purge_days = respire_app::service::read_agent_config()
-                .get("purge_days")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(30);
-            if purge_days >= 0 && !respire_app::service::readonly_mode() {
-                let n = sync_phase(|| local.auto_purge_old(purge_days))?;
-                purged = n;
-                if n > 0 {
-                    // Maintenance creates later operations; never extend the caller's upload boundary.
-                    schedule_autosync();
-                    stats.pending = sync_phase(|| local.sync_counts())?.0;
-                }
-            }
+            let (stats, purged, index_pending, local_total, local_alive) = if rpc::worker_active() {
+                let (control, boundary) = crate::runtime_http::DispatchSync::admit(rpc::sync_generation())?;
+                let stats = control.with_retry(rpc::sync_boundary().unwrap_or(boundary))?;
+                control.with_store(move |store| sync_local_report(store, stats))?
+            } else {
+                let local = sync_phase(build_local)?;
+                let binding = sync_phase(|| BoundSync::open(&local))?;
+                let stats = sync_with_retry(&binding)?;
+                sync_phase(|| binding.local(|| sync_local_report(&local, stats)))?
+            };
             // One hook after all rounds, with the same totals as the final report.
             crate::hooks::record(
                 crate::hooks::HookEvent::PostSync,
                 crate::hooks::sync_payload(stats.pulled, stats.pushed),
             );
-            // Missing vectors are durable index work, not part of network sync.
-            let index_pending = sync_phase(|| local.missing_embedding())?.len();
-            let (local_total, local_alive) = sync_phase(|| local.catalog_counts())?;
             let total_matched = local_total == stats.remote_total;
             let converged = total_matched && local_alive == stats.remote_alive;
             let sync_status = if converged && stats.conflicts == 0 && stats.undecodable == 0 {

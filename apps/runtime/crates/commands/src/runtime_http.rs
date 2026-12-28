@@ -11,7 +11,7 @@ pub use lan_auth::{require_lan_token_configured, validate_host_policy};
 pub(crate) use lan_token_api::authorize_headers_parts;
 mod legacy_rpc;
 mod v1;
-pub(crate) use v1::operations::PendingSync;
+pub(crate) use v1::operations::{DispatchSync, PendingSync};
 pub(crate) use v1::owner_control::{start_dispatch as start_owner_dispatch, OwnerTransition};
 #[cfg(test)]
 mod tests;

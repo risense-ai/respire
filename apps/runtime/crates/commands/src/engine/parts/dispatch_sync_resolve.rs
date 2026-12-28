@@ -14,7 +14,7 @@
             }
             let binding = sync_phase(|| BoundSync::open(&local))?;
             sync_tracked(&binding)?;
-            sync_phase(|| {
+            sync_phase(|| binding.local(|| {
                 local.queue_conflict_resolution(
                     &binding.keys,
                     &epoch,
@@ -23,9 +23,9 @@
                     &action.replace('-', "_"),
                     content.as_deref(),
                 )
-            })?;
+            }))?;
             let stats = sync_tracked(&binding)?;
-            let processed = sync_phase(|| local.processed_conflict_action(&epoch, rev))?;
+            let processed = sync_phase(|| binding.local(|| local.processed_conflict_action(&epoch, rev)))?;
             emit_result(ResultEnvelope::new(
                 "sync-resolve",
                 if processed.is_some() {
