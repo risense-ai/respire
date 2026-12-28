@@ -282,5 +282,52 @@ Canonical generation guard and bounded ordinary openers are integrated at 42e7c9
 Both the unavailable-temp control and copied-receipt/legacy-header control failed
 before their respective fixes. All five local-scope cases pass afterward. Python
 handoff expectations at 43d1bc3 retain locked recovery and refused business reads.
-Main combined full suites, resources, native/packaged recovery and exact-head
-CI/robot review remain pending for this integrated stack. Overall HOLD remains.
+Main combined libraries at 7b4bdda passed 853 tests with zero failures and 11
+separately gated ignores. Frozen native conversion passed three cases, with
+independent stock-SQLite parity and 17 rejected corruption controls.
+
+The final-source Windows private debug package passed actual recovery in 15.522
+seconds, verifying all 16 payload files and joining four owned processes.
+Receipt is candidate/package-7b4bdda/recovery.json with its identity, full-manifest
+and producer-provenance sidecars. Runtime digest prefix is dd50b8c8, CLI 56526b20.
+The fresh Golden suite passed all nine cases without skips. Fixture consolidation
+passed 13 final Windows entries, with all 52 direct children closed. An initial
+serving-identity attempt used the release asset basename and failed process-name
+recognition. Its retained failure was followed by a byte-identical canonical-name
+copy beside verified sidecars. This is Windows execution-layout evidence.
+
+Five-boundary handoff initially failed because a prior joined locked probe left
+its endpoint. Independently reviewed 0b89563 retires only that verified probe
+publication. Nonzero corrupted-claim exit and absent-endpoint assertions remain.
+All five boundaries then passed in 53.172 seconds with 32 owned processes joined.
+Receipt candidate/handoff-0b89563/receipt.json records both executable hashes.
+Its appSourceCommit field records the harness checkout, not compilation identity.
+Both binaries were built at clean 7b4bdda and only the Python harness changed.
+
+Normal CI52339493839 passed at 7b4bdda. Compiled CI52339494049 passed all eight
+macOS scenarios, Golden and native/private-package recovery, then failed desktop
+identity and unlock cases involving a symlinked temporary path. Linux passed all
+eight scenarios and process recovery but failed relocated headless keygen.
+Windows compiled job161878855252 passed scenarios, private-package recovery and
+Client2 host E2E. Exact-head robot review remains pending. Fixture-sidecar
+corrections ca44cd9/cab7418 have independent source PASS and two filesystem
+regressions pass. Actual Linux confirmation remains pending. Owned-staging
+corrections 838ef4d/c8a0498 have independent source PASS, including portable
+export/restore. Windows admission tests passed seven cases. Unix regressions
+and actual fixed macOS CI remain untested. The combined suite at c8a0498 passed
+854 tests with zero failures and 11 separately gated ignores.
+
+The source-7b4bdda resource replay passed 48 cases, 63 verified backups, 96 cold
+opens and 18 interruptions with zero breaches. Maximum measured time was
+14.0510804 seconds, RSS 34,758,656 bytes and extra disk 634,948,568 bytes.
+Storage binary prefix is 91d1257e; raw evidence is
+p395/evidence-v0l9elps/observations.jsonl, SHA-256
+d0ae99c22349d06dfa50f6e1a304c7a8228c4230fae383960f6536425f1997e3.
+This precedes the owned-staging correction. Final-source performance and lean
+acceptance remain open. An extra workspace-wide rustfmt check reported broad
+formatting differences; no formatter pass or unrelated formatting change is claimed.
+An independent bounded lean audit found a blocking Windows backup-export fence
+held across full-database copy/validation/hash work. Safe reuse of the existing
+detached-source/proof pipeline is in progress. Scope transition/cancellation and
+stale-proof regressions remain required. A zero-caller subtree opener is also
+identified for removal. Overall HOLD remains.

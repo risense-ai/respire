@@ -323,7 +323,9 @@ cases. The normal script entrypoint then completed the recorded native replay.
 
 The [51-task reconciliation](reconciliation-412.md) records scoped evidence,
 remaining compatibility cells, independently reviewed recovery corrections and
-bounded ordinary openers. #411/#412 remain HOLD for combined-head and package gates.
+bounded ordinary openers. At 7b4bdda the combined libraries passed 853 tests with
+zero failures and 11 separately gated ignores. Windows private debug-package
+recovery passed. #411/#412 remain HOLD for remaining platform and final gates.
 
 ## External evidence and completion limits
 
