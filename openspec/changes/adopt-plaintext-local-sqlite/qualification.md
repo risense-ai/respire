@@ -18,15 +18,18 @@ This ledger records draft observations. Issue acceptance follows acceptance.md.
 ## Required PR review
 
 Every submitted commit is pushed through a PR targeting Preview. PR #414 was
-marked ready and its head 1cd82ee received an in-progress acknowledgement from
-asura-reviewer[bot]. CodeRabbit automatic incremental review now includes
+marked ready. The latest observed asura-reviewer[bot] acknowledgement is
+in-progress on ea53cb1. That acknowledgement does not approve subsequent heads. CodeRabbit automatic incremental review now includes
 Preview. Each later head needs fresh bot review and affected test evidence.
 No direct Preview integration is accepted in place of this review.
 
-Windows full suites at 5e02df0 passed 297 App and 217 Storage tests, with no
+Windows full suites at f78bf77 passed 301 App and 220 Storage tests, with no
 failures. Seven Storage resource/fixture cases require separate execution.
-Independent audit found raw JSON normalization in the compatibility export;
-that finding remains open until exact-byte recovery and independent replay.
+Repository verification passed 94 checks with one platform skip and zero failures.
+Commit ea53cb1 corrected raw JSON export. A fresh independent audit closed the
+normalization finding using nine exact-byte JSON cases, both output filters and
+six malformed controls. Its harness stubbed decryption, so native authentication
+and packaged compatibility acceptance remain open.
 Count and history namespace fixes are integrated at 221ce5a and 995c6d6,
 with five focused storage cases passing on the candidate.
 
@@ -44,19 +47,36 @@ with five focused storage cases passing on the candidate.
 
 ## Native CI checkpoint
 
-The first dispatched native CI ran 21aa4d0 before rebasing the candidate onto
-Preview 5893ae5. Run 52268629046 completed with failure. Core, CLI, Client2,
-contracts, installer and four native owner-credential jobs succeeded. Linux x64
-and ARM64 App suites each had 289 passed, two failed and two ignored tests.
+Native CI run 52290784191 at 2ccbc34 completed with failure. Core, Client2,
+contracts, docs/fixtures, installer and Windows/Linux owner checks passed.
+Guardrails failed test-code classification, CLI failed selected-image resolution,
+and both Linux Runtime architectures failed Commands fixtures (275 passed,
+21 failed). App and Storage passed on both architectures before Commands.
+Mac ARM owner jobs were cancelled and have no passing receipt from this run.
 
-The observed failures were test-file panic-guard classification, a YAML scalar
-unsupported by the minimal Mock parser, missing Mock library routes, implicit
-legacy initialization in owner-handshake fixtures and two Unix tests applying
-private-snapshot checks to ordinary live databases. Focused corrections are
-integrated through a6a50da. Repository verification at that head passed 94 checks,
-with one skip, and the source line ratchet. A new full native run is
-required. Mac ARM jobs were cancelled and have no passing receipt from this run.
-No native failure is waived by the Windows targeted evidence.
+Guard classification and included-test compilation are corrected through f78bf77.
+Its Windows Commands selection passed 147 with zero failures and one fixture case
+ignored. HTTP and explicit local business fixtures are corrected through 3d7c1a8.
+Six metadata/review fixtures still need explicit local initialization. Native CLI
+selected-image and retained-session readiness defects remain under correction.
+
+Compiled E2E run 52290791222 at 2ccbc34 also failed. Linux and Windows passed
+all eight ordinary scenarios and Golden migration. Linux headless restart eagerly
+read an invalid-permission Super file. Windows Client2 real-Runtime tests passed
+eight cases and failed V2/native unlock startup. Mac ARM was cancelled. These
+failures require root-cause correction and a fresh full native/platform run.
+No failure is waived by a targeted receipt.
+
+## Open independent reset findings
+
+Read-only audit at 0a49c92 found that reset can use the current session keys
+without queue-binding validation, can select the parent while a child is active,
+and retains the V1 cursor after explicit reset. These findings block reset
+acceptance and are assigned to the shared selected-sync admission owner.
+Independent SQLite probes passed 22 transactional assertions with synthetic
+sealed bytes. They establish transaction behavior only, without Rust or native
+cryptographic execution. The shared storage reset transaction itself showed no
+partial publication in the reviewed cases.
 
 ## Frozen conversion receipt
 
