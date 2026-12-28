@@ -119,26 +119,35 @@ async function verifyCase(runtimeBinary, cliBinary, noKeyring) {
       }
       const file = join(root, 'super.secret');
       await writeFile(file, `${secret}\n`, {mode: 0o600, flag: 'wx'});
-      if (noKeyring || session.keyring_backend === 'env') {
-        env.RSRS_SUPER_FILE = file;
-      }
       started = true;
       checkExit(await cli('runtime', 'start'), 'runtime start');
       const status = await cli('runtime', 'status');
       checkExit(status, 'runtime status');
       assert(summary(status)?.runtime?.store_ready === true, 'Headless Runtime store remained locked');
       await checkCustodyClean(env);
+      if (noKeyring || session.keyring_backend === 'env') {
+        env.RSRS_SUPER_FILE = file;
+      }
+      const unlocked = await cli('runtime', 'unlock');
+      checkExit(unlocked, 'explicit cloud credential unlock');
+      assert.equal(summary(unlocked)?.credential_state, 'available');
+      delete env.RSRS_SUPER_FILE;
       checkExit(await cli('runtime', 'stop'), 'runtime stop');
       started = false;
       await checkCustodyClean(env);
       if (noKeyring || session.keyring_backend === 'env') {
         await chmod(file, 0o644);
         env.RSRS_SUPER_FILE = file;
-        const rejected = await cli('runtime', 'start');
+        started = true;
+        checkExit(await cli('runtime', 'start'), 'keyless restart with unavailable cloud input');
+        const rejected = await cli('runtime', 'unlock');
         assert(!`${rejected.stdout}\n${rejected.stderr}`.includes(secret), 'Runtime echoed the Super Key on rejection');
         assert(!rejected.timedOut && Number.isInteger(rejected.code) && rejected.code !== 0 &&
           /RSRS_SUPER_FILE permissions are too open/.test(rejected.stdout + rejected.stderr),
-        'Runtime must reject a group/world-readable Super Key file');
+        'Cloud credential use must reject a group/world-readable Super Key file');
+        const local = await cli('runtime', 'status');
+        checkExit(local, 'local status after rejected cloud unlock');
+        assert.equal(summary(local)?.runtime?.store_ready, true);
       }
     }, async () => {
       delete env.RSRS_SUPER_FILE;

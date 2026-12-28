@@ -89,8 +89,21 @@ fn original_result_binds_key_force_session_and_unknown_queries_never_replay() ->
     invalid.wrapped_urk = "invalid".into();
     assert!(control_keygen(&ownership, &HostAuthIdentity::Absent, &id, &id, false, false, Some(&invalid)).is_err());
     assert!(load_journal()?.operations.is_empty());
+    let local = crate::service::create_local_library(&ownership._root_lock)?;
+    let entry = serde_json::from_value::<crate::MemoryEntry>(json!({
+        "id":"before-cloud-keygen", "kind":"Context", "title":"Local", "content":"Kept local content",
+        "tags":[], "user":"local", "computer":"", "project":"", "emotion":-1,
+        "created_at":"2026-01-01T00:00:00Z", "updated_at":"2026-01-01T00:00:00Z", "parent_id":""
+    }))?;
+    crate::service::local_memory::create(&local, &entry, || true)?;
+    let local_before = local.read_record(&entry.id)?.context("local fixture missing")?;
     let result = control_keygen(&ownership, &HostAuthIdentity::Absent, &id, &id, false, false, Some(&material))?;
     ensure!(result.outcome == HostAuthOutcome::Committed, "synthetic keygen did not commit");
+    let local_after = local.read_record(&entry.id)?.context("local fixture lost after keygen")?;
+    assert_eq!((local_after.id, local_after.user, local_after.updated_at, local_after.deleted),
+        (local_before.id, local_before.user, local_before.updated_at, local_before.deleted));
+    assert_eq!(serde_json::to_value(local_after.payload)?, serde_json::to_value(local_before.payload)?);
+    assert!(local.local_history(None)?.is_empty());
     let identity = HostAuthIdentity::Unbound { operation_id: id.clone(),
         session_sha256: result.session_sha256.context("fixture digest missing")? };
     let original = std::fs::read(root.join("session.json"))?;
@@ -131,5 +144,26 @@ fn original_result_binds_key_force_session_and_unknown_queries_never_replay() ->
     journal.operations[0].idempotency_key = "changed-key".into();
     save_journal(&mut journal)?;
     assert!(control_keygen(&ownership, &identity, &id, &id, false, true, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn first_keygen_preserves_a_bound_library_without_source_keys() -> Result<()> {
+    let isolated = crate::test_lock::Isolate::new()?;
+    let _credentials = memory_keyring();
+    let root = isolated.path().canonicalize()?;
+    let ownership = AuthOwnership::acquire(&root, &root)?;
+    let local = crate::service::create_local_library(&ownership._root_lock)?;
+    let scope = crate::auth::RuntimeLibrary::open_local_parent(&ownership._root_lock, &local)?;
+    local.bind_after_pull(&scope, "existing-cloud", "http://127.0.0.1:9", &Default::default())?;
+    let before = local.sync_destination(&scope)?;
+    let operation = uuid::Uuid::new_v4().to_string();
+    let material = host_material()?;
+    let result = control_keygen(&ownership, &HostAuthIdentity::Absent, &operation, &operation,
+        false, false, Some(&material))?;
+    assert_eq!(result.outcome, HostAuthOutcome::RolledBack);
+    assert!(!root.join("session.json").exists());
+    assert_eq!(local.sync_destination(&scope)?, before);
+    assert!(local.local_history(None)?.is_empty());
     Ok(())
 }

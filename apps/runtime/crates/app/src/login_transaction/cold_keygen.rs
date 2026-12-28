@@ -144,6 +144,10 @@ mod tests {
         assert!(
             committed.outcome == HostAuthOutcome::Committed && committed.super_password.is_none()
         );
+        let local = crate::transport::local::LocalStore::open_preview(&root.join("rsrs.db"))?;
+        assert_eq!(local.local_owner()?, "local");
+        assert_eq!(local.catalog_counts()?.0, 0);
+        drop(local);
         let original = fs::read(root.join("session.json"))?;
         let journal = serde_json::to_vec(&load_journal()?)?;
         let replay = owner.cold_keygen(&op, &op, true, &material)?;
@@ -245,6 +249,25 @@ mod tests {
     }
 
     #[test]
+    fn cold_keygen_initializes_empty_local_library_without_enabling_memory() -> Result<()> {
+        let isolated = crate::test_lock::Isolate::new()?;
+        let _credentials = keygen_existing_protocol::memory_keyring();
+        let root = isolated.path().canonicalize()?;
+        fs::write(crate::service::client_config_path(), br#"{"service_mode":"off"}"#)?;
+        let owner = AuthOwnership::acquire(&root, &root)?;
+        let operation = uuid::Uuid::new_v4().to_string();
+        let material = keygen_existing_protocol::host_material()?;
+        let result = owner.cold_keygen(&operation, &operation, false, &material)?;
+        assert_eq!(result.outcome, HostAuthOutcome::Committed);
+        assert!(crate::service::off_mode());
+        let local = crate::transport::local::LocalStore::open_preview(&root.join("rsrs.db"))?;
+        assert_eq!(local.local_owner()?, "local");
+        assert_eq!(local.catalog_counts()?.0, 0);
+        assert!(local.local_history(None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn cold_keygen_env_backend_follows_platform_support() -> Result<()> {
         let isolated = crate::test_lock::Isolate::new()?;
         let _credentials = keygen_existing_protocol::memory_keyring();
@@ -269,6 +292,7 @@ mod tests {
                 .to_string()
                 .contains("unsupported auth credential backend")));
             assert!(!root.join("session.json").exists());
+            assert!(!root.join("rsrs.db").exists());
             let journal = load_journal()?;
             assert!(journal.operations.is_empty() && journal.active.is_none());
         }

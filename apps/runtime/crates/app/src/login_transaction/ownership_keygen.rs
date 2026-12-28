@@ -225,6 +225,16 @@ fn keygen_overwrite_guard(profile: &Path, original: Option<&[u8]>, force: bool) 
         "keygen would replace cloud key material; back up first and use force explicitly");
     let path = crate::service::database_path(profile)?;
     if path.exists() {
+        if original.is_none() && crate::transport::local::LocalStore::preview_ready(&path)? {
+            let unbound = crate::auth::with_runtime_library(profile, |_, _, library| -> Result<bool> {
+                let scope = library.local_scope().context("verified local authority required")?;
+                ensure!(scope.database == path.canonicalize()?, "keygen library changed");
+                let store = crate::transport::local::LocalStore::open_read_only(&path)?;
+                Ok(store.sync_destination(scope)?.is_none())
+            })?.context("verified local authority required")??;
+            ensure!(unbound, "bound sync requires its original keys or explicit force");
+            return Ok(());
+        }
         let database = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let memories: bool = database.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories')", [], |row| row.get(0))?;
         if memories {
@@ -347,6 +357,10 @@ fn control_keygen_with_fingerprint(
         journal.operations[index].phase = AuthPhase::Prepared;
         save_journal(&mut journal)?;
         ensure!(read_original(&ownership.profile)? == original, "auth session changed before commit");
+        if original.is_none() && !crate::service::database_path(&ownership.profile)?.try_exists()? {
+            let lock = ownership._profile_lock.as_ref().unwrap_or(&ownership._root_lock);
+            drop(crate::service::create_owned_local_library(lock)?);
+        }
         private_write(&ownership.profile.join("session.json"),
             journal.operations[index].candidate.as_deref().context("auth candidate is missing")?)?;
         journal.operations[index].phase = AuthPhase::Committed;

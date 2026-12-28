@@ -49,10 +49,17 @@ fn initial_model() -> Result<Option<respire_core_sdk::profiles::Selection>> {
 
 /// Called only on explicit local creation by the serving dispatcher.
 pub fn create_local_library(ownership: &crate::lock::LibraryLock) -> Result<LocalStore> {
+    anyhow::ensure!(!service_paused(), "local creation unavailable");
+    create_owned_local_library(ownership)
+}
+
+// Native keygen already owns the stopped profile. Empty metadata initialization
+// does not enable memory work in an off or read-only service mode.
+pub(crate) fn create_owned_local_library(ownership: &crate::lock::LibraryLock) -> Result<LocalStore> {
     validate_client_config()?;
     ensure_runtime_profile()?;
     let root = data_dir().canonicalize()?;
-    anyhow::ensure!(ownership.protects(&root)? && !service_paused(), "local creation unavailable");
+    anyhow::ensure!(ownership.protects(&root)?, "local creation unavailable");
     require_unused_profile(&root)?;
     let path = root.join("rsrs.db");
     respire_core_sdk::set_index_root(&root)?;
