@@ -54,7 +54,7 @@ impl LocalStore {
     // A retried page may repair a key failure, but cannot change the event or
     // displace a subsequently received head. Maintenance may have pruned the inbox.
     pub(super) fn retry_received(&self, epoch: &str, change: &Change, wire: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
+        let retry: Option<bool> = self.connection.query_row(
             "SELECT decode_error<>'' FROM sync_inbox WHERE epoch=?1 AND rev=?2
              AND status=?3 AND op_id IS ?4 AND wire=?5
              UNION ALL SELECT decode_error<>'' FROM sync_remote_heads
@@ -68,7 +68,20 @@ impl LocalStore {
                 change.blob.id
             ],
             |row| row.get(0),
-        )?)
+        ).optional()?;
+        if let Some(retry) = retry {
+            return Ok(retry);
+        }
+        // Missing reclaimed evidence is an already-processed event. Retained
+        // but mismatched evidence is still an error, never a successful skip.
+        let retained: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_inbox WHERE epoch=?1 AND rev=?2)
+             OR (?3='applied' AND EXISTS(SELECT 1 FROM sync_remote_heads WHERE rev=?2 AND id=?4))",
+            params![epoch, change.rev, change.status, change.blob.id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(!retained, "inconsistent received replay");
+        Ok(false)
     }
 
     pub(super) fn publish_received(

@@ -54,6 +54,59 @@ fn number(store: &LocalStore, sql: &str) -> Result<i64> {
 }
 
 #[test]
+fn audit17c_replay_skips_processed_non_applied_events_after_real_retirement() -> Result<()> {
+    for status in ["conflict_saved", "legacy_rejected"] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preview.db");
+        let store = fixture(&path)?;
+        let keys = SessionKeys::from_urk([41; 32])?;
+        let mut first = page(1, MemoryEngine::seal_record(&keys, record("retained history")?)?);
+        first.changes[0].status = status.into();
+        store.apply_page(&keys, &first, false)?;
+        store.connection.execute(
+            "INSERT INTO sync_resolutions(epoch,conflict_rev,seq,id,action,head_rev,restore_op_id,processed_at)
+             VALUES('preview',1,1,'entry','keep_current',0,NULL,'synthetic')", [],
+        )?;
+        store.maintain_sync_storage()?;
+        assert_eq!(number(&store, "SELECT count(*) FROM sync_inbox")?, 0);
+        assert_eq!(number(&store, "SELECT count(*) FROM sync_remote_heads")?, 0);
+        let cursor = store.meta_get("sync_v2_cursor")?;
+        let revision = store.memory_revision()?;
+        assert_eq!(store.apply_page(&keys, &first, false)?, 0);
+        assert_eq!(store.meta_get("sync_v2_cursor")?, cursor);
+        assert_eq!(store.memory_revision()?, revision);
+        assert_eq!(number(&store, "SELECT count(*) FROM sync_inbox")?, 0);
+        assert!(store.read_record("entry")?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn audit17c_replay_still_rejects_mismatched_retained_evidence_and_read_failures() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = fixture(&dir.path().join("preview.db"))?;
+    let keys = SessionKeys::from_urk([42; 32])?;
+    let first = page(1, MemoryEngine::seal_record(&keys, record("original")?)?);
+    store.apply_page(&keys, &first, false)?;
+    let revision = store.memory_revision()?;
+    let mut changed = first.clone();
+    changed.changes[0].op_id = Some("different-operation".into());
+    assert!(store.apply_page(&keys, &changed, false).is_err());
+    changed = first.clone();
+    changed.changes[0].status = "conflict_saved".into();
+    assert!(store.apply_page(&keys, &changed, false).is_err());
+    store.maintain_sync_storage()?;
+    assert_eq!(number(&store, "SELECT count(*) FROM sync_inbox")?, 0);
+    changed = first.clone();
+    changed.changes[0].blob.updated_at = "2026-10-02T00:00:00Z".into();
+    assert!(store.apply_page(&keys, &changed, false).is_err(), "A retained head still pins exact wire");
+    assert_eq!(store.memory_revision()?, revision);
+    store.connection.execute_batch("DROP TABLE sync_inbox")?;
+    assert!(store.apply_page(&keys, &first, false).is_err(), "Read errors cannot become missing evidence");
+    Ok(())
+}
+
+#[test]
 fn delayed_receipt_keeps_unsealed_child_dirty_across_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("preview.db");

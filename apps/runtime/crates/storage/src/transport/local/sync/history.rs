@@ -171,12 +171,12 @@ impl LocalStore {
         for c in &page.changes {
             let saved = tx.execute(
                 "INSERT INTO sync_inbox(epoch,rev,id,status,op_id,wire,decode_error)
-                 VALUES(?1,?2,?3,?4,?5,?6,'awaiting history decode')
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)
                  ON CONFLICT(epoch,rev) DO UPDATE SET decode_error=CASE
                     WHEN sync_inbox.decode_error='' THEN excluded.decode_error ELSE sync_inbox.decode_error END
                  WHERE sync_inbox.wire=excluded.wire AND sync_inbox.op_id IS excluded.op_id
                     AND sync_inbox.id=excluded.id AND sync_inbox.status=excluded.status",
-                params![page.epoch,c.rev,c.blob.id,c.status,c.op_id,serde_json::to_string(&c.blob)?])?;
+                params![page.epoch,c.rev,c.blob.id,c.status,c.op_id,serde_json::to_string(&c.blob)?,HISTORY_STAGED])?;
             anyhow::ensure!(saved == 1, "inconsistent history revision");
         }
         tx.commit()?;
@@ -272,9 +272,9 @@ impl LocalStore {
             }
         }
         tx.execute(
-            "UPDATE sync_inbox SET decode_error='' WHERE decode_error='awaiting history decode'
+            "UPDATE sync_inbox SET decode_error='' WHERE decode_error=?5
              AND ((op_id=?1 AND id=?4) OR (epoch=?2 AND rev=?3))",
-            params![op_id, epoch, rev, b.id],
+            params![op_id, epoch, rev, b.id, HISTORY_STAGED],
         )?;
         tx.commit()?;
         Ok(b.id)

@@ -5,6 +5,9 @@ use crate::{hydrate_local, SessionKeys, StoredMemory};
 use anyhow::{bail, Result};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
+// Retention pins an explicitly staged version before any decode was attempted.
+const HISTORY_STAGED: &str = "awaiting history decode";
+
 // Include terminal versions in the head seek. After pruning a newer head,
 // a clean memory must never promote an older pending ancestor.
 // An orphan must return NULL even for an older operation (NULL AND false is false).

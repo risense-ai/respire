@@ -280,6 +280,43 @@ fn compatibility_snapshot_and_cursor_roll_back_with_failed_publication() -> Resu
 }
 
 #[test]
+fn audit17c_nested_only_original_refuses_restore_without_losing_evidence() -> Result<()> {
+    for v2 in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let store = fixture(&dir.path().join("preview.db"))?;
+        if !v2 {
+            store.connection.execute("DELETE FROM meta WHERE key='sync_v2_epoch'", [])?;
+        }
+        let keys = SessionKeys::from_urk([43; 32])?;
+        let mut original = record("nested original")?;
+        original.payload.kind = "knowledge".into();
+        original.payload.metadata = serde_json::from_value(json!({"memory_contract":1,
+            "artifact":{"future":{"nested":[null,3,"tail"]}}}))?;
+        assert!(original.payload.unknown_fields.is_empty());
+        seed(&store, &original)?;
+        let mut next = copy(&original);
+        next.updated_at = "2026-10-02T00:00:00Z".into();
+        next.payload.title = "old edit".into();
+        next.payload.metadata = Default::default();
+        apply(&store, &keys, copy(&next), v2)?;
+        let saved = snapshots(&store)?;
+        assert_eq!(saved.len(), 1);
+        let blob: StoredMemory = serde_json::from_value(saved[0]["blob"].clone())?;
+        assert_eq!(saved_value(&keys, &blob)?, value(&original));
+        let epoch = saved[0]["epoch"].as_str().unwrap();
+        let history = store.sync_history(Some("entry"))?;
+        let revision = store.memory_revision()?;
+        let error = store.restore_sync_version(&keys, None, Some(1), Some(epoch)).unwrap_err();
+        assert!(format!("{error:#}").contains("invalid payload metadata: unsupported_metadata: unknown metadata fields"));
+        assert_eq!(value(&store.read_record("entry")?.unwrap()), value(&next));
+        assert_eq!(store.memory_revision()?, revision);
+        assert_eq!(store.sync_history(Some("entry"))?, history);
+        assert_eq!(snapshots(&store)?, saved, "Complete retained original remains recoverable");
+    }
+    Ok(())
+}
+
+#[test]
 fn old_shaped_rich_rewrite_is_applied_with_recoverable_original() -> Result<()> {
     for v2 in [false, true] {
         let dir = tempfile::tempdir()?;

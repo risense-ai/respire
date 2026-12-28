@@ -25,8 +25,8 @@ impl LocalStore {
             self.connection
                 .query_row(CONFLICT_COUNT_SQL, [], |r| r.get(0))?,
             self.connection.query_row(
-                "SELECT count(*) FROM sync_inbox WHERE decode_error<>''",
-                [],
+                "SELECT count(*) FROM sync_inbox WHERE decode_error<>'' AND decode_error<>?1",
+                [HISTORY_STAGED],
                 |r| r.get(0),
             )?,
         ))
@@ -36,6 +36,34 @@ impl LocalStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audit17c_staged_history_is_not_a_decode_failure_and_stays_retained() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = LocalStore::create_preview(&dir.path().join("counts.db"))?;
+        store.begin_sync_epoch("server")?;
+        store.meta_set("sync_v2_cursor", "9")?;
+        store.cache_history(&Page {
+            epoch: "server".into(), cursor: 1, until: 1, has_more: false, total: 1, alive: 1,
+            changes: vec![Change {rev: 1, status: "applied".into(), op_id: None,
+                blob: StoredMemory::new_pending("staged".into(), "routing".into())}],
+        })?;
+        assert_eq!(store.sync_counts()?.2, 0, "History not yet decoded is not a decode failure");
+        store.connection.execute_batch(
+            "INSERT INTO sync_inbox(epoch,rev,id,status,wire,decode_error) VALUES
+             ('server',2,'bad','applied','{}','authenticated payload failed'),
+             ('server',3,'similar','applied','{}','awaiting history decode: actual failure');"
+        )?;
+        assert_eq!(store.sync_counts()?.2, 2, "Exclude only the exact staging marker");
+        store.maintain_sync_storage()?;
+        assert_eq!(store.connection.query_row(
+            "SELECT decode_error FROM sync_inbox WHERE epoch='server' AND rev=1", [],
+            |row| row.get::<_, String>(0),
+        )?, "awaiting history decode");
+        assert_eq!(store.meta_get("sync_v2_cursor")?.as_deref(), Some("9"));
+        assert_eq!(store.sync_counts()?.2, 2);
+        Ok(())
+    }
+
     #[test]
     fn compatibility_counts_keep_inbox_and_analysis_epoch_searches() -> Result<()> {
         let dir = tempfile::tempdir()?;
