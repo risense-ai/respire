@@ -212,3 +212,112 @@ fn compatibility_restore_settles_only_after_content_acceptance_and_never_sends_r
     }
     Ok(())
 }
+
+#[test]
+fn compatibility_restore_completion_rolls_back_when_queue_cleanup_fails() -> Result<()> {
+    for maintenance in [false, true] {
+        for legacy in [false, true] {
+            eprintln!("restore completion maintenance={maintenance} legacy={legacy}");
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("local.db");
+            let store = fixture(&path)?;
+            let keys = SessionKeys::from_urk([11; 32])?;
+            rewrite(&store, &keys, "recover me", 1)?;
+            let epoch = all(&store)?.into_keys().next().unwrap();
+            if !legacy {
+                store.begin_sync_epoch("server")?;
+            }
+            store.restore_sync_version(&keys, None, Some(1), Some(&epoch))?;
+            let seal = store
+                .prepare_outbox_seal(&keys, store.outgoing_boundary()?)?
+                .unwrap();
+            store.commit_outbox_seal(seal)?;
+            let outgoing = store.outgoing()?;
+            assert_eq!(outgoing.len(), 1);
+            if maintenance {
+                // Maintenance reconciles an already accepted content operation.
+                store.connection.execute(
+                    "UPDATE sync_outbox SET state=?1 WHERE op_id=?2",
+                    params![if legacy { "legacy" } else { "applied" }, outgoing[0].op_id],
+                )?;
+            }
+            let before = all(&store)?;
+            let queued_sql =
+                "SELECT json_array(epoch,conflict_rev,action,expected_head_rev,restore_op_id)
+                FROM sync_resolution_outbox WHERE epoch=?1 AND conflict_rev=1";
+            let queued: String = store
+                .connection
+                .query_row(queued_sql, [&epoch], |r| r.get(0))?;
+            let state_sql = "SELECT state FROM sync_outbox WHERE op_id=?1";
+            let state: String =
+                store
+                    .connection
+                    .query_row(state_sql, [&outgoing[0].op_id], |r| r.get(0))?;
+            store.connection.execute_batch(
+                "CREATE TEMP TRIGGER interrupt_restore_cleanup BEFORE DELETE ON sync_resolution_outbox
+                 BEGIN SELECT RAISE(ABORT,'restore cleanup interrupted'); END;",
+            )?;
+            let complete = |store: &LocalStore| -> Result<()> {
+                if maintenance {
+                    store.maintain_sync_storage()
+                } else if legacy {
+                    store.acknowledge_legacy(&outgoing, &[true]).map(|_| ())
+                } else {
+                    store
+                        .acknowledge(
+                            &outgoing,
+                            &[Receipt {
+                                op_id: outgoing[0].op_id.clone(),
+                                status: "applied".into(),
+                                stored_rev: 2,
+                                head_rev: 2,
+                            }],
+                            false,
+                        )
+                        .map(|_| ())
+                }
+            };
+            assert!(complete(&store)
+                .unwrap_err()
+                .to_string()
+                .contains("restore cleanup interrupted"));
+            assert_eq!(store.processed_conflict_action(&epoch, 1)?, None);
+            assert_eq!(all(&store)?, before);
+            assert_eq!(
+                store
+                    .connection
+                    .query_row::<String, _, _>(queued_sql, [&epoch], |r| r.get(0))?,
+                queued
+            );
+            assert_eq!(
+                store.connection.query_row::<String, _, _>(
+                    state_sql,
+                    [&outgoing[0].op_id],
+                    |r| r.get(0)
+                )?,
+                state
+            );
+            drop(store);
+
+            let store = LocalStore::open_existing(&path)?;
+            assert_eq!(store.processed_conflict_action(&epoch, 1)?, None);
+            assert_eq!(all(&store)?, before);
+            assert_eq!(
+                store
+                    .connection
+                    .query_row::<String, _, _>(queued_sql, [&epoch], |r| r.get(0))?,
+                queued
+            );
+            complete(&store)?;
+            assert_eq!(
+                store.processed_conflict_action(&epoch, 1)?.as_deref(),
+                Some("restore")
+            );
+            assert!(!store.connection.prepare(queued_sql)?.exists([&epoch])?);
+            assert!(store.outgoing_resolutions()?.is_empty());
+            store.maintain_sync_storage()?;
+            assert!(all(&store)?.is_empty());
+        }
+    }
+    Ok(())
+}

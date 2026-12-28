@@ -106,7 +106,7 @@ impl LocalStore {
 
     /// Run outside a transaction under the runtime's local write gate.
     pub fn maintain_sync_storage(&self) -> Result<()> {
-        self.complete_local_compatibility_restores()?;
+        self.write_transaction(|| self.complete_local_compatibility_restores())?;
         while self.prune_sync_history()? != 0 {}
         let pages: i64 = self.connection.query_row("PRAGMA page_count", [], |r| r.get(0))?;
         let free: i64 = self.connection.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
