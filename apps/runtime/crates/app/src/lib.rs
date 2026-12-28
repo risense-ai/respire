@@ -36,7 +36,7 @@ pub mod transport;
 pub mod memory {
     pub use respire_core_sdk::{bge, defrag, onnx, search};
     pub use respire_crypto::{crypto, engine};
-    pub use respire_crypto::{hydrate_local, reembed_embedding, MemoryEngine, SessionKeys};
+    pub use respire_crypto::{hydrate_local, MemoryEngine, SessionKeys};
     pub use respire_protocol as model;
     pub use respire_protocol::{Kind, MemoryEntry, MemoryQuery, PayloadV2, StoredMemory, VERSION_TAG};
 }

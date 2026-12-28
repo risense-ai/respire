@@ -220,14 +220,6 @@ impl MemoryEngine {
         Ok(payload.parent_id)
     }
 
-    pub fn restore_version(
-        keys: &SessionKeys,
-        stored: &mut StoredMemory,
-        stamp: &str,
-    ) -> Result<()> {
-        Self::prepare_resolution(keys, stored, stamp, None)
-    }
-
     pub fn equivalent_versions(
         keys: &SessionKeys,
         left: &StoredMemory,
@@ -284,31 +276,6 @@ impl MemoryEngine {
         hydrate_local(keys, stored)
     }
 
-    /// Change only encrypted relationships and retain the existing derived index.
-    pub fn reseal_edges(keys: &SessionKeys, stored: &StoredMemory, stamp: &str,
-        edit: impl FnOnce(&mut PayloadV2)) -> Result<StoredMemory> {
-        let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let mut payload: PayloadV2 = serde_json::from_str(&plaintext).map_err(payload_parse_error)?;
-        validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
-        let mut expected = payload.clone();
-        edit(&mut payload);
-        expected.supersedes = payload.supersedes.clone();
-        expected.superseded_by = payload.superseded_by.clone();
-        expected.see_also = payload.see_also.clone();
-        expected.modified_by = payload.modified_by.clone();
-        anyhow::ensure!(serde_json::to_value(&payload)? == serde_json::to_value(&expected)?,
-            "relationship edit must not change embedding source metadata");
-        payload.updated_at = stamp.to_owned();
-        let (nonce,ciphertext) = keys.encrypt_content(&serde_json::to_string(&payload)?)?;
-        let mut result = stored.clone();
-        result.nonce = nonce;
-        result.ciphertext = ciphertext;
-        result.updated_at = stamp.to_owned();
-        result.local_modified_by = payload.modified_by;
-        result.local_meta = payload.metadata;
-        Ok(result)
-    }
-
     pub fn reseal_parent(
         keys: &SessionKeys,
         stored: &StoredMemory,
@@ -356,25 +323,12 @@ impl MemoryEngine {
         respire_core_sdk::query(embedder, &snapshots, query, "scored")
     }
 
-    pub fn remember_candidates<E: Embedder>(
-        keys: &SessionKeys, embedder: &E, stored_list: &[StoredMemory], query: &MemoryQuery,
-    ) -> Result<respire_core_sdk::RememberCandidates> {
-        let snapshots = snapshots(keys, stored_list)?;
-        respire_core_sdk::remember_candidates(embedder, &snapshots, query)
-    }
-
     pub fn recall_local_contextual<E: Embedder>(
         keys: &SessionKeys, embedder: &E, stored_list: &[StoredMemory], query: &MemoryQuery,
     ) -> Result<Vec<RecalledWithContext>> {
         let snapshots = snapshots(keys, stored_list)?;
         respire_core_sdk::query(embedder, &snapshots, query, "contextual")
     }
-}
-
-pub fn reembed_embedding<E: Embedder>(keys: &SessionKeys, embedder: &E, stored: &StoredMemory) -> Result<(Vec<u8>, String)> {
-    let entry = MemoryEngine::open(keys, stored)?;
-    let prepared = embedder.prepare(&entry)?;
-    Ok((prepared.artifact, String::new()))
 }
 
 // Serde errors can quote decrypted values in the source chain of a sync error.
