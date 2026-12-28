@@ -10,6 +10,28 @@ use std::{
 
 const MAX_FRAME: usize = 16 * 1024;
 
+pub(crate) fn identity_diagnostic(stderr: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stderr.by_ref().take(1025).read_to_end(&mut bytes)?;
+    std::io::copy(stderr, &mut std::io::sink())?;
+    Ok(bytes)
+}
+
+pub(crate) fn empty_identity_response(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        error.kind() == std::io::ErrorKind::UnexpectedEof
+            && error.to_string() == "empty profile identity response"
+    })
+}
+
+pub(crate) fn unsupported_identity(exit: Option<i32>, empty: bool, diagnostic: &[u8]) -> bool {
+    exit == Some(2) && empty && diagnostic == concat!(
+        "unsupported Runtime argument: --profile-identity-internal; use the CLI or Client2 for host operations\n",
+        "Usage: rsrs-runtime serve [--allow-lan] [--host 127.0.0.1] [--port 15169] [--data-dir DIR] [--supervised] [--foreground]\n",
+        "       rsrs-runtime --version\n\n",
+    ).as_bytes()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfileIdentity {
@@ -90,7 +112,19 @@ impl VerifiedRuntime {
 }
 
 fn read_identity(output: &mut impl Read) -> Result<ProfileIdentity> {
-    crate::exchange::read_frame(output, MAX_FRAME)
+    let mut first = [0; 1];
+    if let Err(error) = output.read_exact(&mut first) {
+        anyhow::ensure!(
+            error.kind() == std::io::ErrorKind::UnexpectedEof,
+            "invalid profile identity response"
+        );
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "empty profile identity response",
+        ))
+        .context("invalid profile identity response");
+    }
+    crate::exchange::read_frame(&mut std::io::Cursor::new(first).chain(output), MAX_FRAME)
         .map_err(|_| anyhow::anyhow!("invalid profile identity response"))
 }
 

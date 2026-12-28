@@ -12,7 +12,7 @@ use respire_protocol::{
 };
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(crate) fn exchange_control(
@@ -60,14 +60,42 @@ pub(crate) fn exchange_helper<T: Send + 'static, U>(
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("RSRS_RUNTIME_BOOT_TOKEN");
-    let mut child = respire_spawn::spawn_control_helper(&mut command)
-        .context("cannot start owned host control Runtime")?;
+    let identity_probe = option == "--profile-identity-internal";
+    let mut child = if identity_probe {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        respire_spawn::spawn_host_control(&mut command)
+    } else {
+        respire_spawn::spawn_control_helper(&mut command)
+    }
+    .context("cannot start owned host control Runtime")?;
     let (sender, receiver) = std::sync::mpsc::channel();
     let (input_sender, input_receiver) = std::sync::mpsc::channel();
     let mut worker = None;
+    let (diagnostic_sender, diagnostic_receiver) = std::sync::mpsc::channel();
+    let mut diagnostic_worker = None;
     let outcome = (|| -> Result<U> {
-        let birth = crate::launch::process_birth(child.id())?
-            .context("control helper exited before exchange")?;
+        if let Some(mut stderr) = child.stderr.take() {
+            diagnostic_worker = Some(
+                std::thread::Builder::new()
+                    .name("identity-capability".into())
+                    .spawn(move || {
+                        // Internal classification only. Never forward helper stderr.
+                        let _ = diagnostic_sender
+                            .send(crate::serving_identity::identity_diagnostic(&mut stderr));
+                    })?,
+            );
+        }
+        let birth = crate::launch::process_birth(child.id());
+        let birth = if identity_probe {
+            birth
+        } else {
+            Ok(Some(
+                birth?.context("control helper exited before exchange")?,
+            ))
+        };
         let mut input = child
             .stdin
             .take()
@@ -82,7 +110,17 @@ pub(crate) fn exchange_helper<T: Send + 'static, U>(
                 .spawn(move || {
                     let response = (|| -> Result<(T, i32)> {
                         let written = input.write_all(&frames).and_then(|()| input.flush());
-                        written.context("host control request write failed")?;
+                        if let Err(error) = written {
+                            if identity_probe {
+                                if let Err(rejection) = read(&mut input, &mut output) {
+                                    if crate::serving_identity::empty_identity_response(&rejection)
+                                    {
+                                        return Err(rejection);
+                                    }
+                                }
+                            }
+                            return Err(error).context("host control request write failed");
+                        }
                         let response = read(&mut input, &mut output)?;
                         input_sender.send(input).map_err(|_| {
                             anyhow::anyhow!("host control input owner was released")
@@ -105,6 +143,7 @@ pub(crate) fn exchange_helper<T: Send + 'static, U>(
             "host control response deadline exceeded"
         );
         let (response, expected_exit) = response?;
+        let birth = birth?.context("control helper exited before exchange")?;
         let envelope = validate(response, child.id(), &birth)?;
         loop {
             anyhow::ensure!(
@@ -121,6 +160,21 @@ pub(crate) fn exchange_helper<T: Send + 'static, U>(
             std::thread::sleep(Duration::from_millis(10));
         }
     })();
+    // Observe the natural exit before cleanup can terminate an unresponsive helper.
+    let empty_identity = identity_probe
+        && outcome
+            .as_ref()
+            .is_err_and(crate::serving_identity::empty_identity_response);
+    let mut observed_exit = child.try_wait();
+    while empty_identity && matches!(observed_exit, Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        observed_exit = child.try_wait();
+    }
+    let exit = observed_exit
+        .as_ref()
+        .ok()
+        .and_then(|status| status.as_ref())
+        .and_then(|status| status.code());
     let cleanup = if outcome.is_err() {
         stop_control_child(&mut child)
     } else {
@@ -130,7 +184,7 @@ pub(crate) fn exchange_helper<T: Send + 'static, U>(
     drop(input_receiver);
     drop(receiver);
     cleanup?;
-    if let Some(worker) = worker {
+    for worker in worker.into_iter().chain(diagnostic_worker) {
         let until = Instant::now() + Duration::from_secs(2);
         while !worker.is_finished() {
             anyhow::ensure!(
@@ -146,6 +200,21 @@ pub(crate) fn exchange_helper<T: Send + 'static, U>(
                 child.id()
             )
         })?;
+    }
+    observed_exit?;
+    if outcome.is_err()
+        && crate::serving_identity::unsupported_identity(
+            exit,
+            empty_identity,
+            diagnostic_receiver
+                .try_recv()
+                .ok()
+                .and_then(Result::ok)
+                .as_deref()
+                .unwrap_or(&[]),
+        )
+    {
+        anyhow::bail!("profile_identity_unsupported: selected Runtime lacks private profile identity required by this CLI; select a compatible Runtime before host maintenance");
     }
     outcome
 }
