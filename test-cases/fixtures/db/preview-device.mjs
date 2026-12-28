@@ -10,8 +10,9 @@ import {assertBinary, httpTarget, isolatedEnv, loopbackPort, ownedProcess, withC
 import {prepareModernReady, unlockBody, unlockModernReady} from '../../modern-ready.mjs';
 import {checkPrivacyBinding, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource, sha256} from './preview-privacy-source.mjs';
 import {enablePrivacyMetadata} from './preview-privacy-enable.mjs';
+import {goldenSnapshot} from '../../../scripts/e2e/golden-db-upgrade.mjs';
 
-export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacy) {
+async function historicalDevice(old, preview, syncAccount, marker, runProfile, capture, privacy) {
   await assertBinary(preview, 'Preview');
   const root = await mkdtemp(join(tmpdir(), 'respire-upgrade-'));
   const token = randomUUID();
@@ -72,13 +73,24 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
         {historical_sha256: sha256(await readFile(old)), preview_sha256: sha256(await readFile(preview)),
           profiles: privacy.participants ?? [profile], planned_profiles: privacy.participants ? 2 : 1});
     }
-    const source = privacy ? await seedPrivacySource(join(profile, 'rsrs.db'), syncAccount, privacy.markers,
+    const source = privacy ? await (privacy.seed ?? seedPrivacySource)(join(profile, 'rsrs.db'), syncAccount, privacy.markers,
       {includeUnknown: privacy.kind === 'unknown', gateMode: enabled.mode}) : undefined;
     if (source) {
       source.receipt.enable = enabled;
       checkPrivacySql(join(profile, 'rsrs.db'), source, false);
       await exportPrivacySource(join(capture ?? root, 'privacy-source-' + source.receipt.id + '.json'), source);
     }
+    return runProfile({profile, fixture, source, start, stop: () => runtime.stop(),
+      pid: () => runtime.child.pid, running: () => runtime.assertRunning(), token, headers, path, body});
+  }, async () => {
+    await runtime?.stop();
+    await rm(root, {recursive:true, force:true, maxRetries:3});
+  });
+}
+
+export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacy) {
+  return historicalDevice(old, preview, syncAccount, marker,
+    async ({profile, fixture, source, start, stop, pid, token, headers, path, body}) => {
     const {base, target, health} = await start(preview);
     assert.equal(health.readiness.local, 'locked');
     assert(health.capabilities.includes('library.migrate.v1'));
@@ -89,7 +101,7 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
       const current = await target.request({method:'GET', path:'/v1/health'});
       assert.equal(current.status, 200);
       assert.equal(current.data.instance_id, instance_id);
-      assert.equal(current.data.pid, runtime.child.pid);
+      assert.equal(current.data.pid, pid());
       unlockScope = {initial_generation: generation, generation: current.data.generation};
       const response = await fetch(base + '/api/runtime/unlock', {method:'POST', redirect:'error',
         headers:{...headers, 'content-type':'application/json'}, body:JSON.stringify(unlockBody(profile, current.data, material))});
@@ -124,16 +136,40 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
         remote_configured: true, reunlock: 'SUCCESS'};
     }
     await run(target, check, source);
-    await runtime.stop();
+    await stop();
+    const committed = source ? goldenSnapshot(source.databasePath) : undefined;
     const restarted = await start(preview);
     assert.equal(restarted.health.readiness.local, 'ready');
     await check(restarted.target);
-    if (source) checkPrivacySql(join(profile, 'rsrs.db'), source, true, {outgoing: !source.receipt.sync_completed});
+    if (source && !privacy.seed) checkPrivacySql(join(profile, 'rsrs.db'), source, true, {outgoing: !source.receipt.sync_completed});
+    if (source) assert.deepEqual(goldenSnapshot(source.databasePath), committed, 'Keyless cold restart retains every committed typed cell');
     console.log(source ? 'PASS SYNTHETIC historical conversion, fresh-scope unlock and keyless cold SQL read; see coverage receipt'
       : 'PASS #359 pending conversion, refusal, retry, sync and keyless cold read');
     return source?.receipt;
-  }, async () => {
-    await runtime?.stop();
-    await rm(root, {recursive:true, force:true, maxRetries:3});
-  });
+  }, capture, privacy);
+}
+
+// Actual frozen writer with the same supported enable/seed/process ownership.
+// A separate entry point keeps legacy behavior out of Preview conversion state.
+export async function legacyDevice(old, preview, syncAccount, marker, run, capture, privacy) {
+  return historicalDevice(old, preview, syncAccount, marker,
+    async ({profile, fixture, source, start, stop, pid, running, token, path, body}) => {
+      const ready = await start(old);
+      await unlockModernReady(ready.base, pid(), profile, fixture, token, running);
+      const check = async client => {
+        const result = await client.request({method: 'GET', path});
+        assert.equal(result.status, 200);
+        assert.equal(result.data.content, body.content);
+      };
+      await check(ready.target);
+      await run(ready.target, check, source, path.split('/').at(-1));
+      await stop();
+      const committed = goldenSnapshot(source.databasePath);
+      const restarted = await start(old);
+      await unlockModernReady(restarted.base, pid(), profile, fixture, token, running);
+      await check(restarted.target);
+      await stop();
+      assert.deepEqual(goldenSnapshot(source.databasePath), committed, 'Frozen writer cold restart retains every typed cell');
+      return source.receipt;
+    }, capture, privacy);
 }

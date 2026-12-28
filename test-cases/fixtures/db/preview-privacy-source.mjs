@@ -68,7 +68,7 @@ export function richPayload(markers, {includeUnknown = true} = {}) {
 }
 
 // Existing history-363.mjs / Vault vector recipe, using Node's standard AES-GCM.
-const dataKey = urk => hkdfSync('sha256', urk, Buffer.alloc(0), 'rsrs:data:v1', 32);
+const dataKey = (urk, domain = 'rsrs') => hkdfSync('sha256', urk, Buffer.alloc(0), domain + ':data:v1', 32);
 export function sealPayload(raw, urk) {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', dataKey(urk), nonce);
@@ -77,17 +77,19 @@ export function sealPayload(raw, urk) {
 }
 
 export function openPayload(row, urk) {
-  assert(row.ciphertext.startsWith('rsrs:v1:'));
-  const bytes = Buffer.from(row.ciphertext.slice(8), 'hex');
-  const decipher = createDecipheriv('aes-256-gcm', dataKey(urk), Buffer.from(row.nonce, 'hex'));
+  const marked = row.ciphertext.startsWith('rsrs:v1:');
+  assert(marked || !row.ciphertext.startsWith('rsrs:'), 'Supported historical ciphertext namespace');
+  const bytes = Buffer.from(marked ? row.ciphertext.slice(8) : row.ciphertext, 'hex');
+  const decipher = createDecipheriv('aes-256-gcm', dataKey(urk, marked ? 'rsrs' : 'onememory'), Buffer.from(row.nonce, 'hex'));
   decipher.setAuthTag(bytes.subarray(-16));
   return Buffer.concat([decipher.update(bytes.subarray(0, -16)), decipher.final()]).toString('utf8');
 }
 
 export async function seedPrivacySource(path, syncAccount, markers,
-  {includeUnknown, gateMode}) {
+  {includeUnknown, gateMode, importance = 'trivial'}) {
   assert(Buffer.isBuffer(syncAccount.urk) && syncAccount.urk.length === 32);
   const original = richPayload(markers, {includeUnknown});
+  original.payload.importance = original.constrained.importance = importance;
   // The shipped wire exposes routing time; the independently encrypted business
   // timestamp remains a canary and must never be reused as this envelope value.
   const routingUpdatedAt = new Date().toISOString();

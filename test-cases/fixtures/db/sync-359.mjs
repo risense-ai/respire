@@ -14,13 +14,15 @@ import {legacyRoundTrip} from './sync-monolith.mjs';
 import {migratedDevice} from './preview-device.mjs';
 import {historicalPrivacyRecord, privacyRecord} from './preview-privacy.mjs';
 import {checkPrivacyEgress, checkPrivacySql} from './preview-privacy-source.mjs';
+import {mixedOldRewrite} from './rich-rewrite-407.mjs';
 
 const [, , binary, port, ...args] = process.argv;
-const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli': privacyCli}, positionals} = parseArgs({
+const {values: {preview, capture, 'privacy-fields': privacyFields, 'privacy-cli': privacyCli, 'rich-rewrites': richRewrites}, positionals} = parseArgs({
   args, allowPositionals: true,
-  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}, 'privacy-cli': {type: 'string'}}
+  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}, 'privacy-cli': {type: 'string'}, 'rich-rewrites': {type: 'boolean'}}
 });
 assert(!privacyFields || (preview && capture && privacyCli), '--privacy-fields requires --preview, --privacy-cli and a fresh --capture');
+assert(!richRewrites || (preview && capture && privacyCli), '--rich-rewrites requires --preview, --privacy-cli and a fresh --capture');
 assert(positionals.length <= 1, 'Supply at most one legacy model path');
 const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
@@ -43,7 +45,7 @@ async function sync(target) {
     const {status, data} = await target.request({method: 'GET', path});
     assert.equal(status, 200);
     if (data.state === 'completed') return;
-    assert(['pending', 'running'].includes(data.state), 'Sync ' + data.state);
+    assert(['pending', 'running'].includes(data.state), 'Sync ' + JSON.stringify(data));
     await delay(100);
   }
   assert.fail('Sync timed out');
@@ -185,6 +187,15 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
             },
             capture, {markers, kind: 'unknown', cli: privacyCli, mode: 'isolated'});
           writeFileSync(join(capture, 'privacy-receipt-' + unknown.id + '.json'), JSON.stringify(unknown, null, 2) + '\n', {flag: 'wx'});
+        }
+        if (richRewrites) for (const kind of ['known', 'unknown']) {
+          const receipt = await mixedOldRewrite(binary, preview, syncAccount, privacyCli, kind, capture, sync);
+          writeFileSync(join(capture, 'rich-rewrite-' + push.replaceAll('/', '-') + '-' + kind + '.json'),
+            JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
+        }
+        if (richRewrites) {
+          await baseline();
+          console.log('PASS', push, 'separate old-only service after rich rewrite attempts');
         }
       }
     } catch (error) {
