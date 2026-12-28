@@ -24,6 +24,10 @@ are the files to maintain.
 
 ## Runtime paths
 
+When device off-mode ends, failed library initialization stays unavailable and
+eligible for retry on the next dispatch iteration. A successful locked or
+uninitialized inspection completes resume without repeated reopening.
+
 ### HTTP dispatch and compatibility
 
 The router admits the connection before dispatching `/v1/*` through typed handlers.

@@ -222,23 +222,20 @@ fn dispatch_loop_inner(
             break;
         }
         let off = _store.is_none() && respire_app::service::off_mode();
-        let resumed = was_off && !off;
-        was_off = off;
-        if resumed {
-            match open_runtime_library(&_lock) {
-                Ok(startup) => {
-                    _store = store_state::publish(startup);
-                    if _store.is_some() { context_changed(); }
-                }
-                Err(error) => {
-                    StoreState::Unavailable.publish();
-                    eprintln!("runtime library initialization after resume failed: {error:#}");
-                    let _ = std::io::Write::flush(&mut std::io::stderr());
-                    respire_logging::error(format_args!(
-                        "runtime library initialization after resume failed: {error:#}"
-                    ));
-                    let _ = respire_app::auth::clear_runtime_session();
-                }
+        match resume_runtime_library(&mut was_off, off, &_lock) {
+            Ok(Some(startup)) => {
+                _store = store_state::publish(startup);
+                if _store.is_some() { context_changed(); }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                StoreState::Unavailable.publish();
+                eprintln!("runtime library initialization after resume failed: {error:#}");
+                let _ = std::io::Write::flush(&mut std::io::stderr());
+                respire_logging::error(format_args!(
+                    "runtime library initialization after resume failed: {error:#}"
+                ));
+                let _ = respire_app::auth::clear_runtime_session();
             }
         }
         if let Some(dispatch) = owner_dispatch.as_mut() {
@@ -567,3 +564,21 @@ pub fn cached(id: &str) -> Option<RpcResponse> {
         .map(|entry| entry.response.clone())
 }
 
+
+fn resume_runtime_library(
+    was_off: &mut bool,
+    off: bool,
+    ownership: &respire_app::lock::LibraryLock,
+) -> Result<Option<respire_app::auth::RuntimeStartup>> {
+    if off {
+        *was_off = true;
+        return Ok(None);
+    }
+    if !*was_off { return Ok(None); }
+    let startup = respire_app::auth::open_runtime_library(ownership)?;
+    *was_off = false;
+    Ok(Some(startup))
+}
+
+#[cfg(test)]
+mod resume_tests { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/rpc_serve/resume_tests.rs")); }
