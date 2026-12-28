@@ -1,6 +1,17 @@
 use super::*;
 use crate::transport::protocol::Receipt;
 
+impl LocalStore {
+    pub(in crate::transport::local) fn install_structured_source(&self) -> Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        anyhow::ensure!(self.witness_verify()?.intact, "broken witness prefix");
+        crate::transport::local::schema::add_structured_columns(&tx)?;
+        Self::install_structured_triggers(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 fn counts(store: &LocalStore) -> Result<(i64, i64, u64)> {
     let rotations = store
         .connection

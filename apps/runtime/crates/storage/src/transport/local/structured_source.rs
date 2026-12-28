@@ -1,6 +1,5 @@
 //! Isolated Preview fixtures. Keep the v1 event format and version the source digest.
 use super::{LocalStore, Result, ZERO};
-use crate::transport::local::schema;
 
 #[cfg(test)]
 #[path = "structured_source_tests.rs"]
@@ -58,16 +57,6 @@ fn digest(row: &str, fields: &[&str]) -> String {
 }
 
 impl LocalStore {
-    /// Verify the prefix once at cutover, never on individual writes.
-    pub fn install_structured_source(&self) -> Result<()> {
-        let tx = self.connection.unchecked_transaction()?;
-        anyhow::ensure!(self.witness_verify()?.intact, "broken witness prefix");
-        schema::add_structured_columns(&tx)?;
-        Self::install_structured_triggers(&tx)?;
-        tx.commit()?;
-        Ok(())
-    }
-
     pub(in crate::transport::local) fn install_structured_triggers(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         tx.execute_batch(include_str!("structured_links.sql"))?;
         let fields = [BUSINESS, REVIEW, &["superseded_by"]].concat();

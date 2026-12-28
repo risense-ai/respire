@@ -385,8 +385,7 @@ fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
 fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
-    let store = LocalStore::open(&library)?;
-    store.install_structured_source()?;
+    let store = crate::test_store::create(&library, "fixture")?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let generation = "fixture-candidate";
     let task_id = "fixture-switch";
