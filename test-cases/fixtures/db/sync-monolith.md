@@ -23,9 +23,10 @@ Each route uses a fresh synthetic account and two independent homes. CLI
 uses direct commands with a synthetic Vault v3 fixture, explicit login
 placeholder and dedicated port. Discard initial standalone v4 experiments
 because native lookup precedes the environment override. Runtime uses
-synthetic Vault v4. Each pair creates two rows, syncs, reads a marker beyond
-character 500, edits the title and parent on the second device, verifies the
-exact content on the first, deletes there and checks absence on the second.
+synthetic Vault v4. CLI creates three rows and verifies the original parent before replacing it.
+Runtime assigns a first parent. Both read a marker beyond character 500,
+edit the title and parent on the second device, verify the
+exact content on the first, delete there and check absence on the second.
 The relay rejects the byte marker in requests. V2 uses the normal server.
 V1 modes inject missing capabilities and optionally a missing batch endpoint.
 All successful replies come from the same unchanged server. Retry from new

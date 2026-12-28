@@ -38,15 +38,19 @@ export async function legacyRoundTrip(binary, model, account, content) {
     const a = await device(join(root, 'a'), binary, account, model);
     const b = await device(join(root, 'b'), binary, account, model);
     const create = async title => {
-      const result = await a('remember', title === 'parent' ? title : content, '--title', title, '--importance', 'important', '--force');
+      const result = await a('remember', title === 'child' ? content : title, '--title', title, '--importance', 'important', '--force');
       return result.summary.id;
     };
+    const original = await create('original');
     const parent = await create('parent');
     const child = await create('child');
-    assert(parent && child && parent !== child);
+    assert.equal(new Set([original, parent, child]).size, 3);
+    await a('attach', child, '--parent', original);
     await a('sync');
     await b('sync');
-    assert.equal((await b('show', child)).details.entry.content, content);
+    const initial = (await b('show', child)).details.entry;
+    assert.equal(initial.content, content);
+    assert.equal(initial.parent_id, original);
     await b('retitle', child, '--title', 'edited');
     await b('attach', child, '--parent', parent);
     await b('sync');
@@ -58,7 +62,11 @@ export async function legacyRoundTrip(binary, model, account, content) {
     await a('forget', child);
     await a('sync');
     await b('sync');
-    await assert.rejects(b('show', child), error => error.code > 0 && /not found|deleted/i.test(error.stdout + error.stderr));
+    await assert.rejects(b('show', child), error => {
+      const reply = JSON.parse(error.stdout);
+      return error.code === 1 && reply.command === 'show' && reply.status === 'fail' &&
+        reply.summary.id === child && reply.items.some(item => item.name === 'entry' && item.value === 'not found');
+    });
   } finally {
     await rm(root, {recursive: true});
   }
