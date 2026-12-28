@@ -72,6 +72,7 @@ impl<'a> BoundSync<'a> {
 
     fn checked<T>(store: &LocalStore, action: impl FnOnce(StoreScope, Uuid, RemoteConfig) -> Result<T>) -> Result<T> {
         let (_journal, profile) = active_profile()?;
+        store.ensure_snapshot_sync_allowed()?;
         let scope = auth::sync_parent(&profile)?;
         let (epoch, account, config) = auth::sync_session(&profile)?;
         ensure!(store.bound_to(&scope, &account, &config.address)?, "explicit binding required");
@@ -113,6 +114,7 @@ impl Selection<'_> {
             "profile selection changed"
         );
         let owner = self.store.verified_store_owner(self.selected)?;
+        self.store.ensure_snapshot_sync_allowed()?;
         ensure!(
             self.published.account_id == digest(owner.as_bytes())
                 && !Uuid::parse_str(&self.published.instance_id)?.is_nil(),

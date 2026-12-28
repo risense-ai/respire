@@ -12,6 +12,12 @@ impl LocalStore {
     /// The authenticated archive carries exactly one extra challenge table.
     /// Compare its catalog before accepting it, without repairing either version.
     pub fn validate_preview_archive(path: &Path) -> Result<()> {
+        let db = reader(path)?;
+        let tx = db.unchecked_transaction()?;
+        Self::validate_archive_connection(&tx)
+    }
+
+    pub(in crate::transport::local) fn validate_archive_connection(db: &Connection) -> Result<()> {
         let mut known = references()?.clone();
         let challenge = (
             "table".to_owned(),
@@ -26,11 +32,9 @@ impl LocalStore {
             catalog.push(challenge.clone());
             catalog.sort();
         }
-        let db = reader(path)?;
-        let tx = db.unchecked_transaction()?;
-        admission::inspect(&tx, &known)?;
-        check_foreign_keys(&tx)?;
-        migration_manifest::read(&tx)?;
+        admission::inspect(db, &known)?;
+        check_foreign_keys(db)?;
+        migration_manifest::read(db)?;
         Ok(())
     }
 

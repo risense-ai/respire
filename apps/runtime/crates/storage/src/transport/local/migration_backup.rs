@@ -4,6 +4,9 @@ use rusqlite::{
     Connection,
 };
 
+#[path = "backup_restore.rs"]
+mod preview_restore;
+
 /// Outcome of committing a verified backup archive onto a live store.
 pub struct RestoreOutcome {
     pub post_commit_warning: Option<String>,
@@ -92,23 +95,31 @@ impl super::LocalStore {
         post_check: impl FnOnce() -> Result<()>,
     ) -> Result<RestoreOutcome> {
         use rusqlite::OpenFlags;
-        // Phase 1 (pre-commit): fail before Backup reaches StepResult::Done so SQLite rolls back.
-        let live = self.backup_target()?;
-        let mode: String = self
-            .connection
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
         let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let source = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_ONLY | flags)?;
         source.execute_batch("BEGIN")?;
         Self::require_legacy_generation(&source)?;
         verify_source(&source)?;
+        self.install_database(&source, post_check)
+    }
+
+    fn install_database(
+        &self,
+        source: &Connection,
+        post_check: impl FnOnce() -> Result<()>,
+    ) -> Result<RestoreOutcome> {
+        use rusqlite::OpenFlags;
+        // SQLite rolls back any failed copy before StepResult::Done.
+        let live = self.backup_target()?;
+        let mode: String = self.connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let source_check: String = source.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         ensure!(source_check == "ok", "staged backup failed SQLite quick_check");
         self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let mut destination =
             Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_WRITE | flags)?;
         destination.busy_timeout(std::time::Duration::from_secs(5))?;
-        copy_pages_atomic(&source, &mut destination)?;
+        copy_pages_atomic(source, &mut destination)?;
         crate::transport::local::invalidate_status_snapshot();
 
         // Phase 2 (post-commit): database pages are already committed on disk; never fail the op.
@@ -119,7 +130,6 @@ impl super::LocalStore {
                 ensure!(after.eq_ignore_ascii_case("wal"), "restored store failed to re-enable WAL");
             }
             destination.close().map_err(|(_, error)| error)?;
-            drop(source);
             self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
             let check: String = self
                 .connection

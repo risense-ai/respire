@@ -411,5 +411,9 @@ pub(crate) fn restore_verified_stage(
     super::verify_key(staged, manifest, keys)?;
     let (entries, version) = super::inventory(staged)?;
     ensure!(entries == manifest.entries && version == manifest.sqlite_user_version, "staged backup inventory mismatch");
-    store.restore_from_verified_stage(staged)
+    if store.has_structured_records()? {
+        store.restore_preview_from_verified_stage(staged, account, &manifest.id)
+    } else {
+        store.restore_from_verified_stage(staged)
+    }
 }

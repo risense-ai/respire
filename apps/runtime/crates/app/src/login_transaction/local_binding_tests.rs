@@ -93,6 +93,41 @@ fn publication() -> RuntimeRequestScope {
 }
 
 #[test]
+fn restore_quarantine_fences_already_admitted_workers_and_senders() -> Result<()> {
+    let root = crate::test_lock::Isolate::new()?;
+    let _reset = Reset;
+    let server = server()?;
+    let profile = root.path().canonicalize()?;
+    let lock = LibraryLock::try_acquire(&profile)?;
+    let store = service::create_local_library(&lock)?;
+    let scope = auth::RuntimeLibrary::open_local_parent(&lock, &store)?;
+    let mut published = publication();
+    published.account_id = digest(scope.owner.as_bytes());
+    let selected = Selection { ownership: &lock, store: &store, selected: &scope, published: &published };
+    login(&profile, "alice", &server)?;
+    pull(&server, &selected, || Ok(()))?.publish(&selected)?;
+    let worker = selected.admit_worker()?;
+    let remote = BoundSync::open(&store)?;
+    worker.validate_send(&selected)?;
+    remote.local(|| Ok(()))?;
+    store.meta_set("snapshot_sync_quarantine_v1", r#"{"snapshot":"synthetic-archive","before_restore":"private-copy"}"#)?;
+    let rejected = |result: Result<()>| -> Result<()> {
+        let error = result.err().context("quarantined callback was allowed")?;
+        ensure!(error.to_string().contains("quarantined"), "unexpected rejection: {error}");
+        Ok(())
+    };
+    rejected(worker.validate_send(&selected))?;
+    rejected(worker.before_send(&selected).map(|_| ()))?;
+    rejected(worker.sync_local(&selected, |_| panic!("stale local sync ran")))?;
+    rejected(worker.apply(&selected, |_| panic!("stale receipt applied")))?;
+    rejected(remote.local(|| panic!("stale background callback ran")))?;
+    rejected(selected.admit_worker().map(|_| ()))?;
+    let reopened = LocalStore::open_existing(&scope.database)?;
+    rejected(BoundSync::open(&reopened).map(|_| ()))?;
+    Ok(())
+}
+
+#[test]
 fn explicit_pull_rechecks_journal_selection_and_publication_before_capture() -> Result<()> {
     let root = crate::test_lock::Isolate::new()?;
     let _reset = Reset;

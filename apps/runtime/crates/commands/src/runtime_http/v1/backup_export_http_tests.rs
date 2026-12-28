@@ -4,6 +4,9 @@ use respire_app::{auth, service, snapshot::backup_archive::open_to_stage};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io::Read, path::Path, process::Command, thread};
+#[path = "backup_export_http_assertions.rs"]
+mod assertions;
+use assertions::confirmation_failure;
 
 const TEST: &str = "runtime_http::v1::backup_export::tests::scoped_archive_over_loopback";
 const CHILD: &str = "RSRS_BACKUP_EXPORT_SOCKET_FIXTURE";
@@ -87,6 +90,7 @@ fn scoped_archive_over_loopback() -> Result<()> {
         provider_credentials: Vec::new(),
     })?;
 
+    assertions::seed_legacy_tombstone(&root, urk)?;
     crate::runtime_http::migrate_fixture_library()?;
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let (ready, started) = std::sync::mpsc::channel();
@@ -139,6 +143,7 @@ fn scoped_archive_over_loopback() -> Result<()> {
 }
 
 fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
+    let evidence = assertions::recovery_evidence(root)?;
     let base = format!("http://{bound}");
     let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).timeout(WAIT).build();
     let get = |name: &str| agent.get(&format!("{base}{name}"));
@@ -197,6 +202,7 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
     let create: Value = created.into_json()?;
     let space = create["id"].as_str().context("fixture device space ID absent")?;
     let child = save(space, "isolated child fixture memory")?;
+    assertions::seed_grant(root, &parent)?;
 
     let keys = respire_app::SessionKeys::from_urk(urk)?;
     let mut main_wire = Vec::new();
@@ -215,6 +221,7 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
         let output = tempfile::NamedTempFile::new_in(root)?;
         open_to_stage(&keys, "backup-fixture", slot.as_slice(), output.as_file(), || Ok(()))?;
         let db = rusqlite::Connection::open(output.path())?;
+        assertions::portable(&db)?;
         let mut rows = db.prepare("SELECT id FROM memories WHERE deleted=0")?;
         let ids = rows.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<BTreeSet<String>>>()?;
         assert_eq!(ids, BTreeSet::from([expected.clone()]));
@@ -532,8 +539,8 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
         let _ = proceed_tx.send(());
     }
     wait_completed(main_op)?;
-    assert_eq!(list_ids("main")?, BTreeSet::from([parent]));
-    assert_eq!(list_ids(space)?, BTreeSet::from([child]));
+    assert_eq!(list_ids("main")?, BTreeSet::from([parent.clone()]));
+    assert_eq!(list_ids(space)?, BTreeSet::from([child.clone()]));
     assert_eq!(backup_stage_count(root)?, 0);
     ensure!(matches!(call_confirm(main_uuid, main_digest, main_target, &main_confirm_proof), Err(ureq::Error::Status(401, _))));
     // Idle TTL expiration removes staged custody on disk without any follow-up HTTP request.
@@ -557,6 +564,10 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
     assert_eq!(ttl_status["state"], "cancelled");
     let ttl_proof = sign_confirm(ttl_uuid, child_digest, child_target)?;
     ensure!(matches!(call_confirm(ttl_uuid, child_digest, child_target, &ttl_proof), Err(ureq::Error::Status(404, _))));
+    assertions::restored(root, space, &evidence)?;
+    auth::clear_runtime_session()?;
+    assert_eq!(list_ids("main")?, BTreeSet::from([parent]));
+    assert_eq!(list_ids(space)?, BTreeSet::from([child]));
     Ok(())
 }
 
@@ -575,16 +586,6 @@ fn backup_stage_count(root: &Path) -> Result<usize> {
 struct SplitArchive<'a> {
     rest: &'a [u8],
     first: bool,
-}
-
-fn confirmation_failure(error: ureq::Error) -> anyhow::Error {
-    match error {
-        ureq::Error::Status(status, response) => anyhow::anyhow!(
-            "synthetic backup confirmation returned {status}: {}",
-            response.into_string().unwrap_or_else(|_| "unreadable problem response".into())
-        ),
-        other => other.into(),
-    }
 }
 
 impl Read for SplitArchive<'_> {

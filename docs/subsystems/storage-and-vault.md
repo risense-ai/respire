@@ -75,6 +75,14 @@ An empty string is a valid body. A live WAL reader needs access to SQLite's
 shared memory and WAL files. Use a consistent backup for offline reads.
 Runtime owns writes. First-party CLI and Client2 use HTTP or MCP.
 
+The Preview HTTP [archive restore](../../apps/runtime/crates/storage/src/transport/local/backup_restore.rs)
+requires native confirmation and the exact existing owner, installation, space,
+generation and binding receipt. It reuses the SQLite page installer, retains a
+private online backup of all displaced work and grants, and installs the portable
+copy without grants or its archive challenge table. Restored queues remain under
+the existing snapshot sync quarantine until explicitly reviewed. Original migration
+backups remain intact; local reads and subsequent startup require no Vault key.
+
 ## Runtime paths
 
 An authenticated request captures the live owner scope, then uses Runtime's
