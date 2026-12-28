@@ -4,6 +4,41 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 #[test]
+fn local_record_seals_only_wire_fields_in_both_namespaces() -> Result<()> {
+    use crate::{model::LocalRecord, MemoryEngine};
+
+    let source = serde_json::json!({
+        "kind": " Context ", "title": "local title", "tags": "a, b", "project": "project",
+        "user": "author", "computer": "device", "created_at": "", "updated_at": "inner",
+        "content": "x".repeat(501), "see_also": ["second", "first"]
+    });
+    for (keys, marked) in [
+        (SessionKeys::from_legacy_urk([1; 32])?, false),
+        (SessionKeys::from_urk([1; 32])?, true),
+    ] {
+        let record = LocalRecord {
+            id: "id".into(),
+            user: "owner".into(),
+            updated_at: "outer".into(),
+            deleted: true,
+            payload: serde_json::from_value(source.clone())?,
+        };
+        let expected = serde_json::to_value(&record.payload)?;
+        let stored = MemoryEngine::seal_record(&keys, record)?;
+        assert_eq!(stored.ciphertext.starts_with(RSRS_PREFIX), marked);
+        assert_eq!(stored.local_content_head.len(), 500);
+        assert_eq!(stored.local_kind, " Context ");
+        assert_eq!(serde_json::to_value(&stored)?, serde_json::json!({
+            "id": "id", "user": "owner", "updated_at": "outer", "deleted": true,
+            "ciphertext": stored.ciphertext, "nonce": stored.nonce, "embedding_enc": ""
+        }));
+        let json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
+        assert_eq!(serde_json::from_str::<Value>(&json)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn golden_vaults_domains_auth_and_ciphertexts() -> Result<()> {
     let fixture: Value = serde_json::from_str(include_str!("../fixtures/vault-v1-v4.json"))?;
     let text = |name: &str| fixture[name].as_str().context("missing fixture field");
