@@ -121,7 +121,7 @@ impl Selection<'_> {
             "published owner changed"
         );
         let (epoch, account, config) = auth::sync_session(&profile).context(ScopeChanged)?;
-        ensure!(owner == account || (owner == "local" && self.selected.space == "parent"),
+        ensure!(owner == account || owner == "local",
             ScopeChanged);
         let bound = self.store.bound_to(self.selected, &account, &config.address)?;
         action(

@@ -19,6 +19,7 @@ use super::{
 };
 
 pub(super) mod model_work;
+mod local_logout;
 
 static ACTIVE: Mutex<Option<NativeOwner>> = Mutex::new(None);
 static QUEUE: OnceLock<mpsc::SyncSender<DispatchWork>> = OnceLock::new();
@@ -46,6 +47,7 @@ type PendingLocal = (super::rest_dispatch::Work, tokio::sync::SemaphorePermit<'s
 
 /// Internal queue entry. Only a purpose-authorized host request may construct one.
 pub(crate) struct SoftLogout {
+    local: bool,
     owner: OwnerBinding,
     id: String,
     key: String,
@@ -147,7 +149,8 @@ impl OwnerDispatch {
             match self.receiver.try_recv() {
                 Ok(DispatchWork::Library(work)) => return Some(OwnerTransition::Library(work)),
                 Ok(DispatchWork::SoftLogout(work)) => {
-                    if work.begin_drain(ownership) { return Some(OwnerTransition::Logout(work)); }
+                    if work.local { work.finish_local(ownership); }
+                    else if work.begin_drain(ownership) { return Some(OwnerTransition::Logout(work)); }
                 }
                 Ok(DispatchWork::Scoped(work)) => service_work(work, store, ownership),
                 Ok(DispatchWork::Local(work)) => self.pending_local.push_back(work),
@@ -523,7 +526,6 @@ pub(super) async fn host_logout(request: axum::extract::Request, peer: std::net:
     bound: std::net::SocketAddr) -> V1Result<Response> {
     use respire_protocol::{ControlBinding, HostAuthIdentity, identity_write_control::{
         HostIdentityWriteOperation, HostIdentityWriteParams, HOST_IDENTITY_WRITE_SCHEMA_V}};
-    use sha2::{Digest, Sha256};
     let (parts, body) = request.into_parts();
     super::owner_request::admit_loopback_only(&parts, peer, bound)?;
     if parts.method != axum::http::Method::POST || parts.uri.path() != "/v1/host/transactions/logout"
@@ -542,8 +544,12 @@ pub(super) async fn host_logout(request: axum::extract::Request, peer: std::net:
         if !native.matches(live) { return Err(unauthorized()); }
         native.authorize_logout(live, id, &revision, &proof, wall_ms().ok_or_else(unavailable)?)
             .map_err(|_| unauthorized())?;
-        let account_id = format!("{:x}", Sha256::digest(live.account.as_bytes()));
-        let identity = HostAuthIdentity::Bound { account_id: account_id.clone(), session_sha256: hex::encode(revision) };
+        let identity = respire_app::login_transaction::serving_logout_identity(&live.canonical_profile, &revision)
+            .map_err(|_| unauthorized())?;
+        let HostAuthIdentity::Bound { account_id, .. } = &identity else { return Err(unauthorized()); };
+        let account_id = account_id.clone();
+        let local = respire_app::auth::RuntimeLibrary::local_profile_owner(&live.canonical_profile)
+            .map_err(|_| unavailable())?.is_some();
         let root = respire_app::service::main_data_dir().canonicalize().map_err(|_| unavailable())?;
         respire_app::login_transaction::verify_locked_auth_identity(&root, &live.canonical_profile, &identity)
             .map_err(|_| unauthorized())?;
@@ -552,7 +558,7 @@ pub(super) async fn host_logout(request: axum::extract::Request, peer: std::net:
                 launch_id: live.instance.to_string(), expected_account_id: Some(account_id) },
             identity: identity.clone(), source_identity: identity, operation: HostIdentityWriteOperation::Logout { full: false } };
         send_dispatch(DispatchWork::SoftLogout(SoftLogout {
-            owner: live.clone(), id: id.to_string(), key: id.to_string(), params, reply: send,
+            local, owner: live.clone(), id: id.to_string(), key: id.to_string(), params, reply: send,
         }))
     })).await?;
     tokio::time::timeout(Duration::from_secs(30), receive).await.map_err(|_| busy())?

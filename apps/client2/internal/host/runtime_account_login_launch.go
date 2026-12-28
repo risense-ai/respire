@@ -163,8 +163,12 @@ func (m *Manager) unlockRuntimeProfileTarget(ctx context.Context, control runtim
 	if err != nil {
 		return HealthInfo{}, err
 	}
+	servingAccount, err := m.runtimeProfileAccount(ctx, control.image, expectedDigest, record.Root, target)
+	if err != nil {
+		return HealthInfo{}, err
+	}
 	if !health.StartupComplete || health.PID != startedPID || health.InstanceID != control.binding.LaunchID ||
-		health.AccountID != accountID || health.Generation == 0 ||
+		health.AccountID != servingAccount || health.Generation == 0 ||
 		!samePath(health.InstallationRoot, record.Root) || !samePath(health.DataDir, target) ||
 		!samePath(health.ImagePath, control.image) || health.ImageSHA256 != expectedDigest {
 		return HealthInfo{}, errors.New("Running Runtime does not match the authorized target launch")

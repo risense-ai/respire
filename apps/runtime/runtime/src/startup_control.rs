@@ -22,6 +22,29 @@ use wire::{Acquire, Endpoint, Finish, Held, Released, MAX_FRAME, SCHEMA};
 
 const STARTUP_HOLD_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// A fixed native identity read. It acquires no takeover lock and issues no grant.
+pub(crate) fn read_identity() -> Result<i32> {
+    let request: Acquire = read_frame(&mut std::io::stdin().lock())?;
+    validate_controller(&request)?;
+    let (root, _) = configured_scope()?;
+    let profile = checked_path(&request.profile)?;
+    anyhow::ensure!(checked_path(&request.installation_root)? == root,
+        "identity installation mismatch");
+    let account = account_id(&profile)?;
+    let held = wire::ProfileIdentity {
+        schema_version: SCHEMA,
+        installation_root: root.clone(), profile: profile.clone(), account_id: account,
+        helper_pid: std::process::id(),
+        helper_birth: super::startup_identity::process_birth(std::process::id())?
+            .context("identity helper birth unavailable")?,
+    };
+    validate_controller(&request)?;
+    anyhow::ensure!(configured_scope()?.0 == root && account_id(&profile)? == held.account_id,
+        "identity changed during read");
+    write_frame(&mut std::io::stdout().lock(), &held)?;
+    Ok(0)
+}
+
 pub(crate) fn run() -> Result<i32> {
     let request: Acquire = read_frame(&mut std::io::stdin().lock())?;
     validate_controller(&request)?;
@@ -248,10 +271,15 @@ fn describe_acquisition(root: &Path, profile: &Path) -> Result<Held> {
 }
 
 fn account_id(profile: &Path) -> Result<String> {
-    match respire_client_host::identity::host_session_user_of_dir(profile, digest)? {
-        Some(user) => Ok(digest(user.as_bytes())),
-        None => Ok(digest(profile.display().to_string().as_bytes())),
+    let identity = respire_app::auth::profile_identity(profile)?;
+    if respire_app::auth::RuntimeLibrary::local_profile_owner(profile)?.is_none() {
+        // Preserve native verification of legacy migrated/unbound claims. A
+        // discovery projection alone cannot replace those launch checks.
+        let source = respire_client_host::identity::host_session_user_of_dir(profile, digest)?
+            .unwrap_or_else(|| profile.display().to_string());
+        anyhow::ensure!(identity == digest(source.as_bytes()), "legacy serving identity changed");
     }
+    Ok(identity)
 }
 
 fn digest(bytes: &[u8]) -> String {

@@ -94,6 +94,12 @@ pub fn pending_invite(profile: &Path, lock: &crate::lock::LibraryLock, account: 
 pub fn owned_members(profile: &Path, lock: &crate::lock::LibraryLock, account: &str) -> Result<Value> {
     ensure!(lock.protects(profile)?, "space ownership changed");
     let mut result = list_space_members(profile)?;
+    if let Some(owner) = crate::auth::RuntimeLibrary::local_profile_owner(profile)? {
+        ensure!(owner == account, "local space owner changed");
+        if !crate::auth::sync_session(profile).is_ok_and(|(_, cloud, _)| cloud == account) {
+            return Ok(result);
+        }
+    }
     if let Some(path) = slot(profile, account)?.filter(|s| s.account_login) {
         let items = result["members"].as_array_mut().context("invalid member list")?;
         for row in remaining(&path.path, profile, account)? { items.push(serde_json::to_value(row.view())?); }

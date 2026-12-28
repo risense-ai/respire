@@ -169,16 +169,8 @@ fn account_identity() -> String {
     profile_identity(&data_dir).unwrap_or_default()
 }
 
-// Match the host's account hint. Authorization uses the selected library and
-// verified session separately, so unreadable cloud state permits local use.
 pub(crate) fn profile_identity(profile: &std::path::Path) -> Option<String> {
-    let account = respire_app::service::session_user_of_dir(profile);
-    let source = if account.is_empty() {
-        profile.canonicalize().ok()?.display().to_string()
-    } else {
-        account
-    };
-    Some(sha256_hex(source.as_bytes()))
+    respire_app::auth::profile_identity(profile).ok()
 }
 
 /// Version string this serving process reports in RPC replies and health.
@@ -437,13 +429,6 @@ pub(crate) fn admitted_list() -> Value {
             })
             .collect(),
     )
-}
-
-fn unfinished_admitted() -> Vec<Admitted> {
-    ADMISSIONS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
 }
 
 fn busy_background() -> Vec<&'static str> {

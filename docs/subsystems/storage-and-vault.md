@@ -55,9 +55,27 @@ local REST scope, operation receipt or terminal SSE event. [Migrated-child cases
 and [HTTP cases](../../apps/runtime/crates/commands/src/runtime_http/v1/operations/sync_child_tests.rs)
 cover this draft. Readiness and selection-route qualification remain with
 #400/#403. Independent prerequisite and integration gates remain open.
-Legacy discovery hints and native expected-account reconciliation remain a
-separate follow-up, including corrupt sessions and fresh owner `local`.
-This migrated-child draft does not enable binding fresh children owned by `local`.
+Fresh children retain their verified parent owner, including `local`, across
+cloud login, logout and unreadable cloud sessions. Explicit HTTP binding still
+requires the exact active child and verified destination account. Discovery,
+durable endpoints, startup exclusion and Client2 expected-owner checks share
+Runtime's verified library identity; native identity reads issue no grant.
+Account-transaction expected-account checks remain cloud-account checks, with
+the existing session revision, private parent, image and one-shot grant fences.
+Native soft logout journals the cloud identity under the existing local owner
+lock and identity fence, clears cloud credentials and retains local REST scope.
+
+The standalone [owned-child fixture](../../test-cases/fixtures/db/owned-child-bind.mjs)
+creates a fresh library and alpha/beta entirely through HTTP. It checks explicit
+alpha binding, encrypted head capture, unchanged device history, parent/beta
+isolation, late replies after selection/logout, 401 expiry, readable operation
+receipts/SSE and local data, stable identity and corrupt-session cold restart.
+Client2's opt-in `TestRealRuntimeLocalLibraryIdentity` exercises the pinned native
+identity read, Held completion, wrong expected-account/image rejection and
+production stop/restart. These are local draft observations, not Preview
+qualification or an integration approval. Combined-candidate and cross-platform
+qualification must rerun after the prerequisite gate. CLI account/key maintenance
+identity comparisons and live cloud interoperability are outside this receipt.
 
 ### Preview external SQL readers
 

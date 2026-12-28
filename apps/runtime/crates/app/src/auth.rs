@@ -445,3 +445,5 @@ include!("auth/authorization.rs");
 mod tests;
 #[cfg(test)]
 mod golden_tests;
+mod profile_identity;
+pub use profile_identity::profile_identity;

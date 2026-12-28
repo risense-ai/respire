@@ -27,6 +27,17 @@ pub(super) struct Held {
     pub helper_birth: String,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProfileIdentity {
+    pub schema_version: u32,
+    pub installation_root: PathBuf,
+    pub profile: PathBuf,
+    pub account_id: String,
+    pub helper_pid: u32,
+    pub helper_birth: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Endpoint {

@@ -127,6 +127,11 @@ fn should_detach_console(
 }
 
 fn run(boot_token: Option<String>) -> Result<i32> {
+    if std::env::args().nth(1).as_deref() == Some("--profile-identity-internal") {
+        anyhow::ensure!(boot_token.is_none() && std::env::args_os().count() == 2,
+            "identity read accepts no boot token or public arguments");
+        return startup_control::read_identity();
+    }
     if std::env::args().nth(1).as_deref() == Some("--host-soft-logout-internal") {
         anyhow::ensure!(boot_token.is_none() && std::env::args_os().count() == 2, "invalid native logout invocation");
         return native_soft_logout();

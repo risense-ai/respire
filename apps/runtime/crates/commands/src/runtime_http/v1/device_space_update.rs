@@ -66,6 +66,10 @@ fn original_unavailable() -> Problem {
 }
 
 fn verify_original(ctx: &rest_dispatch::LibraryContext<'_>) -> V1Result<()> {
+    if let Some(scope) = ctx.library.local_scope() {
+        ctx.store.verified_store_owner(scope).map_err(|_| original_unavailable())?;
+        return Ok(());
+    }
     if reads::space_id(ctx)? != "main" || respire_app::sync::remote_configured() {
         return Err(original_unavailable());
     }

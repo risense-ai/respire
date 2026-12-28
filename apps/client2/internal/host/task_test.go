@@ -16,6 +16,9 @@ import (
 
 // The copied test executable exercises the real host process boundary without a reset service.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "--profile-identity-internal" {
+		os.Exit(profileIdentityFixture())
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--startup-control-internal" {
 		os.Exit(startupControlFixture())
 	}

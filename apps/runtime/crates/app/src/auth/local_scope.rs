@@ -91,6 +91,10 @@ impl LocalParent {
         if service::data_dir().canonicalize()? != profile {
             return Ok(None);
         }
+        Self::verified(profile)
+    }
+
+    fn verified(profile: &Path) -> Result<Option<Self>> {
         let Some((parent, _)) = Self::load(profile)? else {
             return Ok(None);
         };
@@ -136,6 +140,31 @@ impl LocalParent {
 }
 
 impl RuntimeLibrary<'_> {
+    /// Resolve the persisted owner independently of cloud session material.
+    /// A damaged receipt must never fall back to a session or path identity.
+    pub fn local_profile_owner(profile: &Path) -> Result<Option<String>> {
+        ensure!(!crate::migration::preview::pending_at(&service::main_data_dir().canonicalize()?)?,
+            "Preview migration is pending");
+        Ok(LocalParent::verified(profile)?.map(|parent| parent.scope.owner))
+    }
+
+    pub(crate) fn with_local_sync_store<T>(profile: &Path,
+        run: impl FnOnce(&LocalStore, &StoreScope) -> Result<T>) -> Result<T> {
+        let parent = LocalParent::verified(profile)?.context("missing local authority")?;
+        let (_, active) = LocalParent::load(profile)?.context("missing local authority")?;
+        if let Some(raw) = active {
+            super::device_spaces::with_device_space_reader(&parent.library(),
+                &parent.scope.installation, &raw, || true, |store| {
+                    let database = store.database_path().context("missing child database")?;
+                    let scope = parent.child(&raw, database.parent().context("missing child directory")?);
+                    run(store, &scope)
+                }, LocalStore::open_read_only, false)?.context("active child unavailable")?
+        } else {
+            let store = LocalStore::open_read_only(&parent.scope.database)?;
+            run(&store, &parent.scope)
+        }
+    }
+
     /// Resolve the active local authority while retaining its existing receipt
     /// and lease. Call again at every dispatch; never retain a child connection.
     pub fn with_selected_local_store<T>(

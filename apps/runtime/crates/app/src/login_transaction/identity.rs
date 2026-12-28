@@ -219,6 +219,16 @@ pub fn control_identity_write(ownership: &AuthOwnership, id: &str, key: &str,
 }
 
 /// Journal the local half of a soft logout under the serving dispatcher's library lock.
+pub fn serving_logout_identity(profile: &Path, revision: &[u8; 32]) -> Result<HostAuthIdentity> {
+    let root = crate::service::main_data_dir().canonicalize()?;
+    ensure!(crate::service::data_dir().canonicalize()? == profile, "logout profile changed");
+    let bytes = read_original(profile)?.context("logout session missing")?;
+    ensure!(digest(&bytes) == hex::encode(revision), "logout session changed");
+    let identity = super::preview_identity(&root, profile, &bytes)?;
+    ensure!(matches!(identity, HostAuthIdentity::Bound { .. }), "logout requires a cloud account");
+    Ok(identity)
+}
+
 /// The caller owns native request admission and must quiesce store users before calling.
 pub fn serving_soft_logout(held: &crate::lock::LibraryLock, id: &str, key: &str,
     params: &HostIdentityWriteParams) -> Result<HostIdentityWriteResult> {

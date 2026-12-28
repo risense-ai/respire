@@ -80,6 +80,8 @@ impl Transition {
         };
         *slot = Some(store);
         StoreState::Structured.publish();
+        rpc_serve::advance_generation(crate::rpc_worker::sync_generation())
+            .map_err(|_| transport::unavailable())?;
         rpc_serve::context_changed();
         Ok(())
     }

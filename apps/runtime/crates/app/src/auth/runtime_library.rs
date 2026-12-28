@@ -151,14 +151,14 @@ pub(crate) fn sync_parent(profile: &std::path::Path) -> Result<crate::transport:
 }
 
 pub fn sync_readiness(profile: &std::path::Path) -> Result<&'static str> {
-    let scope = sync_parent(profile)?;
-    let store = LocalStore::open_read_only(&scope.database)?;
-    let Some((account, address)) = store.sync_destination(&scope)? else { return Ok("unbound") };
-    if sync_session(profile).is_ok_and(|(_, owner, config)| owner == account && config.address == address) {
-        Ok("ready")
-    } else {
-        Ok("locked")
-    }
+    RuntimeLibrary::with_local_sync_store(profile, |store, scope| {
+        let Some((account, address)) = store.sync_destination(scope)? else { return Ok("unbound") };
+        if sync_session(profile).is_ok_and(|(_, owner, config)| owner == account && config.address == address) {
+            Ok("ready")
+        } else {
+            Ok("locked")
+        }
+    })
 }
 
 /// Read routing credentials from the exact snapshot verified against the vault.

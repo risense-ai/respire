@@ -243,33 +243,6 @@ func startupScopePath(path string) (string, error) {
 	}
 }
 
-// This projects the expected account only. Runtime validates unbound and migrated
-// session claims and their receipts before issuing Held; Go grants no authority.
-func startupProfileAccount(profile string) (string, error) {
-	raw, err := readCredentialConfig(filepath.Join(profile, "session.json"), controlFrameLimit)
-	if errors.Is(err, os.ErrNotExist) {
-		return controlDigest([]byte(profile)), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	defer clear(raw)
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return "", errors.New("Invalid startup session object")
-	}
-	if value, present := fields["user"]; present {
-		var user *string
-		if json.Unmarshal(value, &user) != nil || user == nil {
-			return "", errors.New("Invalid startup session user")
-		}
-		if *user != "" {
-			return controlDigest([]byte(*user)), nil
-		}
-	}
-	return controlDigest([]byte(profile)), nil
-}
-
 func (m *Manager) startupScope() (root, profile, account string, err error) {
 	root, err = startupScopePath(m.DataRoot)
 	if err != nil {
@@ -293,7 +266,7 @@ func (m *Manager) startupScope() (root, profile, account string, err error) {
 	if err != nil {
 		return
 	}
-	account, err = startupProfileAccount(profile)
+	account, err = m.selectedProfileAccount(profile)
 	if err != nil {
 		return "", "", "", err
 	}
