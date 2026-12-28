@@ -30,13 +30,23 @@ Its deterministic proof and lease values are deliberately synthetic and must nev
 be used against a production Runtime. HTTP previews use a monotonic clock;
 direct fixture tests advance a deterministic clock explicitly.
 
-All 90 canonical method/templates are exercised through the HTTP adapter by the parity suite. Tests
+All 92 canonical method/templates are exercised through the HTTP adapter by the parity suite. Tests
 read `contracts/runtime-api/openapi.yaml` directly and check exact coverage,
 request schemas, success/problem status and media mappings, response schemas,
 and typed SSE `OperationEvent` frames. The small test-only parser supports the
 canonical document's current schema syntax; it is not a general YAML or
 JSON Schema implementation. Unsupported mapping syntax fails assertions.
 No contract copy or root dependency manifest is needed.
+
+Local library create/migrate default to initialized-state refusal, including the
+empty scenario. Row counts never determine initialization. HTTP tests explicitly
+configure `server({libraryStates: {empty: {local: "uninitialized"}}})` for fresh
+admission or `{local: "locked", migrationCredentials: true}` for synthetic
+legacy admission. Authenticated health supplies the exact synthetic destination
+and readiness; a successful transition changes readiness and destination generation.
+Migration credentials are a test-owned boolean, never real factors. These fixtures
+exercise admission and preserve their existing notes, diary and scope; they do not
+prove Runtime conversion, SQLite backup, key verification or integration acceptance.
 
 The engine is `fixture.js`. The HTTP adapter installs `fixture-business.mjs`
 through the engine's `extend` option, sharing the same memories, tombstones,

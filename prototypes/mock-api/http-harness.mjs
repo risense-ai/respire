@@ -4,8 +4,8 @@ import {server} from "./server.mjs";
 
 export const local = {authorization:"Bearer synthetic-preview-only","content-type":"application/json"};
 export const proofHeaders = challenge => ({"x-respire-handshake-proof":"synthetic-owner-proof-" + challenge});
-export function harness(interval = 2) {
-  const app = server({interval});
+export function harness(interval = 2, options = {}) {
+  const app = server({...options,interval});
   app.address = ()=>({port:4173});
   async function call(method,url,body,headers = local) {
     const bytes = body === undefined ? [] : [Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body))];

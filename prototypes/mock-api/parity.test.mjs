@@ -59,7 +59,9 @@ const cases = [
   ["GET /v1/sessions/import/preview",200], ["GET /v1/sessions/import/targets",200],
   ["POST /v1/sessions/import/apply",200,{}],
   ["POST /v1/organize/resort/preview",200,{ops:[{id:"note-3",parent:"note-1"}]}],
-  ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}]
+  ["POST /v1/organize/resort/apply",200,{ops:[{id:"note-3",parent:"note-1"}]}],
+  ["POST /v1/library/create",409,{instance_id:"preview",generation:0,data_dir:"fixture://multi-account/library"}],
+  ["POST /v1/library/migrate",409,{instance_id:"preview",generation:0,data_dir:"fixture://multi-account/library"}]
 ];
 async function issueProof(h,scenario = "multi-account") {
   const response = await h.call("POST","/preview/owner-challenge?scenario="+scenario,{});
@@ -88,9 +90,9 @@ function check(key,response) {
     if (response.status >= 400) assert.equal(data.status,response.status);
   }
 }
-test("canonical parity is exactly 90 methods with no missing or extra templates",()=>{
-  assert.equal(methods.size,90);
-  assert.equal(cases.length,90);
+test("canonical parity is exactly 92 methods with no missing or extra templates",()=>{
+  assert.equal(methods.size,92);
+  assert.equal(cases.length,92);
   assert.deepEqual(cases.map(c=>c[0]).sort(),[...methods.keys()].sort());
   assert.throws(()=>validate({items:[{id:"bad"}]},schemas.AccessGrantListResponse));
   assert.throws(()=>validate({event:"unknown",data:{}},schemas.OperationEvent));

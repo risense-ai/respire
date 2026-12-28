@@ -4,10 +4,20 @@ import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import "./fixture.js";
 import {extendFixture} from "./fixture-business.mjs";
+import {libraryFixture} from "./fixture-library.mjs";
 
 const {create, scenarios, problem} = globalThis.RespireFixture;
-export function server({interval = 700} = {}) {
-  const fixtures = new Map(scenarios.map(name => [name, create(name,{now:()=>performance.now()/1000,extend:extendFixture})]));
+export function server({interval = 700, libraryStates = {}} = {}) {
+  const libraries = new Map();
+  const fixtures = new Map(scenarios.map(name => {
+    const library = libraryFixture(libraryStates[name],name,()=>fixture.scope(),problem);
+    const fixture = create(name,{now:()=>performance.now()/1000,extend:state=>{
+      const business = extendFixture(state);
+      return context=>library.route(context) ?? business(context);
+    }});
+    libraries.set(name,library);
+    return [name,fixture];
+  }));
   const jobs = new Map();
   const timers = new Set();
   function watch(name, id) {
@@ -92,7 +102,10 @@ export function server({interval = 700} = {}) {
           if (!body || typeof body !== "object" || Array.isArray(body)) problem(400,"invalid_body","Expected a JSON object.");
         }
       }
-      const {status,data,media} = fixture.request(req.method,req.url,body,req.headers);
+      const result = fixture.request(req.method,req.url,body,req.headers);
+      const {status,media} = result;
+      const data = req.method === "GET" && path === "/v1/health"
+        ? libraries.get(name).health(result.data,req.headers) : result.data;
       res.setHeader("X-Preview-Scope",String(fixture.scope().generation));
       if (data?.operation_id && data.status === "running") watch(name,data.operation_id);
       if (status === 204) res.writeHead(status).end();
