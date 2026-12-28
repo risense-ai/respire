@@ -74,4 +74,4 @@ node --test test-cases/fixtures/db/perf/verify.test.mjs
 node test-cases/fixtures/db/perf/verify.test.mjs --gate
 ~~~
 
-The verifier recomputes the frozen limits from the checked-in records. The final command separately enforces the warm-poll gate and is expected to exit nonzero on this baseline. Compare new PERF365 lines in a separate file and keep the original receipt immutable.
+The verifier recomputes the frozen limits from the checked-in records. The final command is the historical whole-request zero-I/O diagnostic and is expected to exit nonzero on this baseline. Per the accepted #365 baseline decision, the snapshot budget requires zero additional I/O over an identical live authority-only control. Keep current authorization checks and report their cost separately. Compare new PERF365 lines in a separate file and keep the original receipt immutable.
