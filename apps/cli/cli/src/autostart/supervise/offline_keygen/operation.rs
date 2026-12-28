@@ -45,10 +45,7 @@ pub(crate) fn keygen(operation: Option<&str>, force: bool, no_keyring: bool) -> 
             let manifest=crate::runtime_fetch::read_manifest()?.context("offline keygen Runtime manifest missing")?;
             let registration=super::super::read_registration(&root)?;
             let managed=registration.as_ref().filter(|config| config.enabled && !config.manually_stopped);
-            let account=match control::identity(&profile)? {
-                HostAuthIdentity::Bound { account_id, .. } => account_id,
-                _ => hash(profile.display().to_string().as_bytes()),
-            };
+            let account=control::serving_account(&profile)?;
             super::launch_authorization::model_control::verify_model_owner(owner,&root,&profile,managed,&binary,&manifest,Some(&account))?;
         }
         let mut saved_record=None;
@@ -119,7 +116,7 @@ pub(crate) fn keygen(operation: Option<&str>, force: bool, no_keyring: bool) -> 
         "offline keygen committed identity changed");
     let secret=result.super_password.filter(|s| !s.is_empty()).context("offline keygen recovery material missing")?;
     if material.as_ref().is_some_and(|item| item.keyring_backend == "env") {
-        eprintln!("INFO headless mode (keyring_backend=env): save the recovery code below and set RSRS_SUPER or RSRS_SUPER_FILE before starting Runtime");
+        eprintln!("INFO headless mode (keyring_backend=env): save the recovery code below and set RSRS_SUPER or RSRS_SUPER_FILE for cloud credential unlock or sync; encrypted legacy libraries also require credentials for local use");
     }
     record.session_sha256=Some(session); record.stage=Stage::Committed;
     update_marker(&mut record,&mut maintenance)?; save(&record,&mut digest)?;

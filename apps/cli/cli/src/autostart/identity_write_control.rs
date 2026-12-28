@@ -131,7 +131,7 @@ fn control_write(operation: HostIdentityWriteOperation) -> Result<HostIdentityWr
     }
     if let Some(owner) = owner.as_ref() {
         super::model_control::verify_model_owner(owner, &root, &profile, managed, &binary, &manifest,
-            Some(&account(&expected, &profile)))?;
+            Some(&super::control::serving_account(&profile)?))?;
     }
     let (mut original, mut digest, mut maintenance) = if let Some((original, digest)) = saved {
         let canonical = |value: &str| uuid::Uuid::parse_str(value)
@@ -206,7 +206,7 @@ fn control_write(operation: HostIdentityWriteOperation) -> Result<HostIdentityWr
         let verified_owner = || -> Result<crate::net_rpc::Health> {
             let restored = crate::rpc::probe_runtime()?.context("identity owner did not resume")?;
             super::model_control::verify_model_owner(&restored, &root, &profile, managed, &binary, &manifest,
-                Some(&account(&receipt.identity, &profile)))?;
+                Some(&super::control::serving_account(&profile)?))?;
             Ok(restored)
         };
         let mut logout_restart = None;
@@ -214,7 +214,7 @@ fn control_write(operation: HostIdentityWriteOperation) -> Result<HostIdentityWr
             maintenance.start_account_runtime_with_expectation(restoration_expectation(&receipt)?)?;
             let restored = verified_owner()?;
             if matches!(original.operation, HostIdentityWriteOperation::Logout { full: true }) {
-                anyhow::ensure!(!restored.store_ready, "full logout reopened the store without a session");
+                restoration_expectation(&receipt)?.confirm_credentials(&restored)?;
             } else {
                 anyhow::ensure!(!original.store_ready || restored.store_ready, "identity owner store readiness was not restored");
             }
@@ -301,11 +301,6 @@ impl LogoutRestartV1 {
             "logout operation or restored Runtime changed before maintenance completion");
         Ok(())
     }
-}
-
-fn account(identity: &HostAuthIdentity, profile: &Path) -> String {
-    match identity { HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => super::hash(profile.display().to_string().as_bytes()) }
 }
 
 fn unchanged(original: &Original, expected: &HostAuthIdentity, binary: &Path,

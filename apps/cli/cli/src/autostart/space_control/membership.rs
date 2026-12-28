@@ -111,7 +111,7 @@ fn control_write(operation: HostSpaceOperation, invite_code: Option<&str>) -> Re
     }
     if let Some(owner) = owner.as_ref() {
         super::model_control::verify_model_owner(owner, &root, &profile, managed, &binary, &manifest,
-            Some(&account(&expected, &profile)))?;
+            Some(&super::control::serving_account(&profile)?))?;
     }
     let (mut original, mut digest, mut maintenance) = if let Some((original, digest)) = saved {
         let canonical = |value: &str| uuid::Uuid::parse_str(value)
@@ -227,7 +227,7 @@ fn control_write(operation: HostSpaceOperation, invite_code: Option<&str>) -> Re
             maintenance.start_account_runtime()?;
             let restored = crate::rpc::probe_runtime()?.context("identity owner did not resume")?;
             super::model_control::verify_model_owner(&restored, &root, &profile, managed, &binary, &manifest,
-                Some(&account(&receipt.identity, &profile)))?;
+                Some(&super::control::serving_account(&profile)?))?;
             anyhow::ensure!(!original.store_ready || restored.store_ready, "identity owner store readiness was not restored");
         }
         unchanged(&original, &receipt.identity, &binary, &manifest)?;

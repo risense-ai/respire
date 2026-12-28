@@ -40,13 +40,6 @@ fn archive_path(root: &Path, operation_id: &str) -> PathBuf {
         .join(format!("{operation_id}.json"))
 }
 
-fn account(identity: &HostAuthIdentity, profile: &Path) -> String {
-    match identity {
-        HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => crate::launch::hash(profile.display().to_string().as_bytes()),
-    }
-}
-
 fn target_identity_matches(receipt: &HostKeyResult) -> bool {
     let HostKeyOperation::Fivekeys { addr, user, .. } = &receipt.operation else {
         return false;
@@ -141,6 +134,7 @@ fn verify_owner(
     image: &VerifiedRuntime,
     expected: &HostAuthIdentity,
 ) -> Result<()> {
+    anyhow::ensure!(&crate::identity(profile)? == expected, "key owner cloud identity changed");
     respire_commands::net_rpc::request_scope(health)?;
     let registration = host.inspect_registration(root)?;
     let managed_id = match &registration {
@@ -159,7 +153,7 @@ fn verify_owner(
     };
     anyhow::ensure!(
         health.managed_id.as_deref() == managed_id
-            && health.account_id == account(expected, profile)
+            && health.account_id == image.serving_account(root, profile)?
             && Path::new(&health.installation_root).canonicalize()? == root
             && health.installation_id == crate::launch::hash(root.display().to_string().as_bytes())
             && Path::new(&health.data_dir).canonicalize()? == profile
@@ -174,7 +168,8 @@ fn verify_owner(
         "key owner differs from the installed Runtime, account, profile or registration"
     );
     anyhow::ensure!(
-        respire_commands::net_rpc::runtime_process_identity(health.pid)? == process,
+        respire_commands::net_rpc::runtime_process_identity(health.pid)? == process
+            && &crate::identity(profile)? == expected,
         "key owner changed during verification"
     );
     Ok(())

@@ -122,10 +122,7 @@ impl CliHost {
             return Ok(());
         }
         let (binary, manifest) = model_control::installed_model_runtime()?;
-        let expected_account = match identity {
-            HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-            _ => super::hash(profile.display().to_string().as_bytes()),
-        };
+        let expected_account = control::serving_account(profile)?;
         let owner = self
             .probe_runtime()?
             .context("verified account owner disappeared before handoff")?;

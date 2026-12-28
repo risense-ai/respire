@@ -330,14 +330,15 @@ fn model_account_read_is_metadata_only_and_rejects_invalid_sessions() -> Result<
         assert!(install_catalog(&root, Some(&foreign)).is_err());
         assert!(!root.join("engines").exists());
     }
-    assert_eq!(account(&profile)?, None);
+    assert!(matches!(super::super::control::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent));
     fs::write(
         profile.join("session.json"),
         br#"{"user":"synthetic-model-user"}"#,
     )?;
-    assert_eq!(account(&profile)?, Some(hash(b"synthetic-model-user")));
+    assert!(matches!(super::super::control::identity(&profile)?, respire_protocol::HostAuthIdentity::Bound { account_id, session_sha256 }
+        if account_id == hash(b"synthetic-model-user") && session_sha256.len() == 64));
     fs::write(profile.join("session.json"), b"invalid JSON")?;
-    assert!(account(&profile).is_err());
+    assert!(super::super::control::identity(&profile).is_err());
     #[cfg(not(windows))]
     {
         assert!(install_catalog(&profile, None)?.is_empty());

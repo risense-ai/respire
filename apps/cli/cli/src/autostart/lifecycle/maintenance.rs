@@ -408,11 +408,7 @@ impl Maintenance {
                 "completed maintenance installation changed before compatibility handoff");
             if let Some(health) = crate::rpc::probe_runtime()? {
                 let profile = respire_client_host::config::control_roots()?.1.canonicalize()?;
-                let identity = super::supervise::handoff_identity(&profile)?;
-                let account = match identity {
-                    respire_protocol::host_control::HostAuthIdentity::Bound { account_id, .. } => account_id,
-                    _ => hash(profile.display().to_string().as_bytes()),
-                };
+                let account = super::supervise::serving_account(&profile)?;
                 let (binary, manifest) = super::supervise::installed_model_runtime()?;
                 super::supervise::verify_model_owner(&health, root, &profile, None,
                     &binary, &manifest, Some(&account))?;

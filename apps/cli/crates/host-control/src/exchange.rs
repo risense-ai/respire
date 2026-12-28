@@ -26,10 +26,37 @@ pub(crate) fn exchange_control(
     for bytes in [serde_json::to_vec(grant)?, serde_json::to_vec(request)?] {
         append_request_frame(&mut frames, &bytes)?;
     }
+    exchange_helper(
+        binary,
+        "--host-control-internal",
+        frames,
+        deadline,
+        |input, output| {
+            let response: RpcResponse<ResultEnvelope> =
+                respire_client_host::host_credentials::read_control_response(input, output)?;
+            let exit = response.exit;
+            Ok((response, exit))
+        },
+        |response, pid, _| validate(response, pid),
+    )
+}
+
+/// One owned helper, bounded pipe exchange, exact exit and joined I/O worker.
+/// Fixed reads and credential-bearing controls share the same cleanup owner.
+pub(crate) fn exchange_helper<T: Send + 'static, U>(
+    binary: &Path,
+    option: &str,
+    frames: Vec<u8>,
+    deadline: Instant,
+    read: impl FnOnce(&mut std::process::ChildStdin, &mut std::process::ChildStdout) -> Result<(T, i32)>
+        + Send
+        + 'static,
+    validate: impl FnOnce(T, u32, &str) -> Result<U>,
+) -> Result<U> {
     anyhow::ensure!(Instant::now() < deadline, "host control deadline exceeded");
     let mut command = Command::new(&binary);
     command
-        .arg("--host-control-internal")
+        .arg(option)
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("RSRS_RUNTIME_BOOT_TOKEN");
@@ -38,7 +65,9 @@ pub(crate) fn exchange_control(
     let (sender, receiver) = std::sync::mpsc::channel();
     let (input_sender, input_receiver) = std::sync::mpsc::channel();
     let mut worker = None;
-    let outcome = (|| -> Result<ResultEnvelope> {
+    let outcome = (|| -> Result<U> {
+        let birth = crate::launch::process_birth(child.id())?
+            .context("control helper exited before exchange")?;
         let mut input = child
             .stdin
             .take()
@@ -51,17 +80,18 @@ pub(crate) fn exchange_control(
             std::thread::Builder::new()
                 .name("host-control-io".into())
                 .spawn(move || {
-                    let response = (|| -> Result<RpcResponse<ResultEnvelope>> {
+                    let response = (|| -> Result<(T, i32)> {
                         let written = input.write_all(&frames).and_then(|()| input.flush());
                         written.context("host control request write failed")?;
-                        let response = respire_client_host::host_credentials::read_control_response(
-                            &mut input, &mut output,
-                        )?;
+                        let response = read(&mut input, &mut output)?;
                         input_sender.send(input).map_err(|_| {
                             anyhow::anyhow!("host control input owner was released")
                         })?;
                         let mut extra = [0u8; 1];
-                        anyhow::ensure!(output.read(&mut extra)? == 0, "extra host control response bytes");
+                        anyhow::ensure!(
+                            output.read(&mut extra)? == 0,
+                            "extra host control response bytes"
+                        );
                         Ok(response)
                     })();
                     let _ = sender.send(response);
@@ -74,9 +104,8 @@ pub(crate) fn exchange_control(
             Instant::now() < deadline,
             "host control response deadline exceeded"
         );
-        let response = response?;
-        let expected_exit = response.exit;
-        let envelope = validate(response, child.id())?;
+        let (response, expected_exit) = response?;
+        let envelope = validate(response, child.id(), &birth)?;
         loop {
             anyhow::ensure!(
                 Instant::now() < deadline,
@@ -158,7 +187,7 @@ fn control_exit_confirmed(
     }
 }
 
-fn append_request_frame(frames: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+pub(crate) fn append_request_frame(frames: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
     anyhow::ensure!(
         !bytes.is_empty() && bytes.len() <= HOST_CONTROL_MAX_FRAME_BYTES,
         "host control request frame exceeds the protocol limit"
@@ -168,22 +197,30 @@ fn append_request_frame(frames: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read_response(output: &mut impl Read) -> Result<RpcResponse<ResultEnvelope>> {
+pub(crate) fn read_frame<T: serde::de::DeserializeOwned>(
+    output: &mut impl Read,
+    limit: usize,
+) -> Result<T> {
     let mut length = [0u8; 4];
     output
         .read_exact(&mut length)
         .context("missing host control response frame")?;
     let length = u32::from_be_bytes(length) as usize;
     anyhow::ensure!(
-        length > 0 && length <= HOST_CONTROL_MAX_FRAME_BYTES,
+        length > 0 && length <= limit,
         "invalid host control response frame size"
     );
     let mut bytes = vec![0u8; length];
     output
         .read_exact(&mut bytes)
         .context("incomplete host control response frame")?;
-    let response = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("invalid host control response JSON"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("invalid host control response JSON"))
+}
+
+#[cfg(test)]
+fn read_response(output: &mut impl Read) -> Result<RpcResponse<ResultEnvelope>> {
+    let response = read_frame(output, HOST_CONTROL_MAX_FRAME_BYTES)?;
     let mut extra = [0u8; 1];
     anyhow::ensure!(
         output.read(&mut extra)? == 0,

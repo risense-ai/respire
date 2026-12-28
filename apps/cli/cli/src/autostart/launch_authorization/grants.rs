@@ -6,7 +6,7 @@ fn prepare_grant(
     port: u16,
 ) -> Result<(serde_json::Value, String)> {
     let maintenance = lifecycle::launch_maintenance_binding(profile, managed_id)?;
-    let account_id = hash(account_identity_source(profile)?.as_bytes());
+    let account_id = control::serving_account(profile)?;
     prepare_grant_for_identity(binary, root, profile, managed_id, port, &account_id, maintenance)
 }
 
@@ -45,6 +45,7 @@ pub(crate) fn prepare_grant_for_identity(
             "managed launch registration is missing"
         );
     }
+    anyhow::ensure!(account_id == control::serving_account(profile)?, "serving identity changed before grant");
     build_grant(binary, root, profile, managed_id, port, account_id, maintenance, registration.as_ref())
 }
 
@@ -81,6 +82,7 @@ pub(super) fn prepare_login_recovery_status_grant(
     if let Some(config) = registration.as_ref() {
         lifecycle::owned(config)?;
     }
+    anyhow::ensure!(account_id == control::serving_account(profile)?, "recovery serving identity changed");
     let (grant, _) = build_grant(binary, root, profile, None, port, account_id, None, registration.as_ref())?;
     Ok(grant)
 }
@@ -159,10 +161,7 @@ pub(super) fn control_memory_revision() -> Result<ResultEnvelope> {
     let expected_account_id = respire_client_host::identity::host_session_user_of_dir(&profile, hash)?
         .map(|user| hash(user.as_bytes()));
     anyhow::ensure!(
-        grant.account_id
-            == expected_account_id
-                .clone()
-                .unwrap_or_else(|| hash(profile.display().to_string().as_bytes())),
+        grant.account_id == control::serving_account(&profile)?,
         "host control account changed while preparing authorization"
     );
     let params = HostControlParams {

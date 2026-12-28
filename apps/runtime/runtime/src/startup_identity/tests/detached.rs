@@ -269,7 +269,11 @@ pub(super) fn run() -> Result<()> {
     };
     let mut after_logout = context.clone();
     after_logout.account_id = hash(context.profile.display().to_string().as_bytes());
-    validate_identity_write_context(&context, &launched, &after_logout, &receipt)?;
+    validate_identity_write_context(&context, &launched, &after_logout, &receipt, |_| Ok(after_logout.account_id.clone()))?;
+    let cloud = respire_protocol::HostAuthIdentity::Bound {
+        account_id: hash(b"synthetic-independent-cloud"), session_sha256: "c".repeat(64),
+    };
+    validate_identity_write_context(&context, &cloud, &context, &receipt, |_| Ok(context.account_id.clone()))?;
     for field in ["root", "profile", "account", "generation", "image", "digest", "port"] {
         let mut foreign = after_logout.clone();
         match field {
@@ -282,21 +286,21 @@ pub(super) fn run() -> Result<()> {
             "port" => foreign.port += 1,
             _ => unreachable!("fixed launch context field"),
         }
-        assert!(validate_identity_write_context(&context, &launched, &foreign, &receipt).is_err(), "{field}");
+        assert!(validate_identity_write_context(&context, &launched, &foreign, &receipt, |_| Ok(after_logout.account_id.clone())).is_err(), "{field}");
     }
     receipt.operation = HostIdentityWriteOperation::SessionRevoke { session_id: auth.id.clone() };
-    assert!(validate_identity_write_context(&context, &launched, &after_logout, &receipt).is_err());
+    assert!(validate_identity_write_context(&context, &launched, &after_logout, &receipt, |_| Ok(after_logout.account_id.clone())).is_err());
     receipt.operation = HostIdentityWriteOperation::Logout { full: true };
     receipt.path = context.root.join("foreign-session.json");
-    assert!(validate_identity_write_context(&context, &launched, &after_logout, &receipt).is_err());
+    assert!(validate_identity_write_context(&context, &launched, &after_logout, &receipt, |_| Ok(after_logout.account_id.clone())).is_err());
     receipt.path = context.profile.join("session.json");
     receipt.identity = launched.clone();
     receipt.session_sha256 = Some("c".repeat(64));
-    assert!(validate_identity_write_context(&context, &launched, &context, &receipt).is_err());
+    assert!(validate_identity_write_context(&context, &launched, &context, &receipt, |_| Ok(context.account_id.clone())).is_err());
     receipt.operation = HostIdentityWriteOperation::Logout { full: false };
-    validate_identity_write_context(&context, &launched, &context, &receipt)?;
+    validate_identity_write_context(&context, &launched, &context, &receipt, |_| Ok(context.account_id.clone()))?;
     receipt.session_sha256 = None;
-    assert!(validate_identity_write_context(&context, &launched, &context, &receipt).is_err());
+    assert!(validate_identity_write_context(&context, &launched, &context, &receipt, |_| Ok(context.account_id.clone())).is_err());
     use respire_protocol::key_control::{HostKeyOperation, HostKeyOutcome, HostKeyResult};
     let mut key_receipt = HostKeyResult { operation_id: auth.id.clone(), fingerprint: "e".repeat(64),
         operation: HostKeyOperation::Fivekeys { addr: String::new(), user: "fivekeys-fixture".into(),
@@ -309,8 +313,8 @@ pub(super) fn run() -> Result<()> {
     let mut target = context.clone();
     target.profile = key_receipt.target_profile.clone().context("fivekeys target missing")?;
     target.account_id = hash(b"fivekeys-fixture");
-    validate_key_result_context(&context, &launched, &target, &key_receipt)?;
-    assert!(validate_key_result_context(&context, &launched, &context, &key_receipt).is_err());
+    validate_key_result_context(&context, &launched, &target, &key_receipt, |_| Ok(target.account_id.clone()))?;
+    assert!(validate_key_result_context(&context, &launched, &context, &key_receipt, |_| Ok(target.account_id.clone())).is_err());
     for field in ["root", "profile", "account", "generation", "image", "sha", "port"] {
         let mut foreign = target.clone();
         match field {
@@ -322,26 +326,26 @@ pub(super) fn run() -> Result<()> {
             "sha" => foreign.image_sha256.push('x'),
             _ => foreign.port += 1,
         }
-        assert!(validate_key_result_context(&context, &launched, &foreign, &key_receipt).is_err(), "{field}");
+        assert!(validate_key_result_context(&context, &launched, &foreign, &key_receipt, |_| Ok(target.account_id.clone())).is_err(), "{field}");
     }
     if let HostKeyOperation::Fivekeys { user, .. } = &mut key_receipt.operation { user.clear(); }
     key_receipt.account_id = None;
     key_receipt.identity = respire_protocol::HostAuthIdentity::Unbound {
         operation_id: key_receipt.operation_id.clone(), session_sha256: "f".repeat(64) };
     target.account_id = hash(target.profile.display().to_string().as_bytes());
-    validate_key_result_context(&context, &launched, &target, &key_receipt)?;
+    validate_key_result_context(&context, &launched, &target, &key_receipt, |_| Ok(target.account_id.clone()))?;
     key_receipt.identity = respire_protocol::HostAuthIdentity::Absent;
-    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt).is_err());
+    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt, |_| Ok(target.account_id.clone())).is_err());
     key_receipt.identity = respire_protocol::HostAuthIdentity::Unbound {
         operation_id: "foreign-operation".into(), session_sha256: "f".repeat(64) };
-    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt).is_err());
+    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt, |_| Ok(target.account_id.clone())).is_err());
     key_receipt.identity = respire_protocol::HostAuthIdentity::Unbound {
         operation_id: key_receipt.operation_id.clone(), session_sha256: "f".repeat(64) };
     if let HostKeyOperation::Fivekeys { addr, .. } = &mut key_receipt.operation {
         *addr = "https://never-contact.invalid".into();
     }
-    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt).is_err());
+    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt, |_| Ok(target.account_id.clone())).is_err());
     key_receipt.operation = HostKeyOperation::SuperReset { addr: None };
-    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt).is_err());
+    assert!(validate_key_result_context(&context, &launched, &target, &key_receipt, |_| Ok(target.account_id.clone())).is_err());
     Ok(())
 }

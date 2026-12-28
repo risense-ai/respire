@@ -133,15 +133,6 @@ fn recovery_records_are_bounded_read_only_and_keep_the_original_operation() -> R
         assert_eq!(error.to_string(), "identity recovery path is a symlink");
         assert_eq!(std::fs::read(&file)?, bytes);
     }
-    assert_eq!(
-        account(&HostAuthIdentity::Absent, &profile),
-        super::super::hash(profile.display().to_string().as_bytes())
-    );
-    let bound = HostAuthIdentity::Bound {
-        account_id: "synthetic-account".into(),
-        session_sha256: "a".repeat(64),
-    };
-    assert_eq!(account(&bound, &profile), "synthetic-account");
     Ok(())
 }
 

@@ -10,8 +10,7 @@ pub(crate) fn verify_original_target(root:&Path,profile:&Path,identity:&HostAuth
     let manifest=crate::runtime_fetch::read_manifest()?.context("offline keygen Runtime manifest missing")?;
     let registration=super::super::read_registration(root)?;
     let managed=registration.as_ref().filter(|config| config.enabled && !config.manually_stopped);
-    let account=match identity { HostAuthIdentity::Bound {account_id,..} => account_id.clone(),
-        _ => hash(profile.display().to_string().as_bytes()) };
+    let account=control::serving_account(profile)?;
     super::launch_authorization::model_control::verify_model_owner(&health,root,profile,managed,&binary,&manifest,Some(&account))?;
     anyhow::ensure!(health.store_ready == store_ready && health.server == "respire" && !health.instance_id.is_empty(),
         "offline keygen store is not ready");
@@ -34,10 +33,7 @@ fn verify_prepared_owner(record:&Original,health:Option<&crate::net_rpc::Health>
     let manifest=crate::runtime_fetch::read_manifest()?.context("offline keygen Runtime manifest missing")?;
     let registration=super::super::read_registration(&record.root)?;
     let managed=registration.as_ref().filter(|config| config.enabled && !config.manually_stopped);
-    let account=match &record.original_identity {
-        HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => hash(record.profile.display().to_string().as_bytes()),
-    };
+    let account=control::serving_account(&record.profile)?;
     super::launch_authorization::model_control::verify_model_owner(health,&record.root,&record.profile,
         managed,&record.binary,&manifest,Some(&account))
 }

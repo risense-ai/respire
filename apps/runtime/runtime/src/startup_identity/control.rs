@@ -308,12 +308,13 @@ pub(crate) fn verify_key_control_result(
     respire_spawn::verify_control_parent(grant.supervisor_pid)?;
     verify_authority_for_mode(Some(grant), &startup.context, startup.paused_control)?;
     let current = current_context(startup.context.port)?;
-    validate_key_result_context(&startup.context, launched_identity, &current, result)?;
+    validate_key_result_context(&startup.context, launched_identity, &current, result, respire_app::auth::profile_identity)?;
     respire_app::login_transaction::verify_locked_auth_identity(&current.root, &current.profile, &result.identity)
 }
 
 pub(super) fn validate_key_result_context(original: &LaunchContext, launched_identity: &respire_protocol::HostAuthIdentity,
-    current: &LaunchContext, result: &respire_protocol::key_control::HostKeyResult) -> Result<()> {
+    current: &LaunchContext, result: &respire_protocol::key_control::HostKeyResult,
+    serving_account: impl FnOnce(&Path) -> Result<String>) -> Result<()> {
     use respire_protocol::HostAuthIdentity;
     use respire_protocol::key_control::{HostKeyOperation, HostKeyOutcome};
     let mut expected = original.clone();
@@ -347,12 +348,10 @@ pub(super) fn validate_key_result_context(original: &LaunchContext, launched_ide
             } else {
                 anyhow::ensure!(result.identity == *launched_identity, "unpublished fivekeys changed its identity");
             }
-            expected.account_id = match &result.identity {
-                HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-                _ => hash(expected.profile.display().to_string().as_bytes()),
-            };
+
         }
     }
+    expected.account_id = serving_account(&expected.profile)?;
     anyhow::ensure!(*current == expected, "key control changed fields outside its owned target");
     Ok(())
 }
@@ -378,7 +377,7 @@ pub(crate) fn verify_identity_write_result(
         &startup.context.root, &startup.context.profile, &result.identity,
     )?;
     validate_identity_write_context(&startup.context, launched_identity,
-        &current_context(startup.context.port)?, result)
+        &current_context(startup.context.port)?, result, respire_app::auth::profile_identity)
 }
 
 pub(super) fn validate_identity_write_context(
@@ -386,6 +385,7 @@ pub(super) fn validate_identity_write_context(
     launched_identity: &respire_protocol::HostAuthIdentity,
     current: &LaunchContext,
     result: &respire_protocol::identity_write_control::HostIdentityWriteResult,
+    serving_account: impl FnOnce(&Path) -> Result<String>,
 ) -> Result<()> {
     use respire_protocol::HostAuthIdentity;
     use respire_protocol::identity_write_control::{HostIdentityWriteOperation, HostIdentityWriteOutcome};
@@ -415,10 +415,7 @@ pub(super) fn validate_identity_write_context(
             "completed full logout still has a session");
     }
     let mut expected = original.clone();
-    expected.account_id = match &result.identity {
-        respire_protocol::HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => hash(original.profile.display().to_string().as_bytes()),
-    };
+    expected.account_id = serving_account(&original.profile)?;
     anyhow::ensure!(*current == expected,
         "identity write changed more than its owned account identity");
     Ok(())

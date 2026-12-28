@@ -39,6 +39,16 @@ bearer. Older owners retain legacy session and unlock checks.
 MCP checks discovery and policy together on the first frame for each owner
 and rechecks after an error or endpoint change.
 
+Native launch grants and owner checks read the serving account through
+`VerifiedRuntime::serving_account` and Runtime's fixed private identity reader.
+Runtime verifies local library ownership; the host does not infer it from a
+cloud user or an anonymous profile fallback. Cloud account and session digests
+remain independent private-control bindings. The shared helper transport keeps
+its frame bounds, deadline, exact child birth, exit and cleanup checks. During
+owned maintenance an open structured library remains locally ready while
+dispatch and sync stay paused. Startup does not read cloud inputs for that
+library; explicit credential unlock retains its existing validation.
+
 `rsrs mcp` reads framed JSON-RPC on stdio. Tool discovery and calls share the
 same policy; calls reach the existing Runtime client path without spawning
 another CLI process. HTTP integrations send JSON bodies. Installation and

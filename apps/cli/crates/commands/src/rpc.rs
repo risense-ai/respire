@@ -53,6 +53,8 @@ pub struct Health {
     pub rpc: Value,
     #[serde(default)]
     pub store_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_complete: Option<bool>,
     #[serde(default)]
     pub lan_enabled: bool,
     #[serde(default)]

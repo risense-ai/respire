@@ -62,11 +62,6 @@ impl Original {
 
 include!("space_control/membership.rs");
 
-fn account(identity: &HostAuthIdentity, profile: &Path) -> String {
-    match identity { HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => super::hash(profile.display().to_string().as_bytes()) }
-}
-
 fn unchanged(original: &Original, expected: &HostAuthIdentity, binary: &Path,
     manifest: &crate::runtime_fetch::ManagedManifest) -> Result<()> {
     let (root, profile) = respire_client_host::config::control_roots()?;

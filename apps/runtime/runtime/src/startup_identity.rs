@@ -176,7 +176,8 @@ pub(crate) fn verify_cold_keygen_launch(
     let context = current_context(respire_commands::net_rpc::rpc_port())?;
     anyhow::ensure!(
         grant.maintenance.is_none() && grant.managed_id.is_none()
-            && context.account_id == hash(context.profile.display().to_string().as_bytes()),
+            && !matches!(respire_client_host::identity::auth_session_identity(&context.profile, hash)?,
+                respire_client_host::identity::AuthSessionIdentity::Bound { .. }),
         "cold keygen requires an unbound, unmanaged profile"
     );
     validate_grant(grant, &context, false, &grant.nonce, now_ms()?)?;
@@ -218,17 +219,12 @@ fn serving_unbound_identity(profile: &Path) -> Result<Option<respire_protocol::H
 fn current_context(port: u16) -> Result<LaunchContext> {
     let root = respire_app::service::main_data_dir().canonicalize()?;
     let profile = respire_app::service::data_dir().canonicalize()?;
-    let account = respire_app::service::session_user_of_dir(&profile);
-    let account_source = if account.is_empty() {
-        profile.display().to_string()
-    } else {
-        account
-    };
+    let account_id = respire_app::auth::profile_identity(&profile)?;
     let image_path = std::env::current_exe()?.canonicalize()?;
     Ok(LaunchContext {
         root,
         profile,
-        account_id: hash(account_source.as_bytes()),
+        account_id,
         sync_generation: respire_commands::rpc_worker::sync_generation(),
         image_sha256: hash_file(&image_path)?,
         image_path,
@@ -417,3 +413,5 @@ pub(crate) fn hash_file(path: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod local_owner_tests;

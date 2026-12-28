@@ -100,8 +100,7 @@ pub(crate) fn control_metadata(command: &respire_commands::metadata::Command, di
         anyhow::ensure!(owner.is_some() || !super::super::super::manager::inspect(config)?.running,
             "metadata cannot identify the registered supervisor's owner");
     }
-    let account_id = operation.identity.account_id.clone()
-        .unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
+    let account_id = super::control::serving_account(&profile)?;
     if let Some(owner) = owner.as_ref() {
         super::model_control::verify_model_owner(owner, &root, &profile, managed, &binary, &manifest, Some(&account_id))?;
     }
@@ -206,8 +205,7 @@ fn exchange(takeover: &LibraryLock, maintenance: &mut super::lifecycle::Maintena
     let registration = super::read_registration(&root)?;
     let managed_id = registration.as_ref().filter(|config| config.enabled && !config.manually_stopped)
         .map(|config| config.id.as_str());
-    let account = original.identity.account_id.clone()
-        .unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
+    let account = super::control::serving_account(&profile)?;
     let (grant, _) = super::prepare_grant_for_identity(&binary, &root, &profile, managed_id,
         crate::net_rpc::rpc_port(), &account, Some(maintenance))?;
     let grant: HostControlLaunchGrant = serde_json::from_value(grant)?;

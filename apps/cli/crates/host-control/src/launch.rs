@@ -66,7 +66,7 @@ pub(crate) fn prepare_grant(
         installation_root: root.to_path_buf(),
         installation_id: hash(root.display().to_string().as_bytes()),
         profile: profile.to_path_buf(),
-        account_id: grant_account_id(profile, expected_identity),
+        account_id: runtime.serving_account(root, profile)?,
         // A new worker, not a persistent owner generation.
         sync_generation: 0,
         image_path: runtime.image_path.clone(),
@@ -275,15 +275,6 @@ fn expires_at_ms(issued_at_ms: u64) -> Result<u64> {
         .context("launch expiry overflow")
 }
 
-fn grant_account_id(profile: &Path, identity: &HostAuthIdentity) -> String {
-    match identity {
-        HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        HostAuthIdentity::Absent | HostAuthIdentity::Unbound { .. } => {
-            hash(profile.display().to_string().as_bytes())
-        }
-    }
-}
-
 pub(crate) fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -433,35 +424,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn grants_preserve_account_identity_or_explicit_profile_fallback() {
-        let profile = Path::new("/synthetic/profile");
-        let expected = hash(profile.display().to_string().as_bytes());
-        assert_eq!(
-            grant_account_id(profile, &HostAuthIdentity::Absent),
-            expected
-        );
-        assert_eq!(
-            grant_account_id(
-                profile,
-                &HostAuthIdentity::Unbound {
-                    operation_id: "synthetic-operation".into(),
-                    session_sha256: "synthetic-session".into(),
-                }
-            ),
-            expected
-        );
-        assert_eq!(
-            grant_account_id(
-                profile,
-                &HostAuthIdentity::Bound {
-                    account_id: "synthetic-account".into(),
-                    session_sha256: "synthetic-session".into(),
-                }
-            ),
-            "synthetic-account"
-        );
-    }
 
     #[test]
     fn grant_expiry_is_exactly_one_minute_and_checked() -> Result<()> {

@@ -17,13 +17,6 @@ fn roots() -> Result<(PathBuf, PathBuf)> {
     Ok((root.canonicalize()?, profile.canonicalize()?))
 }
 
-fn account(identity: &HostAuthIdentity, profile: &Path) -> String {
-    match identity {
-        HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => super::hash(profile.display().to_string().as_bytes()),
-    }
-}
-
 fn workers(health: &crate::net_rpc::Health) -> Option<usize> {
     health.rpc["effective_parallelism"]
         .as_u64()
@@ -156,7 +149,7 @@ fn run_config_control_inner(
                 managed,
                 &binary,
                 &manifest,
-                Some(&account(&source_identity, &source)),
+                Some(&super::control::serving_account(&source)?),
             )?;
         }
         if let Some(target) = profile_target {
@@ -259,7 +252,7 @@ fn run_config_control_inner(
                     managed,
                     &binary,
                     &manifest,
-                    Some(&account(&target_identity, &target)),
+                    Some(&super::control::serving_account(&target)?),
                 ).context("config stage=target_owner_verification")?;
                 anyhow::ensure!(
                     health.store_ready || validation.off_mode,
@@ -335,7 +328,7 @@ fn run_config_control_inner(
                             managed,
                             &binary,
                             &manifest,
-                            Some(&account(&target_identity, &target)),
+                            Some(&super::control::serving_account(&target)?),
                         )?;
                         maintenance.drain_runtime(&health)
                     })();
@@ -398,8 +391,9 @@ fn observed_workers() -> Result<Option<usize>> {
         managed,
         &binary,
         &manifest,
-        Some(&account(&identity, &profile)),
+        Some(&super::control::serving_account(&profile)?),
     )?;
+    anyhow::ensure!(super::control::identity(&profile)? == identity, "worker cloud identity changed");
     Ok(workers(&health))
 }
 

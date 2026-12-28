@@ -48,17 +48,14 @@ fn local_roots() -> Result<(PathBuf, PathBuf)> {
 }
 
 fn account(profile: &Path) -> Result<Option<String>> {
-    Ok(respire_client_host::identity::host_session_user_of_dir(profile, super::hash)?
-        .map(|user| super::hash(user.as_bytes())))
+    Ok(Some(super::control::serving_account(profile)?))
 }
 
-// Runtime scopes always have an identity; an absent session uses the canonical
-// profile path, while the optional account binding remains absent in the grant.
+/// Runtime verifies local ownership; the caller's captured account remains a fence.
 pub(super) fn owner_scope_id(profile: &Path, account_id: Option<&str>) -> Result<String> {
-    match account_id {
-        Some(account_id) => Ok(account_id.to_owned()),
-        None => Ok(super::hash(profile.canonicalize()?.display().to_string().as_bytes())),
-    }
+    let scope = super::control::serving_account(profile)?;
+    anyhow::ensure!(account_id.is_none_or(|expected| expected == scope), "serving account changed");
+    Ok(scope)
 }
 
 /// Host entry point. Only a previously serving owner is restarted on success.
@@ -82,6 +79,7 @@ pub(crate) fn control_prepare_model(intent: &ModelInstallIntent) -> Result<Resul
     let registration = super::read_registration(&root)?;
     let managed = registration.as_ref().filter(|config| config.enabled && !config.manually_stopped);
     let expected_account = account(&profile)?;
+    let expected_cloud = super::control::identity(&profile)?;
     let owner = crate::rpc::probe_runtime()?;
     anyhow::ensure!(owner.is_some() || !crate::rpc::endpoint_path().try_exists()?,
         "model preparation has a recorded owner without verifiable health");
@@ -117,7 +115,7 @@ pub(crate) fn control_prepare_model(intent: &ModelInstallIntent) -> Result<Resul
         anyhow::ensure!(current_binary == binary && current_manifest.version == manifest.version
             && current_manifest.sha256.eq_ignore_ascii_case(&manifest.sha256)
             && local_roots()? == (root.clone(), profile.clone())
-            && account(&profile)? == expected_account,
+            && account(&profile)? == expected_account && super::control::identity(&profile)? == expected_cloud,
             "model preparation owner selection changed before restoration");
         if let Some(original) = owner.as_ref() {
             maintenance.start_account_runtime()?;
@@ -223,11 +221,12 @@ pub(crate) fn prepare_model_locked(
         "model preparation requires the serving Runtime to be drained"
     );
     let expected_account = account(&roots.1)?;
+    let expected_cloud = super::control::identity(&roots.1)?;
     let plan = model_install_plan_locked(takeover, maintenance, intent)?;
     anyhow::ensure!(
         local_roots()? == roots
             && allowed_model_roots()? == allowed
-            && account(&roots.1)? == expected_account,
+            && account(&roots.1)? == expected_account && super::control::identity(&roots.1)? == expected_cloud,
         "local model preparation scope changed while obtaining the plan"
     );
     let selected = super::model_maintenance::saved_selection(&roots.1)?;
@@ -241,7 +240,7 @@ pub(crate) fn prepare_model_locked(
     anyhow::ensure!(
         local_roots()? == roots
             && allowed_model_roots()? == allowed
-            && account(&roots.1)? == expected_account,
+            && account(&roots.1)? == expected_account && super::control::identity(&roots.1)? == expected_cloud,
         "local model preparation scope changed during verification"
     );
     let backend = verified
@@ -327,9 +326,8 @@ fn model_control_locked(
         .auth_launch_binding(&profile)?
         .context("model control requires an actual Paused maintenance grant")?;
     let expected_account_id = account(&profile)?;
-    let grant_account = expected_account_id
-        .clone()
-        .unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
+    let expected_cloud = super::control::identity(&profile)?;
+    let grant_account = expected_account_id.clone().context("serving account missing")?;
     let registration = super::read_registration(&root)?;
     let managed_id = registration
         .as_ref()
@@ -349,7 +347,7 @@ fn model_control_locked(
         grant.image_path == binary
             && grant.image_sha256.eq_ignore_ascii_case(&manifest.sha256)
             && grant.maintenance.is_some()
-            && account(&profile)? == expected_account_id,
+            && account(&profile)? == expected_account_id && super::control::identity(&profile)? == expected_cloud,
         "model control image, account or maintenance authorization changed"
     );
     let params = HostModelParams {
@@ -360,7 +358,8 @@ fn model_control_locked(
             installation_root: root.clone(),
             profile: profile.clone(),
             launch_id: grant.instance_id.clone(),
-            expected_account_id: expected_account_id.clone(),
+            expected_account_id: respire_client_host::identity::host_session_user_of_dir(&profile, super::hash)?
+                .map(|user| super::hash(user.as_bytes())),
         },
     };
     let request = RpcRequest {
@@ -392,7 +391,7 @@ fn model_control_locked(
     anyhow::ensure!(
         current_binary == binary && current_manifest.version == manifest.version
             && current_manifest.sha256.eq_ignore_ascii_case(&manifest.sha256)
-            && local_roots()? == (root, profile.clone()) && account(&profile)? == expected_account_id,
+            && local_roots()? == (root, profile.clone()) && account(&profile)? == expected_account_id && super::control::identity(&profile)? == expected_cloud,
         "model control scope changed during the private read"
     );
     maintenance
@@ -479,42 +478,3 @@ fn validate_plan_response(
 #[cfg(test)]
 #[path = "control_tests/model_control.rs"]
 mod tests;
-
-#[cfg(test)]
-mod owner_scope_tests {
-    use super::*;
-
-    #[test]
-    fn absent_account_uses_the_canonical_profile_scope() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let profile = root.path().join("profile");
-        let other = root.path().join("other");
-        std::fs::create_dir(&profile)?;
-        std::fs::create_dir(&other)?;
-        let canonical = profile.canonicalize()?;
-        let expected = super::super::hash(canonical.display().to_string().as_bytes());
-        assert_eq!(account(&profile)?, None);
-        assert_eq!(owner_scope_id(&profile, None)?, expected);
-        assert_eq!(owner_scope_id(&profile.join("..").join("profile"), None)?, expected);
-        assert_ne!(owner_scope_id(&other, None)?, expected);
-        let bound = "a".repeat(64);
-        assert_eq!(owner_scope_id(&profile, Some(&bound))?, bound);
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_existing_session_does_not_become_anonymous() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let session = root.path().join("session.json");
-        for bytes in [b"not-json".as_slice(), br#"{}"#, br#"{"user":""}"#] {
-            std::fs::write(&session, bytes)?;
-            assert!(account(root.path()).is_err());
-            assert_eq!(std::fs::read(&session)?, bytes);
-        }
-        std::fs::write(&session, br#"{"user":"synthetic-owner"}"#)?;
-        let bound = account(root.path())?.context("bound test account missing")?;
-        assert_eq!(bound, super::super::hash(b"synthetic-owner"));
-        assert_eq!(owner_scope_id(root.path(), Some(&bound))?, bound);
-        Ok(())
-    }
-}

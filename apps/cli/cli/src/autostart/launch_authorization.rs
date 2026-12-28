@@ -1,8 +1,10 @@
 //! Local launch-grant producer. The inherited token identifies one private grant.
 use super::super::{
-    lifecycle, private_write, read_registration, recovery::account_identity_source, Registration,
+    lifecycle, private_write, read_registration, Registration,
 };
 use anyhow::{Context, Result};
+#[cfg(test)]
+use super::super::recovery::account_identity_source;
 
 #[path = "shared_host.rs"]
 pub(super) mod shared_host;

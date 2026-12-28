@@ -210,10 +210,7 @@ impl Maintenance {
         verify_health_roots(&health, &self.root, profile)?;
         respire_commands::net_rpc::request_scope(&health)?;
         let process = respire_commands::net_rpc::runtime_process_identity(health.pid)?;
-        let account_id = match identity {
-            HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-            _ => hash(profile.display().to_string().as_bytes()),
-        };
+        let account_id = runtime.serving_account(&self.root, profile)?;
         anyhow::ensure!(
             (!require_ready || health.store_ready)
                 && health.account_id == account_id

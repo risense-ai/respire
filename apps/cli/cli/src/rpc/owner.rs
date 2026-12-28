@@ -333,7 +333,8 @@ pub(crate) fn verify_spawned_runtime_health(
 }
 
 pub(crate) fn runtime_ready_for_host(health: &crate::net_rpc::Health, off_mode: bool) -> bool {
-    health.store_ready || off_mode || health.credential_state == "required"
+    health.startup_complete != Some(false)
+        && (health.store_ready || off_mode || health.credential_state == "required")
 }
 
 pub(super) fn wait_daemon_ready(

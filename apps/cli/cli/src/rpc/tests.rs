@@ -1,6 +1,21 @@
 use super::*;
 use std::io::Read;
 
+#[test]
+fn startup_waits_for_local_initialization_before_cloud_credentials() -> Result<()> {
+    let mut health: crate::net_rpc::Health = serde_json::from_value(serde_json::json!({
+        "server":"respire", "bin":"rsrs-runtime", "pid":42, "v":1,
+        "credential_state":"required", "startup_complete":false,
+    }))?;
+    assert!(!runtime_ready_for_host(&health, false));
+    assert!(!runtime_ready_for_host(&health, true));
+    health.startup_complete = Some(true);
+    assert!(runtime_ready_for_host(&health, false));
+    health.startup_complete = None;
+    assert!(runtime_ready_for_host(&health, false), "preserve older Runtime admission");
+    Ok(())
+}
+
 fn test_response(id: &str) -> RpcResponse {
     RpcResponse {
         v: PROTOCOL_V,

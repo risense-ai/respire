@@ -16,10 +16,7 @@ fn roots() -> Result<(PathBuf, PathBuf)> {
 }
 
 fn account(profile: &Path) -> Result<Option<String>> {
-    Ok(
-        respire_client_host::identity::host_session_user_of_dir(profile, hash)?
-            .map(|user| hash(user.as_bytes())),
-    )
+    Ok(Some(super::control::serving_account(profile)?))
 }
 
 fn verify_owner(
@@ -83,6 +80,7 @@ fn coordinate(kind: ModelMaintenanceKind) -> Result<ResultEnvelope> {
     let (binary, manifest) = super::model_control::installed_model_runtime()?;
     let (root, profile) = roots()?;
     let expected_account = account(&profile)?;
+    let expected_cloud = super::control::identity(&profile)?;
     let registration = super::read_registration(&root)?;
     let managed = registration
         .as_ref()
@@ -129,7 +127,7 @@ fn coordinate(kind: ModelMaintenanceKind) -> Result<ResultEnvelope> {
                 && release.version == manifest.version
                 && release.sha256.eq_ignore_ascii_case(&manifest.sha256)
                 && roots()? == (root.clone(), profile.clone())
-                && account(&profile)? == expected_account,
+                && account(&profile)? == expected_account && super::control::identity(&profile)? == expected_cloud,
             "model maintenance installation/profile/account changed"
         );
         Ok(())

@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use respire_client_host::lock::LibraryLock;
 use respire_commands::output::{ResultEnvelope, Status};
 use respire_protocol::migration_control::*;
-use respire_protocol::{HostAuthIdentity, RpcRequest, RpcResponse};
+use respire_protocol::{RpcRequest, RpcResponse};
+#[cfg(test)]
+use respire_protocol::HostAuthIdentity;
 use serde::{Deserialize, Serialize};
 
 /// Original request/owner metadata and its confirmed terminal receipt; no library or credential.
@@ -107,10 +109,7 @@ pub(crate) fn control_migrate_profile(source_id: &str, account: &str) -> Result<
         anyhow::ensure!(owner.is_some() || !super::super::super::manager::inspect(config)?.running,
             "migration cannot identify the registered supervisor's owner");
     }
-    let account_id = match &operation.identity {
-        HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => super::hash(profile.display().to_string().as_bytes()),
-    };
+    let account_id = super::control::serving_account(&profile)?;
     if let Some(owner) = owner.as_ref() {
         super::model_control::verify_model_owner(owner, &root, &profile, managed, &binary, &manifest, Some(&account_id))?;
     }

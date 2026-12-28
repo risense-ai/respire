@@ -9,7 +9,6 @@ fn control_host_agent_config(intent: Option<respire_protocol::config_control::Ag
     let root = root.canonicalize()?;
     let profile = profile.canonicalize()?;
     let identity = metadata_identity(&profile, super::hash)?;
-    let account = identity.account_id.clone().unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
     let saved = super::lifecycle::pending_agent_config(&root, query.is_some() || request.is_some())?;
     let online = OnlineAgentConfig::read(&root)?;
     anyhow::ensure!(saved.is_none() || online.record.is_none(), "multiple agent configuration operations are pending");
@@ -70,8 +69,9 @@ fn control_host_agent_config(intent: Option<respire_protocol::config_control::Ag
     let runtime = if owner.is_some() || saved.as_ref().is_some_and(|(record, _, _)| record.was_serving) {
         Some(super::model_control::installed_model_runtime()?)
     } else { None };
+    let account = runtime.as_ref().map(|_| super::control::serving_account(&profile)).transpose()?;
     if let (Some(owner), Some((binary, manifest))) = (owner.as_ref(), runtime.as_ref()) {
-        super::model_control::verify_model_owner(owner, &root, &profile, managed, binary, manifest, Some(&account))?;
+        super::model_control::verify_model_owner(owner, &root, &profile, managed, binary, manifest, account.as_deref())?;
     }
     host_config_preflight(&root, &profile)?;
     if saved.is_none() {
@@ -106,7 +106,7 @@ fn control_host_agent_config(intent: Option<respire_protocol::config_control::Ag
                     && current.pid == previous.pid && current.process_start_id == previous.process_start_id
                     && crate::net_rpc::request_scope(&current)? == crate::net_rpc::request_scope(previous)?,
                     "core config owner or Runtime selection changed before completion");
-                super::model_control::verify_model_owner(&current, &root, &profile, managed, binary, manifest, Some(&account))?;
+                super::model_control::verify_model_owner(&current, &root, &profile, managed, binary, manifest, account.as_deref())?;
             }
             output.details = core_transaction_details(&record)?;
             let path = core_result_path(&root, &operation)?;
@@ -161,7 +161,7 @@ fn control_host_agent_config(intent: Option<respire_protocol::config_control::Ag
             if record.was_serving {
                 maintenance.start_account_runtime()?;
                 let restored = crate::rpc::probe_runtime()?.context("agent config original owner did not resume")?;
-                super::model_control::verify_model_owner(&restored, &root, &profile, managed, binary, manifest, Some(&account))?;
+                super::model_control::verify_model_owner(&restored, &root, &profile, managed, binary, manifest, account.as_deref())?;
                 anyhow::ensure!(!record.store_ready || restored.store_ready || respire_client_host::settings::off_mode()?,
                     "agent config original owner lacks store readiness");
             }

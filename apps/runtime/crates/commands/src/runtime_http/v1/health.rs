@@ -98,11 +98,13 @@ pub(super) async fn get(
 fn readiness(store: crate::rpc_serve::StoreState, disabled: bool, sync: &str) -> serde_json::Value {
     use crate::rpc_serve::StoreState;
     let (local, migration) = match store {
+        // Maintenance blocks dispatch and sync, not the verified open library.
+        // Keep this projection consistent with store_ready during host handoff.
+        StoreState::Structured => ("ready", "none"),
         _ if disabled => ("unavailable", "unknown"),
         StoreState::Unavailable => ("unavailable", "unknown"),
         StoreState::Uninitialized => ("uninitialized", "unknown"),
         StoreState::LockedLegacy => ("locked", "required"),
-        StoreState::Structured => ("ready", "none"),
     };
     json!({"local": local, "migration": migration, "sync": sync})
 }
@@ -115,6 +117,18 @@ fn local_total(path: &std::path::Path) -> V1Result<serde_json::Value> {
 #[cfg(test)]
 mod contention_tests {
     use super::*;
+
+    #[test]
+    fn structured_readiness_stays_consistent_during_host_maintenance() {
+        use crate::rpc_serve::StoreState;
+        for disabled in [false, true] {
+            let state = readiness(StoreState::Structured, disabled, "unavailable");
+            assert_eq!(state, json!({"local":"ready", "migration":"none", "sync":"unavailable"}));
+        }
+        for store in [StoreState::Unavailable, StoreState::Uninitialized, StoreState::LockedLegacy] {
+            assert_eq!(readiness(store, true, "unavailable")["local"], "unavailable");
+        }
+    }
 
     #[test]
     fn missing_snapshot_is_unknown_without_opening_sqlite() -> anyhow::Result<()> {

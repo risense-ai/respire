@@ -56,6 +56,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("recovery identity missing {key}"))
 }
 
+#[cfg(test)]
 pub(super) fn account_identity_source(profile: &Path) -> Result<String> {
     match respire_client_host::identity::host_session_user_of_dir(profile, super::hash)? {
         Some(user) => Ok(user),
@@ -226,7 +227,7 @@ impl StaleOwner {
         let roots = respire_client_host::roots::resolved_roots()?;
         let root = roots.installation_root.canonicalize()?;
         let profile = roots.account_data_root.canonicalize()?;
-        let account_source = account_identity_source(&profile)?;
+        let serving_account = super::supervise::serving_account(&profile)?;
         let runtime_pid = pid(&endpoint, "pid")?;
         let supervisor_pid = pid(&grant, "supervisor_pid")?;
         let birth = text(&receipt, "process_start_id")?;
@@ -260,7 +261,7 @@ impl StaleOwner {
                 && Path::new(&health.data_dir).canonicalize()? == profile
                 && grant["installation_id"] == hash(root.display().to_string().as_bytes())
                 && grant["installation_id"] == health.installation_id
-                && grant["account_id"] == hash(account_source.as_bytes())
+                && grant["account_id"] == serving_account
                 && grant["account_id"] == health.account_id
                 && grant["managed_id"] == serde_json::to_value(&health.managed_id)?
                 && grant["port"] == crate::net_rpc::rpc_port()

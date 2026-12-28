@@ -171,6 +171,14 @@ pub(crate) fn auth_result_locked(
     auth_request(takeover, maintenance, operation_id, force, true, material)
 }
 
+/// Read serving identity from the selected, hash-verified Runtime only.
+pub(crate) fn serving_account(profile: &Path) -> Result<String> {
+    let (binary, manifest) = super::model_control::installed_model_runtime()?;
+    let (root, _) = respire_client_host::config::control_roots()?;
+    respire_host_control::VerifiedRuntime::verify_installed(&binary, &manifest.sha256,
+        &manifest.version, crate::net_rpc::rpc_port())?.serving_account(&root, profile)
+}
+
 pub(crate) fn identity(profile: &Path) -> Result<HostAuthIdentity> {
     Ok(match auth_session_identity(profile, super::hash)? {
         AuthSessionIdentity::Absent => HostAuthIdentity::Absent,
@@ -194,7 +202,7 @@ pub(crate) fn login_recovery_status(takeover: &LibraryLock) -> Result<respire_pr
         HostAuthIdentity::Bound { account_id, .. } => Some(account_id.clone()),
         _ => None,
     };
-    let grant_account = account.clone().unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
+    let grant_account = serving_account(&profile)?;
     let grant: HostControlLaunchGrant = serde_json::from_value(super::prepare_login_recovery_status_grant(
         &binary, &root, &profile, crate::net_rpc::rpc_port(), &grant_account)?)?;
     anyhow::ensure!(grant.image_path == binary && grant.image_sha256.eq_ignore_ascii_case(&manifest_sha256)
@@ -330,8 +338,7 @@ pub(super) fn auth_exchange(
         HostAuthIdentity::Bound { account_id, .. } => Some(account_id.clone()),
         _ => None,
     };
-    let grant_account = account_id.clone()
-        .unwrap_or_else(|| super::hash(profile.display().to_string().as_bytes()));
+    let grant_account = serving_account(&profile)?;
     let registration = super::read_registration(&root)?;
     let managed_id = registration.as_ref()
         .filter(|config| config.enabled && !config.manually_stopped)

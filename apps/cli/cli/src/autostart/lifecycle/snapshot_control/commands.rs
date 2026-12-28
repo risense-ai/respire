@@ -18,8 +18,8 @@ pub(crate) fn snapshot_restore_control(snapshot_id: &str) -> Result<ResultEnvelo
         )
     } else {
         // Identity comes from session metadata, never an attempted DB open.
-        let account = super::super::recovery::account_identity_source(&profile)?;
-        (hash(account.as_bytes()), 0)
+        let account = super::super::supervise::serving_account(&profile)?;
+        (account, 0)
     };
     let mut params = MaintenanceControlParams {
         schema_version: MAINTENANCE_CONTROL_SCHEMA_V,

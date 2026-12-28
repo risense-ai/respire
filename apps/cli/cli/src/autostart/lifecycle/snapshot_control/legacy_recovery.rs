@@ -85,8 +85,8 @@ fn recover_legacy_snapshot(takeover: &LibraryLock) -> Result<ResultEnvelope> {
     let descriptor = super::super::supervise::discover_legacy_snapshot()?;
     let descriptor = descriptor.context("no legacy snapshot recovery journal; no recovery attempted")?;
     validate_legacy_descriptor(&descriptor)?;
-    let account = super::super::recovery::account_identity_source(&profile)?;
-    anyhow::ensure!(hash(account.as_bytes()) == descriptor.account_id,
+    let account = super::super::supervise::serving_account(&profile)?;
+    anyhow::ensure!(account == descriptor.account_id,
         "legacy snapshot journal account differs from selected profile");
     let mut params = LegacyParams { schema_version: MAINTENANCE_CONTROL_SCHEMA_V,
         binding: ControlBinding { installation_root: root, profile, launch_id: uuid::Uuid::new_v4().to_string(),

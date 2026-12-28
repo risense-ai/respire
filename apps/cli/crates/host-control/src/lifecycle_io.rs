@@ -18,6 +18,8 @@ pub enum AccountRuntimeExpectation {
 impl AccountRuntimeExpectation {
     /// Call only after verifying the Runtime owner, image and launch instance.
     pub fn confirm_credentials(self, health: &Health) -> Result<()> {
+        anyhow::ensure!(self != Self::Startup || health.startup_complete != Some(false),
+            "Runtime local initialization has not completed");
         match self {
             Self::Startup if net_rpc::structured_store_ready(health)? => {}
             Self::Startup => {
@@ -36,9 +38,11 @@ impl AccountRuntimeExpectation {
                 let (root, profile) = respire_client_host::config::control_roots()?;
                 anyhow::ensure!(Path::new(&health.installation_root).canonicalize()? == root.canonicalize()?
                     && Path::new(&health.data_dir).canonicalize()? == profile.canonicalize()?
-                    && matches!(crate::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent)
-                    && !health.store_ready && health.credential_state == "required",
-                    "full logout requires the selected session to remain absent and Runtime locked");
+                    && matches!(crate::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent),
+                    "full logout requires the selected profile and absent cloud session");
+                anyhow::ensure!(net_rpc::structured_store_ready(health)?
+                    || (!health.store_ready && health.credential_state == "required"),
+                    "full logout requires a verified local store or locked legacy Runtime");
             }
         }
         Ok(())
@@ -175,6 +179,7 @@ fn verify_migration_owner(original: Option<&Health>) -> Result<()> {
 
 /// Deliver keys only to the verified local profile owner. Never start a process here.
 pub fn unlock_if_needed(health: &Health) -> Result<bool> {
+    if health.startup_complete == Some(false) { return Ok(false); }
     if health.store_ready {
         let (_, profile) = respire_client_host::config::control_roots()?;
         if respire_client_host::settings::off_mode()? || net_rpc::structured_store_ready(health)?
@@ -323,6 +328,7 @@ pub fn start_account_runtime(context: &LaunchContext, image: &VerifiedRuntime,
         image.port() == net_rpc::rpc_port(),
         "selected Runtime port differs from host transport"
     );
+    let expected_account = image.serving_account(context.installation_root(), context.profile())?;
     let (mut child, instance_id) = crate::spawn_serving(context, image)?;
     let result = (|| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -343,7 +349,7 @@ pub fn start_account_runtime(context: &LaunchContext, image: &VerifiedRuntime,
                     && start_matches(&birth, &health.process_start_id)
                     && health.v == crate::PROTOCOL_V
                     && health.generation > 0
-                    && !health.account_id.is_empty()
+                    && health.account_id == expected_account
                     && health.instance_id == instance_id
                     && health.runtime_version == image.version()
                     && Path::new(&health.image_path).canonicalize()? == image.path()
@@ -360,6 +366,7 @@ pub fn start_account_runtime(context: &LaunchContext, image: &VerifiedRuntime,
                 "Runtime process changed during account startup verification"
             );
             image.revalidate()?;
+            if health.startup_complete == Some(false) { continue; }
             if !health.store_ready {
                 if health.credential_state != "required" {
                     continue;
@@ -379,4 +386,22 @@ pub fn start_account_runtime(context: &LaunchContext, image: &VerifiedRuntime,
             .context("failed to reap owned unready Runtime")?;
     }
     result
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn pending_local_startup_never_attempts_credential_delivery() -> Result<()> {
+        let health: Health = serde_json::from_value(serde_json::json!({
+            "server":"respire", "bin":"rsrs-runtime", "pid":42, "v":1,
+            "credential_state":"required", "startup_complete":false,
+        }))?;
+        let error = AccountRuntimeExpectation::Startup.confirm_credentials(&health)
+            .err().context("pending startup must not confirm credentials")?;
+        assert_eq!(error.to_string(), "Runtime local initialization has not completed");
+        assert!(!unlock_if_needed(&health)?);
+        Ok(())
+    }
 }

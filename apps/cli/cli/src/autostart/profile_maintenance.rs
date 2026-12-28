@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use respire_client_host::lock::LibraryLock;
 use respire_commands::output::{Item as OutputItem, ResultEnvelope, Status};
 use respire_protocol::profile_maintenance::*;
-use respire_protocol::{HostAuthIdentity, RpcRequest, RpcResponse};
+use respire_protocol::{RpcRequest, RpcResponse};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -64,13 +64,6 @@ pub(crate) fn control_space_remove(name: &str) -> Result<ResultEnvelope> {
 pub(crate) fn control_profile_remove_result(operation_id: &str) -> Result<ResultEnvelope> {
     anyhow::ensure!(canonical_id(operation_id), "invalid original profile removal operation ID");
     remove(None, Some(operation_id), false)
-}
-
-fn account(identity: &HostAuthIdentity, profile: &Path) -> String {
-    match identity {
-        HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => super::hash(profile.display().to_string().as_bytes()),
-    }
 }
 
 fn remove(name: Option<&str>, query: Option<&str>, space: bool) -> Result<ResultEnvelope> {
@@ -156,7 +149,7 @@ fn remove(name: Option<&str>, query: Option<&str>, space: bool) -> Result<Result
         anyhow::ensure!(owner.is_some() || !super::super::super::manager::inspect(config)?.running,
             "profile removal cannot identify the registered serving owner");
     }
-    let account = account(&original.operation.identity, &profile);
+    let account = super::control::serving_account(&profile)?;
     if let Some(owner) = owner.as_ref() {
         super::model_control::verify_model_owner(owner, &root, &profile, managed, &binary, &manifest, Some(&account))?;
     }

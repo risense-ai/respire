@@ -291,17 +291,15 @@ fn model_roots_follow_selected_profiles_and_only_explicit_local_overrides() -> R
     intent.model = Some("fp16".into());
     let planned = host_installation_plan(&intent, &profile_core, Some(&selected), &directory, &ort)?;
     assert_eq!(planned.assets.len(), 4, "profile files plus legacy baseline and requested variant");
-    assert_eq!(account(&profile)?, None);
+    assert!(matches!(super::super::control::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent));
     std::fs::write(
         profile.join("session.json"),
         br#"{"user":"synthetic-model-user"}"#,
     )?;
-    assert_eq!(
-        account(&profile)?,
-        Some(super::super::hash(b"synthetic-model-user"))
-    );
+    assert!(matches!(super::super::control::identity(&profile)?, respire_protocol::HostAuthIdentity::Bound { account_id, session_sha256 }
+        if account_id == super::super::hash(b"synthetic-model-user") && session_sha256.len() == 64));
     std::fs::write(profile.join("session.json"), b"invalid JSON")?;
-    assert!(account(&profile).is_err());
+    assert!(super::super::control::identity(&profile).is_err());
     Ok(())
 }
 

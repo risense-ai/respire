@@ -55,10 +55,7 @@ pub(crate) fn control_session_list() -> Result<serde_json::Value> {
     let root = root.canonicalize()?;
     let profile = profile.canonicalize()?;
     let expected = super::control::identity(&profile)?;
-    let account_id = match &expected {
-        respire_protocol::HostAuthIdentity::Bound { account_id, .. } => account_id.clone(),
-        _ => super::hash(profile.display().to_string().as_bytes()),
-    };
+    let account_id = super::control::serving_account(&profile)?;
     let registration = super::read_registration(&root)?;
     let managed = registration.as_ref().filter(|config| config.enabled && !config.manually_stopped);
     let owner = crate::rpc::probe_runtime()?;

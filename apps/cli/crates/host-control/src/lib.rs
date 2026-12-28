@@ -10,6 +10,7 @@ mod account_control;
 mod login_custody;
 pub mod auth_material;
 mod exchange;
+mod serving_identity;
 mod key;
 pub mod keys_export;
 mod launch;
