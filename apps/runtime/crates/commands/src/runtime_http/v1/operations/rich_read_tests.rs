@@ -1,4 +1,6 @@
 //! Historical rich rows remain intact when Core cannot interpret their metadata.
+#![cfg(test)]
+
 use super::*;
 use respire_app::transport::local::LocalStore;
 use rusqlite::{types::Value as SqlValue, Connection, OpenFlags};
