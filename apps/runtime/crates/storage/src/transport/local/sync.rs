@@ -476,8 +476,14 @@ impl LocalStore {
 
     /// Explicit recovery after restoring a server backup. Pending edits get fresh
     /// identities with unknown bases; durable replacement copies permit later reclamation.
-    pub fn reset_sync_snapshot(&self) -> Result<()> {
-        let tx = self.connection.unchecked_transaction()?;
+    pub fn reset_sync_snapshot(&self, keys: &SessionKeys) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        // Seal and replace the same captured queue under one writer. Failed
+        // preparation or replacement leaves both snapshots and identities intact.
+        let boundary = self.outgoing_boundary()?;
+        while let Some(candidate) = self.prepare_outbox_seal(keys, boundary)? {
+            self.apply_outbox_seal(candidate)?;
+        }
         self.requeue_pending()?;
         // Ordinary restores and merges can reference a replaced operation without
         // a recovery intent. Reset also invalidates acknowledged recovery bindings.
@@ -545,3 +551,7 @@ mod edit_identity;
 
 mod counts;
 mod local_recovery;
+
+#[cfg(test)]
+#[path = "sync/reset_tests.rs"]
+mod reset_tests;

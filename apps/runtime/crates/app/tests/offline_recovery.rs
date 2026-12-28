@@ -303,7 +303,7 @@ fn negotiation_then_epoch_reset_fence_old_receipts_and_rebuild_lineage() -> Resu
     }
     assert_eq!(json!(a.outgoing()?), json!(negotiated));
     for db in [&a, &b] {
-        db.reset_sync_snapshot()?;
+        db.reset_sync_snapshot(&keys)?;
         for key in [
             "sync_v2_epoch",
             "sync_v2_cursor",

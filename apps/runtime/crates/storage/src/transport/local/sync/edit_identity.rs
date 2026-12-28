@@ -135,6 +135,7 @@ fn unbound_edits_have_no_pending_identity_on_reopen() -> Result<()> {
 
 #[test]
 fn only_legacy_parent_negotiation_and_reset_replace_identity() -> Result<()> {
+    let keys = SessionKeys::from_urk([9; 32])?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("epoch.db");
     let store = LocalStore::open(&path)?;
@@ -167,7 +168,7 @@ fn only_legacy_parent_negotiation_and_reset_replace_identity() -> Result<()> {
                 serde_json::to_vec(&store.outgoing()?)?,
                 serde_json::to_vec(&before)?
             );
-            store.reset_sync_snapshot()?;
+            store.reset_sync_snapshot(&keys)?;
         }
         assert!(store.outgoing_through(boundary)?.is_empty());
         let after = store.outgoing()?;

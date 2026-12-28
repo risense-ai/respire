@@ -286,7 +286,7 @@ fn sync_reset_invalidates_recovery_retry_without_recreating_operations() -> Resu
                 false,
             )?;
         }
-        store.reset_sync_snapshot()?;
+        store.reset_sync_snapshot(&keys)?;
         store.begin_sync_epoch("epoch")?;
         store.meta_set("sync_v2_resolution_support", "1")?;
         let before = serde_json::to_value(store.outgoing()?)?;

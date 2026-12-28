@@ -214,7 +214,7 @@ fn offline_chain_survives_abort_and_reopen() -> Result<()> {
         .connection
         .execute("DELETE FROM sync_outbox", [])
         .is_err());
-    assert!(store.reset_sync_snapshot().is_err());
+    assert!(store.reset_sync_snapshot(&crate::SessionKeys::from_urk([19; 32])?).is_err());
     store.maintain_sync_storage()?;
     drop(store);
 

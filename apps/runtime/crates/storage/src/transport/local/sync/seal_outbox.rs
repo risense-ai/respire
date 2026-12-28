@@ -62,6 +62,10 @@ impl LocalStore {
             self.connection.is_autocommit(),
             "outbox seal requires independent commit"
         );
+        self.apply_outbox_seal(candidate)
+    }
+
+    pub(super) fn apply_outbox_seal(&self, candidate: OutboxSeal) -> Result<()> {
         let changed = self.connection.execute(
             "UPDATE sync_outbox SET ciphertext=?3,nonce=?4,local_payload=NULL,state='pending'
              WHERE seq=?1 AND op_id=?2 AND state='unsealed'",

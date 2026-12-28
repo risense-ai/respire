@@ -19,7 +19,7 @@ fn reset_releases_decisions_bound_to_replaced_operations() -> Result<()> {
         store.commit_outbox_seal(seal)?;
         let original = store.outgoing()?;
         assert_eq!(original.len(), 1);
-        store.reset_sync_snapshot()?;
+        store.reset_sync_snapshot(&keys)?;
         drop(store);
 
         let store = LocalStore::open_existing(&dir.path().join("local.db"))?;
@@ -287,7 +287,7 @@ fn historical_rewrite_retains_complete_original_before_applying() -> Result<()> 
         for v2 in [false, true] {
             let (_dir, store, keys) = build_fixture(true)?;
             if !v2 {
-                store.reset_sync_snapshot()?;
+                store.reset_sync_snapshot(&keys)?;
             }
             let mut rich = store.read_record("entry")?.unwrap();
             match field {

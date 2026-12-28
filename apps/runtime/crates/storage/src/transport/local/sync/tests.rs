@@ -20,7 +20,7 @@
         s.begin_sync_epoch("e")?;
         s.apply_page(&keys, &page(1, stored), false)?;
         s.maintain_sync_storage()?;
-        s.reset_sync_snapshot()?;
+        s.reset_sync_snapshot(&keys)?;
         s.maintain_sync_storage()?;
         s.begin_sync_epoch("new")?;
         let mut new_page = page(1, tomb("entry", "2026-09-19T00:00:00.002Z"));
@@ -177,6 +177,7 @@
 
     #[test]
     fn index_update_is_local_and_reset_keeps_pending_history() -> Result<()> {
+        let keys = SessionKeys::from_urk([9; 32])?;
         let dir = tempfile::tempdir()?;
         #[cfg(windows)]
         let profile = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(dir.path())?;
@@ -193,14 +194,13 @@
         assert!(!s.set_artifact("a", b"locator", "stale")?);
         assert_eq!(s.outgoing()?.len(), 1);
         s.begin_sync_epoch("old")?;
-        s.reset_sync_snapshot()?;
+        s.reset_sync_snapshot(&keys)?;
         s.begin_sync_epoch("new")?;
         let pending = s.outgoing()?;
         assert_eq!(pending.len(), 1);
         assert_ne!(pending[0].op_id, op);
         assert!(s.sync_history(None)?.len() >= 2);
 
-        let keys = SessionKeys::from_urk([9; 32])?;
         let mut remote = page(1, tomb("remote", "2026-09-19T00:00:00.001Z"));
         remote.epoch = "new".into();
         s.apply_page(&keys, &remote, false)?;

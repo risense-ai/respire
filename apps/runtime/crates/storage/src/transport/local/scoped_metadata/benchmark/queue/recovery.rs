@@ -128,7 +128,7 @@ fn recovery378_legacy_parent_and_explicit_reset() -> Result<()> {
         serde_json::to_vec(&first)?
     );
     let boundary = store.outgoing_boundary()?;
-    store.reset_sync_snapshot()?;
+    store.reset_sync_snapshot(&keys)?;
     let second = verify_rebuild(&store, &first, boundary)?;
     drop(store);
     let store = LocalStore::open_existing(&path)?;

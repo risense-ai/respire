@@ -103,6 +103,12 @@ backups remain intact; local reads and subsequent startup require no Vault key.
 
 ## Runtime paths
 
+Explicit sync snapshot reset uses the supplied Vault keys to seal deferred edits
+inside the same immediate writer transaction as ancestry replacement and cursor
+reset. It preserves the binding receipt and already sealed bytes, and never
+contacts the server. Replacement operations stay beyond earlier captured upload
+boundaries; concurrent captures resume after commit.
+
 The isolated Preview [inbound compatibility draft](../../apps/runtime/crates/storage/src/transport/local/sync/compatibility.rs)
 preserves a complete structured original in the existing encrypted conflict inbox
 before applying a rewrite with normalization or field-loss signatures. Both V1

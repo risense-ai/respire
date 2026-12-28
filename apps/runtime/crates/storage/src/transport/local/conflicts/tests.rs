@@ -186,7 +186,7 @@
             },
         )?;
         assert_eq!(store.sync_counts()?.1, 2);
-        store.reset_sync_snapshot()?;
+        store.reset_sync_snapshot(&keys)?;
         store.begin_sync_epoch("new")?;
         assert_eq!(store.sync_counts()?.1, 0);
         assert_eq!(store.conflict_metrics()?, (2, 0, 2, 0));
