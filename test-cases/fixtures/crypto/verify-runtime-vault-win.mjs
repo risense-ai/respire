@@ -6,7 +6,15 @@ import {createServer} from 'node:net';
 import {spawnSync} from 'node:child_process';
 import {assertBinary, ownedProcess, withCleanup} from '../../targets.mjs';
 
-const [tempPath,binary,sha,seed]=process.argv.slice(2);
+const [tempPath,binary,sha,seed,mode]=process.argv.slice(2);
+assert(mode===undefined || mode==='--dev17' || mode==='--onememory');
+const standalone=mode==='--onememory';
+if(standalone) assert([
+  '3041f924bfed5103cc0695a6621ff7400aec88aba05e74d0dd5c5402499b5d26',
+  'c708bc5317cb1e29f4640550995b0656fb661439a1e554155a383a0fc849ac64',
+].includes(sha));
+const dev17=mode==='--dev17';
+if(dev17) assert.equal(sha,'ce42f64781e736759bcb23860979a3e8bcec997514c24e2907d3ddc206f13c8a');
 assert.equal(process.platform,'win32','This fixture currently attests Windows only');
 assert(tempPath && /^[a-f0-9]{64}$/.test(sha),'Supply an owned temp directory, Runtime binary, lowercase SHA-256 and synthetic seed executable');
 await assertBinary(binary,'Runtime');
@@ -40,7 +48,7 @@ async function run(v){
 async function exercise(v,root){
   const {version,domain}=v;
   mkdirSync(join(root,'runtime'));
-  const db=join(root,'rsrs.db');
+  const db=join(root,standalone?'onememory.db':'rsrs.db');
   copyFileSync(base,db);
   const session=JSON.stringify({user,addr:'https://card018.invalid',vault_version:version,kdf_salt:v.kdf_salt,urk_nonce:v.urk_nonce,wrapped_urk:v.wrapped_urk});
   writeFileSync(join(root,'session.json'),session,{mode:0o600,flag:'wx'});
@@ -57,18 +65,50 @@ async function exercise(v,root){
   const decipher=createDecipheriv('aes-256-gcm',key,Buffer.from(v.data.nonce_hex,'hex'));
   decipher.setAuthTag(frozen.subarray(-16));
   assert.equal(Buffer.concat([decipher.update(frozen.subarray(0,-16)),decipher.final()]).toString('utf8'),v.data.expected_utf8);
-  const structured=JSON.stringify({kind:'knowledge',tags:'',title:'Golden Vault memory',content:v.data.expected_utf8,user,computer:'',project:'',created_at:at,updated_at:at});
-  const nonce=randomBytes(12);
-  const cipher=createCipheriv('aes-256-gcm',key,nonce);
-  const marker=domain==='rsrs'?'rsrs:v1:':'';
-  const ciphertext=marker+Buffer.concat([cipher.update(structured),cipher.final(),cipher.getAuthTag()]).toString('hex');
-  const seeded=spawnSync(seed,[db],{env,input:JSON.stringify({id,user,ciphertext,nonce:nonce.toString('hex')}),encoding:'utf8',timeout:5000,windowsHide:true});
-  if(seeded.status!==0)throw new Error('native SQL fixture seed failed: '+seeded.status+' '+seeded.stderr);
+  function seedRow(id){
+    const structured=JSON.stringify({kind:'knowledge',tags:'',title:'Golden Vault memory',content:v.data.expected_utf8,user,computer:'',project:'',created_at:at,updated_at:at});
+    const nonce=randomBytes(12);
+    const cipher=createCipheriv('aes-256-gcm',key,nonce);
+    const marker=domain==='rsrs'?'rsrs:v1:':'';
+    const ciphertext=marker+Buffer.concat([cipher.update(structured),cipher.final(),cipher.getAuthTag()]).toString('hex');
+    const seeded=spawnSync(seed,[db],{env,input:JSON.stringify({id,user,ciphertext,nonce:nonce.toString('hex')}),encoding:'utf8',timeout:5000,windowsHide:true});
+    if(seeded.status!==0)throw new Error('native SQL fixture seed failed: '+seeded.status+' '+seeded.stderr);
+  }
+  seedRow(id);
+  const parent='bbbbbbbb-0000-4000-8000-000000000002';
+  const moveCase=dev17 && version === 4 && domain==='rsrs';
+  if(moveCase) seedRow(parent);
   const socket=createServer();
   await new Promise((resolve,reject)=>socket.listen(0,'127.0.0.1',resolve).once('error',reject));
   const port=socket.address().port;
   await new Promise(resolve=>socket.close(resolve));
+  if(standalone){
+    Object.assign(env,{ONEMEMORY_RPC_PORT:String(port),ONEMEMORY_RPC_TOKEN:hostToken,
+      ONEMEMORY_DATA_DIR:root,ONEMEMORY_NO_AUTOSYNC:'1'});
+    if(version === 1) Object.assign(env,{
+      ONEMEMORY_PASS:v.unlock_factor,ONEMEMORY_SECRET:v.account_secret,ONEMEMORY_KDF_SALT:v.kdf_salt,
+      ONEMEMORY_WRAPPED_URK:v.wrapped_urk,ONEMEMORY_URK_NONCE:v.urk_nonce,
+    });
+    else env.ONEMEMORY_SUPER=v.unlock_factor;
+    const result=spawnSync(binary,['--direct','--json','show',id],{cwd:root,env,encoding:'utf8',timeout:15000,windowsHide:true});
+    assert.equal(result.status,0);
+    const output=JSON.parse(result.stdout);
+    assert.equal(output.command,'show');
+    const entry=output.details.entry;
+    assert.equal(entry.id,id);
+    assert.equal(entry.content,v.data.expected_utf8);
+    console.log([version,domain,'NA,NA,NA,NA,direct-show-exact-utf8,NA'].join(','));
+    return;
+  }
   const endpoint='http://127.0.0.1:'+port;
+  // The published dev.17 reader predates the HTTP unlock endpoint.
+  if(dev17){
+    if(version===1) Object.assign(env,{
+      RSRS_PASS:v.unlock_factor,RSRS_SECRET:v.account_secret,RSRS_KDF_SALT:v.kdf_salt,
+      RSRS_WRAPPED_URK:v.wrapped_urk,RSRS_URK_NONCE:v.urk_nonce,
+    });
+    else env.RSRS_SUPER=v.unlock_factor;
+  }
   const runner=ownedProcess(binary,['serve','--host','127.0.0.1','--port',String(port),'--data-dir',root],{cwd:dirname(binary),env,stdio:['ignore','ignore','pipe']});
   const worker=runner.child;
   worker.stderr.resume();
@@ -98,52 +138,74 @@ async function exercise(v,root){
       runner.assertRunning();
       let current;
       try{current=await health();}catch(err){if(err.name==='AssertionError')throw err;await sleep(120);continue;}
-      if(current.startup_complete&&current.state==='locked'&&current.credential_state==='required'){
+      const ready=dev17 ? current.state==='ready' && current.store_ready :
+        current.state==='locked' && current.credential_state==='required';
+      if(current.startup_complete && ready){
         initial=current;break;
       }
       await sleep(120);
     }
-    assert(initial,'never reached locked authenticated startup');
+    assert(initial,'never reached expected startup state');
     const scope=Object.fromEntries(['account_id','instance_id','generation'].map(k=>[k,initial[k]]));
-    const frame=good=>{
-      const factor=good?v.unlock_factor:version===4?'A3-000000-000000-000000-000000-000000-000000':'wrong-public-fixture-factor';
-      return {schema_version:2,profile:root,session_sha256:digest(session),instance_id:initial.instance_id,generation:initial.generation,
-        super_password:version===1?null:factor,login_password:version===1?factor:null,
-        legacy_secret:version===1?v.account_secret:version===3?v.secret_key:null,
-        provider_update:{kind:'replace',credentials:[]}};
+    if(!dev17){
+      const frame=good=>{
+        const factor=good?v.unlock_factor:version===4?'A3-000000-000000-000000-000000-000000-000000':'wrong-public-fixture-factor';
+        return {schema_version:2,profile:root,session_sha256:digest(session),instance_id:initial.instance_id,generation:initial.generation,
+          super_password:version===1?null:factor,login_password:version===1?factor:null,
+          legacy_secret:version===1?v.account_secret:version===3?v.secret_key:null,
+          provider_update:{kind:'replace',credentials:[]}};
+      };
+      const negative=await request('/api/runtime/unlock',frame(false));
+      assert.equal(negative.status,409,'wrong factor accepted or unexpected endpoint status');
+      const still=await health();
+      assert.equal(still.store_ready,false);
+      assert.equal(still.instance_id,initial.instance_id);
+      const positive=await request('/api/runtime/unlock',frame(true));
+      if(positive.status!==200)throw Error('correct factor '+positive.status);
+      const receipt=await positive.json();
+      assert.equal(receipt.schema_version,2);
+      assert.equal(receipt.store_ready,true);
+      assert.equal(receipt.provider_status.state,'ready');
+      const opened=await health();
+      assert.equal(opened.store_ready,true);
+      assert.equal(opened.instance_id,initial.instance_id);
+    }
+    const rpc=async (name,args)=>{
+      const req={v:1,id:name,operation_id:name+'-operation',idempotency_key:name+'-key',
+        scope,method:'cli.exec',args:['--json',...args]};
+      const response=await request('/api/rpc',req);
+      assert.equal(response.status,200);
+      const result=await response.json();
+      assert.equal(result.id,name);
+      assert.equal(result.ok,true,name);
+      assert.equal(result.envelope.command,args[0]);
+      return result.envelope.details;
     };
-    const negative=await request('/api/runtime/unlock',frame(false));
-    assert.equal(negative.status,409,'wrong factor accepted or unexpected endpoint status');
-    const still=await health();
-    assert.equal(still.store_ready,false);
-    assert.equal(still.instance_id,initial.instance_id);
-    const positive=await request('/api/runtime/unlock',frame(true));
-    if(positive.status!==200)throw Error('correct factor '+positive.status);
-    const receipt=await positive.json();
-    assert.equal(receipt.schema_version,2);
-    assert.equal(receipt.store_ready,true);
-    assert.equal(receipt.provider_status.state,'ready');
-    const opened=await health();
-    assert.equal(opened.store_ready,true);
-    assert.equal(opened.instance_id,initial.instance_id);
-    const req={v:1,id:'card018-vault-show',operation_id:'card018-vault-show-operation',idempotency_key:'card018-vault-show-key',
-      scope,method:'cli.exec',args:['--json','show',id]};
-    const response=await request('/api/rpc',req);
-    assert.equal(response.status,200);
-    const result=await response.json();
-    assert.equal(result.id,req.id);
-    if(!result.ok)throw Error('legacy show failed: '+JSON.stringify({code:result.code,exit:result.exit,command:result.envelope?.command,errors:result.envelope?.errors}));
-    assert.equal(result.envelope.command,'show');
-    assert.equal(result.envelope.details.entry.id,id);
-    assert.equal(result.envelope.details.entry.content,v.data.expected_utf8);
-    console.log(version+','+domain+',409,locked,200,ready,legacy-show-exact-utf8');
+    const {entry}=await rpc('card018-vault-show',['show',id]);
+    assert.equal(entry.id,id);
+    assert.equal(entry.content,v.data.expected_utf8);
+    if(moveCase){
+      await rpc('legacy-attach',['attach',id,'--parent',parent]);
+      const moved=await rpc('legacy-read-moved',['show',id]);
+      assert.equal(moved.entry.id,id);
+      assert.equal(moved.entry.parent_id,parent);
+      assert.equal(moved.entry.content,v.data.expected_utf8);
+    }
+    const unlock=dev17 ? 'NA,NA,NA,ready' : '409,locked,200,ready';
+    console.log([version,domain,unlock,moveCase?'legacy-show-attach-show':'legacy-show-exact-utf8',initial.capabilities.join('|')].join(','));
   }finally{
     await runner.stop();
   }
 }
-console.log('version,domain,wrong_factor,wrong_post_state,correct_factor,correct_post_state,retrieval');
+console.log('version,domain,wrong_factor,wrong_post_state,correct_factor,correct_post_state,retrieval,capabilities');
 let failures=0;
 for(const v of fixtures.vectors){
+  if(standalone && v.domain!=='onememory') continue;
+  if((standalone && [2,3].includes(v.version)) || (dev17 && v.version === 3)){
+    console.log([v.version,v.domain,'NA,NA,NA,NA,UNTESTED-legacy-session-factor,NA'].join(','));
+    continue;
+  }
   try{await run(v)}catch(err){failures++;console.error('FAIL',v.version,v.domain,err.message)}
 }
 if(failures)process.exitCode=1;
+else if(dev17 || standalone)process.exitCode=2;
