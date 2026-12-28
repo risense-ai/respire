@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn cold_keygen_supports_env_backend_without_plaintext_in_session() -> Result<()> {
+    fn cold_keygen_env_backend_follows_platform_support() -> Result<()> {
         let isolated = crate::test_lock::Isolate::new()?;
         let _credentials = keygen_existing_protocol::memory_keyring();
         let root = isolated.path().canonicalize()?;
@@ -253,12 +253,25 @@ mod tests {
         let op = uuid::Uuid::new_v4().to_string();
         let mut material = keygen_existing_protocol::host_material()?;
         material.keyring_backend = "env".to_owned();
-        let committed = owner.cold_keygen(&op, &op, false, &material)?;
-        assert_eq!(committed.outcome, HostAuthOutcome::Committed);
-        assert!(committed.super_password.is_none());
-        let session_text = fs::read_to_string(root.join("session.json"))?;
-        assert!(session_text.contains("\"env\""));
-        assert!(!session_text.contains(&material.super_password));
+        let result = owner.cold_keygen(&op, &op, false, &material);
+        #[cfg(target_os = "linux")]
+        {
+            let committed = result?;
+            assert_eq!(committed.outcome, HostAuthOutcome::Committed);
+            assert!(committed.super_password.is_none());
+            let session_text = fs::read_to_string(root.join("session.json"))?;
+            assert!(session_text.contains("\"env\""));
+            assert!(!session_text.contains(&material.super_password));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(result.is_err_and(|error| error
+                .to_string()
+                .contains("unsupported auth credential backend")));
+            assert!(!root.join("session.json").exists());
+            let journal = load_journal()?;
+            assert!(journal.operations.is_empty() && journal.active.is_none());
+        }
         Ok(())
     }
 }
