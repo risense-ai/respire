@@ -19,7 +19,7 @@ or package gates. Only #361, #362 and #365 are formally accepted so far.
 ## Required PR review
 
 PR #414 is ready for review. The latest observed asura-reviewer acknowledgement
-is in progress on dd70868. This does not approve later heads. Preview is included
+is in progress on 00b744b. Published 694c1bf still needs exact-head PASS. Preview is included
 in incremental bot review and in pull-request CI and compiled E2E triggers.
 Merge requires exact-head bot PASS, passing ci-gate and resolved review threads.
 The existing pr-merge-ready.mjs checks those conditions before integration.
@@ -39,32 +39,25 @@ No product change has been integrated into Preview yet.
 
 ## Combined local suites
 
-The five-package Windows Rust library run at 1067186 passed 844 tests with zero
-failures. App passed 301, Commands 299, Storage 223, Crypto 8 and Protocol 13.
-One App rehearsal, one Commands benchmark and seven Storage fixture/resource
-cases were ignored and require explicit execution. The retained raw log is
-E:/respire-preview-targets/candidate/full-five-1067186.log.
-Repository verification passed 94 with one platform skip. The native panic
-guard passed all 408 changed Rust files at that exact head.
-
-After the two-file optimization in 7ad4498, Storage also passed 223 with seven
-ignored and both nested-preservation regressions passed with none ignored.
-A fresh reviewer inspected the exact source blobs and retained logs and found
-no P0/P1/P2 in that delta. It did not independently execute native binaries.
+The Windows five-library run at 694c1bf passed 879 tests with zero failures.
+App passed 316, Commands 300, Storage 242, Crypto 8 and Protocol 13. Two App,
+one Commands and eight Storage cases remain separately gated ignores. Six
+nested one-test probes are recorded separately. Raw log combined-694c1bf.log
+and five frozen executed images are retained under the candidate evidence root,
+with identities in tests-694c1bf/receipt.json. Repository verification passed
+94 checks with one platform skip. The line ratchet passed 1,173 sources and
+12 non-growing ceilings. The panic guard passed 433 changed Rust files.
 
 ## Current native CI checkpoint
 
-Automatic CI and compiled E2E ran on 9cbc7d0. CLI, Client2, contracts,
-docs/fixtures and installer passed. The panic guard found six test-helper sites
-whose files lacked explicit file-level test scope. Commit 1067186 integrates
-36d74c7, adding only valid file-local cfg(test) attributes. The unchanged native
-guard then passed 408 files. Fresh independent source review passed this delta.
-Several earlier Runtime/Core jobs were cancelled and have no passing receipt.
-
-Compiled Linux still exposed the cold-keygen identity transition described below.
-The correction is integrated at 33f96a1, with author native receipts and fresh
-independent review. Exact-head cross-platform CI remains required after the next
-coherent push. Queued, running and cancelled jobs are never counted as passes.
+Normal CI 52378579362 at fb2e449 passed. Compiled run 52378579421 has a
+Windows ARM64 recovery failure, despite successful compilation, eight primary
+scenarios and Golden replay. The failing assertion is "Deletion clock must match
+its request". Reviewed fixture correction 86260a8 uses surrounding Runtime
+response clocks and strict version advancement. Fifteen Node controls pass,
+and Windows x64 native recovery passes its retained scope. The original ARM64
+clock offset was not captured. ARM64 rerun and exact-head cross-platform
+acceptance remain required. Cancelled or unassigned runner cells remain untested.
 
 ## Native identity, CLI and Client2
 
@@ -340,11 +333,15 @@ download reported. Final owned scenarios use loopback/local assets only.
 An earlier old-CLI stop hit the default Runtime and received 409. Its original
 process remained running. Subsequent work does not probe or stop that process.
 
-Published 2ec6be4 has +46,647/-6,586 lines. Explicit whole-file test proof moves
-609 additions into tests, leaving product paths +15,988/-4,995, still including
-inline tests. Overall lean acceptance remains HOLD. Combined libraries at 1d31514
-passed 877 with zero failures and 11 gated ignores. The two-line test-only delta
-at 2ec6be4 passes its targeted regression and the unchanged panic guard.
-Final Windows native/privacy evidence, the 13fde56 resource replay and platform
-CI are scoped in the reconciliation. The earlier 17c77f6 robot REJECT is retained;
-its threads have individual dispositions and exact-head review remains pending.
+Published 694c1bf has +46,955/-6,588 lines across 593 files, including tests,
+fixtures, plans and tooling. Overall lean acceptance remains HOLD. Its reviewed
+index correction adds seven net production lines and removes the proposed
+whole-generation scan from ordinary incremental and warm work. Explicit repair
+still checks live records. The retained native SQL comparison independently
+matches 12 converted/verified heads and two historical pending operations, with
+12 corruption controls rejected. Create/edit/reparent and the complete #374
+phase gate remain pending. The Chinese rendering defect is independently
+closed for six inspected images in the complete 41-pair CI screenshot inventory.
+Final Windows native/privacy evidence, resource replay and platform CI retain
+their source scopes. The 2ec6be4 robot REJECT remains recorded, with individual
+thread dispositions and later exact-head review pending.
