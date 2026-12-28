@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 fn fixture() -> Value {
     json!({
-        "kind":" Future Kind ", "tags":"a, b,,a ", "title":"original", "content":"🌲".repeat(500) + "尾α",
+        "kind":" Future Kind ", "tags":"a, b,,a ", "title":"original", "content":"🌲".repeat(500) + "\u{5c3e}α",
         "user":"author", "updated_at":"inner", "computer":"host", "project":"project",
         "created_at":"", "parent_id":"", "importance":"normal", "device":"first", "modified_by":"last",
         "emotion":0.375, "supersedes":"old", "superseded_by":"next", "see_also":["b","a","b"],
@@ -49,7 +49,7 @@ fn create_edit_reparent_and_reopen() -> Result<()> {
             record.payload.title = "edited".into();
             record.payload.content.push('β');
             expected["title"] = json!("edited");
-            expected["content"] = json!("🌲".repeat(500) + "尾αβ");
+            expected["content"] = json!("🌲".repeat(500) + "\u{5c3e}αβ");
         }
         if step == "reparent" {
             record.payload.parent_id = "parent".into();
