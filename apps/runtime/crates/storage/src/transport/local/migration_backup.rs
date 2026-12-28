@@ -432,14 +432,14 @@ mod tests {
         Ok(())
     }
     #[test]
-    #[ignore = "requires the exact published Golden file passed by the native operator"]
     fn published_golden_repair_is_durable_and_failure_keeps_original() -> Result<()> {
         use sha2::{Digest, Sha256};
-        let golden = std::path::PathBuf::from(
-            std::env::var_os("RESPIRE_TEST_GOLDEN_DB")
-                .ok_or_else(|| anyhow::anyhow!("provide the published Golden DB explicitly"))?,
-        );
-        let bytes = std::fs::read(golden)?;
+        let golden = match std::env::var_os("RESPIRE_TEST_GOLDEN_DB") {
+            Some(path) => std::path::PathBuf::from(path),
+            None => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../test-cases/fixtures/db/respire-1x-synthetic.db"),
+        };
+        let bytes = std::fs::read(&golden)?;
         assert_eq!(
             hex::encode(Sha256::digest(&bytes)),
             "a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d"
@@ -452,7 +452,7 @@ mod tests {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let root = dir.path().canonicalize()?;
         let path = root.join("rsrs.db");
-        std::fs::write(&path, bytes)?;
+        std::fs::write(&path, &bytes)?;
         let mut current = Connection::open(&path)?;
         current.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
             DROP INDEX idx_memories_updated;
@@ -490,6 +490,10 @@ mod tests {
             )?;
             assert!(!has_index(&original)?);
             assert_eq!(
+                original.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                0
+            );
+            assert_eq!(
                 original.query_row::<String, _, _>(
                     "SELECT token_hash FROM access_grants",
                     [],
@@ -505,6 +509,11 @@ mod tests {
             Ok(())
         })?;
         assert!(backup.is_file());
+        // Guarded schema repair preserves the historical version marker.
+        assert_eq!(
+            current.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+            0
+        );
         drop(current);
         let reopened = super::super::LocalStore::open(&path)?;
         drop(reopened);
@@ -512,7 +521,7 @@ mod tests {
         assert!(has_index(&current)?);
         assert_eq!(
             current.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-            0
+            super::super::schema_version::CURRENT
         );
         assert_eq!(
             current.query_row::<String, _, _>("SELECT token_hash FROM access_grants", [], |r| r
@@ -523,6 +532,7 @@ mod tests {
             current.query_row::<String, _, _>("SELECT state FROM sync_outbox", [], |r| r.get(0))?,
             "pending"
         );
+        assert_eq!(std::fs::read(&golden)?, bytes);
         Ok(())
     }
 
