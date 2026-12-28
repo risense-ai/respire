@@ -148,7 +148,8 @@ def runtime_read(binary, case, metadata, result, refusal=None):
         child = subprocess.Popen(command, cwd=case, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=log)
         try:
-            if refusal:
+            pending = refusal == "pending-migration"
+            if refusal and not pending:
                 code = child.wait(timeout=20)
                 assert code != 0, refusal + " started a serving Runtime"
                 assert not (root / "runtime/endpoint.json").exists(), refusal + " published an endpoint"
@@ -165,7 +166,8 @@ def runtime_read(binary, case, metadata, result, refusal=None):
                 assert child.poll() is None, f"Runtime exited; see {case / 'runtime.log'}"
                 try:
                     status, health = get("health")
-                    if status == 200 and health.get("readiness", {}).get("local") == "ready":
+                    expected = "locked" if pending else "ready"
+                    if status == 200 and health.get("readiness", {}).get("local") == expected:
                         break
                 except (ConnectionError, OSError):
                     pass
@@ -173,6 +175,12 @@ def runtime_read(binary, case, metadata, result, refusal=None):
             else:
                 raise TimeoutError("keyless selected Runtime readiness")
             assert health["pid"] == child.pid and root.samefile(health["data_dir"])
+            if pending:
+                assert "library.migrate.v1" in health["capabilities"]
+                assert get("memories/beta")[0] == 503, "pending library admitted business reads"
+                result["runtimeRecoveryAdmission"] = dict(pid=child.pid, local="locked",
+                    migrationAvailable=True, businessRead=503)
+                return
             status, record = get("memories/beta")
             assert status == 200 and record["content"] == "legacy data", "selected beta not readable"
             assert get("memories/alpha")[0] == 404, "inactive alpha leaked into selected store"
