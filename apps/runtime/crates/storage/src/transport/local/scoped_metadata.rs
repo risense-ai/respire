@@ -125,16 +125,16 @@ impl LocalStore {
         &self,
         limit: usize,
         after: Option<(&str, i64)>,
-    ) -> Result<Vec<(i64, crate::memory::model::StoredMemory)>> {
+    ) -> Result<Vec<(i64, respire_protocol::LocalRecord)>> {
         anyhow::ensure!((1..=201).contains(&limit), "invalid memory page size");
-        let select = super::catalog::MEMORY_SELECT.replacen(" FROM memories", ", rowid AS page_row_id FROM memories", 1);
+        use super::structured_record::{decode, FIELDS};
         let filter = if after.is_some() {
             " AND (updated_at, rowid) < (?2, ?3)"
         } else {
             ""
         };
         let sql = format!(
-            "{select} WHERE deleted = 0{filter} ORDER BY updated_at DESC, rowid DESC LIMIT ?1"
+            "SELECT {FIELDS}, rowid AS page_row_id FROM memories WHERE deleted = 0{filter} ORDER BY updated_at DESC, rowid DESC LIMIT ?1"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let limit = i64::try_from(limit)?;
@@ -144,7 +144,8 @@ impl LocalStore {
         };
         let mut page = Vec::new();
         while let Some(row) = rows.next()? {
-            page.push((row.get("page_row_id")?, Self::row_to_memory(row)?));
+            let record = decode(row)?.ok_or_else(|| anyhow::anyhow!("missing active record"))?;
+            page.push((row.get("page_row_id")?, record));
         }
         Ok(page)
     }
@@ -334,9 +335,15 @@ mod tests {
         assert!(store.active_memory_exact("abc")?.is_none());
         assert!(store.active_memory_exact("abc-older")?.is_none());
         assert!(store.active_memory_exact("abc-first")?.is_some());
+        let tx = store.connection.unchecked_transaction()?;
+        super::super::schema::add_structured_columns(&tx)?;
+        tx.execute("UPDATE memories SET content='full body',payload_user='author',payload_updated_at='inner'", [])?;
+        tx.commit()?;
         let first = store.active_memory_page(1, None)?;
         let (row_id, first) = first.first().ok_or_else(|| anyhow::anyhow!("empty first page"))?;
         assert_eq!(first.id, "abc-last");
+        assert_eq!(first.payload.content, "full body");
+        assert_eq!(first.payload.updated_at, "inner");
         let next = store.active_memory_page(201, Some((&first.updated_at, *row_id)))?;
         assert_eq!(next.iter().map(|(_, row)| row.id.as_str()).collect::<Vec<_>>(), ["abc-first"]);
         assert!(store.active_memory_page(202, None).is_err());

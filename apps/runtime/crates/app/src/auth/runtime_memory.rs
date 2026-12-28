@@ -74,7 +74,7 @@ impl RuntimeLibrary<'_> {
         let next = (rows.len() > limit)
             .then(|| (rows[limit - 1].1.updated_at.clone(), rows[limit - 1].0));
         let entries = rows.into_iter().take(limit)
-            .map(|(_, row)| crate::MemoryEngine::open(self.0, &row))
+            .map(|(_, row)| row.payload.into_entry(row.id).map_err(anyhow::Error::msg))
             .collect::<Result<Vec<_>>>()?;
         Ok(RuntimeMemoryPage { entries, next })
     }

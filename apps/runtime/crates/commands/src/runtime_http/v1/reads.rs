@@ -349,7 +349,6 @@ pub(super) fn with_memory_store<T>(
 }
 
 fn memory_page(
-    ctx: &LibraryContext<'_>,
     store: &respire_app::transport::local::LocalStore,
     limit: usize,
     mut after: Option<(String, i64)>,
@@ -364,11 +363,10 @@ fn memory_page(
             return Ok(json!({"items":items,"next_cursor":null}));
         }
         for (row_id, row) in rows {
-            after = Some((row.updated_at.clone(), row_id));
-            let entry = ctx
-                .library
-                .open_memory(&row)
-                .map_err(super::writes::write_failure)?;
+            after = Some((row.updated_at, row_id));
+            let entry = row.payload.into_entry(row.id).map_err(|error| {
+                super::writes::write_failure(anyhow::Error::msg(error))
+            })?;
             if filter.matches(&entry) {
                 items.push(super::writes::memory_fields::item(&entry)?);
             }
@@ -406,7 +404,7 @@ impl Call {
         }
         match self {
             Self::Page(limit, after, filter) => with_memory_store(ctx, requested, |store, _| {
-                memory_page(ctx, store, limit, after, filter)
+                memory_page(store, limit, after, filter)
             }),
             Self::Memory(id, review_session) => with_memory_store(ctx, None, |store, _| {
                 let row = store

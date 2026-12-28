@@ -82,19 +82,21 @@ fn json<'a>(row: &'a Row<'_>, name: &str) -> Result<&'a str> {
     Ok(row.get_ref(name)?.as_str()?)
 }
 
-pub(super) fn read(db: &Connection, id: &str) -> Result<Option<LocalRecord>> {
-    let mut query = db.prepare_cached(
-        "SELECT
-            id, user, updated_at, deleted, kind, tags, title, content, payload_user, payload_updated_at,
+pub(super) const FIELDS: &str = "id, user, updated_at, deleted, kind, tags, title, content, payload_user, payload_updated_at,
             computer, project, created_at, parent_id, importance, device, modified_by, emotion,
             supersedes, superseded_by, see_also, memory_contract, summary, source_refs,
-            valid_until, review_at, artifact, verification, extensions
-         FROM memories WHERE id=?1",
-    )?;
+            valid_until, review_at, artifact, verification, extensions";
+
+pub(super) fn read(db: &Connection, id: &str) -> Result<Option<LocalRecord>> {
+    let mut query = db.prepare_cached(&format!("SELECT {FIELDS} FROM memories WHERE id=?1"))?;
     let mut rows = query.query([id])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
+    decode(row)
+}
+
+pub(super) fn decode(row: &Row<'_>) -> Result<Option<LocalRecord>> {
     let deleted = row.get::<_, u8>("deleted")?;
     ensure!(deleted <= 1, "invalid deletion flag");
     let Some(content) = row.get("content")? else {
