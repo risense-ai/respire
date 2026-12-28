@@ -1,178 +1,266 @@
 # Preview qualification ledger
 
 Updated 2026-12-28 UTC. Original GOAL deadline is 2026-12-29 03:38:05 UTC.
-This ledger records draft observations. Issue acceptance follows acceptance.md.
+Issue acceptance follows acceptance.md. Draft receipts do not close prerequisite
+or package gates. Only #361, #362 and #365 are formally accepted so far.
 
 ## Branch and execution boundary
 
-- Main source is 67d1dac, including merged #359 at 410c3cc.
-- Remote Preview currently contains baseline and planning evidence at 5893ae5.
-- Combined work is in task/candidate and PR #414, whose base is Preview.
-  Per-issue work and independent review use separate worktrees. The qualification
-  branch is task/plaintext-preview-qualification. No product release was published.
-- All observed Runtime and database operations use disposable synthetic profiles
-  and owned loopback services. Production equivalence remains an external input.
-- Main thread and new workers use GPT-6.1 Sol with Medium effort after the user
-  requested a model change. Existing completed receipts retain their authorship.
+- Main baseline is 67d1dac, including #359 at 410c3cc.
+- Remote Preview remains at 5893ae5 with baseline and planning evidence.
+- Combined work uses task/candidate. Every submitted commit is pushed to
+  task/plaintext-preview-qualification through PR #414, whose base is Preview.
+- Per-issue work and independent reviews use isolated worktrees. No merge into
+  main or Develop, release publication or production migration is authorized.
+- Runtime and database tests use synthetic profiles and owned loopback services.
+- Current workers use GPT-6.1 Sol with Medium effort. Earlier receipts retain
+  their original authorship and scope.
 
 ## Required PR review
 
-Every submitted commit is pushed through a PR targeting Preview. PR #414 was
-marked ready. The latest observed asura-reviewer[bot] acknowledgement is
-in-progress on ea53cb1. That acknowledgement does not approve subsequent heads. CodeRabbit automatic incremental review now includes
-Preview. Each later head needs fresh bot review and affected test evidence.
-No direct Preview integration is accepted in place of this review.
-
-Windows full suites at f78bf77 passed 301 App and 220 Storage tests, with no
-failures. Seven Storage resource/fixture cases require separate execution.
-Repository verification passed 94 checks with one platform skip and zero failures.
-Commit ea53cb1 corrected raw JSON export. A fresh independent audit closed the
-normalization finding using nine exact-byte JSON cases, both output filters and
-six malformed controls. Its harness stubbed decryption, so native authentication
-and packaged compatibility acceptance remain open.
-Count and history namespace fixes are integrated at 221ce5a and 995c6d6,
-with five focused storage cases passing on the candidate.
+PR #414 is ready for review. The latest observed asura-reviewer acknowledgement
+is in progress on 5f01a54. This does not approve later heads. Preview is included
+in incremental bot review and in pull-request CI and compiled E2E triggers.
+Merge requires exact-head bot PASS, passing ci-gate and resolved review threads.
+The existing pr-merge-ready.mjs checks those conditions before integration.
+No product change has been integrated into Preview yet.
 
 ## Milestone evidence
 
 | Milestone | Observed draft evidence | Remaining qualification |
 | --- | --- | --- |
-| M20 | #361 inventory, #362 readers and #365 frozen budgets accepted. #359, Windows historic clients and disconnected Linux V1 writer exercised. | #363 active deployment artifact and effective configuration unknown. #364 and #366 cannot receive unconditional baseline acceptance. |
-| M21 | Structured CRUD, ordered import links, reversible deletion, permanent clearing, witness and keyless recall have focused passing checks. | Exact combined-head independent #374 replay and final lifecycle rerun. |
-| M22 | Version snapshots, delayed receipts, epoch archives, conflict decisions and restoration exercised. | Independent #380 review on 7b3c2ce passed 87 targeted checks and 16 independent SQL assertions on Windows synthetic data. Complete gate and final-head rerun remain open. |
-| M23 | Independent #387 review on db08852 passed 37 targeted checks and three transport modes against fb370b2. Later combined egress suite passed 21 cases. | Actual Runtime switching during single-record fallback, packaged matrix, prerequisite and deployment qualification. |
-| M24 | Frozen #359 comparison and Windows storage recovery receipts described below. Independent #397 found no loss in its synthetic ledger but its exact test build failed. | Corrected import is present in 7b3c2ce. Exact-head native audit, multi-store admission and supported-platform coverage remain open. |
-| M25 | Actual isolated CLI and MCP CRUD, mutual reads and recall; failed explicit sync preserved local reads. Bilingual Client2 and detached snapshot drafts exercised. | Draft fixes for coordinated structured backup restore, keyless shadow/non-shadow model switching and explicit native fixture creation are integrated through a6a50da. Independent review, child-binding follow-up and final UI/runtime integration remain open. |
-| M26 | Three #359/Preview transport rehearsals and three dual-client recovery tests. Refreshed basic-field capture and six exported-sink controls are described below. | Field-complete privacy captures, package/platform qualification, all frozen resource caps, independent #411 and recommendation #412. |
+| M20 | #361 inventory, #362 readers and #365 frozen budgets accepted. Historic #359 clients and disconnected Linux V1 writer exercised. | #363 deployed artifact and effective configuration unknown. #364 and #366 baseline acceptance remains conditional. |
+| M21 | Structured CRUD, import links, lifecycle, witness, keyless recall and raw nested preservation exercised. | Final combined-head #374 independent acceptance and supported-platform replay. |
+| M22 | Ordered versions, delayed receipts, epochs, conflict decisions and restoration exercised. Independent #380 audit passed its scoped checks. | Complete prerequisite gate and final-head replay. |
+| M23 | Three old/new transport modes against pinned fb370b2 and focused egress cases passed. | Final rich-field capture, package/platform matrix and deployment qualification. |
+| M24 | Frozen conversion oracle and 48-case Windows recovery rehearsal passed their recorded scopes. | Exact final-head recovery, multi-store admission and platform qualification. |
+| M25 | Actual CLI/MCP, native identity, explicit migration, keyless model switching and snapshot drafts exercised. | Integrated CLI creation/snapshot replay, UI/runtime and native platform gates. |
+| M26 | Old/new recovery and basic six-sink privacy capture passed their recorded scopes. | Full-field capture, final resource caps, independent #411 audit and #412 recommendation. |
 
-## Native CI checkpoint
+## Combined local suites
 
-Native CI run 52290784191 at 2ccbc34 completed with failure. Core, Client2,
-contracts, docs/fixtures, installer and Windows/Linux owner checks passed.
-Guardrails failed test-code classification, CLI failed selected-image resolution,
-and both Linux Runtime architectures failed Commands fixtures (275 passed,
-21 failed). App and Storage passed on both architectures before Commands.
-Mac ARM owner jobs were cancelled and have no passing receipt from this run.
+The five-package Windows Rust library run at 1067186 passed 844 tests with zero
+failures. App passed 301, Commands 299, Storage 223, Crypto 8 and Protocol 13.
+One App rehearsal, one Commands benchmark and seven Storage fixture/resource
+cases were ignored and require explicit execution. The retained raw log is
+E:/respire-preview-targets/candidate/full-five-1067186.log.
+Repository verification passed 94 with one platform skip. The native panic
+guard passed all 408 changed Rust files at that exact head.
 
-Guard classification and included-test compilation are corrected through f78bf77.
-Its Windows Commands selection passed 147 with zero failures and one fixture case
-ignored. HTTP and explicit local business fixtures are corrected through 3d7c1a8.
-Commit 9c2b5b3 explicitly initializes the remaining six metadata/review fixtures.
-Full Windows Commands passed 293 with zero failures and one performance case
-ignored, both at 9c2b5b3 and after the reset/admission changes at fc9e047. Native CLI
-selected-image and retained-session readiness defects remain under correction.
+After the two-file optimization in 7ad4498, Storage also passed 223 with seven
+ignored and both nested-preservation regressions passed with none ignored.
+A fresh reviewer inspected the exact source blobs and retained logs and found
+no P0/P1/P2 in that delta. It did not independently execute native binaries.
 
-Compiled E2E run 52290791222 at 2ccbc34 also failed. Linux and Windows passed
-all eight ordinary scenarios and Golden migration. Linux headless restart eagerly
-read an invalid-permission Super file. Windows Client2 real-Runtime tests passed
-eight cases and failed V2/native unlock startup. Mac ARM was cancelled. These
-failures require root-cause correction and a fresh full native/platform run.
-No failure is waived by a targeted receipt.
+## Current native CI checkpoint
 
-## Open independent reset findings
+Automatic CI and compiled E2E ran on 9cbc7d0. CLI, Client2, contracts,
+docs/fixtures and installer passed. The panic guard found six test-helper sites
+whose files lacked explicit file-level test scope. Commit 1067186 integrates
+36d74c7, adding only valid file-local cfg(test) attributes. The unchanged native
+guard then passed 408 files. Fresh independent source review passed this delta.
+Several earlier Runtime/Core jobs were cancelled and have no passing receipt.
 
-Read-only audit at 0a49c92 found missing key/binding authority, ignored child
-selection and a retained V1 reset cursor. Commits 04a43f9 and fc9e047 reuse
-selected-sync admission and short local identity fences, validate BoundSync before
-reset sealing and invalidate the V1 cursor. Fresh independent source review
-closed all three original findings with no new P0/P1. Two P2 follow-ups remain
-assigned to the same owner. Bound conflict classification and remote-history
-capability discovery need logout revalidation, and a retained V1 refetch obligation
-needs explicit reconciliation when a restored backup lacks the rejected object.
-Rejection evidence must remain intact. Four exact storage reset tests passed on
-the combined candidate.
+Compiled Linux still exposed the cold-keygen identity transition described below.
+The correction is integrated at 33f96a1, with author native receipts and fresh
+independent review. Exact-head cross-platform CI remains required after the next
+coherent push. Queued, running and cancelled jobs are never counted as passes.
 
-Actual Windows Runtime replay at fc9e047 passed all eight isolated scenarios.
-Automatic, manual-child and captured-boundary uploads changed only alpha.
-Logout during delayed pull rejected stale replies and preserved local reads.
-Child and parent reset sealed selected work without requests or sibling changes.
-Bob could not reset Alice-bound edits, and explicit V1 reset accepted cursor 3
-after 77 while retaining ciphertext evidence. Runtime SHA-256 was
-62dc3a6ea73eed75f55811d09ca7dc2d1af95db31c50069983dd3e58c4000ef8.
-These are development-binary receipts, with native platform/package gates open.
+## Native identity, CLI and Client2
 
-Independent earlier SQLite probes passed 22 transactional assertions with
-synthetic sealed bytes. They establish transaction behavior only, without native
-cryptographic execution. An early worker-wide test run attempted public model
-fallback URLs. Its final scenarios and the combined replay used owned loopback
-services only, and no successful public model download was reported.
+Commit a1aace5 integrated the shared native local-owner and credential-readiness
+correction. Six actual Windows Runtime/CLI start and restart cases passed for
+malformed cloud sessions, legacy V1/V3, migrated anonymous, absent and bound
+profiles. Persisted database-name substitution was refused without source
+mutation. A fresh source/log review found no scoped P0/P1/P2.
 
-## Queue capacity and raw metadata follow-up
+Runtime SHA-256 for that receipt was
+e62364365f5daec046801ddf2808dc2c3744c034099941c15602bde9f54b12d9.
+Actual CPUExecutionProvider model-switch scenarios passed REST and RPC,
+shadow/non-shadow, missing-asset refusal and keyless cold restart on that binary.
+The fixture supplied tiny valid local ONNX assets and removed Core test mode.
 
-The unchanged explicit sendable queue test failed first at 9c2b5b3 with
-26,368,467 live queue bytes against the frozen 25,165,824 cap. Commit 2ad02b4
-reuses dependency-aware maintenance after V2 acknowledgement and before echo
-pull. All three resource cohorts passed, with peak 13,187,899 bytes, 100 receipts,
-zero eligible inbox/outbox payload after cleanup and one retained canonical head.
+Commits c08f23d and 5b3bf91 exercise real legacy unlock, explicit conversion,
+original onememory.db custody and fresh native scope in Go. Both real-Runtime
+unlock tests and 20 migration subcases passed locally. V1 accepts its shipped
+store_ready-only receipt. Supplied schema versions remain exact, and null or
+wrong values are rejected. Fresh independent source review closed the findings.
+Full Go and platform CI qualification remains open.
+
+The actual CLI creation harness reproduced creation_outcome_unknown after a
+successful owner/generation transition. Commit c08ab01 integrates the focused
+fix from 1c3d53f. The author ran actual CLI/MCP successfully. Main repeated the complete actual
+CLI/MCP path on the newer 64ca28a0 Runtime with no failure, including creation,
+mutual reads/writes, recall and expected unbound-sync refusal. The log is
+E:/respire-preview-targets/candidate/cli-mcp-9cbc.log. Fresh independent
+source review found no P0/P1/P2. It retains process, PID, instance, profile and
+bearer pins and observes dropped replies once without replay. Cross-platform
+replay remains pending. Main ran the actual integrated
+snapshot CLI against freshly built binaries and passed WAL snapshot, exact
+detached restore, invalid destination/corruption refusals and fresh offline import.
+The retained log is E:/respire-preview-targets/candidate/snapshots-c08ab.log.
+
+Commit 33f96a1 integrates f7fc364, correcting cold-keygen completion after the
+verified local-owner transition. Admission still checks the original grant.
+Completion verifies App's exact operation/session receipt, then the permitted
+owner change and all remaining context fences. Author Windows startup-control
+passed 5/5 and eight Go unit/native selections passed twice. Fresh independent
+source/log review found no P0/P1/P2. Main repeated startup-control with 5/5 passing and all eight Go selections
+passing on Runtime SHA-256
+8420ad8355cb641f52f07b97427bc28a59b58a631e928755e11dc3cf423a57b2.
+Logs are startup-control-1067186.log and go-native-1067186.log under the candidate
+target. Cross-platform replay remains pending. No public protocol or shared grant producer changed.
+
+## Selected sync and reset
+
+Commits 04a43f9 and fc9e047 share selected-sync admission, shorten identity-fence
+ownership, validate binding/key authority and invalidate the V1 cursor on reset.
+Commits 0448227 and 98d1a3c reconcile stale V1 refetch obligations and revalidate
+logout for conflict/history operations. Fresh independent source review closed
+the original three findings and both P2 follow-ups on the integrated files.
+
+All ten actual Windows scenarios passed using the e6236436 binary. They cover
+automatic and manual child upload, captured boundaries, logout, history,
+child/parent/wrong-account reset, V1 cursor rollback and missing restored-server
+objects. Rejected ciphertext stays intact with zero rejected reupload. No sibling
+queue mutation or reset network request was observed. Four Commands inspection
+and six Storage reset cases also passed. Final binary/platform replay remains.
+
+## Queue capacity and write budgets
+
+The unchanged sendable queue test failed first at 26,368,467 bytes against its
+frozen 25,165,824 cap. Commit 2ad02b4 reuses existing maintenance after successful
+V2 uploads and before echo pull. All three resource cohorts passed. Sendable
+peak was 13,187,899 bytes with 100 receipts and no eligible queue residue.
 Oversized edits retained all 100 operations and visible refusal. Unbound edits
-created no cloud operations. Three ordinary offline recovery scenarios and 15 App
-sync cases passed. Fresh independent source review found no P0/P1/P2 in this
-three-line delta and inspected the raw resource log without native execution.
-Final matched-host timings and platform qualifications remain open.
+created no cloud operations. Three ordinary recovery and 15 App sync cases passed.
+Fresh source/log review found no P0/P1/P2. Final-head refresh remains required.
 
-Independent #374 audit at 9c2b5b3 reproduced a P2 preservation defect where a
-title-only edit adds null members to an untouched minimal artifact object.
-The complete original remains in the structured column before the edit. Shared
-edit-origin preservation is under correction, with no second metadata authority.
-The audit replayed all frozen stock-SQLite comparators successfully. Scope PASS
-is held until a fail-first native regression and corrected delta are reviewed.
+Raw nested preservation in e9952b2 initially raised bound forget from seven to
+nine SQL statements. Commit 7ad4498 removes the whole-record tombstone rewrite
+and skips overlays when the codec emits no nested fields. The unchanged
+perf365_writes passed all four 1,000/100,000-row bound/unbound cohorts with the
+original seven/five-statement budgets and timing caps. A fresh reviewer parsed
+all measurements and retained query plans with zero full-scan steps. Logs are
+E:/respire-preview-targets/candidate/{perf,storage,nested}-optimization.log.
+Metadata-rich capture duplication remains a separate cost under inspection.
 
-## Frozen conversion receipt
+The warm snapshot benchmark now uses actual structured local authority without
+Vault at faa52a3. Cached snapshot I/O was zero at 1,000 and 100,000 rows.
+Authenticated reads matched identical live-authority controls. Revocation,
+profile, generation, instance, owner-epoch and sanitized error checks passed.
+The accepted budget is zero incremental snapshot I/O over its authority control.
+Fresh source/log review passed. Final-head resource replay remains open.
 
-The unchanged #364 oracle at 9c7d2ef checked candidate conversion output through
-stock SQLite. Three converter tests passed. Four heads, two ordered pending
-versions, eight links and 24 original tables matched. Seventeen independent
-corruptions were rejected, followed by a restored clean control.
+## Lossless migration and raw data
 
-The scripts are record_conversion/compare_frozen.py,
-startup_schema/upgrade/compare_verified.py and sync/compare_pending.py under
-apps/runtime/crates/storage/src/transport/local. The private execution target is
-E:/respire-preview-targets/candidate/oracle. These synthetic receipts do not
-establish production or whole-package compatibility.
+Commit e9952b2 preserves original nested JSON through title, parent, review,
+restore and import edits and exact captured-byte sealing in both namespaces.
+Both native Commands regressions passed on the integrated optimization delta.
+Earlier raw export correction ea53cb1 passed nine unnormalized cases and malformed
+controls in a harness with stubbed decryption. That earlier harness alone does
+not establish native authentication or packaged compatibility.
 
-## Windows storage recovery receipt
+The frozen oracle replay after 7ad4498 and a524b32 matched four heads, two ordered pending versions,
+eight links and 24 original tables through stock SQLite. Seventeen independent
+corruptions were rejected and the clean control restored. Three converter cases
+passed explicitly. This scoped replay passed all three explicit converter cases and the unchanged
+stock-SQLite comparators. Later affected storage changes need a new replay.
 
-The refreshed #395 rehearsal completed 48 cases, 63 verified backups and
-96 cold opens. It includes 18 process interruptions, disk exhaustion, contention,
-committed WAL, V0/V1 source stores, 100,000 rows and 100 one-MiB bodies.
-No frozen cap breach was observed. Maximum recorded migration time was 16.679 s,
-peak RSS 34,807,808 bytes and additional disk usage 634,948,568 bytes.
+The refreshed #395 Windows rehearsal completed 48 cases, 63 backups and 96 cold
+opens, including 18 interruptions, exhaustion, contention, committed WAL, V0/V1,
+100,000 rows and 100 one-MiB bodies. Maximum migration time was 14.869 s,
+RSS 34,775,040 bytes and extra disk 634,948,568 bytes, within frozen caps.
+Evidence is E:/respire-preview-targets/p395/evidence-3pyo9gle/observations.jsonl
+with SHA-256 bba880c4acf95d4940826c4fe74a11163a1fe9f02820e2f0cd6885d2954c4f74.
+Its optimized test binary was built after 7ad4498 and a524b32, before the typed
+Core error correction. Later source changes need their own affected replay.
 
-Observations are retained locally at
-E:/respire-preview-targets/p395/evidence-aw7lb347/observations.jsonl with SHA-256
-8edf4657b7aeb4eabe50b51857820f0a9f9a556271140fde88019574d072e1e2.
-The exact supplied storage test binary predates subsequent unrelated local
-changes. Multi-store application admission and package acceptance need their own
-receipts. Independent review must identify the exact tree it examined.
+Golden commit 3eb8ce8 adds populated onememory.db positive conversion, full
+backup parity, selected-file retention and keyless restart. The author observed
+9/9 Windows cases on the e6236436 binary. Fresh source review passed without
+native execution. Main new-binary Golden replay passed all nine cases with zero skips at
+Runtime SHA-256 f67292c42299f2b72a1f07714ffab6e4574bfc857ad2054e8ac164acb6b77bc4.
+The retained log is E:/respire-preview-targets/candidate/golden-5f01.log.
 
-## External evidence required by #363
+## Cloud privacy and unsupported historical metadata
 
-An operator must supply sanitized evidence of the running API revision,
-immutable image/package identity and applied effective configuration. The last
-successful packaging source matches fb370b2, but its expired artifact and absent
-deployment receipt cannot prove the active deployment. No live query is planned.
-Continue isolated candidate work while this baseline acceptance remains open.
+Capture scan409-06 passed all three actual #359/Preview transport modes using
+Runtime SHA-256 64ca28a02863d85b3d3c9331f80cac767fa3a1de25a304749353e3f0cbd886a2
+and the unchanged pinned fb370b2 server. Old-only before/after and both basic
+mixed directions passed. Two migrated known-field specimens per mode exchanged
+all 45 known leaves with independent decryption and full receiving SQL checks.
+The separate unknown specimen preserved its complete original and refused unsafe
+writes. These extended delivery participants were both Preview clients. Actual
+old-client rich rewrite qualification remains separate and in progress.
 
-## Refreshed Windows privacy receipt
+All 453 business markers were absent from six exported sinks. Scanner coverage
+was 67 nonempty requests, 891 rows over 20 tables, 750 history/head/resolution
+rows, 42 logs, one actual Client2 telemetry POST and an independent 891-row COPY
+snapshot. All six separately exposed controls failed for their own sink only.
+Telemetry emitted one 511-byte POST and none after opt-out. The backup is data-only
+and has no whole-cluster restore receipt. The scanner still records HOLD pending
+independent qualification and deployment/package evidence.
 
-The three real #359/Preview modes passed again with Runtime SHA-256
-498e635f66f4fb869847ab10098ae0db4af63a0fbb297c1bcae0b3049c4c0376.
-The production tree was bde8fa9, with later test-only declarations. Old-only
-before/after and both mixed directions passed create, read, edit, reparent and
-delete. Migration retained the pre-upgrade pending record and keyless cold reads.
+Artifacts are E:/respire-preview-targets/candidate/scan409-06 and the separate
+scan409-06-controls. Server exports use independent repeatable-read SELECT and
+COPY connections, with matching full table counts. Server stderr bytes were
+renamed to a supported .log extension after the scanner correctly reported the
+.err extension as UNTESTED. No log content or scanner rule was removed.
 
-Capture E:/respire-preview-targets/candidate/scan409-04 contains 18 distinct
-markers for content tails and basic REST title, tags and project values. The
-scan saw 57 nonempty requests, 727 rows across 20 tables, 401 history rows,
-15 log lines, one actual Client2 telemetry POST and an independent 727-row
-COPY data snapshot. All six sinks had zero marker hits. Independently exposing
-a marker in each exported sink returned failure for that sink only, six of six.
-Actual Client2 telemetry emitted one 511-byte POST and none after opt-out.
+Earlier scan409-05 remains FAIL. It conflated public envelope and private payload
+timestamps. Commit d9f32dc separates them and independently asserts both values.
+All business markers and zero-leak checks remain strict. Independent source review
+found no production timestamp conflation. No cloud protocol changed.
 
-Extended metadata is UNTESTED in this loopback capture because its existing
-write gate is disabled. An exploratory extended write returned the expected
-memory_metadata_v1_disabled conflict, before data creation. The independent
-COPY export is data-only and has no whole-cluster restore receipt. Client2
-telemetry uses a separate synthetic test in the same checkout. These limitations,
-full field coverage, package identity, native platforms and #363 remain open.
-The scanner correctly retains HOLD even when its process exits zero.
+Commit 9cbc7d0 corrects the unknown-row retryable store-not-ready 503 to static
+nonretryable unsupported_metadata 409. The actual production-router regression
+passed on main. Native and worker error provenance remains typed, with real
+store/decode failures retaining sanitized retryable 503 handling. Fresh independent
+source/log review passed the exact 17-file correction.
+
+Commit 01e761e strengthens the privacy helper to require exact 409, unsupported_metadata and
+retryable=false for that specimen, records REFUSED_UNSUPPORTED and preserves
+original SQL/export assertions. Its fail-first test caught the previous helper
+accepting 503. Main explicitly ran all seven offline/native cases with zero skips
+on the 64ca28a0 Runtime. Logs remain privacy-9cbc-native.log. Fresh independent source review passed both helper files. No general
+unknown-field read support is claimed.
+
+## Staged recovery and final reconciliation
+
+Commits e943c51 and 20be160 integrate the #411 rehearsal and its two independent
+oracle corrections. The author Windows development-binary chain passed in
+12.016 seconds and five existing recovery cases passed. It compares every offline
+version, all four new captures, original queue bytes, tombstones, ancestry and
+ordered table/view/index/trigger definitions across preserved generations.
+Fresh independent source/evidence review closed both oracle findings.
+
+Retained receipt is E:/respire-preview-targets/psyncadmission/receipts/p411/oracle-final/receipt.json.
+The named rehearsal owner joined all recorded child processes and observed them
+absent. Main repeated the complete chain on the combined 1067186 App/Storage
+test executables and the 8420ad83 Runtime in 11.969 seconds. Its retained receipt
+is E:/respire-preview-targets/candidate/recovery411-106/receipt.json. Commit 8078778 integrates 9f8deda for all five native App publication boundaries.
+The author observed a 30.797-second pass, preserving all 15 store generations,
+beta selection, aliases, claims, queues, payloads and receipts. Pending Runtime
+admission and corrupted active/inactive claim refusals passed, followed by exact
+recovery. Fresh independent source/evidence review found no P0/P1/P2.
+Main extension replay remains pending. Packaged Windows, Linux/macOS and an actual
+packaged Runtime interrupted during publication remain UNTESTED. #411 and #412 are
+In Progress with acceptance HOLD. A 52-task reconciliation draft exists locally.
+
+## External evidence and completion limits
+
+Issue #363 needs sanitized operator evidence of deployed API revision, immutable
+image/package identity, effective DB/schema/auth/ingress configuration and
+supported-client floor. Pinned packaging source fb370b2 and an expired artifact
+do not prove the active deployment. No production query is authorized.
+This limits baseline and final acceptance while isolated engineering continues.
+
+An earlier worker-wide run attempted public model fallback URLs, with no successful
+download reported. Final owned scenarios use loopback/local assets only.
+An earlier old-CLI stop hit the default Runtime and received 409. Its original
+process remained running. Subsequent work does not probe or stop that process.
+
+PR size has grown substantially, including implementation and regression fixtures.
+No net code reduction is claimed. Final review must identify unnecessary paths
+and remove superseded logic without weakening compatibility or acceptance.
