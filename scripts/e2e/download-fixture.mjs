@@ -37,7 +37,7 @@ export async function runDownload(binary, scenario) {
   await once(server, 'listening');
   const {port} = server.address();
   try {
-    await withRuntime(binary, {syntheticReady: true}, async runtime => {
+    await withRuntime(binary, {syntheticReady: true, initialization: 'plaintext-create'}, async runtime => {
       const request = spec => runtime.target.request(spec);
       const origin = 'http://127.0.0.1:' + port;
       const config = await request({method:'PATCH', path:'/v1/host/config', body:{model_mirror:origin}});

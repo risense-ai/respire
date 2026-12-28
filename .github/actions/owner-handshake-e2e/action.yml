@@ -52,7 +52,7 @@ runs:
         [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
         printf 'Native Runtime: %s (sha256 %s)\n' "$binary" "$digest"
         log="$RUNNER_TEMP/owner-handshake-native.log"
-        node apps/runtime/scripts/smoke-owner-handshake.mjs --runtime "$binary" --sha256 "$digest" 2>&1 | tr -d '\r' | tee "$log"
+        node apps/runtime/scripts/smoke-owner-handshake.mjs --runtime "$binary" --sha256 "$digest" --initialization plaintext-create 2>&1 | tr -d '\r' | tee "$log"
         grep -Fx -- 'Owner handshake: native scoped proof, six routes, denials, legacy RPC/MCP, and scoped stop passed.' "$log"
         if grep -F -- 'no Runtime launched' "$log"; then exit 1; fi
 

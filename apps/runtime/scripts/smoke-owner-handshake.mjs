@@ -186,6 +186,7 @@ async function freeLoopbackPort() {
   });
   const {port} = server.address();
   await new Promise((ok, fail) => server.close(error => error ? fail(error) : ok()));
+  assert.notEqual(port, 15169, 'fixture must never use the default Runtime port');
   return port;
 }
 
@@ -287,7 +288,7 @@ async function ownerChecks(call, record) {
   }
 }
 
-async function smoke(binary, sha) {
+async function smoke(binary, sha, initialization) {
   const tempBase = canonicalPath(resolve(process.env.RUNNER_TEMP || tmpdir()));
   const root = canonicalPath(mkdtempSync(join(tempBase, 'respire-owner-smoke-')));
   assert.ok(below(tempBase, root) && basename(root).startsWith('respire-owner-smoke-'), 'invalid temp root');
@@ -297,9 +298,12 @@ async function smoke(binary, sha) {
     secureWindowsFixtureDirectory(root);
     mkdirSync(runtimeDir, {recursive: true, mode: 0o700});
     mkdirSync(models, {mode: 0o700});
-    const fixture = syntheticSession(), legacyHostToken = randomBytes(32).toString('hex');
-    sessionBytes = Buffer.from(JSON.stringify(fixture.session));
-    writeFileSync(join(data, 'session.json'), sessionBytes, {flag: 'wx', mode: 0o600});
+    const legacyHostToken = randomBytes(32).toString('hex');
+    const fixture = initialization === 'legacy-unlock' ? syntheticSession() : undefined;
+    if (fixture) {
+      sessionBytes = Buffer.from(JSON.stringify(fixture.session));
+      writeFileSync(join(data, 'session.json'), sessionBytes, {flag: 'wx', mode: 0o600});
+    }
     writeFileSync(join(runtimeDir, 'token'), legacyHostToken, {flag: 'wx', mode: 0o600});
     const port = await freeLoopbackPort(), endpoint = 'http://127.0.0.1:' + port;
     const call = responseAt(endpoint);
@@ -316,7 +320,7 @@ async function smoke(binary, sha) {
       existsSync(endpointFile) ? fileJson(endpointFile) : null, childState);
     receiptBound(endpointInfo, child, endpoint, binary, sha, data);
     const health = () => call('/api/health').then(response => requireStatus(response, 200, 'legacy health'));
-    const locked = await poll('synthetic locked Runtime', async () => {
+    const before = await poll('synthetic Runtime before initialization', async () => {
       let info;
       try { info = await health(); } catch (error) {
         if (error instanceof TypeError || error.name === 'TimeoutError') return null;
@@ -324,32 +328,63 @@ async function smoke(binary, sha) {
       }
       receiptBound(info, child, endpoint, binary, sha, data);
       assertProtocol(info);
-      assert.equal(info.store_ready, false, 'Runtime opened store without synthetic unlock');
-      return info.startup_complete && info.credential_state === 'required' ? info : null;
+      assert.equal(info.store_ready, false, 'Runtime opened store before explicit initialization');
+      return info.startup_complete && (!fixture || info.credential_state === 'required') ? info : null;
     }, childState);
-    assert.equal(locked.state, 'locked');
-    assertSamePath(canonicalPath(locked.data_dir, 'locked profile receipt'), data);
-    const lockedV1 = await requireStatus(await call('/v1/health'), 200, 'locked v1 health');
+    assertSamePath(canonicalPath(before.data_dir, 'initial profile receipt'), data);
+    const headers = {Authorization: 'Bearer ' + legacyHostToken};
+    const lockedV1 = await requireStatus(await call('/v1/health', {headers}), 200, 'initial v1 health');
     assert.ok(!lockedV1.capabilities?.includes(capability), 'locked Runtime advertised owner handshake');
     await expectProblem(await call(handshakePath, {method: 'POST', body: {scopes: all}}),
       404, 'route_not_found', 'locked handshake is unavailable');
-    // This is the existing synthetic release-smoke unlock binding, NOT the
-    // 32-byte owner proof key. That key is read later and never sent over HTTP.
-    const unlocked = await call('/api/runtime/unlock', {method: 'POST', timeout: 15000,
-      headers: {Authorization: 'Bearer ' + legacyHostToken},
-      body: {schema_version: 1, profile: data, session_sha256: digest(sessionBytes),
-        instance_id: locked.instance_id, generation: locked.generation,
-        super_password: fixture.superPassword, login_password: null}});
-    const unlockBody = await requireStatus(unlocked, 200, 'synthetic host unlock');
-    assert.equal(unlockBody.store_ready, true);
+    if (fixture) {
+      // The #359 control keeps its real locked-session unlock path.
+      assert.equal(before.state, 'locked');
+      const unlocked = await call('/api/runtime/unlock', {method: 'POST', timeout: 15000, headers,
+        body: {schema_version: 1, profile: data, session_sha256: digest(sessionBytes),
+          instance_id: before.instance_id, generation: before.generation,
+          super_password: fixture.superPassword, login_password: null}});
+      const unlockBody = await requireStatus(unlocked, 200, 'synthetic host unlock');
+      assert.equal(unlockBody.store_ready, true);
+    } else {
+      assert.equal(lockedV1.pid, child.pid);
+      assert.equal(lockedV1.instance_id, before.instance_id);
+      assert.equal(lockedV1.generation, before.generation);
+      assert.equal(lockedV1.status, 'degraded');
+      assert.equal(lockedV1.store_ready, false);
+      assert.equal(lockedV1.readiness?.local, 'uninitialized');
+      assert.ok(lockedV1.capabilities.includes('library.create.v1'), 'missing explicit creation capability');
+      assertSamePath(canonicalPath(lockedV1.data_dir, 'creation profile receipt'), data);
+      assert.ok(Number.isSafeInteger(lockedV1.generation) && lockedV1.generation > 0);
+      const {instance_id, generation, data_dir} = lockedV1;
+      const destination = {instance_id, generation, data_dir};
+      await expectProblem(await call('/v1/library/create', {method: 'POST', body: destination}),
+        401, 'unauthorized', 'anonymous library creation');
+      await requireStatus(await call('/v1/library/create', {method: 'POST', headers,
+        body: {...destination, generation: generation + 1}}), 409, 'stale library destination');
+      assert.ok(!existsSync(join(data, 'rsrs.db')), 'rejected creation initialized a library');
+      const created = await requireStatus(await call('/v1/library/create', {method: 'POST', headers,
+        body: destination, timeout: 15000}), 201, 'explicit local library creation');
+      assert.equal(created.local, 'ready');
+      await requireStatus(await call('/v1/library/create', {method: 'POST', headers, body: destination}),
+        409, 'repeated library creation');
+      const local = await requireStatus(await call('/v1/health', {headers}), 200, 'created library health');
+      assert.equal(local.pid, child.pid);
+      assert.equal(local.instance_id, before.instance_id);
+      assertSamePath(canonicalPath(local.data_dir, 'created profile receipt'), data);
+      assert.equal(local.status, 'ready');
+      assert.equal(local.store_ready, true);
+      assert.deepEqual(local.readiness, {local: 'ready', migration: 'none', sync: 'unbound'});
+      assert.ok(!existsSync(join(data, 'session.json')), 'fresh local creation wrote a legacy session');
+    }
     const v1 = await poll('native owner handshake capability', async () => {
       const info = await requireStatus(await call('/v1/health'), 200, 'ready v1 health');
       return info.capabilities?.includes(capability) ? info : null;
     }, childState);
-    assert.equal(v1.instance_id, locked.instance_id);
+    assert.equal(v1.instance_id, before.instance_id);
     const ready = await health();
     assert.equal(ready.state, 'ready');
-    for (const key of sameInstance) assert.equal(ready[key], locked[key], 'legacy identity changed');
+    for (const key of sameInstance) assert.equal(ready[key], before[key], 'legacy identity changed');
     record = ownerRecord(runtimeDir, ready.instance_id);
     await expectProblem(await call('/v1/grants', {headers: {Authorization: 'Bearer ' + legacyHostToken}}),
       401, 'unauthorized', 'legacy host token is not an owner lease');
@@ -408,14 +443,18 @@ async function main(args) {
     console.log('Owner handshake Node proof vector passed; no Runtime launched.');
     return;
   }
-  if (args.length !== 4 || args[0] !== '--runtime' || args[2] !== '--sha256' || !/^[0-9a-f]{64}$/.test(args[3])) {
-    throw new Error('Usage: node smoke-owner-handshake.mjs --runtime <native-build-binary> --sha256 <expected-sha256>');
+  const initialization = args.length === 6 && args[4] === '--initialization' ? args[5] : 'legacy-unlock';
+  if (![4, 6].includes(args.length) || (args.length === 6 && args[4] !== '--initialization') ||
+      !['plaintext-create', 'legacy-unlock'].includes(initialization) ||
+      args[0] !== '--runtime' || args[2] !== '--sha256' || !/^[0-9a-f]{64}$/.test(args[3])) {
+    throw new Error('Usage: node smoke-owner-handshake.mjs --runtime <native-build-binary> --sha256 <expected-sha256>' +
+      ' [--initialization plaintext-create|legacy-unlock]');
   }
   const supplied = resolve(args[1]);
   assert.ok(lstatSync(supplied).isFile() && !lstatSync(supplied).isSymbolicLink(), 'candidate must be a regular file');
   const binary = canonicalPath(supplied);
   assert.equal(await binaryDigest(binary), args[3], 'candidate Runtime digest mismatch');
-  await smoke(binary, args[3]);
+  await smoke(binary, args[3], initialization);
 }
 
 main(process.argv.slice(2)).catch(error => {

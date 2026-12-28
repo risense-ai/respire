@@ -21,6 +21,8 @@ channel('undici:request:headers').subscribe(({request, response}) => {
 });
 
 const [binary, cli, downloadBinary] = process.argv.slice(2);
+// This entry runs current native builds. Historical controls keep withRuntime's legacy default.
+const fixture = {syntheticReady:true, initialization:'plaintext-create'};
 const compiledIds = ['E2E-001', 'E2E-002', 'E2E-003', 'E2E-004', 'E2E-005', 'E2E-006', 'E2E-007', 'E2E-008'];
 const scenarios = (await loadScenarios()).filter(scenario => compiledIds.includes(scenario.id));
 assert.deepEqual(scenarios.map(scenario => scenario.id), compiledIds);
@@ -46,7 +48,7 @@ for (const scenario of scenarios) {
       skipped++;
       continue;
     }
-    await withRuntime(binary,{syntheticReady:true},async runtime => {
+    await withRuntime(binary,fixture,async runtime => {
       const inputs = models ? await prepareSwitch(runtime,scenario.id === 'E2E-004') :
         probeDelete ? await prepareProbeAndDelete(runtime) : {};
       const target = (models || probeDelete) ? settledSwitchTarget(runtime) :
@@ -56,7 +58,7 @@ for (const scenario of scenarios) {
     },{deviceLocal:models || probeDelete || scenario.id === 'E2E-005'});
     if (process.platform === 'win32' && scenario.id === 'E2E-007') {
       for (const locale of ['en', 'zh']) {
-        const bytes = await withRuntime(binary, {syntheticReady:true}, async runtime => {
+        const bytes = await withRuntime(binary, fixture, async runtime => {
           await prepareRecall(runtime);
           return mcpRoundTrip(cli, runtime, locale);
         }, {junction:true, deviceLocal:true});
@@ -84,14 +86,14 @@ try {
   console.error('FAIL COMPILED HEADLESS CREDENTIALS — '+error.message);
 }
 try {
-  await withRuntime(binary, {syntheticReady:true}, verifyCliFreePlugins, {deviceLocal:true});
+  await withRuntime(binary, fixture, verifyCliFreePlugins, {deviceLocal:true});
   console.log('PASS COMPILED CLI-FREE PLUGINS');
 } catch (error) {
   failures++;
   console.error('FAIL COMPILED CLI-FREE PLUGINS — '+error.message);
 }
 try {
-  await withRuntime(binary, {syntheticReady:true}, runtime => verifyCliCoreWorkflow(cli, runtime), {deviceLocal:true});
+  await withRuntime(binary, fixture, runtime => verifyCliCoreWorkflow(cli, runtime), {deviceLocal:true});
   console.log('PASS COMPILED CLI CORE WORKFLOW');
 } catch (error) {
   failures++;
