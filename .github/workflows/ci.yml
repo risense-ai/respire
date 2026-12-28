@@ -715,6 +715,17 @@ jobs:
         working-directory: apps/client2
         run: node scripts/run-frontend-ci.mjs
 
+      - name: Keep bilingual library and sync screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: client2-readiness-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            apps/client2/output/issue402/screenshots/*.png
+            apps/client2/output/issue403/screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Self-test the macOS signing helper
         working-directory: apps/client2
         run: bash scripts/test-macos-signing.sh
