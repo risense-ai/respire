@@ -2854,10 +2854,7 @@ components:
         store_ready:
           type: "boolean"
         readiness:
-          description: >-
-            Available with readiness.v1 on ready or degraded health using a loopback
-            Runtime Bearer. Public and LAN discovery omit this object. Use legacy
-            handling only without the capability. Missing advertised state is unknown.
+          description: "Available with readiness.v1 on ready or degraded health using a loopback Runtime Bearer. Public and LAN discovery omit this object. Use legacy handling only without the capability. Missing advertised state is unknown."
           $ref: "#/components/schemas/RuntimeReadiness"
         data_dir:
           type: "string"
