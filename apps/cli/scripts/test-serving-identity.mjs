@@ -53,7 +53,7 @@ async function stageRuntime() {
   await mkdir(directory, {recursive: true});
   await copyFile(runtimeBinary, join(directory, binary));
   const bytes = await readFile(join(directory, binary));
-  await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, bytes);
+  await writeManagedRuntimeInventory(env.RSRS_BIN_DIR, version, bytes, runtimeBinary);
 }
 
 await withCleanup(async () => {
