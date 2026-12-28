@@ -1,8 +1,7 @@
 //! Explicit same-generation Preview restore, after native owner confirmation.
-use super::{copy_and_check, publish_checked, RestoreOutcome};
+use super::{copy_and_check, RestoreOutcome};
 use crate::transport::local::{schema_version, startup_schema, store_scope, LocalStore};
 use anyhow::{ensure, Context, Result};
-use respire_spawn::owner_credential::MigrationCopy;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
@@ -22,6 +21,7 @@ impl LocalStore {
     pub fn restore_preview_from_verified_stage(
         &self,
         staged: &Path,
+        custody_root: &Path,
         owner: &str,
         snapshot: &str,
     ) -> Result<RestoreOutcome> {
@@ -31,6 +31,15 @@ impl LocalStore {
         );
         ensure!(self.local_owner()? == owner, "backup restore owner changed");
         let expected = identity(&self.connection)?;
+        let receipt: serde_json::Value = serde_json::from_str(&expected.0)?;
+        let scope: crate::transport::local::StoreScope =
+            serde_json::from_value(receipt["scope"].clone())?;
+        ensure!(
+            scope.profile == custody_root
+                && scope.owner == owner
+                && scope.database == self.backup_target()?,
+            "restore custody selection changed"
+        );
         let source = Connection::open_with_flags(
             staged,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -51,9 +60,9 @@ impl LocalStore {
             "portable archive contains grants"
         );
         let live = self.backup_target()?;
-        let parent = live.parent().context("missing restore parent")?;
+
         let suffix = format!("http-restore-{}", uuid::Uuid::new_v4().simple());
-        let prepared = MigrationCopy::create(parent, &format!(".{suffix}.pending"))?;
+        let prepared = crate::transport::local::backup_pending::create(custody_root)?;
         let mut copy = Connection::open_with_flags(
             prepared.path(),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -70,14 +79,31 @@ impl LocalStore {
             self.local_owner()? == owner && identity(&self.connection)? == expected,
             "restore owner generation changed during preparation"
         );
-        let recovery = publish_checked(&live, schema_version::PREVIEW, &suffix, |path| {
-            let backup = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            ensure!(
-                identity(&backup)? == expected,
-                "recovery generation changed"
-            );
-            Ok(())
-        })?;
+        let recovery_stage = crate::transport::local::backup_pending::create(custody_root)?;
+        let mut recovery_copy = Connection::open_with_flags(
+            recovery_stage.path(),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        recovery_copy.execute_batch("PRAGMA journal_mode=MEMORY")?;
+        copy_and_check(&self.connection, &mut recovery_copy)?;
+        ensure!(
+            identity(&recovery_copy)? == expected,
+            "recovery generation changed"
+        );
+        recovery_copy.execute_batch("PRAGMA journal_mode=DELETE")?;
+        recovery_copy.close().map_err(|(_, error)| error)?;
+        boundary("before-publication")?;
+        let recovery_name = format!(
+            "{}.bak-pre-v2-{suffix}",
+            live.file_name()
+                .context("missing database name")?
+                .to_string_lossy()
+        );
+        #[cfg(test)]
+        tests::interruptions::before_publish(&custody_root.join(&recovery_name))?;
+        recovery_stage.publish(&recovery_name)?;
+        let recovery = custody_root.join(recovery_name);
+        boundary("after-publication")?;
         copy.execute(
             "INSERT INTO meta(key,value) VALUES('snapshot_sync_quarantine_v1',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -94,3 +120,13 @@ impl LocalStore {
 #[cfg(test)]
 #[path = "backup_restore_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn boundary(phase: &str) -> Result<()> {
+    tests::boundary(phase)
+}
+#[cfg(not(test))]
+#[inline]
+pub(super) fn boundary(_phase: &str) -> Result<()> {
+    Ok(())
+}

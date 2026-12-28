@@ -36,7 +36,7 @@ static PENDING_TTL_OVERRIDE: OnceLock<Mutex<Option<Duration>>> = OnceLock::new()
 #[cfg(test)]
 static BEFORE_RESTORE_COMMIT: OnceLock<Mutex<Option<Box<dyn FnOnce() + Send>>>> = OnceLock::new();
 #[cfg(test)]
-static DURING_RESTORE_COMMIT: OnceLock<Mutex<Option<Box<dyn FnOnce() + Send>>>> = OnceLock::new();
+static BEFORE_RESTORE_WORK: OnceLock<Mutex<Option<Box<dyn FnOnce() + Send>>>> = OnceLock::new();
 
 #[cfg(test)]
 pub(in crate::runtime_http::v1) struct PendingTtlGuard;
@@ -81,8 +81,8 @@ pub(in crate::runtime_http::v1) fn set_before_restore_hook(hook: Box<dyn FnOnce(
 }
 
 #[cfg(test)]
-pub(in crate::runtime_http::v1) fn set_during_restore_hook(hook: Box<dyn FnOnce() + Send>) {
-    let slot = DURING_RESTORE_COMMIT.get_or_init(|| Mutex::new(None));
+pub(in crate::runtime_http::v1) fn set_before_restore_work_hook(hook: Box<dyn FnOnce() + Send>) {
+    let slot = BEFORE_RESTORE_WORK.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(hook);
     }
@@ -387,7 +387,7 @@ pub(in crate::runtime_http::v1) async fn confirm_local_restore(
         reads::with_memory_store(ctx, selected, |store, _| {
             let outcome = job.commit(true, || {
                 #[cfg(test)]
-                if let Some(hook) = DURING_RESTORE_COMMIT
+                if let Some(hook) = BEFORE_RESTORE_WORK
                     .get()
                     .and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()))
                 {

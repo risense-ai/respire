@@ -73,10 +73,11 @@ impl LocalStore {
             .context("backup database name is unavailable")?
             .to_owned();
         ensure!(parent.join(&source_leaf) == database, "backup store path is not canonical");
-        let stage_leaf = format!(".backup-export-{}.pending", uuid::Uuid::new_v4().simple());
+
         ensure!(stage_parent.canonicalize()? == stage_parent, "backup stage root is not canonical");
         let stage_root = MigrationSource::open(stage_parent, false)?.identity()?;
-        let stage = MigrationCopy::create(stage_parent, &stage_leaf)?;
+        let stage = super::backup_pending::create(stage_parent)?;
+        let stage_leaf = stage.path().file_name().and_then(|v| v.to_str()).context("missing backup stage name")?.to_owned();
         let stage_identity = stage.source_identity(&stage_leaf)?;
         let source_pin = MigrationSource::open(&parent, true)?;
         let source = SourceIdentity {

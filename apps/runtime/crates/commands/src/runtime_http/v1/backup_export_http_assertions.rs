@@ -120,17 +120,9 @@ pub(super) fn restored(root: &Path, space: &str, originals: &[(PathBuf, Vec<u8>)
                 .exists([])?,
             "archive challenge installed live"
         );
-        let entries = fs::read_dir(&directory)?.collect::<std::io::Result<Vec<_>>>()?;
-        let recovery = entries
-            .into_iter()
-            .map(|entry| entry.path())
-            .find(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .contains(".bak-pre-v2-http-restore-")
-            })
-            .ok_or_else(|| anyhow::anyhow!("pre-restore evidence missing"))?;
+        let quarantine: String = db.query_row("SELECT value FROM meta WHERE key='snapshot_sync_quarantine_v1'", [], |row| row.get(0))?;
+        let quarantine: serde_json::Value = serde_json::from_str(&quarantine)?;
+        let recovery = root.join(quarantine["before_restore"].as_str().ok_or_else(|| anyhow::anyhow!("pre-restore evidence missing"))?);
         let private = Connection::open_with_flags(recovery, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if directory == root {
             ensure!(

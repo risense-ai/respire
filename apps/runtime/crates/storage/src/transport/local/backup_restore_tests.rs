@@ -6,7 +6,11 @@ use respire_protocol::LocalRecord;
 use serde_json::json;
 
 fn fixture(root: &Path) -> Result<(LocalStore, StoreScope)> {
-    let path = root.join("live.db");
+    fixture_at(root, root)
+}
+
+fn fixture_at(root: &Path, database_dir: &Path) -> Result<(LocalStore, StoreScope)> {
+    let path = database_dir.join("live.db");
     let store = LocalStore::create_preview(&path)?;
     let scope = StoreScope {
         installation: root.to_owned(),
@@ -80,7 +84,7 @@ fn preview_restore_preserves_private_evidence_and_reopens_keylessly() -> Result<
         .collect::<rusqlite::Result<_>>()?;
     assert!(store.restore_from_verified_stage(&staged).is_err());
     let outcome =
-        store.restore_preview_from_verified_stage(&staged, &scope.owner, "synthetic-archive")?;
+        store.restore_preview_from_verified_stage(&staged, &root, &scope.owner, "synthetic-archive")?;
     assert!(outcome.post_commit_warning.is_none());
     assert_eq!(ids(&store.connection)?, ["original"]);
     assert!(store.bound_to(&scope, &scope.owner, "synthetic-offline-destination")?);
@@ -137,8 +141,9 @@ fn preview_restore_refuses_foreign_stale_bound_granted_and_damaged_archives() ->
     archive(&store, &staged)?;
     let before = ids(&store.connection)?;
     assert!(store
-        .restore_preview_from_verified_stage(&staged, "other-owner", "synthetic-archive")
+        .restore_preview_from_verified_stage(&staged, &root, "other-owner", "synthetic-archive")
         .is_err());
+    assert!(store.restore_preview_from_verified_stage(&staged, &root.join("foreign-custody"), &scope.owner, "synthetic-archive").is_err());
     for sql in [
         "UPDATE meta SET value=json_set(value,'$.scope.generation','stale') WHERE key='preview.store.scope.v1'",
         "UPDATE meta SET value=json_set(value,'$.scope.owner','other') WHERE key='preview.store.scope.v1'",
@@ -155,7 +160,7 @@ fn preview_restore_refuses_foreign_stale_bound_granted_and_damaged_archives() ->
         register_witness_functions(&copy)?;
         copy.execute_batch(sql)?;
         drop(copy);
-        assert!(store.restore_preview_from_verified_stage(&broken, &scope.owner, "synthetic-archive").is_err(), "{sql}");
+        assert!(store.restore_preview_from_verified_stage(&broken, &root, &scope.owner, "synthetic-archive").is_err(), "{sql}");
         assert_eq!(ids(&store.connection)?, before);
         std::fs::remove_file(&broken)?;
     }
@@ -168,3 +173,7 @@ fn preview_restore_refuses_foreign_stale_bound_granted_and_damaged_archives() ->
     );
     Ok(())
 }
+
+#[path = "backup_restore_interruptions.rs"]
+pub(super) mod interruptions;
+pub(super) use interruptions::boundary;

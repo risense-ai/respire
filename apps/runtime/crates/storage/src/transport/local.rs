@@ -31,6 +31,10 @@ pub use migration_backup::RestoreOutcome;
 mod backup_export_source;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use backup_export_source::{BackupExportCopy, BackupExportSource};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod backup_pending;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use backup_pending::sweep as sweep_backup_pending;
 mod migration_manifest;
 mod startup_schema;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

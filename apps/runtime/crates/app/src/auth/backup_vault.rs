@@ -53,7 +53,7 @@ impl RuntimeLibrary<'_> {
         manifest: &Manifest,
         store: &crate::transport::local::LocalStore,
     ) -> Result<crate::transport::local::RestoreOutcome> {
-        backup_archive::restore_verified_stage(self.backup_keys()?.as_ref(), self.1, live_database, staged, manifest, store)
+        backup_archive::restore_verified_stage(self.backup_keys()?.as_ref(), self.1, live_database, self.2, staged, manifest, store)
     }
 }
 

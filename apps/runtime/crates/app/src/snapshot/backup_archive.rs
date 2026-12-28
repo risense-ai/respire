@@ -387,6 +387,7 @@ pub(crate) fn restore_verified_stage(
     keys: &crate::SessionKeys,
     account: &str,
     live_db: &Path,
+    custody_root: &Path,
     staged: &Path,
     manifest: &Manifest,
     store: &crate::transport::local::LocalStore,
@@ -412,7 +413,7 @@ pub(crate) fn restore_verified_stage(
     let (entries, version) = super::inventory(staged)?;
     ensure!(entries == manifest.entries && version == manifest.sqlite_user_version, "staged backup inventory mismatch");
     if store.has_structured_records()? {
-        store.restore_preview_from_verified_stage(staged, account, &manifest.id)
+        store.restore_preview_from_verified_stage(staged, custody_root, account, &manifest.id)
     } else {
         store.restore_from_verified_stage(staged)
     }

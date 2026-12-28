@@ -511,10 +511,10 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
     let main_uuid = uuid::Uuid::parse_str(main_op)?;
     assert_eq!(list_ids("main")?, BTreeSet::from([parent.clone(), parent_extra]));
     let main_confirm_proof = sign_confirm(main_uuid, main_digest, main_target)?;
-    // Disconnect mid-commit after restore starts: restore task must still finalize Completed, not Failed.
+    // Disconnect after commit admission, before restore work: restore task must still finalize Completed, not Failed.
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (proceed_tx, proceed_rx) = std::sync::mpsc::channel();
-    super::super::operations::backup_import::set_during_restore_hook(Box::new(move || {
+    super::super::operations::backup_import::set_before_restore_work_hook(Box::new(move || {
         let _ = entered_tx.send(());
         let _ = proceed_rx.recv_timeout(WAIT);
     }));

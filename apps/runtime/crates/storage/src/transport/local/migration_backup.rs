@@ -6,13 +6,15 @@ use rusqlite::{
 
 #[path = "backup_restore.rs"]
 mod preview_restore;
+#[path = "backup_restore_install.rs"]
+mod restore_install;
 
 /// Outcome of committing a verified backup archive onto a live store.
 pub struct RestoreOutcome {
     pub post_commit_warning: Option<String>,
 }
 
-fn copy_pages_atomic(source: &Connection, destination: &mut Connection) -> Result<()> {
+fn copy_pages_atomic(source: &Connection, destination: &mut Connection, installing: bool) -> Result<()> {
     let backup = Backup::new(source, destination)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
@@ -22,7 +24,10 @@ fn copy_pages_atomic(source: &Connection, destination: &mut Connection) -> Resul
         );
         match backup.step(256)? {
             StepResult::Done => return Ok(()),
-            StepResult::More => continue,
+            StepResult::More => {
+                if installing { preview_restore::boundary("page-copy")?; }
+                continue;
+            }
             StepResult::Busy | StepResult::Locked => {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
@@ -34,7 +39,7 @@ fn copy_pages_atomic(source: &Connection, destination: &mut Connection) -> Resul
 /// An online backup made while a different source connection holds
 /// BEGIN IMMEDIATE. Pending SQLite WAL data is included; do not file-copy.
 pub(super) fn copy_and_check(source: &Connection, destination: &mut Connection) -> Result<()> {
-    copy_pages_atomic(source, destination)?;
+    copy_pages_atomic(source, destination, false)?;
     let integrity: String = destination.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     ensure!(
         integrity == "ok",
@@ -103,45 +108,7 @@ impl super::LocalStore {
         self.install_database(&source, post_check)
     }
 
-    fn install_database(
-        &self,
-        source: &Connection,
-        post_check: impl FnOnce() -> Result<()>,
-    ) -> Result<RestoreOutcome> {
-        use rusqlite::OpenFlags;
-        // SQLite rolls back any failed copy before StepResult::Done.
-        let live = self.backup_target()?;
-        let mode: String = self.connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let source_check: String = source.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-        ensure!(source_check == "ok", "staged backup failed SQLite quick_check");
-        self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        let mut destination =
-            Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_WRITE | flags)?;
-        destination.busy_timeout(std::time::Duration::from_secs(5))?;
-        copy_pages_atomic(source, &mut destination)?;
-        crate::transport::local::invalidate_status_snapshot();
 
-        // Phase 2 (post-commit): database pages are already committed on disk; never fail the op.
-        let post_commit = (|| -> Result<()> {
-            if mode.eq_ignore_ascii_case("wal") {
-                let after: String =
-                    destination.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-                ensure!(after.eq_ignore_ascii_case("wal"), "restored store failed to re-enable WAL");
-            }
-            destination.close().map_err(|(_, error)| error)?;
-            self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-            let check: String = self
-                .connection
-                .query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-            ensure!(check == "ok", "restored live library failed SQLite quick_check");
-            post_check()?;
-            Ok(())
-        })();
-        Ok(RestoreOutcome {
-            post_commit_warning: post_commit.err().map(|error| format!("{error:#}")),
-        })
-    }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
