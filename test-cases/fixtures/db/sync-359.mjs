@@ -12,13 +12,14 @@ import {withRuntime} from '../../targets.mjs';
 import {legacyRoundTrip} from './sync-monolith.mjs';
 
 import {migratedDevice} from './preview-device.mjs';
-import {privacyRecord} from './preview-privacy.mjs';
+import {historicalPrivacyRecord, privacyRecord} from './preview-privacy.mjs';
 
 const [, , binary, port, ...args] = process.argv;
-const {values: {preview, capture}, positionals} = parseArgs({
+const {values: {preview, capture, 'privacy-fields': privacyFields}, positionals} = parseArgs({
   args, allowPositionals: true,
-  options: {preview: {type: 'string'}, capture: {type: 'string'}}
+  options: {preview: {type: 'string'}, capture: {type: 'string'}, 'privacy-fields': {type: 'boolean'}}
 });
+assert(!privacyFields || (preview && capture), '--privacy-fields requires --preview and a fresh --capture');
 assert(positionals.length <= 1, 'Supply at most one legacy model path');
 const [model] = positionals;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
@@ -144,6 +145,15 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
         }, capture);
         await baseline();
         console.log('PASS', push, 'old-only before/after and mixed directions');
+        if (privacyFields) {
+          const receipt = await migratedDevice(binary, preview, syncAccount, marker, async (candidate, check, source) => {
+            await check(candidate);
+            await historicalPrivacyRecord(candidate, source);
+          }, capture, markers);
+          receipt.planned_transport = push;
+          receipt.actual_extended_transport = 'UNTESTED';
+          writeFileSync(join(capture, 'privacy-receipt-' + receipt.id + '.json'), JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
+        }
       }
     } catch (error) {
       throw failure ?? error;

@@ -8,8 +8,9 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {assertBinary, httpTarget, isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../targets.mjs';
 import {prepareModernReady, unlockBody, unlockModernReady} from '../../modern-ready.mjs';
+import {checkFullMetadataRefusal, checkPrivacyBackup, checkPrivacySql, exportPrivacySource, seedPrivacySource} from './preview-privacy-source.mjs';
 
-export async function migratedDevice(old, preview, syncAccount, marker, run, capture) {
+export async function migratedDevice(old, preview, syncAccount, marker, run, capture, privacyFields) {
   await assertBinary(preview, 'Preview');
   const root = await mkdtemp(join(tmpdir(), 'respire-upgrade-'));
   const token = randomUUID();
@@ -21,6 +22,7 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
   async function start(binary) {
     const port = await loopbackPort();
     assert.notEqual(port, 15169);
+    assert.notEqual(port, 18363);
     env.RSRS_RPC_PORT = String(port);
     const base = 'http://127.0.0.1:' + port;
     runtime = ownedProcess(binary, ['serve', '--foreground', '--host', '127.0.0.1', '--port', String(port), '--data-dir', profile],
@@ -59,6 +61,12 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
     assert.equal(saved.status, 201);
     const path = '/v1/memories/' + saved.data.id;
     await runtime.stop();
+    if (privacyFields) await checkFullMetadataRefusal(join(profile, 'rsrs.db'), syncAccount);
+    const source = privacyFields ? await seedPrivacySource(join(profile, 'rsrs.db'), syncAccount, privacyFields) : undefined;
+    if (source) {
+      checkPrivacySql(join(profile, 'rsrs.db'), source, false);
+      await exportPrivacySource(join(capture ?? root, 'privacy-source-' + source.receipt.id + '.json'), source);
+    }
     const {base, target, health} = await start(preview);
     assert.equal(health.readiness.local, 'locked');
     assert(health.capabilities.includes('library.migrate.v1'));
@@ -81,14 +89,28 @@ export async function migratedDevice(old, preview, syncAccount, marker, run, cap
       assert.equal(result.data.content, body.content);
     };
     await check(target);
+    if (source) checkPrivacySql(join(profile, 'rsrs.db'), source);
     assert((await readdir(profile)).some(file => file.includes('.bak-pre-v')));
-    assert.equal((await unlock(fixture, 200)).store_ready, true);
-    await run(target, check);
+    if (source) {
+      const backups = (await readdir(profile)).filter(file => file.includes('.bak-pre-v'));
+      assert.equal(backups.length, 1);
+      await checkPrivacyBackup(join(profile, backups[0]), source);
+    }
+    if (!source) assert.equal((await unlock(fixture, 200)).store_ready, true);
+    await run(target, check, source);
+    if (source) {
+      const refused = await unlock(fixture, 409);
+      assert.equal(refused.error, 'runtime_unlock_failed');
+      source.receipt.reunlock = {status: 409, error: refused.error};
+    }
     await runtime.stop();
     const restarted = await start(preview);
     assert.equal(restarted.health.readiness.local, 'ready');
     await check(restarted.target);
-    console.log('PASS #359 pending conversion, refusal, retry, sync and keyless cold read');
+    if (source) checkPrivacySql(join(profile, 'rsrs.db'), source);
+    console.log(source ? 'PASS SYNTHETIC historical artifact conversion and keyless cold SQL read; extended sync UNTESTED'
+      : 'PASS #359 pending conversion, refusal, retry, sync and keyless cold read');
+    return source?.receipt;
   }, async () => {
     await runtime?.stop();
     await rm(root, {recursive:true, force:true, maxRetries:3});
