@@ -125,10 +125,21 @@ fn native_snapshot_preserves_wal_and_restores_only_detached() -> Result<()> {
     store.put_record(&record)?;
     let offline = root.join("offline");
     let restore = |dest: &Path| restore_native_detached(&root, id, "local-owner", &path, dest);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&image)?.permissions().mode() & 0o077, 0);
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o644))?;
+        let error = restore(&offline).unwrap_err();
+        assert!(error.to_string().contains("snapshot file is not private"));
+        assert!(!offline.exists());
+        assert_eq!(fs::read(&image)?, recovery);
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o600))?;
+    }
     assert!(restore(&root).is_err());
     assert!(restore_native_detached(&root, id, "other", &path, &offline).is_err());
     assert!(restore_native_detached(&root, id, "local-owner", &image, &offline).is_err());
-    let detached = restore(&offline)?;
+    let detached = restore(&offline).context("restore private native snapshot offline")?;
     assert!(restore(&offline).is_err());
     assert_eq!(fs::read(&detached)?, recovery);
     let reader = Connection::open_with_flags(&detached, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -185,7 +196,14 @@ fn separate_archives_and_old_writer_isolation() -> Result<()> {
     )?;
     drop(upgraded);
     let new = archive(&root, &keys)?;
-    let before = digest_file(&path)?;
+    // The live database is not a private snapshot. Compare its bytes directly.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert!(digest_file(&path).is_err());
+    }
+    let before = fs::read(&path)?;
     let old_copy = restore_detached(old.as_slice(), &keys, "alice", &path, &root.join("old"))?;
     let new_copy = restore_detached(new.as_slice(), &keys, "alice", &path, &root.join("new"))?;
     assert_eq!(inventory(&old_copy)?, (2, 1));
@@ -228,7 +246,7 @@ fn separate_archives_and_old_writer_isolation() -> Result<()> {
     drop(writer);
     Connection::open(&old_copy)?.execute_batch("DELETE FROM sync_outbox")?;
     assert_eq!(digest_file(&new_copy)?, current);
-    assert_eq!(digest_file(&path)?, before);
+    assert_eq!(fs::read(&path)?, before);
     Ok(())
 }
 
@@ -352,7 +370,14 @@ fn compare_private_history_and_hold_each_loss() -> Result<()> {
         Connection::open(&candidate)?.execute_batch(sql)?;
         verify(&candidate)?;
     }
-    let current = digest_file(&path)?;
+    // Keep the live-source oracle independent of the private-snapshot guard.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert!(digest_file(&path).is_err());
+    }
+    let current = fs::read(&path)?;
     for (index, sql) in [
         "DELETE FROM sync_outbox WHERE seq=1",
         "UPDATE sync_outbox SET parent_op_id=NULL WHERE seq=2",
@@ -375,7 +400,7 @@ fn compare_private_history_and_hold_each_loss() -> Result<()> {
         assert!(verify(&broken).is_err(), "{sql}");
     }
     assert_eq!(digest_file(&old)?, original);
-    assert_eq!(digest_file(&path)?, current);
+    assert_eq!(fs::read(&path)?, current);
     verify(&candidate)?;
     // Native post-upgrade changes have no verified legacy delivery envelope.
     // Each delta must survive the hold, including the mixed final state.
