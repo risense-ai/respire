@@ -23,6 +23,12 @@ const batch = await stageRuntimeCargo({root, tag: `runtime-v${version}`, source,
   targetDir: nativeRealpath(resolve(targetArgument)), cargoLog: nativeRealpath(resolve(logArgument)),
   outputParent, buildProfile: 'debug'});
 const manifestPath = join(batch.directory, `runtime-build-${target}.json`);
+if (process.platform === 'linux') {
+  const dynamic = execFileSync('readelf', ['-d', join(batch.directory, `rsrs-runtime-${target}`)], {encoding: 'utf8'});
+  const searchPaths = dynamic.split('\n').filter(line => /\((?:RPATH|RUNPATH)\)/.test(line));
+  assert.equal(searchPaths.length, 1, 'Require one packaged ELF loader search path');
+  assert.match(searchPaths[0], /\[\$ORIGIN\]$/, 'Packaged ELF must resolve its adjacent native sidecars');
+}
 await writeFile(join(outputParent, 'package-provenance.json'), JSON.stringify({
   source, buildProfile: 'debug', producer: 'stageRuntimeCargo', manifest: manifestPath,
   workflow: process.env.GITHUB_WORKFLOW_REF ?? null, workflowSha: process.env.GITHUB_WORKFLOW_SHA ?? null,

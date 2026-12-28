@@ -79,7 +79,7 @@ jobs:
             export ORT_LIB_PATH="$RUNNER_TEMP/e2e-ort"
             bash apps/runtime/scripts/prepare-gnu-ort.sh "$TARGET" "$ORT_LIB_PATH"
             export ORT_SKIP_DOWNLOAD=1 ORT_PREFER_DYNAMIC_LINK=1
-            export RUSTFLAGS="-C target-feature=-crt-static -C embed-bitcode=no -C link-arg=-Wl,-rpath,$ORT_LIB_PATH"
+            export RUSTFLAGS="-C target-feature=-crt-static -C embed-bitcode=no"
           fi
           cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --bin rsrs-runtime --message-format=json-render-diagnostics > "$RUNNER_TEMP/preview-runtime-cargo.jsonl"
           cargo +1.95.0 build --locked --manifest-path apps/runtime/Cargo.toml --target "$TARGET" --target-dir "$RUNNER_TEMP/e2e-loopback-target" --bin rsrs-runtime --features e2e-loopback-mirror
