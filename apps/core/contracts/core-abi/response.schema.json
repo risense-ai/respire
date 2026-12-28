@@ -15,8 +15,13 @@
       "required": ["code", "message"],
       "properties": {
         "code": {"enum": [1, 2, 3, 6, 7]},
-        "message": {"type": "string"}
-      }
+        "message": {"type": "string"},
+        "metadata_code": {"enum": ["unsupported_metadata", "invalid_metadata"]}
+      },
+      "oneOf": [
+        {"not": {"required": ["metadata_code"]}},
+        {"required": ["metadata_code"], "properties": {"code": {"const": 6}}}
+      ]
     }
   },
   "$defs": {

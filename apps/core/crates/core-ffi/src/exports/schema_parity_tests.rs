@@ -351,3 +351,53 @@ fn ffi_schema_parity_observes_header_status_and_envelope_rejection() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn ffi_schema_parity_accepts_native_metadata_failure_classification() -> Result<()> {
+    let schema: Value = serde_json::from_str(RESPONSE)?;
+    let entry = json!({"id":"metadata-fixture","kind":"Context","tags":[],
+        "title":"fixture","content":"complete source","user":"author","computer":"",
+        "project":"","created_at":"","updated_at":"","emotion":-1.0,
+        "parent_id":"","importance":"important","memory_contract":1});
+    let mut core = NativeCore::create()?;
+    for (field, value, expected) in [
+        (
+            "artifact",
+            json!({"path":"fixture","future":{"private":"opaque"}}),
+            "unsupported_metadata",
+        ),
+        (
+            "valid_until",
+            json!("invalid timestamp"),
+            "invalid_metadata",
+        ),
+    ] {
+        let mut invalid = entry.clone();
+        invalid[field] = value;
+        let (code, actual) = core.call(&serde_json::to_vec(&json!({
+            "schema_version":1,"request_id":expected,"operation":"memory_metadata_validate",
+            "payload":{"entry":invalid}
+        }))?)?;
+        assert_eq!(code, ENGINE_FAILURE);
+        assert_eq!(actual["error"]["metadata_code"], expected);
+        assert!(
+            envelope_matches(&schema, &actual)?,
+            "native metadata error violates its schema"
+        );
+        for value in [Value::Null, json!("unknown_metadata")] {
+            let mut malformed = actual.clone();
+            malformed["error"]["metadata_code"] = value;
+            assert!(!envelope_matches(&schema, &malformed)?);
+        }
+        let mut wrong_status = actual;
+        wrong_status["error"]["code"] = json!(INVALID_ARGUMENT);
+        assert!(!envelope_matches(&schema, &wrong_status)?);
+    }
+    let (code, generic) = core.call(&serde_json::to_vec(&json!({
+        "schema_version":1,"request_id":"generic","operation":"memory_metadata_validate","payload":{}
+    }))?)?;
+    assert_eq!(code, ENGINE_FAILURE);
+    assert!(generic["error"].get("metadata_code").is_none());
+    assert!(envelope_matches(&schema, &generic)?);
+    Ok(())
+}

@@ -35,6 +35,9 @@ no JSON error buffer is promised. If JSON could not be parsed, or a panic happen
 
 Requests contain `schema_version`, `request_id`, `operation`, and a business payload.
 Responses echo the schema/id and contain either `result` or `error` (code/message).
+Engine failures with code `6` may include `error.metadata_code`, restricted to
+`unsupported_metadata` or `invalid_metadata`. Other statuses omit this member.
+Generic failures and older replies retain the code/message-only shape.
 The request schema lists operations. DTOs are in the safe `core-sdk/src/business.rs`;
 typed business adapters are in the SDK and CLI `classify.rs`.
 `request.schema.json` describes the envelope and main typed DTOs;
