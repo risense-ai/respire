@@ -162,3 +162,109 @@ fn checkpoint_rejects_bad_admission_and_retries_edited_ciphertext() -> Result<()
     assert!(store.activate_shadow_selection(&target, &task_id).is_err());
     Ok(())
 }
+
+#[test]
+fn foreground_fallback_is_checked_after_writer_admission() -> Result<()> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+    use std::{
+        fs,
+        process::Command,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+
+    const NAME: &str = "transport::local::model_switch_shadow::tests::foreground_fallback_is_checked_after_writer_admission";
+    // The fallback reads host configuration. Give this regression its own process
+    // and owned directories so parallel tests cannot observe a settings change.
+    if std::env::var_os("RESPIRE_SHADOW_RACE_CHILD").is_none() {
+        let dir = tempfile::tempdir()?;
+        let mut child = Command::new(std::env::current_exe()?);
+        child.args(["--exact", NAME, "--nocapture"]);
+        for (key, _) in std::env::vars_os() {
+            let upper = key.to_string_lossy().to_ascii_uppercase();
+            if ["RSRS_", "RESPIRE_", "ONEMEMORY_"]
+                .iter()
+                .any(|prefix| upper.starts_with(prefix))
+            {
+                child.env_remove(key);
+            }
+        }
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "RSRS_DATA_DIR",
+            "RSRS_M3_DIR",
+        ] {
+            child.env(key, dir.path());
+        }
+        let output = child
+            .env("RESPIRE_SHADOW_RACE_CHILD", "1")
+            .env("RSRS_CORE_TEST_MODE", "1")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+
+    let root = std::path::PathBuf::from(std::env::var_os("RSRS_DATA_DIR").unwrap());
+    let settings = root.join("inference.json");
+    let prior = r#"{"engine":"cpu","model":"quantized"}"#;
+    let next = r#"{"engine":"cpu","model":"fp16"}"#;
+    let store = LocalStore::open(&root.join("shadow.db"))?;
+    assert!(store.active_selection()?.is_none());
+    fs::write(&settings, next)?;
+    let mut target = selection("candidate")?;
+    target.generation = store.active_generation_key()?;
+    fs::write(&settings, prior)?;
+    assert_ne!(store.active_generation_key()?, target.generation);
+    let task_id = "fallback-race";
+    store.queue_selection(&target, task_id)?;
+    store.connection.execute(
+        "INSERT INTO memories(id,ciphertext,dirty) VALUES('entry','source',0)",
+        [],
+    )?;
+    let rows = store.fetch_pending_candidate_batch(&target.generation, 1)?;
+    assert_eq!(rows.len(), 1);
+    let changed = Arc::new(AtomicBool::new(false));
+    let observed = changed.clone();
+    store
+        .connection
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Transaction {
+                    operation: TransactionOperation::Begin
+                }
+            ) {
+                fs::write(&settings, next).unwrap();
+                changed.store(true, Ordering::SeqCst);
+            }
+            Authorization::Allow
+        }));
+    let error = checkpoint(&store, &target, task_id, &rows).unwrap_err();
+    assert!(observed.load(Ordering::SeqCst));
+    assert!(
+        error
+            .to_string()
+            .contains("cannot modify the active generation"),
+        "{error:#}"
+    );
+    assert!(store.active_selection()?.is_none());
+    assert_eq!(store.pending_candidate_counts(&target.generation)?, (0, 1));
+    assert_eq!(
+        store.pending_selection()?.unwrap().generation,
+        target.generation
+    );
+    assert_eq!(pending_task_id(&store.connection)?, task_id);
+    Ok(())
+}

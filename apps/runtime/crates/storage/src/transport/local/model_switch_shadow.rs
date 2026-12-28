@@ -186,13 +186,8 @@ impl LocalStore {
         target: &Selection,
         task_id: &str,
     ) -> Result<(Transaction<'_>, String)> {
-        // Resolving an unpinned profile may call Core. Fence the selection
-        // again after acquiring SQLite's writer.
-        let active_key = respire_core_sdk::profiles::ACTIVE_SELECTION_KEY;
-        let active = self.meta_get(active_key)?;
-        let foreground = self.model_switch_foreground_generation()?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        ensure!(self.meta_get(active_key)? == active, "active selection changed");
+        let foreground = self.model_switch_foreground_generation()?;
         ensure!(
             pending_task_id(&tx)? == task_id,
             "model build admission changed; resume the switch"
