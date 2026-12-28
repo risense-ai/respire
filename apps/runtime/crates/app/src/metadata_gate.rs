@@ -221,28 +221,8 @@ pub(crate) fn ensure_restore_allowed(live: &std::path::Path, source: &std::path:
 }
 
 /// Reject known required dependency cycles before writing a new head.
-pub fn ensure_sources(keys: &crate::SessionKeys, store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
-    if entry.metadata.source_refs.is_empty() { return Ok(()); }
-    let mut graph = std::collections::HashMap::new();
-    for row in store.all(false)? {
-        if row.id == entry.id { continue; }
-        let old = crate::MemoryEngine::open(keys, &row)?;
-        graph.insert(old.id, old.metadata.source_refs);
-    }
-    graph.insert(entry.id.clone(), entry.metadata.source_refs.clone());
-    let mut complete = std::collections::HashSet::new();
-    let mut active = std::collections::HashSet::new();
-    let mut stack = vec![(entry.id.clone(), false)];
-    while let Some((id, exiting)) = stack.pop() {
-        if exiting { active.remove(&id); complete.insert(id); continue; }
-        if complete.contains(&id) { continue; }
-        ensure!(active.insert(id.clone()), WriteError::InvalidMetadata("required source cycle"));
-        stack.push((id.clone(), true));
-        if let Some(sources) = graph.get(&id) {
-            for source in sources.iter().filter(|source| source.required) {
-                stack.push((source.id.clone(), false));
-            }
-        }
-    }
+pub fn ensure_sources(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
+    ensure!(!store.has_required_cycle(&entry.id, &entry.metadata.source_refs)?,
+        WriteError::InvalidMetadata("required source cycle"));
     Ok(())
 }

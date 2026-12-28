@@ -361,7 +361,7 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
     }
     for entry in &entries {
         crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(keys, store, entry)?;
+        crate::metadata_gate::ensure_sources(store, entry)?;
     }
     let stored = entries
         .iter()

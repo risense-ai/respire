@@ -243,7 +243,7 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
         }
         for entry in &fresh {
             crate::metadata_gate::ensure_write(&app.store, entry)?;
-            crate::metadata_gate::ensure_sources(&app.keys, &app.store, entry)?;
+            crate::metadata_gate::ensure_sources(&app.store, entry)?;
         }
         for id in linked {
             let (row, entry) = canonical.get(&id).context("missing deduplicated association target")?;

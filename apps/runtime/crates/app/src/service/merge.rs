@@ -132,7 +132,7 @@ pub fn merge_entries_with_metadata_revision<E: Embedder>(
         }
         if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
         crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(keys, store, entry)?;
+        crate::metadata_gate::ensure_sources(store, entry)?;
         let mut links = std::collections::BTreeSet::new();
         let mut replaces = std::collections::BTreeSet::new();
         for old in &selected_entries {

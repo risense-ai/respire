@@ -124,7 +124,7 @@ pub(super) fn commit(
         }
         if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
         respire_app::metadata_gate::ensure_write(store, entry)?;
-        respire_app::metadata_gate::ensure_sources(keys, store, entry)?;
+        respire_app::metadata_gate::ensure_sources(store, entry)?;
         let mut links: std::collections::BTreeSet<_> = entry.see_also.iter().cloned().collect();
         let mut replaces = std::collections::BTreeSet::new();
         if !entry.supersedes.is_empty() { replaces.insert(entry.supersedes.clone()); }

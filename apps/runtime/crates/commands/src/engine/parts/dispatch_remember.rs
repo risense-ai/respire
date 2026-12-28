@@ -81,7 +81,7 @@
                         e.content = merged;
                         e.updated_at = store.edit_stamp(&main.id)?;
                         e.modified_by = respire_app::service::device_tag();
-                        let metadata_receipt = metadata::prepare(&session, &store, &e)?;
+                        let metadata_receipt = metadata::prepare(&store, &e)?;
                         let stored = MemoryEngine::seal(&session, embedder!(), &e, &main.user)?;
                         anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_diary_checked(&stored, &main.ciphertext, &tracks[1..]))?, "diary was not saved");
                         crate::hooks::record(
@@ -380,7 +380,7 @@
                 modified_by: respire_app::service::device_tag(),
             };
             metadata.apply(&mut entry);
-            let metadata_receipt = metadata::prepare(&session, &store, &entry)?;
+            let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = skill::missing_sections(&entry.content);
                 if !missing.is_empty() {

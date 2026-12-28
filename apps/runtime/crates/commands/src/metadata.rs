@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use respire_app::memory::model::{Artifact, MemoryMeta, SourceRef};
-use respire_app::{Kind, MemoryEntry, SessionKeys};
+use respire_app::{Kind, MemoryEntry};
 use respire_app::transport::local::LocalStore;
 use serde_json::{json, Value};
 
@@ -85,9 +85,9 @@ impl Flags {
 }
 
 /// Compute the receipt before committing, so a Core rejection cannot follow a save.
-pub fn prepare(keys: &SessionKeys, store: &LocalStore, entry: &MemoryEntry) -> Result<Value> {
+pub fn prepare(store: &LocalStore, entry: &MemoryEntry) -> Result<Value> {
     respire_app::metadata_gate::ensure_write(store, entry)?;
-    respire_app::metadata_gate::ensure_sources(keys, store, entry)?;
+    respire_app::metadata_gate::ensure_sources(store, entry)?;
     if entry.metadata.memory_contract == 0 { return Ok(json!({})); }
     let validation: Value = respire_app::core_sdk::execute("memory_metadata_validate", json!({"entry": entry}))?;
     let revision = validation["record_revision"].as_str().context("Core omitted record_revision")?;

@@ -300,7 +300,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 entry.importance = imp;
             }
             metadata.apply(&mut entry);
-            let metadata_receipt = metadata::prepare(&session, &store, &entry)?;
+            let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = skill::missing_sections(&entry.content);
                 if !missing.is_empty() {

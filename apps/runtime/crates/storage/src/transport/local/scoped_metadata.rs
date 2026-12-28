@@ -3,6 +3,33 @@ use anyhow::Result;
 use rusqlite::params;
 
 impl LocalStore {
+    /// Walk only reachable required edges. The pending row replaces the stored root.
+    pub fn has_required_cycle(&self, root: &str, refs: &[respire_protocol::SourceRef]) -> Result<bool> {
+        let mut stack: Vec<_> = refs.iter().filter(|r| r.required).map(|r| (r.id.clone(), false)).collect();
+        if stack.is_empty() { return Ok(false); }
+        let mut active = std::collections::HashSet::from([root.to_owned()]);
+        let mut complete = std::collections::HashSet::new();
+        let mut query = self.connection.prepare_cached(
+            "SELECT source_refs FROM memories WHERE id = ?1 AND deleted = 0",
+        )?;
+        while let Some((id, exiting)) = stack.pop() {
+            if exiting {
+                active.remove(&id);
+                complete.insert(id);
+                continue;
+            }
+            if complete.contains(&id) { continue; }
+            if !active.insert(id.clone()) { return Ok(true); }
+            let mut rows = query.query([&id])?;
+            stack.push((id, true));
+            if let Some(row) = rows.next()? {
+                let sources: Vec<respire_protocol::SourceRef> = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+                stack.extend(sources.into_iter().filter(|r| r.required).map(|r| (r.id, false)));
+            }
+        }
+        Ok(false)
+    }
+
     pub fn has_active_important_memory(&self) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM memories WHERE deleted = 0 AND importance = 'important')",
@@ -221,6 +248,26 @@ impl LocalStore {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn required_cycle_reads_only_reachable_active_edges() -> Result<()> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch("CREATE TABLE memories(id TEXT PRIMARY KEY, deleted INTEGER, source_refs TEXT);
+            INSERT INTO memories VALUES ('unrelated',0,'broken'),('deleted',1,'broken');")?;
+        let edge = |id: &str| respire_protocol::SourceRef {
+            id: id.into(), revision: String::new(), required: true, unknown_fields: Default::default(),
+        };
+        for (id, target) in [("b", "c"), ("c", "a")] {
+            connection.execute("INSERT INTO memories VALUES (?1,0,?2)",
+                params![id, serde_json::to_string(&[edge(target)])?])?;
+        }
+        let store = LocalStore { connection };
+        assert!(store.has_required_cycle("a", &[edge("b")])?);
+        assert!(!store.has_required_cycle("x", &[edge("b"), edge("c"), edge("deleted")])?);
+        assert!(!store.has_required_cycle("a", &[respire_protocol::SourceRef { required: false, ..edge("b") }])?);
+        assert!(store.has_required_cycle("x", &[edge("unrelated")]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn active_importance_reads_exclude_tombstones_and_trivial_rows() -> Result<()> {

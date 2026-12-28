@@ -245,7 +245,7 @@ pub(in crate::runtime_http::v1) fn commit(
         respire_app::transport::local::MemorySourceChanged
     );
     respire_app::metadata_gate::ensure_write(store, entry)?;
-    respire_app::metadata_gate::ensure_sources(keys, store, entry)?;
+    respire_app::metadata_gate::ensure_sources(store, entry)?;
     let old = current
         .as_ref()
         .map(|row| respire_app::MemoryEngine::open(keys, row))

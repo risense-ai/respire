@@ -274,7 +274,7 @@ impl App {
         };
         if req.merge_ids.is_none() {
             crate::metadata_gate::ensure_write(&self.store, &entry)?;
-            crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
+            crate::metadata_gate::ensure_sources(&self.store, &entry)?;
         }
         if let Some(ids) = &req.merge_ids {
             merge_entries_with_metadata(
@@ -334,7 +334,7 @@ impl App {
         }
         if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
         crate::metadata_gate::ensure_write(&self.store, &entry)?;
-        crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
+        crate::metadata_gate::ensure_sources(&self.store, &entry)?;
         entry.updated_at = self.store.edit_stamp(&stored.id)?;
         let user = entry.user.clone();
         let new_stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &user)?;
@@ -367,7 +367,7 @@ impl App {
         }
         entry.updated_at = self.store.edit_stamp(&stored.id)?;
         crate::metadata_gate::ensure_write(&self.store, &entry)?;
-        crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
+        crate::metadata_gate::ensure_sources(&self.store, &entry)?;
         let restored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
         self.store.put(&restored)?;
         self.auto_sync();

@@ -59,7 +59,7 @@ impl RuntimeLibrary<'_> {
         admit: impl FnOnce() -> bool,
     ) -> Result<()> {
         crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(self.0, store, entry)?;
+        crate::metadata_gate::ensure_sources(store, entry)?;
         let sealed = crate::MemoryEngine::seal_for_indexing(self.0, entry, storage_user)?;
         anyhow::ensure!(admit(), "memory commit was not admitted");
         anyhow::ensure!(store.put_checked(&sealed, previous)?, "memory write was not committed");
@@ -101,7 +101,7 @@ impl RuntimeLibrary<'_> {
         duplicates: &[&crate::StoredMemory], admit: impl FnOnce() -> bool) -> Result<()>
     {
         crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(self.0, store, entry)?;
+        crate::metadata_gate::ensure_sources(store, entry)?;
         let sealed = crate::MemoryEngine::seal_for_indexing(self.0, entry, &previous.user)?;
         anyhow::ensure!(admit(), "diary commit was not admitted");
         anyhow::ensure!(store.put_diary_checked(&sealed, &previous.ciphertext, duplicates)?,
