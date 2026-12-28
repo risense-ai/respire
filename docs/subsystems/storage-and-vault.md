@@ -6,6 +6,18 @@ callbacks without opening a database or discovering files itself.
 
 ## Source of truth
 
+The [structured SQLite proposal](../../openspec/changes/adopt-plaintext-local-sqlite/proposal.md)
+describes the candidate after #359. The requirements here describe the shipped path.
+The [acceptance matrix](../../openspec/changes/adopt-plaintext-local-sqlite/acceptance.md)
+tracks the evidence needed to change that path.
+
+| Current rule | Candidate transition | Gate |
+| --- | --- | --- |
+| REQ-STORE-001 | Runtime keeps first-party SQLite ownership and all supported writes. External readers get a stable read-only view. | M21 and M25 |
+| REQ-STORE-002 | Preserve original encrypted values and pending effects. Replace capture triggers atomically with equivalent version-aware behavior after verified backup. | M22 and M24 |
+| REQ-STORE-003 | Keep original factors for legacy conversion and cloud use. Fresh and converted local spaces open independently of Vault. | M23 and M25 |
+| REQ-STORE-004 and REQ-STORE-005 | Retain identity checks, recovery and credential custody. Unknown ownership blocks conversion and binding. | M24 through M26 |
+
 - [Local storage](../../apps/runtime/crates/storage/src/transport/local.rs),
   [startup schema](../../apps/runtime/crates/storage/src/transport/local/startup_schema.rs),
   and [migration backup](../../apps/runtime/crates/storage/src/transport/local/migration_backup.rs)

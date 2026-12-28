@@ -68,6 +68,12 @@ Run the relevant component tests and exercise the changed behavior.
 
 ## SQLite and profile compatibility
 
+The [structured local SQLite plan](openspec/changes/adopt-plaintext-local-sqlite/proposal.md)
+tracks the proposed transition from #359. Apply the rules below to shipped formats.
+For the candidate, preserve legacy evidence and sync behavior through the
+[migration gates](openspec/changes/adopt-plaintext-local-sqlite/migration.md).
+Keep conversion isolated from live profiles pending the M26 release decision.
+
 - Only Runtime opens SQLite; CLI and Client2 must not read `.db` files directly.
 - Preserve authoritative columns, keys, ciphertext, nonces, and synchronization triggers.
 - This includes memories, memory_chunks, meta, sync_*, review_history, access_grants,
