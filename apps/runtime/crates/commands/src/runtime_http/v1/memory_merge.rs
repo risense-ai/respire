@@ -3,7 +3,7 @@
 use crate::runtime_http::v1::writes::new_entry;
 use anyhow::{bail, Result};
 use respire_app::{
-    service::{local_memory, merge_exact as commit, update_relations},
+    service::{merge_exact as commit, update_relations},
     transport::local::{LocalStore, MemorySourceChanged},
     MemoryEntry,
 };
