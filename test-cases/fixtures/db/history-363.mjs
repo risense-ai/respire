@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID} from 'node:crypto';
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, createReadStream, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -10,6 +10,15 @@ import {isolatedEnv, loopbackPort, ownedProcess, withCleanup} from '../../target
 
 assert.equal(process.platform, 'win32');
 const binaries = realpathSync(process.argv[2]);
+const bge = realpathSync(process.argv[3]);
+const m3 = realpathSync(process.argv[4]);
+async function checkModel(path, sha) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  assert.equal(hash.digest('hex'), sha, path);
+}
+await checkModel(join(bge, 'tokenizer.json'), '7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839');
+await checkModel(join(bge, 'onnx', 'model.onnx'), '5e5619f7cca7380b824d329c157dba10bee7cc00d0c139e82fdb7906051b8e4f');
 const target = resolve('target/history-363');
 mkdirSync(target, {recursive: true});
 assert.equal(realpathSync(target), target);
@@ -32,10 +41,12 @@ function pinned(name, sha) {
   return binary;
 }
 const seed = pinned('build/debug/seed', 'cd20af423b4692270b2c2f76eca0eb03c630cddeb1fb2802a7777b570b5e99ca');
-const receipts = pinned('build/debug/receipts', 'b6766682ead67caef13a1bc148b9ccc2736664c3c2eb351d4e1cf977b1581007');
+const receipts = pinned('build/debug/receipts', 'f35426a8921415a0c78494b3402a1464583da0f92d88b2a0f47770a66a75a4d3');
 const id = 'aaaaaaaa-0000-4000-8000-000000000001';
 const parent = 'bbbbbbbb-0000-4000-8000-000000000002';
 const future = 'cccccccc-0000-4000-8000-000000000003';
+const futureMove = 'eeeeeeee-0000-4000-8000-000000000005';
+const rawMove = 'ffffffff-0000-4000-8000-000000000006';
 const second = 'dddddddd-0000-4000-8000-000000000004';
 const user = 'card018-public-synthetic';
 const at = '2026-01-01T00:00:00.000Z';
@@ -59,25 +70,52 @@ async function isolated(run) {
   }, async () => {
     assert.equal(dirname(realpathSync(root)), target);
     assert.equal(realpathSync(root), root);
-    rmSync(root, {recursive: true});
+    rmSync(root, {recursive: true, maxRetries: 5, retryDelay: 200});
   });
 }
 
 function invoke({root, env}, binary, args, input) {
-  const result = spawnSync(binary, args, {cwd: root, env, input, encoding: 'utf8', windowsHide: true, timeout: 20000});
+  const result = spawnSync(binary, args, {cwd: root, env, input, encoding: 'utf8', windowsHide: true, timeout: 60000});
   if (result.error) throw result.error;
   assert.notEqual(result.status, null);
   return result;
 }
 
-function prepare(ctx) {
+// Seed the offline profile selection before the first Runtime open.
+async function selectM3(db, root) {
+  const model = 'm3';
+  const profile = {
+    id: model,
+    embedding: {model_id: 'Xenova/bge-m3', revision: '4de13258303883538bd53b696b452bf8099f0858',
+      dimensions: 1024, max_tokens: 512, pooling: 'cls', normalize: true, query_prefix: '',
+      document_prefix: '', pad_token_id: 0, pad_to_max_tokens: false},
+    onnx: {input_ids: 'input_ids', attention_mask: 'attention_mask', token_type_ids: 'token_type_ids', output: 'last_hidden_state'},
+    weights: {path: join(root, 'onnx', 'model_fp16.onnx'), size: 1133992936,
+      sha256: '4f1a646a3d4f39985589e9991a717044ede8278617fe55e3d246838bc05055e9'},
+    tokenizer: {path: join(root, 'tokenizer.json'), size: 17082821,
+      sha256: '6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790'},
+  };
+  await checkModel(profile.weights.path, profile.weights.sha256);
+  await checkModel(profile.tokenizer.path, profile.tokenizer.sha256);
+  const selection = {model, backend: 'onnx', engine: 'cpu', variant: 'fp16', profile,
+    backend_profile: {id: 'onnx', backend: 'onnx'}, generation: randomUUID()};
+  const sql = new DatabaseSync(db);
+  try {
+    sql.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run('embedding.active.selection.v1', JSON.stringify(selection));
+  } finally { sql.close(); }
+}
+
+async function prepare(ctx) {
   const {root, token, env, mono, dev17} = ctx;
   const domain = mono ? 'onememory' : 'rsrs';
-  const vector = JSON.parse(vectors).vectors.find(v => v.version === 4 && v.domain === domain);
+  const vector = JSON.parse(vectors).vectors.find(v => v.version === (mono || dev17 ? 3 : 4) && v.domain === domain);
   const {kdf_salt, urk_nonce, wrapped_urk, unlock_factor} = vector;
-  if (mono) env.ONEMEMORY_SUPER = unlock_factor;
-  if (dev17) env.RSRS_SUPER = unlock_factor;
-  const session = JSON.stringify({user, addr: 'http://127.0.0.1:1', vault_version: 4, kdf_salt, urk_nonce, wrapped_urk});
+  if (mono) env.ONEMEMORY_MODEL_DIR = bge;
+  if (dev17) env.RSRS_M3_DIR = m3;
+  // Public test vectors only. Supply every legacy factor before any native-store fallback.
+  const legacy = vector.version === 3 ? {pass: 'synthetic', super: unlock_factor, secret_key: vector.secret_key} : {};
+  const session = JSON.stringify({user, addr: 'http://127.0.0.1:1', vault_version: vector.version,
+    kdf_salt, urk_nonce, wrapped_urk, ...legacy});
   mkdirSync(join(root, 'runtime'));
   writeFileSync(join(root, 'runtime', 'token'), token);
   writeFileSync(join(root, 'session.json'), session);
@@ -87,8 +125,12 @@ function prepare(ctx) {
     const empty = invoke(ctx, ctx.binary, ['--direct', '--json', 'show', id]);
     assert.equal(JSON.parse(empty.stdout).status, 'fail');
   } else copyFileSync(schema, db);
+  if (dev17) await selectM3(db, env.RSRS_M3_DIR);
   const key = hkdfSync('sha256', Buffer.from(vector.expected_urk_hex, 'hex'), Buffer.alloc(0), domain + ':data:v1', 32);
-  for (const [rowId, payload] of [[id, original], [parent, {...original, see_also: []}], [second, {...original, see_also: []}], [future, extended]]) {
+  const ancestor = {...original, see_also: []};
+  const rows = [[id, original], [parent, ancestor], [second, ancestor],
+    [future, extended], [futureMove, extended], [rawMove, original]];
+  for (const [rowId, payload] of rows) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, nonce);
     const bytes = Buffer.concat([cipher.update(JSON.stringify(payload)), cipher.final(), cipher.getAuthTag()]);
@@ -156,7 +198,7 @@ async function commands(ctx, run) {
     async function post(path, body) {
       const current = await health();
       assert.equal(current.instance_id, instance_id);
-      const response = await fetch(url+path, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+      const response = await fetch(url+path, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000),
         headers: {Authorization: 'Bearer '+token, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
       assert.equal(response.status, 200, path+' '+response.status);
       return response.json();
@@ -195,7 +237,7 @@ function verifyMutation(ctx, before, after, rowId, expected, deleted) {
   const payload = decode(ctx, op);
   assert(payload.updated_at !== at && payload.modified_by);
   const wanted = {...expected, updated_at: payload.updated_at};
-  if (expected.title === 'edited' && !previous) wanted.modified_by = payload.modified_by;
+  if (!previous && expected.title !== original.title) wanted.modified_by = payload.modified_by;
   // Pin the exact historical loss. These omissions block compatibility acceptance.
   if (ctx.mono) {
     delete wanted.see_also;
@@ -207,13 +249,15 @@ function verifyMutation(ctx, before, after, rowId, expected, deleted) {
 }
 
 async function exercise(ctx) {
-  const {mono, dev17} = ctx;
-  const modern = !mono && !dev17;
+  const {mono} = ctx;
   let current = original;
   const initial = snapshot(ctx);
   assert.equal(initial.ops.length, 0);
-  assert.equal(initial.heads.length, 4);
-  assert.deepEqual(decode(ctx, initial.heads.find(row=>row.id===future)), extended);
+  assert.equal(initial.heads.length, 6);
+  for (const row of initial.heads) {
+    if ([future, futureMove].includes(row.id)) assert.deepEqual(decode(ctx, row), extended);
+    if ([id, rawMove].includes(row.id)) assert.deepEqual(decode(ctx, row), original);
+  }
   async function show(command) {
     const result = await command(['show', id]);
     assert.equal(result.ok, true);
@@ -245,16 +289,16 @@ async function exercise(ctx) {
       accepted++;
       return verifyMutation(ctx, before, after, args[1], expected, args[0]==='forget');
     }
-    const missing = mono ? /bge model not found/ : /BGE-M3 quantized files missing/;
     const unsupported = /unsupported_metadata: unknown metadata fields/;
-    const edit = await change(['update', id, '--title', 'edited'], modern ? {...original, title: 'edited', kind: 'context'} : missing);
-    if (modern) current = edit;
+    const edited = {...original, title: 'edited', kind: 'context'};
+    current = await change(['update', id, '--title', 'edited'], edited);
+    await change(['attach', rawMove, '--parent', parent], {...original, parent_id: parent});
     for (const destination of [parent, second]) {
       current = await change(['attach', id, '--parent', destination], {...current, parent_id: destination});
     }
     await change(['attach', id, '--parent', id], /cannot attach to itself/);
-    await change(['update', future, '--title', 'extended'], mono ? missing : unsupported);
-    await change(['attach', future, '--parent', parent], mono ? {...extended, parent_id: parent} : unsupported);
+    await change(['update', future, '--title', 'extended'], mono ? {...extended, title: 'extended'} : unsupported);
+    await change(['attach', futureMove, '--parent', parent], mono ? {...extended, parent_id: parent} : unsupported);
     await show(command);
   });
   const saved = snapshot(ctx);
@@ -275,7 +319,7 @@ async function exercise(ctx) {
   });
   assert.deepEqual(snapshot(ctx), deleted);
   console.log('writes='+(accepted+1), 'refused='+refused, 'restart='+saved.ops.length, 'deletedRestart='+deleted.ops.length,
-    modern ? 'kind=context' : 'title=UNTESTED-BGE', mono ? 'LOSS=links+contract+artifact' : 'nested=refused');
+    'kind=context', mono ? 'LOSS=links+contract+artifact' : 'nested=refused');
 }
 await isolated(ctx => {
   const result = invoke(ctx, receipts, []);
@@ -288,5 +332,8 @@ for (const [name, repo, tag] of readers) {
   const sha = line.split(',')[8];
   const binary = pinned(name, sha);
   console.log(tag);
-  await isolated(ctx => exercise(prepare({...ctx, sha, binary, mono: repo==='respire-cli', dev17: name==='old'})));
+  await isolated(async ctx => {
+    const prepared = await prepare({...ctx, sha, binary, mono: repo === 'respire-cli', dev17: name === 'old'});
+    await exercise(prepared);
+  });
 }
