@@ -283,6 +283,7 @@ impl Journal {
         self.save(area)?;
         let published = RuntimeLibrary::has_local_parent(&self.scope.profile)?;
         let mut legacy = BTreeMap::new();
+        let mut parent_store = None;
         for raw in self.members() {
             check()?;
             let path = self.path(area, &raw)?;
@@ -290,15 +291,17 @@ impl Journal {
             let scope = self.scope_for(&raw, &path);
             let destination = self.destination_for(&raw);
 
-            respire_core_sdk::with_index_root(path.parent(), || {
+            let store = respire_core_sdk::with_index_root(path.parent(), || {
                 let store = LocalStore::open_preview(&path)?;
                 if !published {
                     store.install_store_scope(&scope, destination)?;
                 }
                 store.verified_store_owner(&scope)?;
-                Ok(())
+                Ok(store)
             })?;
-            if raw != "parent" {
+            if raw == "parent" {
+                parent_store = Some(store);
+            } else {
                 legacy.insert(
                     raw.clone(),
                     (
@@ -311,7 +314,8 @@ impl Journal {
                 );
             }
         }
-        let store = LocalStore::open_preview(&self.scope.database)?;
+        let store = parent_store.context("missing converted parent")?;
+        respire_core_sdk::set_index_root(&self.scope.profile)?;
         self.verify(lock, area, location)?;
         check()?;
         for raw in self.members() {
