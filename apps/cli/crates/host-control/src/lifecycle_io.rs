@@ -90,11 +90,11 @@ pub fn probe_runtime() -> Result<Option<Health>> {
 
 /// Automatic startup touches historical custody only for a legacy library.
 /// The selected Runtime verifies plaintext authority before any cloud session read.
-pub fn migrate_runtime_legacy_session(image: &VerifiedRuntime, takeover: Option<&LibraryLock>) -> Result<bool> {
+pub fn migrate_runtime_legacy_session(select: impl FnOnce() -> Result<VerifiedRuntime>, takeover: Option<&LibraryLock>) -> Result<bool> {
     if respire_client_host::settings::off_mode()? { return Ok(false); }
     let (root, profile) = respire_client_host::config::control_roots()?;
     if !profile.join("rsrs.db").try_exists()? && !profile.join("onememory.db").try_exists()? { return Ok(false); }
-    let identity = image.serving_identity(&root, &profile, Instant::now() + Duration::from_secs(10))
+    let identity = select()?.serving_identity(&root, &profile, Instant::now() + Duration::from_secs(10))
         .context("read local ownership before historical custody")?;
     if identity.local_store_ready { return Ok(false); }
     match takeover {

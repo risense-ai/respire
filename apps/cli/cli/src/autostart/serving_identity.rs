@@ -62,15 +62,7 @@ pub(crate) fn local_control_account(profile: &Path) -> Result<Option<String>> {
 pub(crate) fn migrate_runtime_legacy_session(
     takeover: Option<&respire_client_host::lock::LibraryLock>,
 ) -> Result<bool> {
-    if respire_client_host::settings::off_mode()? {
-        return Ok(false);
-    }
-    let (_, profile) = respire_client_host::config::control_roots()?;
-    if !profile.join("rsrs.db").try_exists()? && !profile.join("onememory.db").try_exists()? {
-        return Ok(false);
-    }
-    let runtime = selected_runtime()?;
-    respire_host_control::lifecycle_io::migrate_runtime_legacy_session(&runtime, takeover)
+    respire_host_control::lifecycle_io::migrate_runtime_legacy_session(selected_runtime, takeover)
 }
 
 /// Plaintext metadata binds verified local ownership without opening cloud state.
@@ -138,6 +130,9 @@ mod tests {
             root.path().join("onememory.db"),
             b"synthetic legacy presence",
         )?;
+        std::fs::write(root.path().join("agent.json"), br#"{"memory_off":true}"#)?;
+        assert!(!migrate_runtime_legacy_session(None)?);
+        std::fs::write(root.path().join("agent.json"), br#"{"memory_off":false}"#)?;
         assert!(migrate_runtime_legacy_session(None).is_err());
         Ok(())
     }
