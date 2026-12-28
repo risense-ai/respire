@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {channel} from 'node:diagnostics_channel';
 import {loadScenarios, runScenario} from '../../test-cases/runner.mjs';
 import {withRuntime} from '../../test-cases/targets.mjs';
 import {mcpRoundTrip} from '../../test-cases/plugin-rpc/mcp.mjs';
@@ -12,13 +11,6 @@ import {verifyCliFreePlugins} from './cli-free-plugins.mjs';
 import {verifyCliCoreWorkflow} from './cli-core-workflow.mjs';
 import {verifyCliInject} from './cli-inject-e2e.mjs';
 import {verifyGoldenDbUpgrade} from './golden-db-upgrade.mjs';
-
-// The scenario runner reports "HTTP status mismatch" without the received status.
-channel('undici:request:headers').subscribe(({request, response}) => {
-  if (request.method === 'POST' && request.path === '/v1/models/switch') {
-    console.log('Model switch admission: expected HTTP 202, received ' + response.statusCode);
-  }
-});
 
 const [binary, cli, downloadBinary] = process.argv.slice(2);
 // This entry runs current native builds. Historical controls keep withRuntime's legacy default.

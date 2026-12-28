@@ -278,7 +278,18 @@ test("rejects prose assertions, unresolved references and missing declared fixtu
 });
 
 test("assertion diagnostics identify the rule and field without response or expected values", async () => {
+  await assert.rejects(runScenario({steps: [{name: "Numeric status",
+    request: {method: "GET", path: "/v1/health"}, expect: {status: 201}}]},
+  {request: async () => ({status: 503})}),
+  /Numeric status: HTTP status mismatch \(expected 201, received 503\)/);
   const secret = "synthetic-private-value";
+  await assert.rejects(runScenario({target: "cli", steps: [{name: "Malformed expected status",
+    cli: {args: ["status"], format: "json"}, expect: {exit: 0, status: secret}}]},
+  {cli: async () => ({exit: 0, status: 200})}), error => {
+    assert(!inspect(error, {depth: 10}).includes(secret));
+    assert.match(error.message, /HTTP status mismatch \(expected invalid, received 200\)/);
+    return true;
+  });
   const cases = [
     [{status: secret}, {status: 200}],
     [{status: 200, media: secret}, {status: 200, media: "application/json"}],

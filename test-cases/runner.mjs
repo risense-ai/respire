@@ -46,7 +46,8 @@ function resolve(value, variables, encode = false) {
 function check(response, expect) {
   const {status, media, data} = response;
   for (const [rule, entries] of Object.entries(expect)) {
-    if (rule === "status") assert(status === entries, "HTTP status mismatch");
+    if (rule === "status") assert(status === entries,
+      "HTTP status mismatch (expected " + (Number.isInteger(entries) ? entries : "invalid") + ", received " + (Number.isInteger(status) ? status : "invalid") + ")");
     else if (rule === "media") assert(media === entries, "Response media type mismatch");
     else if (rule === "exit") assert(response.exit === entries, "CLI exit code mismatch");
     else if (rule === "present") {
