@@ -74,6 +74,7 @@ fn read_parity_remainder(db: &Connection) -> Result<Manifest> {
 
 /// Run under the conversion transaction. The caller verifies candidate DDL and
 /// structured additions separately. Refuse any unapproved legacy row delta.
+#[cfg(test)]
 pub(super) fn verify_retained(
     source: &Manifest,
     tx: &rusqlite::Transaction<'_>,

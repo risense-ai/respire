@@ -23,6 +23,7 @@ impl LocalStore {
 
     /// Install at Preview cutover, outside scoped purges. Older draft fixtures
     /// can still use the meta primary key range for the receipt namespace.
+    #[cfg(test)]
     pub fn install_memory_receipt_index(&self) -> Result<()> {
         self.connection.execute_batch(Self::MEMORY_RECEIPT_INDEX_SQL)?;
         Ok(())
