@@ -142,7 +142,8 @@ fn start_profile_switch_target(
             drain_model_switch_requests(&check)?;
             switch_store_fence(&check, || {
                 validate_job_scope(&scope).map_err(anyhow::Error::msg)?;
-                let vault = ModelSwitchVault::from_session(crate::engine::build_session()?);
+                let vault = with_locked_library(|_, _, _, _, _, library| library.model_switch_vault())
+                    .context("verified model switch authority unavailable")?;
                 run_model_switch(store, &vault, &task_id, &mut target, check, |_, _, _| Ok(()), commit)
             })
         }).map_err(|error| {

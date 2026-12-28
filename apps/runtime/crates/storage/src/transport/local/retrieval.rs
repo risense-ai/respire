@@ -2,7 +2,7 @@
 
 use super::LocalStore;
 use crate::transport::MemoryTransport;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension};
 use std::borrow::Cow;
 
@@ -257,16 +257,17 @@ impl LocalStore {
         &self, keys: &crate::memory::SessionKeys, embedder: &E, model: &str,
         activate: bool, progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
-        self.build_index(keys, embedder, model, activate, None, progress)
+        self.build_index(Some(keys), embedder, model, activate, None, progress)
     }
 
     /// Checkpoint a single immutable model-switch candidate. This does not
     /// replace the caller's Runtime identity, sync, or activation fences.
-    pub fn build_candidate_index_with_progress<E: crate::memory::search::Embedder>(
-        &self, keys: &crate::memory::SessionKeys, embedder: &E,
+    pub fn build_candidate_index_with_progress<'a, E: crate::memory::search::Embedder>(
+        &self, keys: impl Into<Option<&'a crate::memory::SessionKeys>>, embedder: &E,
         selection: &respire_core_sdk::profiles::Selection,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
+        let keys = keys.into();
         respire_core_sdk::profiles::exclusive(|| {
             respire_core_sdk::profiles::scoped(selection.clone(), || {
                 self.build_index(keys, embedder, &selection.model, false, Some(selection), progress)
@@ -275,13 +276,14 @@ impl LocalStore {
     }
 
     fn build_index<E: crate::memory::search::Embedder>(
-        &self, keys: &crate::memory::SessionKeys, embedder: &E, model: &str,
+        &self, keys: Option<&crate::memory::SessionKeys>, embedder: &E, model: &str,
         activate: bool, candidate: Option<&respire_core_sdk::profiles::Selection>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
         if self.has_structured_records()? {
             return self.build_record_index(embedder, model, activate, candidate, progress);
         }
+        let keys = keys.context("legacy index keys required")?;
         progress(0, 0)?;
         if let Some(selection) = candidate {
             anyhow::ensure!(embedder.model_name() == selection.model, "candidate embedder does not match the immutable target");

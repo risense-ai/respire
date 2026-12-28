@@ -100,6 +100,13 @@ fn candidate_cancellation_retains_completed_checkpoints_and_retries_only_missing
     let incumbent_key = profiles::generation_key_for_profile(&incumbent)?;
     assert_ne!(target_key, incumbent_key);
     let embedder = fixture(&target);
+    let revision = store.memory_revision()?;
+    let locked = store.build_candidate_index_with_progress(None, &embedder, &target, |_, _| Ok(()))
+        .unwrap_err();
+    assert!(locked.to_string().contains("legacy index keys required"));
+    assert_eq!(store.memory_revision()?, revision);
+    assert!(generation_records(&store, &target_key)?.is_empty());
+    assert!(store.active_selection()?.is_none());
     profiles::scoped(incumbent.clone(), || {
         let result =
             store.build_candidate_index_with_progress(&keys, &embedder, &target, |done, total| {

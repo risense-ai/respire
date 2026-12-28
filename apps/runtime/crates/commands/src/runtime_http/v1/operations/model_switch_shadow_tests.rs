@@ -116,9 +116,11 @@ pub(super) async fn check_live_shadow(app: &Router) -> Result<()> {
     let candidate = candidate.context("candidate directory missing at checkpoint")?;
     let retained_file = candidate.join("index").join("unfinished");
     std::fs::write(&retained_file, b"keeps the candidate index nonempty")?;
+    let records_before_cancel = super::keyless::records(&store)?;
     let response = request(app, "DELETE", &operation, Some(TOKEN)).await?;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     finish(app, &operation, "cancelled").await?;
+    assert_eq!(super::keyless::records(&store)?, records_before_cancel);
     assert_eq!(rpc_serve::take_shadow_calls()?, ["ensure_retired", "reclaim", "create", "retire", "cleanup"]);
     assert_eq!(legacy_state()?["error"], "model operation cancelled");
     let slots = crate::rpc_worker::index_status()["retained_switch_slots"].clone();
@@ -358,7 +360,7 @@ fn legacy_state() -> Result<Value> {
         .clone())
 }
 
-fn legacy_start(method: &str, args: Vec<String>) -> Result<String> {
+pub(super) fn legacy_start(method: &str, args: Vec<String>) -> Result<String> {
     let response = crate::rpc_serve::legacy_model_fixture(method, args)?;
     anyhow::ensure!(response.ok, "{method} failed: {response:?}");
     let pending = response.envelope.context("legacy switch envelope")?.summary;
@@ -367,7 +369,7 @@ fn legacy_start(method: &str, args: Vec<String>) -> Result<String> {
     response.operation_id.context("legacy model operation ID")
 }
 
-async fn finish_legacy(task: &str) -> Result<()> {
+pub(super) async fn finish_legacy(task: &str) -> Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while crate::rpc_serve::model_switch_running() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

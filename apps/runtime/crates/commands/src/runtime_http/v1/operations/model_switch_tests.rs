@@ -15,6 +15,8 @@ const PATH: &str = "/v1/models/switch";
 
 #[path = "model_switch_shadow_tests.rs"]
 mod shadow;
+#[path = "model_switch_keyless_tests.rs"]
+mod keyless;
 
 #[test]
 fn switch_uses_serving_store_and_rolls_back() -> Result<()> {
@@ -81,6 +83,7 @@ pub(super) fn seed(store: &LocalStore, _urk: [u8; 32]) -> Result<()> {
 }
 
 pub(super) async fn check_routes(app: &Router) -> Result<()> {
+    keyless::remove_credentials()?;
     let post = |token, body| send(app, "POST", PATH, token, Some(body));
     assert_eq!(
         post(None, json!({"model_id":MODEL})).await?.status(),
@@ -173,6 +176,7 @@ pub(super) async fn check_routes(app: &Router) -> Result<()> {
         MODEL
     );
     shadow::check_live_shadow(app).await?;
+    keyless::check_nonshadow(app).await?;
     Ok(())
 }
 

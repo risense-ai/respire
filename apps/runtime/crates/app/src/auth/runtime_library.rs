@@ -264,7 +264,7 @@ impl ModelSwitchVault {
         target: &Selection,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
-        store.build_candidate_index_with_progress(self.0.as_ref().context("legacy index keys required")?, embedder, target, progress)
+        store.build_candidate_index_with_progress(self.0.as_ref(), embedder, target, progress)
     }
 
     pub fn build_diary(
