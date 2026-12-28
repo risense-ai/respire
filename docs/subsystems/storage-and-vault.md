@@ -111,6 +111,11 @@ An empty string is a valid body. A live WAL reader needs access to SQLite's
 shared memory and WAL files. Use a consistent backup for offline reads.
 Runtime owns writes. First-party CLI and Client2 use HTTP or MCP.
 
+HTTP archive export uses the same detached copy and Vault-lineage proof on
+Windows, Linux and macOS. Native directory/file custody pins the selected source;
+SQLite copying and sanitization run outside the owner identity fence, with
+cancellation and scope checks between copy steps and before archive publication.
+
 The Preview HTTP [archive restore](../../apps/runtime/crates/storage/src/transport/local/backup_restore.rs)
 requires native confirmation and the exact existing owner, installation, space,
 generation and binding receipt. It reuses the SQLite page installer, retains a

@@ -565,6 +565,7 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
     let ttl_proof = sign_confirm(ttl_uuid, child_digest, child_target)?;
     ensure!(matches!(call_confirm(ttl_uuid, child_digest, child_target, &ttl_proof), Err(ureq::Error::Status(404, _))));
     assertions::restored(root, space, &evidence)?;
+    super::pause_tests::verify_paused_copy(bound, root)?;
     auth::clear_runtime_session()?;
     assert_eq!(list_ids("main")?, BTreeSet::from([parent]));
     assert_eq!(list_ids(space)?, BTreeSet::from([child]));

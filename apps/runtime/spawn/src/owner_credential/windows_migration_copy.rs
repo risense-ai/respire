@@ -11,13 +11,12 @@ pub struct MigrationCopy {
     published: bool,
 }
 
-fn identity(file: HANDLE) -> io::Result<(u32, u32, u32)> {
+fn identity(file: HANDLE) -> io::Result<[u64; 2]> {
     let info = metadata(file)?;
-    Ok((
-        info.dwVolumeSerialNumber,
-        info.nFileIndexHigh,
-        info.nFileIndexLow,
-    ))
+    Ok([
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ])
 }
 
 impl MigrationCopy {
@@ -64,11 +63,30 @@ impl MigrationCopy {
             FILE_NON_DIRECTORY_FILE,
         )?;
         checked_file(handle.as_raw_handle(), None)?;
-        let (volume, high, low) = identity(handle.as_raw_handle())?;
-        Ok([u64::from(volume), (u64::from(high) << 32) | u64::from(low)])
+        identity(handle.as_raw_handle())
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Open only this retained private stage, relative to its pinned parent.
+    pub fn open_verified_peer(
+        &self,
+        leaf: &str,
+        owner_root: [u64; 2],
+        expected: [u64; 2],
+        bytes: u64,
+    ) -> io::Result<File> {
+        super::super::validate_migration_leaf(leaf)?;
+        if identity(self.parent.as_raw_handle())? != owner_root {
+            return Err(denied("backup stage directory changed"));
+        }
+        let handle = self.checked_name(leaf, GENERIC_READ)?;
+        checked_file(handle.as_raw_handle(), Some(bytes))?;
+        if identity(handle.as_raw_handle())? != expected {
+            return Err(denied("backup stage file changed"));
+        }
+        Ok(File::from(handle))
     }
 
     fn checked_name(&self, leaf: &str, access: u32) -> io::Result<OwnedHandle> {
@@ -106,6 +124,48 @@ impl MigrationCopy {
         self.published = true;
         self.checked_name(final_name, 0)?;
         Ok(())
+    }
+}
+
+/// Native directory custody for detached SQLite copying. Only the copy owner
+/// pins against directory renames; identity-only checks permit normal routing.
+pub struct MigrationSource {
+    parent: OwnedHandle,
+    user: CurrentUser,
+}
+
+impl MigrationSource {
+    pub fn open(path: &Path, pin_for_copy: bool) -> io::Result<Self> {
+        let share = if pin_for_copy {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        } else {
+            SHARE
+        };
+        let parent = pinned_base_with_sharing(path, share, true)?;
+        let user = CurrentUser::query_managed()?;
+        user.verify_legacy_profile_owner(parent.as_raw_handle())?;
+        Ok(Self { parent, user })
+    }
+
+    pub fn identity(&self) -> io::Result<[u64; 2]> {
+        identity(self.parent.as_raw_handle())
+    }
+
+    pub fn file_identity(&self, leaf: &str) -> io::Result<[u64; 2]> {
+        super::super::validate_migration_leaf(leaf)?;
+        let handle = relative_open(
+            self.parent.as_raw_handle(),
+            OsStr::new(leaf),
+            META,
+            SHARE,
+            None,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        checked_file(handle.as_raw_handle(), None)?;
+        self.user
+            .verify_legacy_profile_owner(handle.as_raw_handle())?;
+        identity(handle.as_raw_handle())
     }
 }
 

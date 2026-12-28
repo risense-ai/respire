@@ -62,7 +62,7 @@ impl LocalStore {
     /// before calling; `stage_parent` is the verified owner account root,
     /// not the selected child, and never comes from an HTTP path.
     pub fn prepare_backup_export(&self, stage_parent: &Path) -> Result<BackupExportSource> {
-        let database = Path::new(self.connection.path().context("backup requires an on-disk store")?);
+        let database = self.backup_target()?;
         let parent = database
             .parent()
             .context("backup database has no parent")?
@@ -72,8 +72,6 @@ impl LocalStore {
             .and_then(|leaf| leaf.to_str())
             .context("backup database name is unavailable")?
             .to_owned();
-        ensure!(parent.join(&source_leaf) == database, "backup store path is not canonical");
-
         ensure!(stage_parent.canonicalize()? == stage_parent, "backup stage root is not canonical");
         let stage_root = MigrationSource::open(stage_parent, false)?.identity()?;
         let stage = super::backup_pending::create(stage_parent)?;

@@ -27,9 +27,9 @@ mod schema_version;
 mod migration_backup;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use migration_backup::RestoreOutcome;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod backup_export_source;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use backup_export_source::{BackupExportCopy, BackupExportSource};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod backup_pending;

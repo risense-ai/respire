@@ -36,15 +36,6 @@ impl RuntimeLibrary<'_> {
         backup_archive::encode_header(self.backup_keys()?.as_ref(), self.1, manifest)
     }
 
-    /// Copy, strip local grants from, and seal one selected database into `stage_path`.
-    pub fn seal_portable_backup_export(
-        &self,
-        live_database: &std::path::Path,
-        stage_path: &std::path::Path,
-    ) -> Result<Vec<u8>> {
-        backup_archive::seal_database_header(self.backup_keys()?.as_ref(), self.1, live_database, stage_path)
-    }
-
     /// Re-verify a staged archive against the active Vault and atomically apply it to `store`.
     pub fn restore_staged_backup(
         &self,
@@ -57,7 +48,7 @@ impl RuntimeLibrary<'_> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl RuntimeLibrary<'_> {
     /// Seal the historical SQLite key check only for an identified detached
     /// backup draft rather than offering arbitrary challenge signing.
@@ -138,13 +129,18 @@ mod tests {
         assert_eq!(staged, wire);
         Ok(())
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn detached_backup_only_seals_matching_live_vault_and_exact_stage() -> Result<()> {
         use crate::transport::local::LocalStore;
         use std::io::Read;
 
         let root = tempfile::tempdir()?;
+        #[cfg(windows)]
+        let profile = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(
+            &root.path().canonicalize()?,
+        )?;
+        #[cfg(not(windows))]
         let profile = root.path().canonicalize()?;
         let database = profile.join("rsrs.db");
         let store = LocalStore::open(&database)?;
