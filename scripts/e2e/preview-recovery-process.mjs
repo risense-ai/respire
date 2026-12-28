@@ -210,6 +210,7 @@ async function preserve(binary, cli, fixture, original, receipt) {
     const deleteFinished = Date.now();
     await request('GET', 'memories/' + fixture.row.id, 404);
     assert.deepEqual(await request('GET', 'memories/' + edited.id, 200), editedRecord);
+    const committed = goldenSnapshot(fixture.path);
     const snapshot = (await invoke(cli, run, fixture, 'snapshot', 'create', '--note', '#411 process recovery')).details;
     const destination = join(fixture.root, 'separate-restored-generation');
     const restored = await invoke(cli, run, fixture, 'snapshot', 'restore-detached', snapshot.id, '--destination', destination);
@@ -219,7 +220,7 @@ async function preserve(binary, cli, fixture, original, receipt) {
     const image = join(fixture.env.RSRS_DATA_DIR, 'snapshots', snapshot.id + '.db');
     assert.equal(hash(await readFile(image)), snapshot.database_sha256);
     assert.deepEqual(await readFile(path), await readFile(image));
-    const committed = goldenSnapshot(fixture.path);
+    assert.deepEqual(goldenSnapshot(fixture.path), committed, 'Snapshot and detached recovery must preserve the active source');
     const recovered = goldenSnapshot(path);
     assert.deepEqual(recovered.schema, committed.schema, 'Detached copy must preserve every schema object');
     assert.deepEqual(Object.keys(recovered.tables), Object.keys(committed.tables));
