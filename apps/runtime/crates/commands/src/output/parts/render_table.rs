@@ -64,6 +64,3 @@ pub fn status_label(status: Status) -> &'static str {
         Status::Pending => "pending",
     })
 }
-
-#[cfg(test)]
-mod tests { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/output/tests.rs")); }

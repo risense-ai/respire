@@ -543,3 +543,6 @@ fn scalar_text(value: &Value) -> String {
 
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/output/parts/render_table.rs"));
+
+#[cfg(test)]
+mod tests;
