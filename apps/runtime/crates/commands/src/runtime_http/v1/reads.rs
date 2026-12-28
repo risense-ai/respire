@@ -407,16 +407,12 @@ impl Call {
                 memory_page(store, limit, after, filter)
             }),
             Self::Memory(id, review_session) => with_memory_store(ctx, None, |store, _| {
-                let row = store
-                    .active_memory_exact(&id)
-                    .map_err(|_| unavailable())?
+                let entry = service::local_memory::read(store, &id)
+                    .map_err(super::writes::write_failure)?
                     .ok_or_else(super::writes::missing_memory)?;
-                let entry = ctx
-                    .library
-                    .open_memory(&row)
-                    .map_err(super::writes::write_failure)?;
                 if let Some(session) = review_session.as_deref() {
-                    let revision = super::writes::memory_review_gate::memory_revision_token(&row);
+                    let revision = super::writes::memory_review_gate::memory_revision_token(&entry)
+                        .map_err(super::writes::write_failure)?;
                     let lib_key = super::writes::memory_review_gate::library_key(
                         store,
                         &ctx.scope.account,

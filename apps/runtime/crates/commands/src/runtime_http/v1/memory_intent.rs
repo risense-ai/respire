@@ -133,16 +133,10 @@ impl WriteIntent {
         store: &LocalStore,
         entry: &Value,
     ) -> anyhow::Result<Value> {
-        let id = entry["id"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("missing memory ID"))?;
-        let snapshot = store
-            .active_memory_exact(id)?
-            .ok_or_else(|| anyhow::anyhow!("committed memory missing"))?;
         let receipt = json!({"operation_id": self.id, "idempotency_key": self.key,
             "fingerprint": self.fingerprint, "outcome": "committed", "memory_id": entry["id"],
             "record_revision": entry["evidence"]["record_revision"], "committed_at": respire_app::review::now(),
-            "parent_id":snapshot.local_parent_id, "snapshot": snapshot});
+            "item": entry});
         store.meta_set(&self.receipt_key(), &serde_json::to_string(&receipt)?)?;
         if let Some(key) = &self.key {
             store.meta_set(
@@ -184,4 +178,62 @@ pub(in crate::runtime_http::v1) fn public_receipt(mut receipt: Value) -> V1Resul
 
 pub(in crate::runtime_http::v1) fn conflict(code: &'static str, title: &'static str) -> Problem {
     Problem::new(StatusCode::CONFLICT, code, title)
+}
+
+#[cfg(test)]
+#[test]
+fn keyless_receipt_and_review_track_committed_body() -> anyhow::Result<()> {
+    use super::{memory_fields, memory_review_gate as gate, new_entry};
+    use respire_app::service::local_memory;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memories.db");
+    let store = LocalStore::open(&path)?;
+    store.install_structured_source()?;
+    let prefix = "x".repeat(500);
+    let entry = new_entry("writer".into(), "title".into(), format!("{prefix}A"));
+    let intent = Intent {
+        operation_id: Some("one".into()),
+        idempotency_key: Some("once".into()),
+        expected_scope: None,
+    };
+    let item = memory_fields::item(&entry)?;
+    let request = WriteIntent::new(&intent, "create", item.clone())?;
+    let revision = store.memory_revision()?;
+    let commit = || {
+        memory_fields::commit(&store, &entry, false, &[], &revision, || true)?;
+        request.save(&store, &item)
+    };
+    let aborted: anyhow::Result<()> = store.write_transaction(|| {
+        commit()?;
+        anyhow::bail!("rollback after receipt")
+    });
+    assert!(aborted.is_err());
+    assert!(request.replay(&store)?.is_none());
+    assert!(store.read_record(&entry.id)?.is_none());
+    store.write_transaction(commit)?;
+    let saved = local_memory::read(&store, &entry.id)?.unwrap();
+    let key = gate::library_key(&store, "writer")?;
+    let token = gate::ReviewToken {
+        v: 1, nonce: "session".into(), library_key: key.clone(),
+        snapshot_generation: store.retrieval_revision()?, query_settings_hash: "settings".into(),
+        model: "local".into(), content_hash: "query".into(), complete: true,
+        candidates: vec![(entry.id.clone(), gate::memory_revision_token(&saved)?)],
+    };
+    let signed = gate::encode_review_token(&token)?;
+    assert!(gate::verify_review_token(&store, &key, "query", &signed).is_err());
+    gate::record_read_evidence(&token.nonce, &key, &entry.id, &token.candidates[0].1);
+    gate::verify_review_token(&store, &key, "query", &signed)?;
+    let mut changed = store.read_record(&entry.id)?.unwrap();
+    changed.payload.content = format!("{prefix}B");
+    store.put_record(&changed)?;
+    assert!(gate::verify_review_token(&store, &key, "query", &signed).is_err());
+    drop(store);
+    let store = LocalStore::open_existing(&path)?;
+    let receipt = request.replay(&store)?.unwrap();
+    assert_eq!(receipt["item"], item);
+    assert!(public_receipt(receipt)?.get("item").is_none());
+    let other = WriteIntent::new(&intent, "create", json!({"content":"other"}))?;
+    assert!(other.replay(&store).is_err());
+    Ok(())
 }

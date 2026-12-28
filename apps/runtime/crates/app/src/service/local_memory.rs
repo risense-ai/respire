@@ -67,33 +67,50 @@ fn change(
     if record.deleted && !restoring {
         return Ok(None);
     }
-    let raw_kind = record.payload.kind.clone();
-    let raw_tags = record.payload.tags.clone();
-    let mut entry = record
-        .payload
-        .into_entry(record.id)
-        .map_err(anyhow::Error::msg)?;
-    if restoring && !record.deleted {
+    let deleted = record.deleted;
+    let (mut entry, origin) = EditOrigin::open(record)?;
+    if restoring && !deleted {
         return Ok(Some(entry));
     }
-    let kind = entry.kind;
-    let tags = entry.tags.clone();
     edit(&mut entry)?;
     ensure!(entry.id == id, "memory identity changed");
     entry.updated_at = store.edit_stamp(id)?;
     metadata_gate::ensure_write(store, &entry)?;
     metadata_gate::ensure_sources(store, &entry)?;
-    let mut changed = LocalRecord::from_entry(&entry, &record.user);
-    // Display normalizes historical kinds and splits tags, even on a title-only edit.
-    if entry.kind == kind {
-        changed.payload.kind = raw_kind;
-    }
-    if entry.tags == tags {
-        changed.payload.tags = raw_tags;
-    }
+    let changed = origin.apply(&entry);
     ensure!(admit(), "memory commit was not admitted");
     store.put_record_checked(&changed, &revision)?;
     Ok(Some(entry))
+}
+
+/// Retain spelling and delimiters for fields the display model normalizes.
+pub struct EditOrigin {
+    owner: String,
+    raw_kind: String,
+    raw_tags: String,
+    kind: crate::Kind,
+    tags: Vec<String>,
+}
+
+impl EditOrigin {
+    pub fn open(record: LocalRecord) -> Result<(MemoryEntry, Self)> {
+        let raw_kind = record.payload.kind.clone();
+        let raw_tags = record.payload.tags.clone();
+        let entry = record.payload.into_entry(record.id).map_err(anyhow::Error::msg)?;
+        let origin = Self { owner: record.user, raw_kind, raw_tags, kind: entry.kind, tags: entry.tags.clone() };
+        Ok((entry, origin))
+    }
+
+    pub fn apply(self, entry: &MemoryEntry) -> LocalRecord {
+        let mut changed = LocalRecord::from_entry(entry, &self.owner);
+        if entry.kind == self.kind {
+            changed.payload.kind = self.raw_kind;
+        }
+        if entry.tags == self.tags {
+            changed.payload.tags = self.raw_tags;
+        }
+        changed
+    }
 }
 
 #[cfg(test)]

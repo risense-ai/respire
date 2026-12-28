@@ -1,45 +1,23 @@
 {
-            let (session, profile_owner) = build_session_with_owner()?;
             let store = build_local()?;
-            // Full id or first-8 prefix match
-            let candidates = store.all(false)?;
-            let mut hit: Option<&respire_app::StoredMemory> = None;
-            for s in &candidates {
-                if s.id == id
-                    || (s.id.len() >= 8
-                        && id.len() >= 8
-                        && respire_app::service::short_id(&s.id) == respire_app::service::short_id(&id))
-                {
-                    hit = Some(s);
-                    break;
-                }
-            }
-            match hit {
-                Some(s) => {
-                    let e = MemoryEngine::open(&session, s)?;
-                    let account = profile_owner.as_deref().unwrap_or(&s.user);
-                    crate::runtime_http::record_show_read_evidence(&store, account, s, None);
-                    let all_t = store.all(true).unwrap_or_default();
-                    let title_of = |pid: &str| -> String {
-                        all_t
-                            .iter()
-                            .find(|m| m.id == pid)
-                            .map(|m| {
-                                if m.local_title.is_empty() {
-                                    short_id(&m.id)
-                                } else {
-                                    m.local_title.clone()
-                                }
-                            })
-                            .unwrap_or_else(|| pid.chars().take(8).collect())
+            let hits = store.matching_active_ids(id.trim_start_matches('#'))?;
+            match hits.as_slice() {
+                [full_id] => {
+                    let e = respire_app::service::local_memory::read(&store, full_id)?
+                        .ok_or_else(|| anyhow::anyhow!("memory changed during show"))?;
+                    let s = store.active_memory_exact(full_id)?
+                        .ok_or_else(|| anyhow::anyhow!("memory changed during show"))?;
+                    let title_of = |pid: &str| -> anyhow::Result<String> {
+                        Ok(store.active_memory_exact(pid)?.map(|row| row.local_title)
+                            .filter(|title| !title.is_empty()).unwrap_or_else(|| short_id(pid)))
                     };
                     let ancestors: Vec<serde_json::Value> = store
                         .ancestor_chain(&e.id)
-                        .unwrap_or_default()
+                        ?
                         .iter()
-                        .map(|pid| serde_json::json!({"id":pid,"title":title_of(pid)}))
-                        .collect();
-                    let children: Vec<serde_json::Value> = store.children(&e.id).unwrap_or_default().iter().map(|c| serde_json::json!({"id":c.id,"title":if c.local_title.is_empty(){c.id.chars().take(8).collect::<String>()}else{c.local_title.clone()},"summary":c.local_content_head.chars().take(80).collect::<String>()})).collect();
+                        .map(|pid| Ok(serde_json::json!({"id":pid,"title":title_of(pid)?})))
+                        .collect::<anyhow::Result<_>>()?;
+                    let children: Vec<serde_json::Value> = store.children(&e.id)?.iter().map(|c| serde_json::json!({"id":c.id,"title":if c.local_title.is_empty(){c.id.chars().take(8).collect::<String>()}else{c.local_title.clone()},"summary":c.local_content_head.chars().take(80).collect::<String>()})).collect();
                     let mut result = ResultEnvelope::new(
                         "show",
                         OutputStatus::Ok,
@@ -50,7 +28,7 @@
                         "recall_count": s.local_recall_count});
                     emit_result(result)?;
                 }
-                None => emit_result(ResultEnvelope::new(
+                _ => emit_result(ResultEnvelope::new(
                     "show",
                     OutputStatus::Fail,
                     serde_json::json!({"id":id}),

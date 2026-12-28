@@ -2,7 +2,7 @@
 use super::super::{transport, Problem, V1Result};
 use axum::http::StatusCode;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use respire_app::{transport::local::LocalStore, StoredMemory};
+use respire_app::{transport::local::LocalStore, MemoryEntry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -64,23 +64,17 @@ pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub(in crate::runtime_http::v1) fn memory_revision_token(row: &StoredMemory) -> String {
-    sha256_hex(row.ciphertext.as_bytes())
+pub(in crate::runtime_http::v1) fn memory_revision_token(entry: &MemoryEntry) -> anyhow::Result<String> {
+    Ok(sha256_hex(&serde_json::to_vec(entry)?))
 }
 
-pub(in crate::runtime_http::v1) fn entry_record_revision(
-    entry: &respire_app::MemoryEntry,
-    row: &StoredMemory,
-) -> String {
-    super::memory_fields::item(entry)
-        .ok()
-        .and_then(|item| {
-            item.get("evidence")
-                .and_then(|ev| ev.get("record_revision"))
-                .and_then(|rev| rev.as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| memory_revision_token(row))
+pub(in crate::runtime_http::v1) fn entry_record_revision(entry: &MemoryEntry) -> anyhow::Result<String> {
+    if entry.metadata.memory_contract == 0 {
+        return memory_revision_token(entry);
+    }
+    let item = super::memory_fields::item(entry)?;
+    item["evidence"]["record_revision"].as_str().map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("missing record revision"))
 }
 
 pub(in crate::runtime_http::v1) fn library_key(
@@ -110,21 +104,6 @@ pub(in crate::runtime_http::v1) fn record_read_evidence(
         memory_id.to_owned(),
         revision.to_owned(),
     ));
-}
-
-pub(crate) fn record_show_read_evidence(
-    store: &LocalStore,
-    account: &str,
-    row: &StoredMemory,
-    review_session: Option<&str>,
-) {
-    let Some(session) = review_session.map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let rev = memory_revision_token(row);
-    if let Ok(lib_key) = library_key(store, account) {
-        record_read_evidence(session, &lib_key, &row.id, &rev);
-    }
 }
 
 pub(in crate::runtime_http::v1) fn has_read_evidence(
@@ -224,13 +203,11 @@ pub(super) fn verify_review_token(
                 "Qualifying candidates must be read via GET /v1/memories/{id} with review_session before creating a new important memory.",
             ));
         }
-        let current = store
-            .active_memory_exact(id)
+        let current = respire_app::service::local_memory::read(store, id)
             .map_err(super::write_failure)?;
-        let matches = current
-            .as_ref()
-            .is_some_and(|row| memory_revision_token(row) == *expected_rev);
-        if !matches {
+        let revision = current.as_ref().map(memory_revision_token).transpose()
+            .map_err(super::write_failure)?;
+        if revision.as_ref() != Some(expected_rev) {
             return Err(Problem::new(
                 StatusCode::CONFLICT,
                 "candidate_set_stale",
@@ -252,7 +229,6 @@ fn has_active_important_memory(store: &LocalStore) -> anyhow::Result<bool> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn enforce_create_dedup_gate(
     store: &LocalStore,
-    keys: &respire_app::SessionKeys,
     account: &str,
     entry: &respire_app::MemoryEntry,
     has_metadata_patch: bool,
@@ -279,7 +255,6 @@ pub(super) fn enforce_create_dedup_gate(
     } else {
         let page = super::memory_business::classify_candidates_snapshot(
             store,
-            keys,
             account,
             &entry.content,
             respire_app::service::DEFAULT_CANDIDATE_LIMIT,

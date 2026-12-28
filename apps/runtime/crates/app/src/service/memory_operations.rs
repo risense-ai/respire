@@ -239,7 +239,11 @@ impl App {
         let mut final_parent = req.parent.clone().unwrap_or_default();
         if req.merge_ids.is_none() && !final_parent.is_empty() {
             // Prefix resolve (full id first); if it fails, really empty = own root (same as CLI)
-            final_parent = self.resolve_id(&final_parent).unwrap_or_default();
+            final_parent = match self.resolve_id(&final_parent) {
+                Ok(id) => id,
+                Err(error) if error.is::<crate::input_error::InputError>() => String::new(),
+                Err(error) => return Err(error),
+            };
         }
         let mut entry = MemoryEntry {
             metadata: req.metadata.clone(),

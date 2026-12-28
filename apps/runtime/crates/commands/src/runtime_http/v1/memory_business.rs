@@ -156,7 +156,6 @@ pub(super) struct CandidatePage {
 
 pub(super) fn classify_candidates_snapshot(
     store: &respire_app::transport::local::LocalStore,
-    keys: &respire_app::SessionKeys,
     account: &str,
     content: &str,
     limit: usize,
@@ -224,11 +223,16 @@ pub(super) fn classify_candidates_snapshot(
         });
     }
     service::require_candidates_ready(store, &eligible).map_err(super::write_failure)?;
+    let snapshots = eligible.iter().map(|row| {
+        let entry = service::local_memory::read(store, &row.id)?
+            .ok_or(respire_app::transport::local::MemorySourceChanged)?;
+        Ok(respire_app::core_sdk::Snapshot::new(row, Some(entry)))
+    }).collect::<anyhow::Result<Vec<_>>>().map_err(super::write_failure)?;
     let report = respire_app::core_sdk::execute::<service::CandidateReport>(
         "candidate_report",
         json!({
             "model": model,
-            "snapshots": respire_app::memory::engine::snapshots(keys, &eligible).map_err(super::write_failure)?,
+            "snapshots": snapshots,
             "content": content,
             "query_settings": query_settings,
             "limit": limit,
@@ -240,20 +244,19 @@ pub(super) fn classify_candidates_snapshot(
         return Err(transport::invalid());
     }
     let (review_token, review_session) = if !report.truncated {
-        let rev_by_id: HashMap<&str, String> = eligible
-            .iter()
-            .map(|row| (row.id.as_str(), memory_revision_token(row)))
-            .collect();
+        let entries: HashMap<_, _> = snapshots.iter().filter_map(|row| row.entry.as_ref())
+            .map(|entry| (entry.id.as_str(), entry)).collect();
+        let candidate = |id: &str| {
+            let entry = entries.get(id).ok_or_else(transport::unavailable)?;
+            let revision = memory_revision_token(entry).map_err(super::write_failure)?;
+            Ok::<_, Problem>((id.to_owned(), revision))
+        };
         let mut candidates: Vec<(String, String)> = Vec::new();
         if offset == 0 || report.total_candidates == 0 {
             for scored in report.merge.iter().chain(report.parent.iter()) {
-                if let Some(rev) = rev_by_id.get(scored.entry.id.as_str()) {
-                    candidates.push((scored.entry.id.clone(), rev.clone()));
-                }
+                candidates.push(candidate(&scored.entry.id)?);
             }
         } else {
-            let snapshots = respire_app::memory::engine::snapshots(keys, &eligible)
-                .map_err(super::write_failure)?;
             let mut page_offset = 0usize;
             while page_offset < report.total_candidates {
                 let chunk = respire_app::core_sdk::execute::<service::CandidateReport>(
@@ -269,9 +272,7 @@ pub(super) fn classify_candidates_snapshot(
                 )
                 .map_err(super::write_failure)?;
                 for scored in chunk.merge.iter().chain(chunk.parent.iter()) {
-                    if let Some(rev) = rev_by_id.get(scored.entry.id.as_str()) {
-                        candidates.push((scored.entry.id.clone(), rev.clone()));
-                    }
+                    candidates.push(candidate(&scored.entry.id)?);
                 }
                 match chunk.next_offset {
                     Some(next) if next > page_offset => page_offset = next,
@@ -345,12 +346,10 @@ async fn candidates(
     }
     let cursor = input.cursor;
     let account = scope.account.clone();
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
         ctx.with_memory_store(input.space_id, |store, _| {
             let page = classify_candidates_snapshot(
                 store,
-                &keys,
                 &account,
                 &input.content,
                 limit,
@@ -423,7 +422,6 @@ async fn merge(
         "merge",
         serde_json::to_value(&input).map_err(|_| transport::invalid())?,
     )?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_memory_create(scope, move |ctx, admission| {
         let ids = input.ids;
         let source_revisions = input.source_revisions;
@@ -441,8 +439,7 @@ async fn merge(
             let sources = ids
                 .iter()
                 .map(|id| {
-                    ctx.library
-                        .memory_exact(store, id)
+                    service::local_memory::read(store, id)
                         .map_err(super::write_failure)?
                         .ok_or_else(super::missing_memory)
                 })
@@ -472,7 +469,6 @@ async fn merge(
             let patch = input.fields.metadata_patch()?;
             input.fields.apply(&mut entry)?;
             let mut item = memory_merge::commit(
-                &keys,
                 store,
                 &mut entry,
                 &ids,
@@ -481,7 +477,7 @@ async fn merge(
                 false,
                 patch.as_ref(),
                 |entry, record_revision| {
-                    memory_fields::validate_links(ctx, store, entry)?;
+                    memory_fields::validate_links(store, entry)?;
                     anyhow::ensure!(
                         super::admit_device_write(ctx, admission),
                         "memory commit was not admitted"
@@ -508,18 +504,10 @@ pub(super) fn replay(
     admission: &rest_dispatch::Admission,
     receipt: Value,
 ) -> V1Result<Value> {
-    let mut snapshot: respire_app::StoredMemory =
-        serde_json::from_value(receipt["snapshot"].clone())
-            .map_err(|_| transport::unavailable())?;
-    snapshot.local_parent_id = receipt["parent_id"]
-        .as_str()
-        .ok_or_else(transport::unavailable)?
-        .to_owned();
-    let entry = ctx
-        .library
-        .open_memory(&snapshot)
-        .map_err(super::write_failure)?;
-    let mut item = memory_fields::item(&entry)?;
+    let mut item = receipt["item"].clone();
+    if !item.is_object() {
+        return Err(transport::unavailable());
+    }
     item["operation_id"] = receipt["operation_id"].clone();
     if !super::admit_device_write(ctx, admission) {
         return Err(transport::unavailable());

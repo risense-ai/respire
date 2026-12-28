@@ -5,8 +5,8 @@ use super::{
 };
 use respire_app::{
     memory::{model::SourceRef, Kind},
-    transport::{local::LocalStore, MemoryTransport},
-    MemoryEntry, StoredMemory,
+    transport::local::{LocalStore, MemorySourceChanged},
+    service::local_memory, MemoryEntry,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -162,7 +162,6 @@ pub(in crate::runtime_http::v1) fn check_scope(
 }
 
 pub(in crate::runtime_http::v1) fn validate_links(
-    ctx: &LibraryContext<'_>,
     store: &LocalStore,
     entry: &MemoryEntry,
 ) -> V1Result<()> {
@@ -191,9 +190,7 @@ pub(in crate::runtime_http::v1) fn validate_links(
             if cursor == entry.id || !visited.insert(cursor.clone()) {
                 return Err(transport::invalid());
             }
-            let current = ctx
-                .library
-                .memory_exact(store, &cursor)
+            let current = local_memory::read(store, &cursor)
                 .map_err(super::write_failure)?
                 .ok_or_else(super::missing_memory)?;
             cursor = if parent {
@@ -226,63 +223,31 @@ pub(super) fn item_with_revision(entry: &MemoryEntry, revision: Option<&str>) ->
     value
 }
 
-/// Called inside the receipt's transaction; checked storage writes start their own
-/// transaction and therefore cannot be nested in this publication.
+/// The caller holds the receipt transaction. Check the snapshot before any reverse edge changes.
 pub(in crate::runtime_http::v1) fn commit(
-    keys: &respire_app::SessionKeys,
     store: &LocalStore,
     entry: &MemoryEntry,
-    previous: Option<&str>,
+    previous: bool,
+    duplicates: &[String],
+    revision: &str,
     admit: impl FnOnce() -> bool,
 ) -> anyhow::Result<()> {
-    let current = store.active_memory_exact(&entry.id)?;
-    anyhow::ensure!(
-        match (previous, current.as_ref()) {
-            (None, None) => true,
-            (Some(expected), Some(row)) => row.ciphertext == expected,
-            _ => false,
-        },
-        respire_app::transport::local::MemorySourceChanged
-    );
+    anyhow::ensure!(store.memory_revision()? == revision, MemorySourceChanged);
+    let current = if previous {
+        let record = store.read_record(&entry.id)?.filter(|row| !row.deleted).ok_or(MemorySourceChanged)?;
+        Some(local_memory::EditOrigin::open(record)?)
+    } else {
+        anyhow::ensure!(store.updated_at_of(&entry.id)?.is_none(), MemorySourceChanged);
+        None
+    };
     respire_app::metadata_gate::ensure_write(store, entry)?;
     respire_app::metadata_gate::ensure_sources(store, entry)?;
-    let old = current
-        .as_ref()
-        .map(|row| respire_app::MemoryEngine::open(keys, row))
-        .transpose()?;
-    relations::update(keys, store, entry, old.as_ref())?;
-    let owner = current
-        .as_ref()
-        .map(|row| row.user.as_str())
-        .unwrap_or(&entry.user);
-    let sealed = respire_app::MemoryEngine::seal_for_indexing(keys, entry, owner)?;
+    relations::update(store, entry, current.as_ref().map(|(old, _)| old))?;
+    let record = match current {
+        Some((_, origin)) => origin.apply(entry),
+        None => respire_app::memory::model::LocalRecord::from_entry(entry, &entry.user),
+    };
     anyhow::ensure!(admit(), "memory commit was not admitted");
-    anyhow::ensure!(
-        store.put_inner(&sealed, true)?,
-        "memory write was not committed"
-    );
-    Ok(())
-}
-
-/// Single-transaction diary commit; validates every merged duplicate inside the caller's transaction.
-pub(in crate::runtime_http::v1) fn commit_diary(
-    keys: &respire_app::SessionKeys,
-    store: &LocalStore,
-    entry: &MemoryEntry,
-    previous: Option<&str>,
-    duplicates: &[StoredMemory],
-    admit: impl FnOnce() -> bool,
-) -> anyhow::Result<()> {
-    for duplicate in duplicates {
-        let current = store.active_memory_exact(&duplicate.id)?;
-        let matches = current
-            .as_ref()
-            .is_some_and(|row| row.ciphertext == duplicate.ciphertext);
-        anyhow::ensure!(matches, respire_app::transport::local::MemorySourceChanged);
-    }
-    commit(keys, store, entry, previous, admit)?;
-    for duplicate in duplicates {
-        store.forget(&duplicate.id)?;
-    }
-    Ok(())
+    let ids: Vec<_> = duplicates.iter().map(String::as_str).collect();
+    store.put_diary_record_checked(&record, &store.memory_revision()?, &ids)
 }

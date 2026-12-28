@@ -184,7 +184,6 @@ async fn create(
         "create",
         serde_json::to_value(&input).map_err(|_| transport::invalid())?,
     )?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let entry = rest_dispatch::submit_memory_create(scope, move |ctx, admission| {
         memory_fields::check_scope(
             ctx,
@@ -212,7 +211,6 @@ async fn create(
             let expected_snapshot = if dedup_gate {
                 Some(memory_review_gate::enforce_create_dedup_gate(
                     store,
-                    &keys,
                     &ctx.scope.account,
                     &entry,
                     has_metadata_patch,
@@ -233,9 +231,9 @@ async fn create(
                     );
                 }
             }
+            let revision = store.memory_revision().map_err(write_failure)?;
             let diary_plan = memory_diary::prepare_create_diary(
                 store,
-                &keys,
                 &ctx.scope.account,
                 explicit_title,
                 has_metadata_patch,
@@ -243,7 +241,7 @@ async fn create(
                 chrono::Local::now(),
             )
             .map_err(write_failure)?;
-            memory_fields::validate_links(ctx, store, &entry)?;
+            memory_fields::validate_links(store, &entry)?;
             let item = memory_fields::item(&entry)?;
             let hook_events = crate::hooks::EventScope::begin();
             store
@@ -265,17 +263,12 @@ async fn create(
                             .into());
                         }
                     }
-                    if !entry.parent_id.trim().is_empty()
-                        && store.active_memory_exact(&entry.parent_id)?.is_none()
-                    {
-                        return Err(missing_memory().into());
-                    }
-                    memory_fields::commit_diary(
-                        &keys,
+                    memory_fields::commit(
                         store,
                         &entry,
-                        diary_plan.previous.as_deref(),
+                        diary_plan.previous,
                         &diary_plan.duplicates,
+                        &revision,
                         || {
                             #[cfg(test)]
                             create_test_admission::wait();
@@ -338,7 +331,6 @@ async fn update(
         &format!("update:{id}"),
         serde_json::to_value(&input).map_err(|_| transport::invalid())?,
     )?;
-    let keys = transport::session_keys(scope.clone()).await?;
     validate_fields(
         input.content.as_deref(),
         input.tags.as_deref().unwrap_or_default(),
@@ -349,8 +341,9 @@ async fn update(
             if let Some(receipt) = intent.replay(store)? {
                 return memory_business::replay(ctx, admission, receipt);
             }
-            let previous = store.active_memory_exact(&id).map_err(write_failure)?.ok_or_else(missing_memory)?;
-            let mut current = ctx.library.open_memory(&previous).map_err(write_failure)?;
+            let revision = store.memory_revision().map_err(write_failure)?;
+            let mut current = service::local_memory::read(store, &id)
+                .map_err(write_failure)?.ok_or_else(missing_memory)?;
             if dedup_gate
                 && input
                     .expected_revision
@@ -388,30 +381,22 @@ async fn update(
                 current.kind = Kind::try_from_str(category).ok_or_else(transport::invalid)?;
             }
             input.fields.apply(&mut current)?;
-            memory_fields::validate_links(ctx, store, &current)?;
+            memory_fields::validate_links(store, &current)?;
             let item = store
                 .write_transaction(|| {
                     if let Some(expected_rev) = input.expected_revision.as_deref() {
-                        let current_row = store
-                            .active_memory_exact(&id)?
-                            .ok_or_else(missing_memory)?;
-                        let current_opened = ctx.library.open_memory(&current_row)?;
+                        let previous = service::local_memory::read(store, &id)?.ok_or_else(missing_memory)?;
                         anyhow::ensure!(
-                            memory_review_gate::entry_record_revision(&current_opened, &current_row)
-                                == expected_rev,
+                            memory_review_gate::entry_record_revision(&previous)? == expected_rev,
                             respire_app::transport::local::MemorySourceChanged
                         );
                     }
                     let mut entry = current;
-                    entry.updated_at = store.edit_stamp(&id)?;
                     entry.modified_by = service::device_tag();
-                    memory_fields::commit(
-                        &keys,
-                        store,
-                        &entry,
-                        Some(&previous.ciphertext),
-                        || admit_device_write(ctx, admission),
-                    )?;
+                    entry.updated_at = store.edit_stamp(&id)?;
+                    memory_fields::commit(store, &entry, true, &[], &revision, || {
+                        admit_device_write(ctx, admission)
+                    })?;
                     let item = memory_fields::item(&entry)?;
                     intent.save(store, &item)?;
                     Ok(item)
