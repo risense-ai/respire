@@ -73,8 +73,9 @@ Paths below refer to [v0.2.1 memory/src](https://github.com/one-memory/1memory/t
    Return a boolean replaced field. Include user on echoed blobs. For true expect
    GET /pull?since=<first cursor> and the returned cursor on restart. That second
    fetch consumes only the cursor, so separately test an intervening peer edit.
-   Verify decrypted content through `show <id>` in a second disposable guest with
-   the same synthetic session and empty DB. Repeat with `forget <id>` for deletion.
+   In a second disposable guest with the same synthetic session and an empty DB,
+   run `sync` before `show <id>`. Check the decrypted content. Repeat with
+   `forget <id>` and sync both guests to verify deletion.
 6. From separate single-row snapshots, compare replaced=false (dirty cleared,
    no second pull) with HTTP failure (current row remains pending, cursor write
    skipped). Check retry requests and row identity across restart. Earlier rows
