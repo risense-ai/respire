@@ -145,3 +145,7 @@ include!("service/local_store.rs");
 include!("service/utility.rs");
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "service/share_owner_tests.rs"]
+mod share_owner_tests;

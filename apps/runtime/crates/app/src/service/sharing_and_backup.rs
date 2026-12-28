@@ -132,7 +132,7 @@ pub fn import_share_payload(
     let store = open_store()?;
     let report = import_share_payload_into_store(
         &store,
-        &current_user(),
+        &store.local_owner()?,
         payload,
         attach_parent,
         force,
