@@ -280,6 +280,7 @@ pub fn sanitize_details(command: &str, value: &Value) -> Value {
             || (key.eq_ignore_ascii_case("payload")
                 && explicit != "share"
                 && explicit != "share-import")
+            || key.eq_ignore_ascii_case("payload_json")
             || (key.eq_ignore_ascii_case("raw") && explicit != "share")
     }
 
@@ -291,9 +292,8 @@ pub fn sanitize_details(command: &str, value: &Value) -> Value {
             && record.get("user").is_some_and(Value::is_string)
             && record.get("updated_at").is_some_and(Value::is_string)
             && record.get("deleted").is_some_and(Value::is_boolean)
-            && record.get("payload").is_some_and(|payload| payload.is_object()
-                && ["kind","tags","title","content","user","computer","project","created_at","updated_at"]
-                    .iter().all(|key| payload.get(key).is_some_and(Value::is_string))))
+            && record.get("payload_json").and_then(Value::as_str).is_some_and(|source|
+                serde_json::from_str::<serde::de::IgnoredAny>(source).is_ok()))
     }
 
     fn walk(command: &str, value: &Value, depth: usize, export_rows: bool) -> Value {

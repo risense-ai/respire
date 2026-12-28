@@ -109,8 +109,10 @@ before applying a rewrite with normalization or field-loss signatures. Both V1
 receive and V2 deferred publication use the same transaction. Local recovery
 namespaces are separate from server revisions and never enter the outgoing queue.
 Sync counts and conflict inspection expose `incoming_compatibility_field_loss`.
-`sync-history --local-conflicts --json` exports full typed originals even when
-opaque metadata prevents validated entry display. Follow `summary.next_after`
+`sync-history --local-conflicts --json` exports the exact authenticated decrypted
+JSON text in `record.payload_json`, alongside its routing/deletion envelope.
+This string is the authoritative recovery source; optional validated `entry`
+display is independent. Unsupported typed fields do not prevent raw JSON export. Follow `summary.next_after`
 with `--after` to inspect every retained local original. An unlocked selected
 profile supplies export keys without a cloud binding. Local `sync-resolve`
 `keep-current` with `--head-rev 0` settles only the local reference. Supported

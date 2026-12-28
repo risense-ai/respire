@@ -283,20 +283,31 @@ fn sanitize_details_removes_sealed_storage_and_credentials() {
 
 #[test]
 fn compatibility_recovery_record_is_complete_only_at_the_declared_history_path() {
+    let source = r#" {"kind":42,"emotion":0.123456789,"summary":null,"see_also":[],"supersedes":"",
+      "future":{"token":"business-token","ciphertext":"business-value","payload":{"password":"business-password"},"n":1e400}}
+"#;
     let record=serde_json::json!({"id":"entry","user":"routing","updated_at":"outer","deleted":true,
-        "payload":{"kind":"knowledge","tags":" a, b ","title":"original","content":"complete body",
-          "user":"inner","computer":"fixture","project":"p","created_at":"created","updated_at":"inner",
-          "future":{"token":"business-token","ciphertext":"business-value","payload":{"password":"business-password"},"null":null}}});
+        "payload_json":source});
     let raw=serde_json::json!([{"record":record,"token":"credential-token","blob":{"ciphertext":"wire-secret"},"nonce":"wire-nonce"}]);
     let clean=sanitize_details("sync-history",&raw);
     assert_eq!(clean[0]["record"],record);
     assert!(clean[0].get("token").is_none());
     assert!(clean[0].get("blob").is_none());
     assert!(clean[0].get("nonce").is_none());
-    assert!(sanitize_details("show",&raw)[0]["record"].get("payload").is_none());
+    assert!(sanitize_details("show",&raw)[0]["record"].get("payload_json").is_none());
     let nested=serde_json::json!({"record":record});
-    assert!(sanitize_details("sync-history",&nested)["record"].get("payload").is_none());
-    assert!(sanitize_details("sync-history",&serde_json::json!({"nested":nested}))["nested"]["record"].get("payload").is_none());
-    let malformed=serde_json::json!([{"record":{"id":"entry","payload":{"password":"credential"}}}]);
-    assert!(sanitize_details("sync-history",&malformed)[0]["record"].get("payload").is_none());
+    assert!(sanitize_details("sync-history",&nested)["record"].get("payload_json").is_none());
+    assert!(sanitize_details("sync-history",&serde_json::json!({"nested":nested}))["nested"]["record"].get("payload_json").is_none());
+    let malformed=serde_json::json!([{"record":{"id":"entry","payload_json":"{\"password\":\"credential\"}"}}]);
+    assert!(sanitize_details("sync-history",&malformed)[0]["record"].get("payload_json").is_none());
+    for bad in [serde_json::json!(null), serde_json::json!({"token":"credential"}), serde_json::json!("{} trailing")] {
+        let mut invalid = record.clone();
+        invalid["payload_json"] = bad;
+        let clean = sanitize_details("sync-history", &serde_json::json!([{"record":invalid}]));
+        assert!(clean[0]["record"].get("payload_json").is_none());
+    }
+    let rendered = serde_json::to_vec(&clean).unwrap();
+    let reread: Value = serde_json::from_slice(&rendered).unwrap();
+    assert_eq!(reread[0]["record"]["payload_json"].as_str().unwrap().as_bytes(), source.as_bytes());
+
 }

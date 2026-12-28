@@ -10,18 +10,19 @@ fn compatibility_commands_export_201_complete_records_and_settle_without_cloud()
         let store = respire_app::transport::local::LocalStore::open(&root.join("rsrs.db"))?;
         let keys = crate::engine::build_session()?;
         let db = rusqlite::Connection::open(store.database_path().context("fixture path")?)?;
-        let payload: respire_protocol::PayloadV2 = serde_json::from_value(json!({
-            "kind":"knowledge","memory_contract":1,"artifact":{"future":{"nested":[null,42,"tail"]}},
-            "future":{"null":null},"see_also":["b","a","b"],"tags":" a, b ,,a ",
-            "title":"original","content":"unicode-\u{03bb}".repeat(700)+"TAIL","user":"inner",
-            "computer":"fixture","project":"p","created_at":"created","updated_at":"inner-clock"
-        }))?;
+        let source = r#" {
+          "kind":"knowledge","memory_contract":1,"artifact":{"future":{"nested":[null,42,"tail"]}},
+          "future":{"null":null,"n":1.2300e+04},"see_also":[],"supersedes":"","summary":null,
+          "emotion":0.123456789,"tags":" a, b ,,a ","title":"original","content":"unicode-λ\nTAIL",
+          "user":"inner","computer":"fixture","project":"p","created_at":"created","updated_at":"inner-clock"
+        }
+"#;
         let expected = json!({"id":"entry","user":"routing","updated_at":"2026-10-01T00:00:00Z",
-            "deleted":true,"payload":payload});
+            "deleted":true,"payload_json":source});
         let mut blob = respire_app::StoredMemory::new_pending("entry".into(), "routing".into());
         blob.updated_at = "2026-10-01T00:00:00Z".into();
         blob.deleted = true;
-        (blob.nonce, blob.ciphertext) = keys.encrypt_content(&serde_json::to_string(&payload)?)?;
+        (blob.nonce, blob.ciphertext) = keys.encrypt_content(source)?;
         for n in 0..201 {
             let epoch = format!("local:compatibility:{n:04}");
             db.execute("INSERT INTO sync_inbox(epoch,rev,id,status,wire) VALUES(?1,1,'entry','conflict_saved',?2)",
@@ -64,6 +65,17 @@ fn compatibility_commands_export_201_complete_records_and_settle_without_cloud()
         std::fs::write(&export, serde_json::to_vec(&second)?)?;
         let recovered: Value = serde_json::from_slice(&std::fs::read(export)?)?;
         assert_eq!(recovered["details"][0]["record"], expected);
+        assert_eq!(
+            recovered["details"][0]["record"]["payload_json"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+            source.as_bytes()
+        );
+        assert_eq!(store.sync_counts()?.1, 201); // Export is never an implicit decision.
+        assert!(store
+            .processed_conflict_action("local:compatibility:0000", 1)?
+            .is_none());
         let epoch = second.details[0]["epoch"].as_str().unwrap();
         let resolution = run(vec![
             "--json".into(),
@@ -89,6 +101,60 @@ fn compatibility_commands_export_201_complete_records_and_settle_without_cloud()
                 .len(),
             200
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn compatibility_raw_export_handles_typed_failure_and_keeps_failed_export_unresolved() -> Result<()>
+{
+    with_isolated_session(|root| {
+        let path = root.join("rsrs.db");
+        let store = respire_app::transport::local::LocalStore::open(&path)?;
+        let keys = crate::engine::build_session()?;
+        let db = rusqlite::Connection::open(&path)?;
+        let epoch = "local:compatibility:raw";
+        for (source, complete) in [
+            (" {\"kind\":42,\"emotion\":\"future\",\"n\":1e400} \n", true),
+            ("{\"broken\":", false),
+        ] {
+            let mut blob = respire_app::StoredMemory::new_pending("entry".into(), "routing".into());
+            (blob.nonce, blob.ciphertext) = keys.encrypt_content(source)?;
+            let wire = serde_json::to_string(&blob)?;
+            db.execute("INSERT OR REPLACE INTO sync_inbox(epoch,rev,id,status,wire) VALUES(?1,1,'entry','conflict_saved',?2)",rusqlite::params![epoch,wire])?;
+            db.execute("INSERT OR REPLACE INTO sync_conflict_analysis VALUES(?1,1,'needs_review',0,'incoming_compatibility_field_loss')",[epoch])?;
+            let result = capture_run(vec![
+                "--json".into(),
+                "sync-history".into(),
+                "--local-conflicts".into(),
+            ]);
+            assert_eq!(result.exit, if complete { 0 } else { 2 });
+            assert_eq!(result.envelope.summary["complete_export"], complete);
+            if complete {
+                assert_eq!(
+                    result.envelope.details[0]["record"]["payload_json"]
+                        .as_str()
+                        .unwrap()
+                        .as_bytes(),
+                    source.as_bytes()
+                );
+                assert_eq!(result.envelope.details[0]["entry_unavailable"], true);
+            } else {
+                assert!(result.envelope.details[0].get("record").is_none());
+                assert!(result.envelope.details[0].get("decode_error").is_some());
+            }
+            assert_eq!(store.sync_counts()?.1, 1);
+            assert!(store.processed_conflict_action(epoch, 1)?.is_none());
+            store.maintain_sync_storage()?;
+            let reopened = respire_app::transport::local::LocalStore::open(&path)?;
+            let retained: String = db.query_row(
+                "SELECT wire FROM sync_inbox WHERE epoch=?1",
+                [epoch],
+                |row| row.get(0),
+            )?;
+            assert_eq!(retained, wire);
+            assert_eq!(reopened.local_compatibility_history(None, None)?.0.len(), 1);
+        }
         Ok(())
     })
 }

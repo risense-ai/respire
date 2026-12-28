@@ -2,9 +2,10 @@
 
 Focused follow-up from `794e0d6e2c239869b4f1cdddfaac22f733d59ffb` on
 `task/p407loss`, responding to the independent source HOLD at `bde8fa9`.
-This is an isolated component draft, not a #407 verdict. Reviewer agreement
-that complete JSON export satisfies the opaque-record recovery requirement
-remains outstanding. No server, wire, database column or table is changed.
+This is an isolated component draft, not a #407 verdict. The reviewer
+conditionally accepts exact complete JSON export as a recovery
+alternative; independent verification of the corrected raw representation remains
+outstanding. No server, wire, database column or table is changed.
 
 Owners: [history export](../../../apps/runtime/crates/app/src/sync/history_export.rs),
 [local paging and decisions](../../../apps/runtime/crates/storage/src/transport/local/sync/local_recovery.rs),
@@ -16,17 +17,24 @@ and [CLI output filter](../../../apps/cli/crates/commands/src/output/render.rs).
 
 The existing `sync-history --json` output now includes a `record` object when
 the selected profile has usable keys. Its fields are id, routing user, outer
-timestamp, deletion bit and the complete typed PayloadV2 under `payload`.
-Raw kind and comma tags, inner identity/time, ordered and duplicate links,
-full Unicode bodies, explicit nulls and nested extensions survive export.
-Validated `entry` display is optional and separate. An unsupported metadata
-value does not suppress `record` or grant permission to write that metadata.
+timestamp, deletion bit and one authoritative `payload_json` string containing
+exactly the authenticated decrypted UTF-8 JSON text. There is no reserialized
+`payload` copy. JSON encoding escapes this string in the enclosing document;
+decoding that string recovers the original bytes, including whitespace, numeric
+lexemes, Unicode escapes, duplicate keys, null/empty fields and omitted defaults.
+For example, `emotion:0.123456789` is not rounded through a typed f32.
+Syntax checking does not deserialize values into typed fields. Syntactically
+valid JSON with malformed/unsupported typed fields still exports completely.
+Validated `entry` display is optional and independent; it may normalize data and
+is never the recovery source. Unsupported data does not grant write permission.
 Runtime and CLI output filters preserve only the declared `details[].record`
 business subtree for this command. They continue redacting wire/credential
 material elsewhere. Business extension keys that happen to be named `token`,
 `ciphertext` or `payload` remain intact inside the explicitly exported original.
 Tests exercise this exception and reject it at other paths or for malformed
-record wrappers.
+record wrappers. The exception requires exactly the five envelope fields,
+correct envelope types and a syntactically valid JSON string. `payload_json` is
+redacted at other paths, for other commands or for an invalid wrapper.
 
 Local export uses the selected profile's existing unlocked keys. It requires
 no cloud identity/binding or server request. A locked or undecodable local
@@ -61,8 +69,15 @@ before the current cursor. Explicit concurrent user decisions can retire their
 selected records. Export pages are explicit local plaintext artifacts.
 
 The supported opaque recovery path is complete JSON export to a user-controlled
-file. Tests read that file, recover the full typed original and independently
-compare every field. Current Runtime import/write validation remains strict;
+file. Read each record's `payload_json` string from that file and write its UTF-8
+bytes directly to recover the authenticated payload; do not parse and reserialize
+it through PayloadV2 or a generic JSON value. The envelope's id, user,
+updated_at and deleted fields remain separate routing/deletion data. Tests encrypt
+literal source strings without a typed/value round trip, close the artifact and
+keys, reopen the user-owned file, and independently compare source bytes and all
+four envelope fields. Export leaves the conflict unresolved, including on decode
+or authentication failure; it is not a restore or resolution action.
+Current Runtime import/write validation remains strict;
 this follow-up does not implement an opaque-record import or silently fabricate
 a simpler record. Do not treat successful export as proof that current ordinary
 restore can admit future metadata. The reviewer must decide whether this export
@@ -118,12 +133,26 @@ in the commit body; logs are ignored under `target/p407loss-followup-*.log`.
 
 Observed on Windows x64 with Rust 1.95.0: storage sync 50 successful and one
 fixture-dependent ignored test; conflicts 25 successful; capture 8 successful;
-typed export/file recovery 1 successful; Runtime compatibility command checks
+typed export/file recovery 1 successful (historical, superseded by raw-byte
+tests); Runtime compatibility command checks
 6 successful; Runtime output checks 11 successful; CLI paging/rendering checks
 2 successful; CLI output checks 12 successful. Each group reported zero failures. The ignored frozen pending
 oracle requires its separately generated fixture and is not a qualification
 receipt. Staged repository guardrails and documentation checks reported no
 violations, and the staged diff whitespace check was clean.
+
+The P1 raw-export correction replaces the historical typed-export oracle.
+Its fixtures seal raw source text directly, including whitespace, numeric
+lexemes, Unicode escape spelling, duplicate keys, explicit null/empty values,
+omitted defaults and a body beyond 4 KiB. App tests compare the recovered string
+byte-for-byte after reopening the user-owned artifact and separately compare
+all routing/deletion fields. Other cases exercise typed-parse failures, JSON
+outside the typed record shape, optional display and authentication/syntax
+refusal. Command tests check exact raw export across 201 records and prove that
+both successful and failed export preserve unresolved evidence through
+maintenance and reopening. Both output-filter suites exercise the raw wrapper
+and continue rejecting misplaced or malformed exports. Native binary replay
+and independent audit remain separate qualifications.
 
 Coverage includes exact opaque JSON export/file recovery without weakening
 outbound validation; 201 distinct originals across pages; restart, unresolved

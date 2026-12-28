@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 #[path = "history_export_tests.rs"]
 mod tests;
 
-/// Export the complete typed original independently of optional validated entry
+/// Export the exact authenticated JSON independently of optional validated entry
 /// display. This does not grant permission to edit or send unsupported metadata.
 pub fn describe(keys: &SessionKeys, blob: &StoredMemory) -> Result<Value> {
     if blob.deleted && blob.ciphertext.is_empty() && blob.nonce.is_empty() {
@@ -17,12 +17,16 @@ pub fn describe(keys: &SessionKeys, blob: &StoredMemory) -> Result<Value> {
     let plaintext = keys
         .decrypt_content(&blob.ciphertext, &blob.nonce)
         .context("history authentication failed")?;
-    let payload: PayloadV2 = serde_json::from_str(&plaintext)
+    serde_json::from_str::<serde::de::IgnoredAny>(&plaintext)
         .map_err(|_| anyhow::anyhow!("history payload parse failed"))?;
     let mut out = json!({"id":blob.id,"deleted":blob.deleted,"record":{
         "id":blob.id,"user":blob.user,"updated_at":blob.updated_at,"deleted":blob.deleted,
-        "payload":payload
+        "payload_json":plaintext
     }});
+    let Ok(payload) = serde_json::from_str::<PayloadV2>(&plaintext) else {
+        out["entry_unavailable"] = json!(true);
+        return Ok(out);
+    };
     let displayable = payload.metadata.validate().is_ok()
         && respire_protocol::metadata::validate_extra_fields(&payload.unknown_fields).is_ok();
     let contract = payload.metadata.memory_contract;
