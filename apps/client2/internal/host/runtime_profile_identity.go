@@ -132,9 +132,6 @@ func (m *Manager) selectedProfileAccount(ctx context.Context, profile string) (s
 	if err := m.verifyRuntimeSelection(info); err != nil {
 		return "", err
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
 	return m.runtimeProfileAccount(ctx, filepath.Join(m.runtimeDir(info.Version), runtimeBinary()),
 		info.SHA256, m.DataRoot, profile)
 }
