@@ -24,7 +24,7 @@ func (m *Manager) startDetached(ctx context.Context, info InstalledRuntime) (Hea
 	if err := m.verifyRuntimeSelection(info); err != nil {
 		return HealthInfo{}, err
 	}
-	if m.hostAuthority == nil && m.startupControl != nil {
+	if m.usesStartupControl() {
 		return m.startWithStartupControl(ctx, info)
 	}
 	lock, err := m.lockRuntimeTakeover(ctx)
@@ -96,7 +96,7 @@ func (m *Manager) startDetachedLAN(ctx context.Context, info InstalledRuntime, c
 	} else if err := archiveTerminalRuntimeMaintenance(m.DataRoot); err != nil {
 		return HealthInfo{}, err
 	}
-	if complete != nil && m.hostAuthority == nil {
+	if complete != nil && m.usesStartupControl() {
 		err = m.archiveStoppedEndpointUnderStartupControl(ctx, endpoint.Host)
 	} else {
 		err = m.archiveStoppedEndpoint(ctx, endpoint.Host)

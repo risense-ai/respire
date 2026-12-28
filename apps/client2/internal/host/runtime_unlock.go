@@ -81,7 +81,7 @@ func (m *Manager) unlockNativeRuntime(ctx context.Context, health HealthInfo, st
 		health.Generation == 0 || !validHash(health.AccountID) {
 		return errors.New("Runtime unlock scope is invalid")
 	}
-	if m.hostAuthority == nil && m.startupControl != nil {
+	if m.usesStartupControl() {
 		return m.unlockWithRuntimeExclusion(ctx, health, store)
 	}
 	takeover, err := m.lockRuntimeTakeover(ctx)

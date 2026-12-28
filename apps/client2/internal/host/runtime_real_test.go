@@ -65,7 +65,7 @@ func realRuntimeManagerAt(t *testing.T, configure func(*testing.T, string) strin
 		t.Fatal(err)
 	}
 	t.Cleanup(m.profile.close)
-	if m.hostAuthority != nil || m.startupControl == nil {
+	if !m.usesStartupControl() {
 		t.Fatal("production New wiring changed")
 	}
 	denyOutbound := cliMetadataTransport(func(*http.Request) (*http.Response, error) {
@@ -370,7 +370,7 @@ func TestRealRuntimeStandaloneStop(t *testing.T) {
 			cleanupRealRuntime(t, manager, info)
 		}
 	})
-	if manager.hostAuthority != nil || manager.startupControl == nil {
+	if !manager.usesStartupControl() {
 		t.Fatal("test did not use the production standalone Runtime path")
 	}
 	wrong := health

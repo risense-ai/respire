@@ -87,7 +87,7 @@ func (m *Manager) lockLanTakeover(ctx context.Context) (context.Context, func() 
 	if err := m.requireTakeoverProfile(); err != nil {
 		return nil, nil, err
 	}
-	if m.hostAuthority != nil || m.startupControl == nil {
+	if !m.usesStartupControl() {
 		lock, err := m.lockRuntimeTakeover(ctx)
 		if err != nil {
 			return nil, nil, err

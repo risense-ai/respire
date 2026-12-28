@@ -321,6 +321,7 @@ func New() (*Manager, error) {
 	}
 	m.profile = profile
 	m.Endpoint = "http://127.0.0.1:" + port
+	m.hostAuthority = &runtimeHostLockAuthority{manager: m}
 	m.startupControl = m.acquireStartup
 	m.localClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if err := m.loadOperations(); err != nil {
@@ -328,6 +329,17 @@ func New() (*Manager, error) {
 	}
 	initialized = true
 	return m, nil
+}
+
+func (m *Manager) usesStartupControl() bool {
+	if m.startupControl == nil {
+		return false
+	}
+	if m.hostAuthority == nil {
+		return true
+	}
+	_, isDefault := m.hostAuthority.(*runtimeHostLockAuthority)
+	return isDefault
 }
 
 // NewCLIInstaller reads the shared installer settings for an explicit CLI update.
