@@ -6,8 +6,9 @@ import {createServer} from 'node:http';
 import {buffer} from 'node:stream/consumers';
 import {setTimeout as delay} from 'node:timers/promises';
 import {withRuntime} from '../../targets.mjs';
+import {legacyRoundTrip} from './sync-monolith.mjs';
 
-const [, , binary, port] = process.argv;
+const [, , binary, port, model] = process.argv;
 assert(Number.isInteger(+port) && +port > 1023 && +port <= 65535, 'Supply Runtime path and disposable server port');
 const origin = 'http://127.0.0.1:' + Number(port);
 const health = await (await fetch(origin + '/health', {redirect: 'error'})).json();
@@ -95,7 +96,9 @@ for (const push of ['/v2/push/batch', '/push/batch', '/push']) {
     const syncAccount = {user, token, urk: randomBytes(32), addr: 'http://127.0.0.1:' + proxy.address().port};
     const device = run => withRuntime(binary, {syntheticReady: true}, run, {syncAccount});
     try {
-      await device(a => device(b => roundTrip(a.target, b.target, 'x'.repeat(501) + marker)));
+      const content = 'x'.repeat(501) + marker;
+      if (model) await legacyRoundTrip(binary, model, syncAccount, content);
+      else await device(a => device(b => roundTrip(a.target, b.target, content)));
     } catch (error) {
       throw failure ?? error;
     }
