@@ -122,3 +122,22 @@ for (const [kind, mode] of [['unknown', 'isolated'], ['known', 'isolated'], ['kn
       console.log('Runtime SHA-256:', JSON.stringify(receipt.binaries));
     } finally { if (!evidence) await rm(root, {recursive: true, force: true, maxRetries: 3}); }
   });
+
+
+test('unknown historical reads require the exact nonretryable row refusal', async () => {
+  const source = () => ({receipt: {id: 'synthetic-unsupported', includeUnknown: true}});
+  const target = read => ({request: async request => request.method === 'GET' ? read
+    : {status: 409, data: {code: 'unsupported_metadata', retryable: false}}});
+  for (const read of [
+    {status: 503, data: {code: 'runtime_unavailable', retryable: true}},
+    {status: 409, data: {code: 'unsupported_metadata', retryable: true}},
+    {status: 409, data: {code: 'another_conflict', retryable: false}},
+    {status: 200, data: {}},
+  ]) {
+    await assert.rejects(historicalPrivacyRecord(target(read), source()));
+  }
+  const receipt = source();
+  await historicalPrivacyRecord(target({status: 409,
+    data: {code: 'unsupported_metadata', retryable: false}}), receipt);
+  assert.equal(receipt.receipt.rest_recovery.coverage, 'REFUSED_UNSUPPORTED');
+});

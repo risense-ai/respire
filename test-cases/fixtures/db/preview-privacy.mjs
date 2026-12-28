@@ -40,9 +40,11 @@ export async function historicalPrivacyRecord(target, source) {
     }
     assert.deepEqual(read.data.tags, p.tags.split(','));
     assert.equal(read.data.category, p.kind);
-  } else if (read.status !== 200) {
-    // Observed production defect, not an expected readiness/acceptance condition.
-    console.log('OPEN rich-read classification finding:', read.status, read.data?.code, read.data?.phase);
+  } else {
+    assert.equal(read.status, 409, 'Unsupported historical rows require a row conflict');
+    assert.equal(read.data?.code, 'unsupported_metadata');
+    assert.equal(read.data?.retryable, false);
+    source.receipt.rest_recovery.coverage = 'REFUSED_UNSUPPORTED';
   }
   if (source.receipt.includeUnknown) {
     const edit = await target.request({method: 'PATCH', path: '/v1/memories/' + source.receipt.id,
