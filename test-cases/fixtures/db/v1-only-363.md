@@ -88,6 +88,54 @@ was absent from all four bodies. Preserve the #359 empty embedding_enc on new
 V1 uploads. The old writer's vector is a legacy input case. This peer tests
 client behavior only. Server persistence and mixed-writer convergence remain open.
 
+## Local rerun on 2026-12-29 UTC
+
+WSL was unavailable. From the M20 worktree, use the cached QEMU inputs after
+checking the QEMU, kernel, bundle and npm payload hashes above. The bundled
+40,236,664-byte CLI matched the npm ELF byte for byte. The bundled boot script
+and peer also matched the cached files.
+
+```powershell
+$p = (Resolve-Path ../../project5-evidence-20261229/v1only363/target/v1probe).Path
+& "$p/qemu/qemu-system-x86_64.exe" -no-user-config -nodefaults `
+  -machine pc,accel=tcg -cpu max -smp 2 -m 4096 -nic none -display none `
+  -monitor none -serial stdio -no-reboot -kernel "$p/linux" -initrd "$p/bundle" `
+  -append "console=ttyS0 quiet rdinit=/boot.sh panic=1"
+```
+
+**PASS** on the synthetic peer. Serial output showed `1memory 0.1.0`,
+`RETRY IDENTICAL`, `SECOND_READER_OK`, `SECOND_DELETE_OK` and `PROBE_EXIT=0`.
+All four pushes carried 6201-character vectors. Between `AFTER_REJECT` and
+`TOMBSTONE` the only request was `PULL 1 1 0`. The accepted deletion came
+from C. The [separate server run](server-equivalence.md) was outside this guest.
+
+### Frozen server with the Linux npm 0.1.0 client
+
+**PASS with one consumer deletion echo.** The same diskless QEMU guest ran
+without a NIC. A second serial port relayed only V1 pull and push to a Windows
+loopback service, supplying a disposable account bearer on the host. The service
+was rebuilt offline from clean `fb370b2` with `cargo build --frozen` and a fresh
+PostgreSQL 16.16 cluster. Health reported 1.0.1 and the pinned revision. Readiness
+confirmed the database. This checks local sync only, not deployment equivalence.
+
+- A started at cursor 16 and pushed one live row. B started with only A's
+  offline session, pulled at cursor 17 and decrypted the marker (`SECOND_READER_OK`).
+  Ciphertext, nonce and encrypted vector matched the upload byte for byte.
+- A forgot the row and pushed a tombstone. Both A's refetch and B's incremental
+  pull returned the same ID at cursor 18 with `deleted=true`. The server cleared
+  `ciphertext`, `nonce` and `embedding_enc` from 472, 24 and 6201 characters to zero.
+- B pushed the deletion back once with a 6201-character vector. All three pushes
+  returned HTTP 200 and `replaced=true`. B's echo left the cursor at 18. Its
+  refetch and next fresh-process sync both returned no rows for `since=18`.
+  No fourth push occurred. B showed the missing ID without the marker
+  (`SECOND_DELETE_OK`). Final full pull found one tombstone, zero live rows.
+  The guest logged `RECHECK_OK` and `PROBE_EXIT=0`.
+
+The npm client's `src/sync.rs` calls `LocalStore::forget` on an empty-ciphertext
+tombstone. That marks a live row dirty, so the same sync pushes it and clears
+the flag. The server's `service/src/store/sync.rs` treats a repeated deletion
+as applied at the existing revision. No continuing loop appeared in this run.
+
 ## Proposed Windows replay (unexecuted)
 
 Paths below refer to [v0.2.1 memory/src](https://github.com/one-memory/1memory/tree/9878e22672374c6ef9b2bfa2d87919e32d23847d/memory/src).

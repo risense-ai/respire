@@ -7,10 +7,48 @@ Windows x64 10.0.26300, Node 26.13.0. Runtime baseline #359 is
 except the package version and lockfile version bump. Use these probes at
 that revision, including the storage observation of legacy loss.
 
+## Local replay · 2026-12-29 UTC
+
+Windows x64, Preview `0ed30ce35ba60e16f1c513c4fb6aadef0a29f4c0`. The three release
+feeds matched every previously recorded asset. Added 14 raw assets for
+[CLI 2.0.3](https://github.com/risense-ai/respire/releases/tag/cli-v2.0.3) and
+[Runtime 2.0.5](https://github.com/risense-ai/respire/releases/tag/runtime-v2.0.5),
+both tagged at `f6365eecea7630c5c2d87325a1fba7536fdb7c3c`.
+The [earlier inventory](support-roster.md) retains its original feed counts.
+
+Downloaded the Runtime Windows x64 executable and verified SHA-256
+`5fb9166093e60632aafec7e29d627875b198ada8221af2b9c0e1db96808f6138`.
+Ran the [compiled Runtime probe](../crypto/README.md) with this digest and
+the local seed built below. All eight Vault v1–v4 and domain combinations
+returned 409 with the same instance still unready, then returned 200 and
+became ready. Each legacy RPC read matched the exact UTF-8 content.
+This covers the Windows Runtime executable. CLI and other new assets were
+inventoried only. The older standalone v4 limitation below still applies.
+
+Replayed the pinned dev.17 Runtime and dev.6 CLI pair below from fresh
+profiles. All eight direct and RPC reads matched. The marked v4 case
+also returned the new parent and preserved the body after attachment.
+
+Ran [sync-359.mjs](sync-359.mjs) with the same 2.0.5 executable and the
+isolated fb370b2 service (Windows x64 executable SHA-256
+`9c0ce5d069787ed29c69f674fd936e4f338df8aaa01d58776d344ab9c9ef7b72`).
+All three two-device cases passed create, read,
+edit, reparent and delete. The long-body marker stayed out of captured
+requests. V2 used /v2/push/batch. The relay simulated capabilities 404 for
+V1 /push/batch and additionally batch 404 for single /push. These cases
+measure client fallback against a frozen service with fresh synthetic users.
+
+The offline fixture commands below reproduced the schema, comprehensive DB,
+eight native positive and negative vector checks, and V1 receipt counts
+(3 after restart, 2 pending after parent rejection, 0 dirty after final
+rejection, 2 retained history rows). Recreate the disposable profiles for
+replay. See the [semantic comparison](oracle/README.md) for the separate
+frozen #359 reader.
+
 ## Release inventory
 
-[Release SHA-256 table](legacy-releases.csv) pins 1,226 raw executables from
-183 component releases (116 CLI, 67 Runtime). Each row identifies a release
+[Release SHA-256 table](legacy-releases.csv) pins 1,240 raw executables from
+185 component releases (117 CLI, 68 Runtime). Each row identifies a release
 in risense-ai. Prepend rsrs- for CLI or rsrs-runtime- for Runtime to the
 platform column to get the asset name. Empty cells mean that exact raw asset
 was absent from the retrieved feed. Recheck each repository with
@@ -19,7 +57,7 @@ was absent from the retrieved feed. Recheck each repository with
 
 Compare by repository, tag and full asset name, retaining duplicate tags across
 repositories. The CSV SHA-256 (LF) is
-445eec774a2f9d4fc9e221fd485cedfd8474dd8a13b0c402fb03d7c3cfd4d3a4.
+73820e45db2c4900c45aa9b9a0c8ec41f69b546fd88e5191c4b1c070d571edf7.
 Keep the monolithic 1.x CLI, split 1.x CLI/Runtime, split 2.x previews and
 monorepo 2.x stable and preview families in scope. Client2 and thin CLI
 use Runtime for storage. The existing released-old pair includes
@@ -53,7 +91,7 @@ local RPC. Server sync negotiation requires its own receipt.
 | respire-cli v1.0.7 | --onememory | Direct show matched v1, v2 and v3 unmarked |
 | respire-cli v1.0.10-dev.4 | --onememory | Direct show matched v1, v2 and v3 unmarked |
 | respire-runtime v1.0.21-dev.17 with respire-cli v1.0.21-dev.6 | --dev17 CLI_PATH | Eight exact RPC reads and eight matching CLI reads across v1-v4, both domains. Marked v4 RPC attach then show returned the new parent and identical body |
-| respire runtime-v2.0.4 | default | Eight exact RPC reads, eight wrong factors returned 409 and stayed locked, eight correct unlocks returned 200 and ready |
+| respire runtime-v2.0.4 | default | Eight exact RPC reads, eight wrong factors returned 409 and left the store unready, eight correct unlocks returned 200 and ready |
 | respire runtime-v2.0.5-dev.1 | default | Same eight reads and 409/200 pairs. Release source 67d1dac36606546f55dbfd42adc0036266a7c6ed |
 
 ### Synthetic factor replay on Windows x64

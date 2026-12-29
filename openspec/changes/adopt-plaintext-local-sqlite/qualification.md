@@ -4,6 +4,16 @@ Updated 2026-12-29 UTC. The original deadline, 2026-12-29 03:38:05 UTC,
 has passed. This ledger records observations, not release or issue acceptance.
 [acceptance.md](acceptance.md) and the task prerequisites remain authoritative.
 
+## Local M20 verification · 2026-12-29 UTC
+
+At Preview 0ed30ce35ba60e16f1c513c4fb6aadef0a29f4c0, the
+[Windows replay](../../../test-cases/fixtures/db/legacy-readers.md) exercised
+Runtime 2.0.5 and the [Linux V1 replay](../../../test-cases/fixtures/db/v1-only-363.md)
+used the earliest observed npm package. The [independent audit](../../../test-cases/fixtures/db/baseline-audit.md)
+records the frozen #359 oracle, inventory and budget checks. #363 still needs
+the operator evidence below and a confirmed support roster. #364 and #366
+remain open under the prerequisite rule.
+
 ## Cloud integration snapshot
 
 This snapshot is pinned to Preview
