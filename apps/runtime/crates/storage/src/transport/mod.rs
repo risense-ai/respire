@@ -77,6 +77,13 @@ pub trait MemoryTransport {
 
     /// Upsert one row (overwrite if same id exists and updated_at is newer).
     /// Returns whether a write happened (false = server/local already has a newer version; drop this).
+    ///
+    /// ```compile_fail,E0308
+    /// use respire_storage::transport::MemoryTransport;
+    /// fn send(remote: &impl MemoryTransport, row: &respire_protocol::LocalRecord) {
+    ///     let _ = remote.put(row);
+    /// }
+    /// ```
     fn put(&self, memory: &StoredMemory) -> Result<bool>;
 
     /// Batch upsert: one round-trip carries a batch; returns per-item replaced, same length as input.

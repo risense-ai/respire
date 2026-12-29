@@ -1,6 +1,6 @@
 //! Public ciphertext orchestration. Account keys never cross the Core ABI.
 use anyhow::{Context, Result};
-use super::{crypto, model::{Kind, MemoryEntry, MemoryQuery, PayloadV2, StoredMemory}};
+use super::{crypto, model::{Kind, LocalRecord, MemoryEntry, MemoryQuery, PayloadV2, StoredMemory}};
 use respire_core_sdk::search::Embedder;
 pub use respire_core_sdk::RecalledWithContext;
 
@@ -164,57 +164,22 @@ impl MemoryEngine {
         user: &str,
         artifact: impl FnOnce() -> Result<Vec<u8>>,
     ) -> Result<StoredMemory> {
-        validate_metadata(entry.kind.as_str(), &entry.metadata, &entry.unknown_fields)?;
-        // v2 payload: metadata and content encrypted as a whole (including parent_id — the causal parent travels with ciphertext so the tree restores across devices)
-        let payload = PayloadV2 {
-            supersedes: entry.supersedes.clone(),
-            superseded_by: entry.superseded_by.clone(),
-            see_also: entry.see_also.clone(),
-            kind: entry.kind.as_str().to_owned(),
-            tags: entry.tags.join(","),
-            title: entry.title.clone(),
-            content: entry.content.clone(),
-            user: entry.user.clone(),
-            computer: entry.computer.clone(),
-            project: entry.project.clone(),
-            created_at: entry.created_at.clone(),
-            updated_at: entry.updated_at.clone(),
-            emotion: entry.emotion,
-            parent_id: entry.parent_id.clone(),
-            importance: entry.importance.clone(),
-            device: entry.device.clone(),
-            modified_by: entry.modified_by.clone(),
-            metadata: entry.metadata.clone(),
-            unknown_fields: entry.unknown_fields.clone(),
-        };
-        let payload_json = serde_json::to_string(&payload).context("payload serialize failed")?;
-        let (nonce, ciphertext) = keys.encrypt_content(&payload_json)?;
+        let mut stored = Self::seal_record(keys, LocalRecord::from_entry(entry, user))?;
+        stored.local_artifact = artifact()?;
+        Ok(stored)
+    }
 
-        Ok(StoredMemory {
-            id: entry.id.clone(),
-            user: user.to_owned(),
-            ciphertext,
-            nonce,
-            embedding_enc: String::new(),
-            updated_at: entry.updated_at.clone(),
-            deleted: false,
-            local_kind: entry.kind.as_str().to_owned(),
-            local_tags: entry.tags.join(","),
-            local_title: entry.title.clone(),
-            local_project: entry.project.clone(),
-            local_computer: entry.computer.clone(),
-            local_embedding: None,
-            local_parent_id: entry.parent_id.clone(),
-            local_created_at: entry.created_at.clone(),
-            local_content_head: entry.content.chars().take(500).collect(),
-            local_recall_count: 0,
-            local_importance: entry.importance.clone(),
-            local_device: entry.device.clone(),
-            local_modified_by: entry.modified_by.clone(),
-            local_chunks: Vec::new(),
-            local_artifact: artifact()?,
-            local_meta: entry.metadata.clone(),
-        })
+    /// Seal the raw business fields before handing a version to transport.
+    pub fn seal_record(keys: &SessionKeys, record: LocalRecord) -> Result<StoredMemory> {
+        let payload = record.payload;
+        validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
+        let json = serde_json::to_string(&payload).context("payload serialize failed")?;
+        let mut stored = StoredMemory::new_pending(record.id, record.user);
+        (stored.nonce, stored.ciphertext) = keys.encrypt_content(&json)?;
+        stored.updated_at = record.updated_at;
+        stored.deleted = record.deleted;
+        project_payload(&mut stored, payload);
+        Ok(stored)
     }
 
     pub fn payload_parent(keys: &SessionKeys, stored: &StoredMemory) -> Result<String> {
@@ -431,6 +396,11 @@ pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()
     let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
     let payload: PayloadV2 = serde_json::from_str(&payload_json).context("payload parse failed")?;
     payload_kind(&payload.kind, payload.metadata.memory_contract)?;
+    project_payload(stored, payload);
+    Ok(())
+}
+
+fn project_payload(stored: &mut StoredMemory, payload: PayloadV2) {
     stored.local_kind = payload.kind;
     stored.local_tags = payload.tags;
     stored.local_title = payload.title;
@@ -444,7 +414,6 @@ pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()
     stored.local_device = payload.device;
     stored.local_modified_by = payload.modified_by;
     stored.local_meta = payload.metadata;
-    Ok(())
 }
 
 pub fn snapshots(keys: &SessionKeys, stored: &[StoredMemory]) -> Result<Vec<respire_core_sdk::Snapshot>> {
