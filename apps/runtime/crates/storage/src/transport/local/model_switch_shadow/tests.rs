@@ -112,7 +112,8 @@ fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
 }
 
 #[test]
-fn checkpoint_rejects_bad_admission_and_retries_edited_version() -> Result<()> {
+// Retain the native CI selector; source replacement is now guarded by local version.
+fn checkpoint_rejects_bad_admission_and_retries_edited_ciphertext() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("catch-up.db");
     let store = LocalStore::open_plaintext(&path)?;
