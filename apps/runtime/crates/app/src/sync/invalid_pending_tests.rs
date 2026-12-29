@@ -37,15 +37,25 @@ struct WireFixture {
     v2: bool,
     events: RefCell<Vec<Change>>,
     calls: Cell<usize>,
+    late: RefCell<Vec<Change>>,
 }
 impl WireFixture {
     fn new(path: &Path, v2: bool) -> Result<Self> {
         let cloud = LocalStore::open(path)?;
         let deleted = tomb("affected");
         cloud.put_synced(&deleted)?;
-        Ok(Self { cloud, v2, calls: Cell::new(0), events: RefCell::new(vec![Change {
+        Ok(Self { cloud, v2, calls: Cell::new(0), late: RefCell::new(Vec::new()), events: RefCell::new(vec![Change {
             rev: 1, status: "applied".into(), op_id: None, blob: deleted,
         }]) })
+    }
+    fn release_late(&self) -> Result<()> {
+        for mut change in self.late.borrow_mut().drain(..) {
+            if change.status == "applied" { self.cloud.put_synced(&change.blob)?; }
+            let mut events = self.events.borrow_mut();
+            change.rev = events.len() as i64 + 1;
+            events.push(change);
+        }
+        Ok(())
     }
     fn validate(blob: &StoredMemory) -> Result<()> {
         anyhow::ensure!(!blob.id.trim().is_empty()
@@ -78,13 +88,16 @@ impl MemoryTransport for WireFixture {
             events.push(Change { rev, status: "applied".into(), op_id: Some(op.op_id.clone()), blob: op.blob.clone() });
             results.push(Receipt { op_id: op.op_id.clone(), status: "applied".into(), stored_rev: rev, head_rev: rev });
         }
+        self.release_late()?;
         Ok(PushReply { results })
     }
     fn put(&self, row: &StoredMemory) -> Result<bool> { Self::validate(row)?; self.cloud.put_synced(row) }
     fn put_batch(&self, rows: &[StoredMemory]) -> Result<Vec<bool>> {
         for row in rows { Self::validate(row)?; }
         self.calls.set(self.calls.get()+1);
-        rows.iter().map(|row| self.cloud.put_synced(row)).collect()
+        let result = rows.iter().map(|row| self.cloud.put_synced(row)).collect();
+        self.release_late()?;
+        result
     }
     fn all(&self, deleted: bool) -> Result<Vec<StoredMemory>> { self.cloud.all(deleted) }
     fn max_updated_at(&self) -> Result<Option<String>> { self.cloud.max_updated_at() }
@@ -222,4 +235,72 @@ fn completed_invalid_history_and_later_same_id_work_do_not_expand_captured_scope
     assert_eq!(full.len(),1); assert_eq!(full[0].blob.id,"completed-history");
     assert_eq!(pending(&path)?,retained);
     Ok(())
+}
+
+
+fn blocked_pages_finish_post_upload_progress(v2: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("local.db");
+    let local = LocalStore::open(&path)?;
+    let keys = SessionKeys::from_urk([51;32])?;
+    for index in 0..PUSH_ITEMS+1 {
+        let mut invalid = tomb(if index == 0 { "affected" } else { "placeholder" });
+        if index != 0 { invalid.id = format!("blocked-{index}"); }
+        invalid.deleted = false;
+        local.put(&invalid)?;
+    }
+    let retained = pending(&path)?;
+    let head = affected_head(&path)?;
+    for index in 0..PUSH_ITEMS*2+1 {
+        local.put(&MemoryEngine::seal_for_indexing(&keys,&entry(&format!("valid-{index}"),"offline"),"u")?)?;
+    }
+    local.put(&tomb("legal-empty-deletion"))?;
+    let remote = WireFixture::new(&dir.path().join("remote.db"),v2)?;
+    let remote_blob = MemoryEngine::seal_for_indexing(&keys,&entry("late-remote","arrived during push"),"u")?;
+    let conflict = MemoryEngine::seal_for_indexing(&keys,&entry("late-remote","distinct conflict"),"u")?;
+    remote.late.borrow_mut().extend([
+        Change { rev:0,status:"applied".into(),op_id:None,blob:remote_blob },
+        Change { rev:0,status:"conflict_saved".into(),op_id:None,blob:conflict },
+    ]);
+    let error = sync_all(&keys,&local,&remote).unwrap_err();
+    assert!(error.to_string().contains("unresolved"),"{error}");
+    assert_eq!(remote.calls.get(),3);
+    let arrived = local.active_memory_exact("late-remote")?
+        .ok_or_else(|| anyhow!("post-upload pull was blocked by retained invalid history"))?;
+    assert_eq!(MemoryEngine::open(&keys,&arrived)?.content,"arrived during push");
+    if v2 {
+        assert_eq!(local.meta_get("sync_v2_cursor")?,Some(remote.events.borrow().len().to_string()));
+        let db = rusqlite::Connection::open_with_flags(&path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let kind:String = db.query_row("SELECT kind FROM sync_conflict_analysis WHERE epoch='fixture'",[],|r|r.get(0))?;
+        assert_eq!(kind,"conflict");
+    }
+    assert_eq!(pending(&path)?,retained);
+    assert_eq!(affected_head(&path)?,head);
+    assert!(remote.all(true)?.iter().find(|row|row.id=="legal-empty-deletion").unwrap().deleted);
+    drop(local);
+    if v2 {
+        let mut events=remote.events.borrow_mut();
+        let rev=events.len() as i64+1;
+        events.push(Change { rev,status:"conflict_saved".into(),op_id:None,
+            blob:MemoryEngine::seal_for_indexing(&keys,&entry("late-remote","restart conflict"),"u")? });
+    }
+    let local = LocalStore::open(&path)?;
+    assert!(sync_all(&keys,&local,&remote).unwrap_err().to_string().contains("unresolved"));
+    if v2 {
+        let db=rusqlite::Connection::open_with_flags(&path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let classified:i64=db.query_row("SELECT count(*) FROM sync_conflict_analysis WHERE epoch='fixture'",[],|r|r.get(0))?;
+        assert_eq!(classified,2,"blocked-only restart skipped conflict processing");
+    }
+    assert_eq!(remote.calls.get(),3);
+    assert_eq!(pending(&path)?,retained);
+    assert_eq!(affected_head(&path)?,head);
+    Ok(())
+}
+#[test]
+fn blocked_pages_v1_finish_post_upload_progress_before_unresolved_error() -> Result<()> {
+    blocked_pages_finish_post_upload_progress(false)
+}
+#[test]
+fn blocked_pages_v2_finish_post_upload_progress_before_unresolved_error() -> Result<()> {
+    blocked_pages_finish_post_upload_progress(true)
 }

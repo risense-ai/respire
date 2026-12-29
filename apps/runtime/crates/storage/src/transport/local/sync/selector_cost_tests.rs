@@ -146,3 +146,73 @@ fn byte_caps_fetch_only_the_one_overflow_candidate_and_oversize_work_is_retained
     assert_eq!(store.connection.query_row("SELECT count(*) FROM sync_outbox WHERE state='pending'",[],|r|r.get::<_,i64>(0))?,2);
     Ok(())
 }
+
+#[test]
+fn acknowledged_pages_visit_the_retained_blocked_prefix_once_per_sync() -> Result<()> {
+    for blocked_rows in [300,600] {
+        let dir = tempfile::tempdir()?;
+        let mut store = LocalStore::open(&dir.path().join("queue.db"))?;
+        for index in 0..blocked_rows+PUSH_ITEMS*2+1 {
+            let mut row = StoredMemory::new_pending(format!("id-{index}"),"u".into());
+            row.updated_at = "2026-09-19T00:00:00Z".into();
+            if index >= blocked_rows { row.ciphertext="cipher".into(); row.nonce="nonce".into(); }
+            store.put_inner_policy(&row,true,true)?;
+        }
+        let raw = |store:&LocalStore| -> Result<Vec<String>> {
+            Ok(store.connection.prepare("SELECT json_array(seq,op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,state)
+                FROM sync_outbox WHERE state='pending' ORDER BY seq")?
+                .query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let retained = raw(&store)?[..blocked_rows].to_vec();
+        let boundary = store.outgoing_boundary()?;
+        TRACE.with(|state|*state.borrow_mut()=Observed::default());
+        let steps=Arc::new(AtomicU64::new(0)); let count=steps.clone();
+        store.connection.progress_handler(1,Some(move || {count.fetch_add(1,Ordering::Relaxed);false}));
+        store.connection.trace(Some(observe));
+        let hooks=Hooks(&mut store);
+        let (mut after_seq,mut unresolved,mut delivered,mut pages)=(0,false,0,0);
+        loop {
+            let page=hooks.0.outgoing_after(after_seq,boundary)?;
+            after_seq=page.after_seq; unresolved|=page.unresolved;
+            if page.items.is_empty() { break; }
+            pages+=1;
+            let receipts:Vec<_>=page.items.iter().map(|op| Receipt {
+                op_id:op.op_id.clone(),status:"applied".into(),stored_rev:1,head_rev:1,
+            }).collect();
+            delivered+=hooks.0.acknowledge(&page.items,&receipts,false)?;
+        }
+        let seen=TRACE.with(|state|state.borrow().clone());
+        let total_steps=steps.load(Ordering::Relaxed);
+        drop(hooks);
+        assert!(unresolved);
+        assert_eq!(pages,3); assert_eq!(delivered,PUSH_ITEMS*2+1);
+        assert_eq!(seen.probes,blocked_rows+delivered,"retained prefix was reread across pages");
+        assert_eq!(seen.bodies,delivered); assert_eq!(seen.headers,4);
+        assert_eq!(raw(&store)?,retained);
+        eprintln!("drain blocked={blocked_rows} delivered={delivered} pages={pages} probes={} bodies={} steps={total_steps}",seen.probes,seen.bodies);
+    }
+    Ok(())
+}
+
+#[test]
+fn byte_overflow_candidate_stays_ahead_of_the_page_cursor() -> Result<()> {
+    let (_dir,mut store)=fixture(2,false,0)?;
+    store.connection.execute("UPDATE sync_outbox SET ciphertext=?1",["x".repeat(BATCH_BYTES/2)])?;
+    let first=store.outgoing_after(0,2)?;
+    assert_eq!(first.items.len(),1); assert_eq!(first.after_seq,1);
+    let second=store.outgoing_after(first.after_seq,2)?;
+    assert_eq!(second.items.len(),1); assert_eq!(second.after_seq,2);
+    assert_eq!(second.items[0].op_id,"op-2");
+    assert!(store.outgoing_after(second.after_seq,2)?.items.is_empty());
+    Ok(())
+}
+
+#[test]
+fn later_page_probes_blocked_ancestry_behind_its_cursor() -> Result<()> {
+    let (_dir,store)=fixture(2,true,0)?;
+    store.connection.execute("UPDATE sync_outbox SET nonce='' WHERE seq=1",[])?;
+    let page=store.outgoing_after(1,2)?;
+    assert!(page.unresolved); assert!(page.items.is_empty()); assert_eq!(page.after_seq,2);
+    assert_eq!(store.sync_counts()?.0,2);
+    Ok(())
+}

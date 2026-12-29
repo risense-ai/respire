@@ -170,6 +170,7 @@ pub fn sync_with_access(
     };
     let started = std::time::Instant::now();
     let mut stats = SyncStats::default();
+    let mut unresolved = false;
     let cached_epoch = control.local(move |local| local.store.meta_get("sync_v2_epoch"))?;
     control.progress("capabilities");
     let cached_support =
@@ -212,8 +213,12 @@ pub fn sync_with_access(
             != Some("1");
         pull_pages(remote, control, &cap.epoch, snapshot, &mut stats)?;
         let mut had_outgoing = false;
+        let mut after_seq = 0;
         loop {
-            let items = control.local(move |local| local.store.outgoing_through(boundary))?;
+            let page = control.local(move |local| local.store.outgoing_after(after_seq, boundary))?;
+            after_seq = page.after_seq;
+            unresolved |= page.unresolved;
+            let items = page.items;
             if items.is_empty() {
                 break;
             }
@@ -320,8 +325,12 @@ pub fn sync_with_access(
                 .apply_legacy(local.keys, reply.blobs, reply.cursor)
         })?;
         let mut sent = false;
+        let mut after_seq = 0;
         loop {
-            let items = control.local(move |local| local.store.outgoing_through(boundary))?;
+            let page = control.local(move |local| local.store.outgoing_after(after_seq, boundary))?;
+            after_seq = page.after_seq;
+            unresolved |= page.unresolved;
+            let items = page.items;
             if items.is_empty() {
                 break;
             }
@@ -367,6 +376,9 @@ pub fn sync_with_access(
         stats.historical_conflicts,
         stats.resolving_conflicts,
     ) = control.local(move |local| local.store.conflict_metrics())?;
+    if unresolved {
+        anyhow::bail!("unresolved live sync operation lacks ciphertext or nonce; pending history kept locally");
+    }
     if crate::env::var_os("RSRS_SYNC_TIMING").is_some() {
         eprintln!(
             "sync protocol={} elapsed_ms={} pulled={} pushed={} pending={} conflicts={}",

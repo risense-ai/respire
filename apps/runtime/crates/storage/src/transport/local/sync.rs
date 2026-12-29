@@ -5,6 +5,15 @@ use crate::{hydrate_local, SessionKeys, StoredMemory};
 use anyhow::{bail, Result};
 use rusqlite::{params, Transaction, TransactionBehavior};
 
+/// One send-eligible page within a captured outgoing sequence boundary.
+/// The caller retains unresolved across pages and discards the cursor on restart.
+#[derive(Debug)]
+pub struct OutgoingBatch {
+    pub items: Vec<Operation>,
+    pub after_seq: i64,
+    pub unresolved: bool,
+}
+
 #[derive(Debug)]
 pub struct SyncVersionNotFound;
 
@@ -193,12 +202,22 @@ impl LocalStore {
     }
 
     pub fn outgoing_through(&self, boundary: i64) -> Result<Vec<Operation>> {
+        let page = self.outgoing_after(0, boundary)?;
+        if page.items.is_empty() && page.unresolved {
+            bail!("unresolved live sync operation lacks ciphertext or nonce; pending history kept locally");
+        }
+        Ok(page.items)
+    }
+
+    /// Continue one sync call without rereading its retained blocked prefix.
+    /// Eligibility still probes the entire captured object history in this page's snapshot.
+    pub fn outgoing_after(&self, mut after_seq: i64, boundary: i64) -> Result<OutgoingBatch> {
         // Keep this cursor active across probes and exact reads: all envelopes
         // and eligibility decisions belong to its one SQLite read snapshot.
         let mut headers = self.connection.prepare(
-            "SELECT seq,id FROM sync_outbox WHERE state='pending' AND seq<=?1 ORDER BY seq"
+            "SELECT seq,id FROM sync_outbox WHERE state='pending' AND seq>?1 AND seq<=?2 ORDER BY seq"
         )?;
-        let mut rows = headers.query([boundary])?;
+        let mut rows = headers.query(params![after_seq,boundary])?;
         let mut invalid = self.connection.prepare_cached(
             "SELECT 1 FROM sync_outbox WHERE id=?1 AND state='pending' AND seq<=?2
                 AND deleted=0 AND (ciphertext='' OR nonce='')"
@@ -214,14 +233,15 @@ impl LocalStore {
         let mut batch = Vec::new();
         let mut bytes = 256;
         while let Some(row) = rows.next()? {
+            let seq = row.get::<_,i64>(0)?;
             let id = row.get_ref(1)?.as_str()?;
             let is_blocked = if let Some(value) = blocked.get(id) { *value } else {
                 let value = invalid.exists(params![id,boundary])?;
                 blocked.insert(id.to_owned(),value);
                 value
             };
-            if is_blocked { unresolved = true; continue; }
-            let op = exact.query_row([row.get::<_,i64>(0)?], |r| {
+            if is_blocked { after_seq = seq; unresolved = true; continue; }
+            let op = exact.query_row([seq], |r| {
                 Ok(Operation {
                     op_id: r.get(0)?, base_rev: r.get(2)?, parent_op_id: r.get(3)?,
                     blob: StoredMemory {
@@ -238,15 +258,12 @@ impl LocalStore {
                 bail!("single sync item exceeds server batch limit: {} (kept locally)", op.blob.id);
             }
             bytes += size;
+            // A byte-overflow candidate stays ahead of the cursor for the next page.
+            after_seq = seq;
             batch.push(op);
             if batch.len() == PUSH_ITEMS { break; }
         }
-        // Independent receipts commit before the caller returns here. Preserve
-        // ambiguous work and report partial progress, never successful recovery.
-        if batch.is_empty() && unresolved {
-            bail!("unresolved live sync operation lacks ciphertext or nonce; pending history kept locally");
-        }
-        Ok(batch)
+        Ok(OutgoingBatch { items: batch, after_seq, unresolved })
     }
 
     /// Scope prevents accidentally acknowledging an outbox against a different vault.

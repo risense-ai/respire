@@ -168,14 +168,20 @@ full envelopes only for eligible candidates within the existing item/byte
 limits. The active header cursor keeps eligibility and body reads in one WAL
 snapshot; no selection state or schema changes are persisted.
 
-Independent objects can receive durable receipts first, including across multiple
-bounded batches. Once only blocked work remains, sync returns an explicit
-unresolved error. This is partial upload progress: the error occurs before the
-post-upload pull and materialization, and does not claim complete recovery or a
-successful full sync. Higher-sequence work stays outside an already captured
-boundary. The `invalid_pending_tests` sync regressions exercise copies and
-restart using the shared exact-empty wire-contract intersection; they do not
-establish deployed-server or historical-binary acceptance.
+Independent objects can receive durable receipts across multiple bounded batches.
+A transient per-sync sequence cursor skips already examined retained prefixes;
+byte-overflow candidates remain ahead of the cursor for the next page. Restart
+begins selection again from the retained queue. Each page keeps its own pinned
+SQLite snapshot and probes the full captured object history for eligibility.
+
+When only blocked work remains, normal post-upload pull, materialization and
+conflict processing finish before sync returns an explicit unresolved error.
+Other transport or storage failures still stop the call. This is partial sync
+progress, not complete recovery or a successful full sync. Higher-sequence work
+stays outside an already captured boundary. The `invalid_pending_tests` actual
+sync regressions exercise delivery, post-upload progress and restart using the
+shared exact-empty wire-contract intersection; they do not establish deployed
+server or historical-binary acceptance.
 
 ## Local verification
 

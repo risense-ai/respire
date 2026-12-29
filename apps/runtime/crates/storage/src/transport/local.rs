@@ -56,7 +56,7 @@ pub use scoped_metadata::{ScopedQueryLogRow, ScopedReviewRow};
 mod sync;
 pub use grants::AccessGrant;
 pub use retrieval::IndexSourceChanged;
-pub use sync::SyncVersionNotFound;
+pub use sync::{OutgoingBatch, SyncVersionNotFound};
 
 /// Query-log row (query-log command output). candidates=search candidates; adopted=used on a write (weak signal);
 /// good/bad=model self-grade (main post-train signal: useful / misleading).
