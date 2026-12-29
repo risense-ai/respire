@@ -24,7 +24,7 @@ fn local_record_seals_only_wire_fields_in_both_namespaces() -> Result<()> {
             payload: serde_json::from_value(source.clone())?,
         };
         let expected = serde_json::to_value(&record.payload)?;
-        let stored = MemoryEngine::seal_record(&keys, record)?;
+        let mut stored = MemoryEngine::seal_record(&keys, record)?;
         assert_eq!(stored.ciphertext.starts_with(RSRS_PREFIX), marked);
         assert_eq!(stored.local_content_head.len(), 500);
         assert_eq!(stored.local_kind, " Context ");
@@ -34,6 +34,12 @@ fn local_record_seals_only_wire_fields_in_both_namespaces() -> Result<()> {
         }));
         let json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         assert_eq!(serde_json::from_str::<Value>(&json)?, expected);
+        stored.local_parent_id = "historical-local-parent".into();
+        let opened = MemoryEngine::open(&keys, &stored)?;
+        assert_eq!(opened.parent_id, "historical-local-parent");
+        assert_eq!(opened.user, "author");
+        assert_eq!(opened.updated_at, "inner");
+        assert_eq!(opened.content.len(), 501);
     }
     Ok(())
 }

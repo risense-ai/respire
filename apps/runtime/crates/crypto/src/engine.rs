@@ -305,35 +305,10 @@ impl MemoryEngine {
         let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let payload: PayloadV2 =
             serde_json::from_str(&payload_json).context("payload parse failed")?;
-        Ok(MemoryEntry {
-            supersedes: payload.supersedes,
-            superseded_by: payload.superseded_by,
-            see_also: payload.see_also,
-            id: stored.id.clone(),
-            kind: payload_kind(&payload.kind, payload.metadata.memory_contract)?,
-            tags: payload
-                .tags
-                .split(',')
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(ToOwned::to_owned)
-                .collect(),
-            title: payload.title,
-            content: payload.content,
-            user: payload.user,
-            computer: payload.computer,
-            project: payload.project,
-            created_at: payload.created_at,
-            updated_at: payload.updated_at,
-            emotion: payload.emotion,
-            // Plaintext columns are always latest (attach/reparent dual-write; pull hydrates) — display uses the columns
-            parent_id: stored.local_parent_id.clone(),
-            importance: payload.importance,
-            device: payload.device,
-            modified_by: payload.modified_by,
-            metadata: payload.metadata,
-            unknown_fields: payload.unknown_fields,
-        })
+        // Historical reparenting can update the local column before the envelope.
+        let mut payload = payload;
+        payload.parent_id.clone_from(&stored.local_parent_id);
+        payload.into_entry(stored.id.clone()).map_err(anyhow::Error::msg)
     }
 
     pub fn recall_local<E: Embedder>(
@@ -375,27 +350,17 @@ fn validate_metadata(kind: &str, metadata: &super::model::MemoryMeta,
     unknown_fields: &super::model::ExtraFields) -> Result<()> {
     super::model::metadata::validate_extra_fields(unknown_fields)?;
     metadata.validate()?;
-    let kind = payload_kind(kind, metadata.memory_contract)?;
+    let kind = Kind::from_payload(kind, metadata.memory_contract).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(metadata.memory_contract != 0 || !matches!(kind, Kind::Hypothesis | Kind::Reflection | Kind::SelfNote),
         "invalid_metadata: new memory kinds require contract 1");
     Ok(())
 }
 
-fn payload_kind(value: &str, memory_contract: u8) -> Result<Kind> {
-    let normalized;
-    let wire = if memory_contract == 0 {
-        normalized = value.trim().to_lowercase();
-        normalized.as_str()
-    } else {
-        value
-    };
-    Kind::try_from_str(wire).ok_or_else(|| anyhow::anyhow!("unsupported_metadata: unknown memory kind"))
-}
 
 pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()> {
     let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
     let payload: PayloadV2 = serde_json::from_str(&payload_json).context("payload parse failed")?;
-    payload_kind(&payload.kind, payload.metadata.memory_contract)?;
+    Kind::from_payload(&payload.kind, payload.metadata.memory_contract).map_err(anyhow::Error::msg)?;
     project_payload(stored, payload);
     Ok(())
 }
