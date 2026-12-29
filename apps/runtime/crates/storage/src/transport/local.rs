@@ -501,6 +501,10 @@ mod query_log_daily;
 mod entries;
 mod schema;
 
+// Preview #369 preparation only; production writers remain unchanged.
+#[cfg(test)]
+mod structured_record;
+
 #[cfg(test)]
 use schema::migrate;
 pub use schema::validate_migration_snapshot;
