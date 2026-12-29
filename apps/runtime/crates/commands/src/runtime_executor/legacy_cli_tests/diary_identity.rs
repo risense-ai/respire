@@ -2,11 +2,14 @@ use anyhow::Result;
 use crate::engine::select_diary_tracks;
 
 /// Construct selection-only metadata without opening a vault.
-fn track(id: &str, user: &str, title: &str, created: &str) -> respire_app::StoredMemory {
+fn track(id: &str, user: &str, title: &str, created: &str) -> respire_app::transport::local::LocalRecord {
     let mut memory = respire_app::StoredMemory::new_pending(id.into(), user.into());
     memory.local_title = title.into();
     memory.local_created_at = created.into();
-    memory
+    let entry = serde_json::from_value(serde_json::json!({"id":id,"kind":"Time","tags":[],
+        "title":title,"content":"fixture","user":user,"computer":"","project":"",
+        "created_at":created,"updated_at":created,"emotion":-1,"parent_id":"","importance":"trivial"})).expect("fixture entry");
+    respire_app::transport::local::LocalRecord { entry, version:1, memory }
 }
 
 /// Stable identity wins over older same-title legacy rows.
@@ -18,7 +21,7 @@ fn stable_id_precedes_legacy_titles_and_preserves_importance_compatibility() -> 
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-13",
         "2026-10-13T00:00:00Z",
     );
-    legacy.local_importance = "normal".into();
+    legacy.entry.importance = "normal".into();
     let canonical = track(
         "stable",
         "server-routing-owner",
@@ -30,10 +33,10 @@ fn stable_id_precedes_legacy_titles_and_preserves_importance_compatibility() -> 
         &rows,
         "stable",
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-13",
-        |row| Ok(row.id == "stable" || row.user == "alice"),
+        |row| Ok(row.entry.id == "stable" || row.entry.user == "alice"),
     )?;
     assert_eq!(
-        tracks.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        tracks.iter().map(|row| row.entry.id.as_str()).collect::<Vec<_>>(),
         ["stable", "legacy"]
     );
     Ok(())
@@ -55,7 +58,7 @@ fn canonical_author_mismatch_is_not_a_legacy_fallback() -> Result<()> {
         &rows,
         "stable",
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-13",
-        |row| Ok(row.id != "stable"),
+        |row| Ok(row.entry.id != "stable"),
     );
     assert!(result.is_err());
     Ok(())
@@ -70,7 +73,7 @@ fn blank_title_deleted_rows_other_users_and_days_are_handled_separately() -> Res
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-13",
         "0",
     );
-    deleted.deleted = true;
+    deleted.memory.deleted = true;
     let rows = vec![
         track("stable", "alice", "", "1"),
         deleted,
@@ -91,15 +94,15 @@ fn blank_title_deleted_rows_other_users_and_days_are_handled_separately() -> Res
         &rows,
         "stable",
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-13",
-        |row| Ok(row.user == "alice"),
+        |row| Ok(row.entry.user == "alice"),
     )?;
     assert_eq!(tracks.len(), 1);
-    assert_eq!(tracks[0].id, "stable");
+    assert_eq!(tracks[0].entry.id, "stable");
     assert!(select_diary_tracks(
         &rows,
         "charlie-stable",
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-14",
-        |row| Ok(row.user == "charlie")
+        |row| Ok(row.entry.user == "charlie")
     )?
     .is_empty());
     Ok(())
@@ -109,7 +112,7 @@ fn blank_title_deleted_rows_other_users_and_days_are_handled_separately() -> Res
 #[test]
 fn missing_or_deleted_stable_id_keeps_earliest_legacy_track() -> Result<()> {
     let mut deleted = track("stable", "alice", "renamed", "0");
-    deleted.deleted = true;
+    deleted.memory.deleted = true;
     let rows = vec![
         track(
             "later",
@@ -129,10 +132,10 @@ fn missing_or_deleted_stable_id_keeps_earliest_legacy_track() -> Result<()> {
         &rows,
         "stable",
         "\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-13",
-        |row| Ok(row.user == "alice"),
+        |row| Ok(row.entry.user == "alice"),
     )?;
     assert_eq!(
-        tracks.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        tracks.iter().map(|row| row.entry.id.as_str()).collect::<Vec<_>>(),
         ["earlier", "later"]
     );
     Ok(())

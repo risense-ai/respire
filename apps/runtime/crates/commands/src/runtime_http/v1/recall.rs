@@ -13,7 +13,7 @@ use axum::{
 use respire_app::{
     core_sdk::profiles,
     memory::bge::BgeEmbedder,
-    MemoryEntry, MemoryQuery, SessionKeys,
+    MemoryEntry, MemoryQuery,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -61,13 +61,12 @@ async fn handle(
     }
     query.project = input.project;
     let include_related = input.related.unwrap_or(true);
-    let keys = transport::session_keys(scope.clone()).await?;
     let log_text = query.text.clone();
     let log_project = query.project.clone().unwrap_or_default();
     let (mut hits, ids, scores, log_space) = rest_dispatch::submit_recall(scope.clone(), move |ctx| {
         let effective_space = ctx.memory_space(input.space_id.clone())?;
         ctx.with_memory_store(input.space_id, |store, device_local| {
-            let (hits, related) = rank(ctx, &keys, store, &query, device_local, include_related)
+            let (hits, related) = rank(ctx, store, &query, device_local, include_related)
                 .map_err(super::writes::write_failure)?;
             let items = hits.iter().map(|(score, entry)| {
                 let memory = super::writes::memory_fields::item(entry)?;
@@ -117,7 +116,6 @@ async fn handle(
 
 fn rank(
     ctx: &RecallContext<'_>,
-    keys: &SessionKeys,
     store: &respire_app::transport::local::LocalStore,
     query: &MemoryQuery,
     device_local: bool,
@@ -172,7 +170,6 @@ fn rank(
                         .cloned()
                         .collect();
                     let (items, ..) = crate::recall_select::recall_with_mode(
-                        keys,
                         &embedder,
                         &active_rows,
                         query,

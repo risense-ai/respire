@@ -2,7 +2,7 @@ use crate::model_progress;
 #[cfg(not(test))]
 use respire_app::core_sdk::worker::CandidateWorker;
 use respire_app::{
-    diary, transport::local::ModelSwitchArtifact, MemoryEntry, StoredMemory,
+    diary, transport::local::{ModelSwitchArtifact, LocalRecord}, MemoryEntry,
 };
 #[cfg(not(test))]
 use respire_spawn::owner_credential::ModelJobRoot;
@@ -96,7 +96,7 @@ pub(crate) fn run_shadow_switch(
     task_id: &str,
     target: &Selection,
     check: impl Fn() -> Result<()>,
-    decode: impl Fn(&StoredMemory) -> Result<MemoryEntry>,
+    decode: impl Fn(&LocalRecord) -> Result<MemoryEntry>,
     progress: impl Fn(&str, u64, Option<u64>) -> Result<()>,
     commit: impl Fn(bool, &mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<Value> {
@@ -147,7 +147,7 @@ pub(crate) fn run_shadow_switch(
         let counts = || store.pending_candidate_counts(&target.generation);
         let fetch = |limit| store.fetch_pending_candidate_batch(&target.generation, limit);
         let diary_pending = || diary::candidate_needs_rebuild(store, &target.generation);
-        let decode_scoped = |row: &StoredMemory| {
+        let decode_scoped = |row: &LocalRecord| {
             let _identity = SCOPE_EXECUTION
                 .read()
                 .map_err(|_| anyhow::anyhow!("model switch identity fence poisoned"))?;
@@ -358,8 +358,8 @@ fn retained_candidate_result(
 
 fn prepare_batch(
     worker: &mut CandidateWorker,
-    rows: &[StoredMemory],
-    decode: &impl Fn(&StoredMemory) -> Result<MemoryEntry>,
+    rows: &[LocalRecord],
+    decode: &impl Fn(&LocalRecord) -> Result<MemoryEntry>,
     check: &impl Fn() -> Result<()>,
     mut on_item: impl FnMut(usize) -> Result<()>,
 ) -> Result<Vec<Vec<u8>>> {
@@ -377,15 +377,15 @@ fn checkpoint_batch(
     store: &LocalStore,
     target: &Selection,
     task_id: &str,
-    rows: &[StoredMemory],
+    rows: &[LocalRecord],
     artifacts: &[Vec<u8>],
 ) -> Result<()> {
     let batch = rows
         .iter()
         .zip(artifacts)
         .map(|(row, opaque)| ModelSwitchArtifact {
-            id: &row.id,
-            ciphertext: &row.ciphertext,
+            id: &row.entry.id,
+            version: row.version,
             opaque,
         })
         .collect::<Vec<_>>();

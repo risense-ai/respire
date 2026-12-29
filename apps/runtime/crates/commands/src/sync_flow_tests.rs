@@ -25,7 +25,7 @@ fn runtime_generation_fence_blocks_plaintext_sealing_send_and_late_ack() -> Resu
         "user":"author","computer":"host","project":"project","created_at":"2026-01-01T00:00:00Z",
         "updated_at":"2026-01-01T00:00:00Z","emotion":-1.0,"parent_id":""
     }))?;
-    store.put_entry(&source,"owner",&source.updated_at,false,None)?;
+    store.put_entry(&source,"owner",&source.updated_at,false,None, &[])?;
     rpc::mark_worker();
     let before=RuntimeSyncControl {generation:rpc::global_generation()};
     before.remote(||crate::rpc_serve::advance_generation(before.generation))?;

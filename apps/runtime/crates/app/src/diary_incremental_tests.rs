@@ -64,14 +64,9 @@ fn make_diary_entry(id: &str, content: String, updated_at: &str) -> MemoryEntry 
     }
 }
 
-fn put_diary(store: &LocalStore, keys: &SessionKeys, entry: &MemoryEntry) -> Result<()> {
-    let stored = MemoryEngine::seal(
-        keys,
-        &core_sdk::search::HashingEmbedder::new(8),
-        entry,
-        "synthetic",
-    )?;
-    assert!(store.put(&stored)?);
+fn put_diary(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
+    let previous = store.entry_record(&entry.id)?.map(|row| row.version);
+    store.put_entry(entry, "synthetic", &entry.updated_at, false, previous, &[])?;
     Ok(())
 }
 
@@ -100,8 +95,7 @@ fn remove_source_core_index_files(root: &std::path::Path, source_id: &str) -> Re
 fn index_missing_checks_metadata_without_disk_hash_reads_and_fails_closed_on_corrupt_cache(
 ) -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([41; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let provider = CountingEmbedder::new();
     let active_gen = core_sdk::generation_key(&store.retrieval_model()?)?;
 
@@ -109,10 +103,10 @@ fn index_missing_checks_metadata_without_disk_hash_reads_and_fails_closed_on_cor
     assert!(!index_missing(&store)?);
 
     let first = make_diary_entry("diary-1", "first day entry".into(), "2026-10-27T09:00:00Z");
-    put_diary(&store, &keys, &first)?;
+    put_diary(&store, &first)?;
     assert!(index_missing(&store)?);
 
-    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    rebuild(&store, &provider, || Ok(()), |action| action())?;
     // Align generation key with the store's active retrieval_model ("m3") to test public entrypoints.
     {
         let db = writable_cache(&cache_path())?;
@@ -137,10 +131,10 @@ fn index_missing_checks_metadata_without_disk_hash_reads_and_fails_closed_on_cor
         "first day entry updated".into(),
         "2026-10-27T10:00:00Z",
     );
-    put_diary(&store, &keys, &edited)?;
+    put_diary(&store, &edited)?;
     assert!(index_missing(&store)?);
 
-    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    rebuild(&store, &provider, || Ok(()), |action| action())?;
     {
         let db = writable_cache(&cache_path())?;
         db.execute(
@@ -178,7 +172,7 @@ fn index_missing_checks_metadata_without_disk_hash_reads_and_fails_closed_on_cor
     assert!(index_missing(&store)?);
 
     // Removing the diary leaves obsolete rows that still request cleanup.
-    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    rebuild(&store, &provider, || Ok(()), |action| action())?;
     {
         let db = writable_cache(&cache_path())?;
         db.execute(
@@ -195,8 +189,7 @@ fn index_missing_checks_metadata_without_disk_hash_reads_and_fails_closed_on_cor
 #[test]
 fn rebuild_incremental_skips_unchanged_diaries_and_noop_prune_commits() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([43; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let provider = CountingEmbedder::new();
 
     let diary_a = make_diary_entry(
@@ -209,13 +202,11 @@ fn rebuild_incremental_skips_unchanged_diaries_and_noop_prune_commits() -> Resul
         "today diary initial content".into(),
         "2026-10-27T09:00:00Z",
     );
-    put_diary(&store, &keys, &diary_a)?;
-    put_diary(&store, &keys, &diary_b)?;
+    put_diary(&store, &diary_a)?;
+    put_diary(&store, &diary_b)?;
 
     rebuild_incremental_with_progress(
-        &store,
-        &keys,
-        &provider,
+        &store, &provider,
         || Ok(()),
         |action| action(),
         |_| Ok(()),
@@ -229,9 +220,7 @@ fn rebuild_incremental_skips_unchanged_diaries_and_noop_prune_commits() -> Resul
     let commits = AtomicUsize::new(0);
     let mut progress = Vec::new();
     rebuild_incremental_with_progress(
-        &store,
-        &keys,
-        &provider,
+        &store, &provider,
         || Ok(()),
         |action| {
             commits.fetch_add(1, Ordering::SeqCst);
@@ -256,14 +245,12 @@ fn rebuild_incremental_skips_unchanged_diaries_and_noop_prune_commits() -> Resul
     assert!(removed >= 2);
     diary_b.content = "today diary updated content".into();
     diary_b.updated_at = "2026-10-27T10:00:00Z".into();
-    put_diary(&store, &keys, &diary_b)?;
+    put_diary(&store, &diary_b)?;
 
     provider.reset();
     commits.store(0, Ordering::SeqCst);
     rebuild_incremental_with_progress(
-        &store,
-        &keys,
-        &provider,
+        &store, &provider,
         || Ok(()),
         |action| {
             commits.fetch_add(1, Ordering::SeqCst);
@@ -289,13 +276,11 @@ fn rebuild_progress_and_cancellation_precede_source_work() -> Result<()> {
     for incremental in [false, true] {
         for stop_after in [0, 1] {
             let isolate = crate::test_lock::Isolate::new()?;
-            let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-            let keys = SessionKeys::from_urk([43; 32])?;
-            let provider = CountingEmbedder::new();
+            let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
+                    let provider = CountingEmbedder::new();
             for id in ["diary-a", "diary-b", "diary-c"] {
                 put_diary(
                     &store,
-                    &keys,
                     &make_diary_entry(id, "one fragment".into(), "2026-10-27T09:00:00Z"),
                 )?;
             }
@@ -323,11 +308,11 @@ fn rebuild_progress_and_cancellation_precede_source_work() -> Result<()> {
                 Ok(())
             };
             let result = if incremental {
-                rebuild_incremental_with_progress(&store, &keys, &provider, check, commit, |done| {
+                rebuild_incremental_with_progress(&store, &provider, check, commit, |done| {
                     progress(done, None)
                 })
             } else {
-                rebuild_with_progress(&store, &keys, &provider, check, commit, progress)
+                rebuild_with_progress(&store, &provider, check, commit, progress)
             };
             let expected = if stop_after == 0 {
                 "cancel at startup"
@@ -348,8 +333,7 @@ fn rebuild_progress_and_cancellation_precede_source_work() -> Result<()> {
 #[test]
 fn hybrid_search_requests_deep_repair_when_on_disk_diary_artifact_is_missing() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([47; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let provider = CountingEmbedder::new();
     let active_gen = core_sdk::generation_key(&store.retrieval_model()?)?;
 
@@ -358,8 +342,8 @@ fn hybrid_search_requests_deep_repair_when_on_disk_diary_artifact_is_missing() -
         "repairable needle entry".into(),
         "2026-10-27T09:00:00Z",
     );
-    put_diary(&store, &keys, &entry)?;
-    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    put_diary(&store, &entry)?;
+    rebuild(&store, &provider, || Ok(()), |action| action())?;
     {
         let db = writable_cache(&cache_path())?;
         db.execute(
@@ -380,14 +364,14 @@ fn hybrid_search_requests_deep_repair_when_on_disk_diary_artifact_is_missing() -
     assert!(!index_missing(&store)?);
 
     // Hybrid search detects missing artifact, falls back cleanly, and arms a deep repair token.
-    let result = search(&store, &keys, "needle", 5, 4000, true)?;
+    let result = search(&store, "needle", 5, 4000, true)?;
     assert_eq!(result.items.len(), 1);
     assert!(!result.semantic_ready);
     assert!(result.pending_fragments > 0);
     let token = deep_repair_token().context("expected deep repair token after missing artifact")?;
 
     // Completing deep rebuild restores the on-disk file and clears the token.
-    rebuild_with_progress(&store, &keys, &provider, || Ok(()), |action| action(), |_, _| Ok(()))?;
+    rebuild_with_progress(&store, &provider, || Ok(()), |action| action(), |_, _| Ok(()))?;
     {
         let db = writable_cache(&cache_path())?;
         db.execute(

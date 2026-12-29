@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let (profile, store) = respire_app::service::open_store_with_profile()?;
             let mut candidates = store.all(false)?;
             let mut filter_summary = serde_json::Value::Null;
@@ -14,14 +13,15 @@
             }
             candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
             candidates.truncate(limit);
-            let out: Vec<(respire_app::MemoryEntry, i64)> = candidates
-                .iter()
-                .filter_map(|s| {
-                    MemoryEngine::open(&session, s)
-                        .ok()
-                        .map(|e| (e, s.local_recall_count))
-                })
-                .collect();
+            let mut records: std::collections::HashMap<_, _> = store.active_entry_records(
+                candidates.iter().map(|row| row.id.as_str()))?.into_iter()
+                .map(|row| (row.entry.id.clone(), row)).collect();
+            let mut out = Vec::with_capacity(candidates.len());
+            for candidate in &candidates {
+                if let Some(record) = records.remove(&candidate.id) {
+                    out.push((record.entry, record.memory.local_recall_count));
+                }
+            }
             let items = out
                 .iter()
                 .map(|(e, _)| OutputItem::new(short_id(&e.id), OutputStatus::Ok, e.title.clone()))

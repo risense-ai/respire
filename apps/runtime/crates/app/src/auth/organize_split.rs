@@ -1,8 +1,7 @@
 use super::RuntimeLibrary;
 use crate::{
     service::{self, SplitSpec},
-    transport::local::{LocalStore, MemorySourceChanged},
-    MemoryEngine, MemoryTransport, StoredMemory,
+    transport::local::{LocalRecord, LocalStore, MemorySourceChanged},
 };
 use anyhow::{ensure, Result};
 
@@ -12,7 +11,7 @@ impl RuntimeLibrary<'_> {
         &self,
         store: &LocalStore,
         owner: &str,
-        source: &StoredMemory,
+        source: &LocalRecord,
         spec: &SplitSpec,
         authorize_commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -24,24 +23,21 @@ impl RuntimeLibrary<'_> {
         );
         store.write_transaction(|| {
             let row = store
-                .active_memory_exact(&source.id)?
+                .active_memory_exact(&source.entry.id)?
                 .filter(|row| {
-                    row.user == owner
-                        && row.local_importance != "trivial"
-                        && row.updated_at == source.updated_at
-                        && row.ciphertext == source.ciphertext
-                        && row.nonce == source.nonce
+                    row.memory.user == owner
+                        && row.entry.importance != "trivial"
+                        && row.version == source.version
                 })
                 .ok_or(MemorySourceChanged)?;
-            let entry = self.open_memory(&row)?;
+            let entry = row.entry;
             ensure!(
                 entry.user == owner && entry.importance != "trivial",
                 MemorySourceChanged
             );
             service::split_exec_with(store, &entry, spec, |entry, owner| {
-                let sealed = MemoryEngine::seal_for_indexing(self.0, entry, owner)?;
-                ensure!(store.put(&sealed)?, "split write was not committed");
-                Ok(())
+                let version = (entry.id == source.entry.id).then_some(source.version);
+                self.commit_memory_if(store, entry, owner, version, &[], || true)
             })?;
             authorize_commit()
         })

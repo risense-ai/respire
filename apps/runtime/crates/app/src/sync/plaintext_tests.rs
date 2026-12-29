@@ -77,7 +77,7 @@ fn production_sync_all_seals_plaintext_for_v1_v2_and_both_envelopes() -> Result<
             let keys = if legacy { SessionKeys::from_legacy_urk([31;32])? }
                 else { SessionKeys::from_urk([31;32])? };
             for i in 0..101 {
-                store.put_entry(&entry(&format!("local-{i}"))?,"owner",STAMP,false,None)?;
+                store.put_entry(&entry(&format!("local-{i}"))?,"owner",STAMP,false,None, &[])?;
             }
             let peer = WirePeer { v2, inbound: MemoryEngine::seal_sync_snapshot(&keys,&entry("remote")?,"owner")?,
                 requests: RefCell::new(Vec::new()), lose_reply: Cell::new(false) };
@@ -115,7 +115,7 @@ fn lost_reply_restart_reuses_identical_production_request() -> Result<()> {
         let store = LocalStore::open_plaintext(&path)?;
         store.meta_set("memory_metadata_v1_enabled","1")?;
         store.meta_set("memory_metadata_v1_mode","controlled_writers")?;
-        store.put_entry(&entry("local")?,"owner",STAMP,false,None)?;
+        store.put_entry(&entry("local")?,"owner",STAMP,false,None, &[])?;
         let peer = WirePeer { v2, inbound: MemoryEngine::seal_sync_snapshot(&keys,&entry("remote")?,"owner")?,
             requests: RefCell::new(Vec::new()), lose_reply: Cell::new(true) };
         assert!(sync_all(&keys,&store,&peer).unwrap_err().to_string().contains("injected lost reply"));
@@ -150,7 +150,7 @@ fn sync_control_fences_before_send_and_after_reply_without_acknowledging_another
             let store = LocalStore::open_plaintext(&root.path().join("local.db"))?;
             store.meta_set("memory_metadata_v1_enabled","1")?;
             let keys = SessionKeys::from_urk([33;32])?;
-            store.put_entry(&entry("local")?,"owner",STAMP,false,None)?;
+            store.put_entry(&entry("local")?,"owner",STAMP,false,None, &[])?;
             let peer = WirePeer { v2, inbound: MemoryEngine::seal_sync_snapshot(&keys,&entry("remote")?,"owner")?,
                 requests: RefCell::new(Vec::new()), lose_reply: Cell::new(false) };
             let control = Switched { calls: Cell::new(0), switch_after };
@@ -190,7 +190,7 @@ fn released_old_client_roundtrips_production_plaintext_sync() -> Result<()> {
             seed.id="22222222-2222-4333-8444-555555555555".into();
             source.parent_id=seed.id.clone();
             let store=LocalStore::open_plaintext(&root.path().join("new.db"))?;
-            store.put_entry(&source,"owner",STAMP,false,None)?;
+            store.put_entry(&source,"owner",STAMP,false,None, &[])?;
             let peer=WirePeer {v2,inbound:MemoryEngine::seal_sync_snapshot(&keys,&seed,"owner")?,
                 requests:RefCell::new(Vec::new()),lose_reply:Cell::new(false)};
             sync_all(&keys,&store,&peer)?;

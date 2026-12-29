@@ -43,7 +43,7 @@ fn first_seal_is_durable_for_both_envelopes() -> Result<()> {
             else { SessionKeys::from_urk([17; 32])? };
         let store = open(&path)?;
         let source = entry("entry", "unique-body-marker")?;
-        store.put_entry(&source, "wire-owner", STAMP, false, None)?;
+        store.put_entry(&source, "wire-owner", STAMP, false, None, &[])?;
         assert!(store.outgoing().is_err(), "unsealed versions require cloud keys");
         let sent = store.outgoing_through(i64::MAX, Some(&keys))?;
         let serialized = serde_json::to_string(&sent)?;
@@ -62,7 +62,7 @@ fn sealing_failure_returns_no_batch_and_keeps_unsealed_snapshot() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let store = open(&dir.path().join("local.db"))?;
     let keys = SessionKeys::from_urk([18; 32])?;
-    store.put_entry(&entry("entry", "captured")?, "owner", STAMP, false, None)?;
+    store.put_entry(&entry("entry", "captured")?, "owner", STAMP, false, None, &[])?;
     let captured:String=store.connection.query_row("SELECT entry FROM sync_outbox",[],|r|r.get(0))?;
     store.connection.execute("UPDATE sync_outbox SET entry=NULL",[])?;
     assert!(store.outgoing_through(i64::MAX,Some(&keys)).unwrap_err().to_string().contains("complete entry"));
@@ -85,12 +85,12 @@ fn equal_time_aba_and_duplicate_or_replaced_ack_preserve_newer_version() -> Resu
     let store = open(&dir.path().join("local.db"))?;
     let keys = SessionKeys::from_urk([19; 32])?;
     let mut source = entry("entry", "A")?;
-    store.put_entry(&source, "owner", STAMP, false, None)?;
+    store.put_entry(&source, "owner", STAMP, false, None, &[])?;
     let first = store.outgoing_through(i64::MAX, Some(&keys))?;
     source.content = "B".into();
-    store.put_entry(&source, "owner", STAMP, false, Some(1))?;
+    store.put_entry(&source, "owner", STAMP, false, Some(1), &[])?;
     source.content = "A".into();
-    store.put_entry(&source, "owner", STAMP, false, Some(2))?;
+    store.put_entry(&source, "owner", STAMP, false, Some(2), &[])?;
     let ack = receipt(&first[0], "applied", 1);
     assert_eq!(store.acknowledge(&first, &[ack.clone()], false)?, 1);
     assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |r| r.get(0))?, 1);
@@ -117,7 +117,7 @@ fn batches_obey_item_and_encrypted_byte_limits_without_losing_order() -> Result<
     for (name, count, body_size) in [("count",101,10),("bytes",12,60_000)] {
         let store = open(&dir.path().join(format!("{name}.db")))?;
         for i in 0..count {
-            store.put_entry(&entry(&format!("entry-{i}"), &"x".repeat(body_size))?, "owner", STAMP, false, None)?;
+            store.put_entry(&entry(&format!("entry-{i}"), &"x".repeat(body_size))?, "owner", STAMP, false, None, &[])?;
         }
         let mut seen = Vec::new();
         loop {
@@ -136,7 +136,7 @@ fn batches_obey_item_and_encrypted_byte_limits_without_losing_order() -> Result<
         assert_eq!(seen, (0..count).map(|i| format!("entry-{i}")).collect::<Vec<_>>());
     }
     let oversized = open(&dir.path().join("oversized.db"))?;
-    oversized.put_entry(&entry("huge", &"x".repeat(600_000))?, "owner", STAMP, false, None)?;
+    oversized.put_entry(&entry("huge", &"x".repeat(600_000))?, "owner", STAMP, false, None, &[])?;
     assert!(oversized.outgoing_through(i64::MAX, Some(&keys)).is_err());
     assert_eq!(oversized.sync_counts()?.0, 1);
     Ok(())
@@ -148,10 +148,10 @@ fn reset_keeps_sealed_bytes_and_unsealed_captures_with_new_chain() -> Result<()>
     let store = open(&dir.path().join("local.db"))?;
     let keys = SessionKeys::from_urk([21; 32])?;
     let mut source = entry("entry", "first")?;
-    store.put_entry(&source, "owner", STAMP, false, None)?;
+    store.put_entry(&source, "owner", STAMP, false, None, &[])?;
     let first = store.outgoing_through(i64::MAX, Some(&keys))?;
     source.content = "second".into();
-    store.put_entry(&source, "owner", STAMP, false, Some(1))?;
+    store.put_entry(&source, "owner", STAMP, false, Some(1), &[])?;
     store.reset_sync_snapshot()?;
     let requeued = store.outgoing_through(i64::MAX, Some(&keys))?;
     assert_eq!(requeued.len(),2);
@@ -213,9 +213,9 @@ fn deleted_versions_and_unsealed_history_restore_as_new_plaintext_edits() -> Res
     let store = open(&dir.path().join("local.db"))?;
     let keys = SessionKeys::from_urk([23; 32])?;
     let source = entry("entry","recover this version")?;
-    store.put_entry(&source,"owner",STAMP,false,None)?;
+    store.put_entry(&source,"owner",STAMP,false,None, &[])?;
     let op: String = store.connection.query_row("SELECT op_id FROM sync_outbox",[],|r|r.get(0))?;
-    store.put_entry(&source,"owner",STAMP,true,Some(1))?;
+    store.put_entry(&source,"owner",STAMP,true,Some(1), &[])?;
     assert_eq!(store.restore_sync_version(&keys,Some(&op),None,None)?,"entry");
     let outgoing = store.outgoing_through(i64::MAX,Some(&keys))?;
     assert_eq!(outgoing.len(),3);
@@ -247,7 +247,7 @@ fn diary_conflict_filter_avoids_body_reads_and_preserves_branch_until_resolution
     store.apply_page(&keys,&page(vec![change(1,MemoryEngine::seal_sync_snapshot(&keys,&base,"owner")?)]),false)?;
     let mut local = base.clone();
     local.content.push_str("\nconfirmed local append");
-    store.put_entry(&local,"owner","2026-01-02T00:00:00Z",false,Some(1))?;
+    store.put_entry(&local,"owner","2026-01-02T00:00:00Z",false,Some(1), &[])?;
     let sent = store.outgoing_through(i64::MAX,Some(&keys))?;
     let mut remote = base.clone();
     remote.content.push_str("\nindependent remote append");
@@ -304,7 +304,7 @@ fn blocked_prefix_visits_and_encrypted_wire_reads_stay_bounded_across_batches() 
             INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,updated_at,deleted,state)
             SELECT 'done-'||x,'done-'||x,'owner','retained','nonce',?2,0,
                 CASE WHEN x%2=0 THEN 'conflict_saved' ELSE 'legacy_rejected' END FROM n",params![prefix,STAMP])?;
-        for i in 0..101 { store.put_entry(&entry(&format!("pending-{i}"),"body")?,"owner",STAMP,false,None)?; }
+        for i in 0..101 { store.put_entry(&entry(&format!("pending-{i}"),"body")?,"owner",STAMP,false,None, &[])?; }
         let steps = Arc::new(AtomicUsize::new(0));
         let hook_steps = steps.clone();
         store.connection.progress_handler(1,Some(move || {hook_steps.fetch_add(1,Ordering::Relaxed);false}));

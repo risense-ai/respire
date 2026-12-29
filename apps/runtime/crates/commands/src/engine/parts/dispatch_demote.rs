@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             // Same resolve_prefix as attach (fixed 2026-09-21): --parent used to be exact-equal,
             // so a short prefix/catalog title always said "target cause missing", unlike attach.
@@ -14,7 +13,7 @@
             if chain.iter().any(|p| *p == id_full) {
                 anyhow::bail!("target cause is a descendant of this entry; that would cycle");
             }
-            respire_app::service::reparent(&session, &store, &id_full, &parent_full)?;
+            respire_app::service::reparent(&store, &id_full, &parent_full)?;
             // Adoption: a demote-attach is adoption
             let _ = store.mark_adopted(&parent_full);
             let _ = store.mark_adopted(&id_full);
@@ -27,5 +26,5 @@
                     OutputItem::new("parent", OutputStatus::Ok, short_id(&parent_full)),
                 ],
             ))?;
-            auto_sync(&session, &store);
+            schedule_autosync();
 }

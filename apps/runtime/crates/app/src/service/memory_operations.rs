@@ -28,10 +28,11 @@ impl App {
 
     /// List using Core's combined-score order; CLI list uses metadata ordering.
     pub fn list(&self, limit: usize) -> Result<Vec<MemoryEntry>> {
-        let candidates = self.store.all(false)?;
+        let (candidates, _, lease) = crate::resident::recall_catalog(&self.store)?;
         require_candidates_ready(&self.store, &candidates)?;
         let q = MemoryQuery::default().limit(limit);
-        MemoryEngine::recall_local(&self.keys, &self.embedder, &candidates, &q)
+        let _scope = lease.enter();
+        crate::core_sdk::execute("query", serde_json::json!({"model":self.embedder.model_name(),"snapshots":[],"query":q,"mode":"plain"}))
     }
 
     /// Semantic search (with score; a hit bumps heat, same as CLI recall).
@@ -45,9 +46,11 @@ impl App {
         if let Some(k) = kind {
             q = q.of_kind(k);
         }
-        let (candidates, _) = recall_candidates(&self.store)?;
+        let (candidates, _, lease) = crate::resident::recall_catalog(&self.store)?;
+        require_candidates_ready(&self.store, &candidates)?;
+        let _scope = lease.enter();
         let ranked:Vec<(f32,MemoryEntry)>=crate::core_sdk::execute("query",serde_json::json!({
-            "model":self.embedder.model_name(),"snapshots":crate::memory::engine::snapshots(&self.keys,&candidates)?,
+            "model":self.embedder.model_name(),"snapshots":[],
             "query":q,"mode":"scored","query_settings":crate::feedback::query_settings(&self.store,&q,&candidates)?
         }))?;
         for (score, e) in &ranked {
@@ -209,8 +212,8 @@ impl App {
     /// Store candidates: recall-similar bill before write (does not write).
     /// Ask the private Core for candidate actions; persistence stays in the application.
     pub fn candidates(&self, content: &str) -> Result<CandidateReport> {
-        let all = self.store.all(false)?;
-        let eligible = eligible_dedup_candidates(&all);
+        let all = self.store.entry_records(false)?;
+        let eligible: Vec<_> = all.into_iter().filter(|row| row.entry.importance != "trivial").collect();
         if eligible.is_empty() {
             return Ok(CandidateReport {
                 merge: Vec::new(),
@@ -221,8 +224,9 @@ impl App {
                 next_offset: None,
             });
         }
-        require_candidates_ready(&self.store, &eligible)?;
-        candidate_report(&self.keys, &self.store, &self.embedder, &eligible, content)
+        let catalog: Vec<_> = eligible.iter().map(|row| row.memory.clone()).collect();
+        require_candidates_ready(&self.store, &catalog)?;
+        candidate_report( &self.store, &self.embedder, &eligible, content)
     }
 
     /// Store a memory (after picking one of three): force write / parent as cause / merge_ids merge (delete old, store new, rehang children, inherit first item's parent).
@@ -274,11 +278,9 @@ impl App {
         };
         if req.merge_ids.is_none() {
             crate::metadata_gate::ensure_write(&self.store, &entry)?;
-            crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
         }
         if let Some(ids) = &req.merge_ids {
             merge_entries_with_metadata(
-                &self.keys,
                 &self.store,
                 &self.embedder,
                 &mut entry,
@@ -288,16 +290,20 @@ impl App {
                 req.merge_metadata.as_ref(),
             )?;
         } else if req.supersedes.is_some() || !req.see_also.is_empty() {
-            store_related(&self.keys,&self.store,&self.embedder,&mut entry,req.supersedes.as_deref(),&req.see_also)?;
+            store_related(&self.store,&self.embedder,&mut entry,req.supersedes.as_deref(),&req.see_also)?;
         } else {
-            let stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
-            self.store.put(&stored)?;
+            let prepared = prepare_local_artifact(&*self.embedder, &entry);
+            self.store.write_transaction(|| {
+                crate::metadata_gate::ensure_sources(&self.store, &entry)?;
+                let artifact = prepared?;
+                self.store.put_entry(&entry, &entry.user, &entry.updated_at, false, None, &artifact)
+            })?;
         }
         self.auto_sync();
         Ok(entry)
     }
 
-    /// Update an entry (any of title/body/tags/kind → decrypt, reseal, re-embed, LWW new stamp).
+    /// Update the captured entry version and refresh its derived artifact.
     pub fn update(
         &self,
         id: &str,
@@ -313,13 +319,8 @@ impl App {
         &self, id: &str, title: Option<String>, content: Option<String>,
         tags: Option<String>, kind: Option<String>, metadata: Option<&MetadataPatch>,
     ) -> Result<MemoryEntry> {
-        let all = self.store.all(true)?;
-        let full = resolve_prefix(&all, id)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == full && !m.deleted)
-            .ok_or_else(|| anyhow!("not found #{id}"))?;
-        let mut entry = MemoryEngine::open(&self.keys, stored)?;
+        let captured = resolve_local_record(&self.store, id)?;
+        let mut entry = captured.entry.clone();
         if let Some(t) = title {
             entry.title = t;
         }
@@ -334,11 +335,13 @@ impl App {
         }
         if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
         crate::metadata_gate::ensure_write(&self.store, &entry)?;
-        crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
-        entry.updated_at = self.store.edit_stamp(&stored.id)?;
-        let user = entry.user.clone();
-        let new_stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &user)?;
-        self.store.put(&new_stored)?;
+        entry.updated_at = self.store.edit_stamp(&entry.id)?;
+        let prepared = prepare_local_artifact(&*self.embedder, &entry);
+        self.store.write_transaction(|| {
+            crate::metadata_gate::ensure_sources(&self.store, &entry)?;
+            let artifact = prepared?;
+            self.store.put_entry(&entry, &captured.memory.user, &entry.updated_at, false, Some(captured.version), &artifact)
+        })?;
         self.auto_sync();
         Ok(entry)
     }
@@ -356,20 +359,21 @@ impl App {
 
     /// Restore a tombstone: keep identity and content, republish with a new LWW stamp.
     pub fn restore(&self, id: &str) -> Result<MemoryEntry> {
-        let all = self.store.all(true)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == id)
+        let captured = self.store.entry_record(id)?
             .ok_or_else(|| crate::input_error::InputError(format!("not found #{id}")))?;
-        let mut entry = MemoryEngine::open(&self.keys, stored)?;
-        if !stored.deleted {
+        let mut entry = captured.entry.clone();
+        if !captured.memory.deleted {
             return Ok(entry);
         }
-        entry.updated_at = self.store.edit_stamp(&stored.id)?;
+        entry.updated_at = self.store.edit_stamp(&entry.id)?;
         crate::metadata_gate::ensure_write(&self.store, &entry)?;
-        crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
-        let restored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
-        self.store.put(&restored)?;
+        let prepared = prepare_local_artifact(&*self.embedder, &entry);
+        self.store.write_transaction(|| {
+            crate::metadata_gate::ensure_sources(&self.store, &entry)?;
+            ensure!(!entry.content.is_empty() || !entry.title.is_empty(), "entry was permanently cleared");
+            let artifact = prepared?;
+            self.store.put_entry(&entry, &captured.memory.user, &entry.updated_at, false, Some(captured.version), &artifact)
+        })?;
         self.auto_sync();
         Ok(entry)
     }
@@ -389,7 +393,7 @@ impl App {
                 return Err(crate::input_error::InputError("cycle: new parent is a descendant of this entry".into()).into());
             }
         }
-        reparent(&self.keys, &self.store, &child, &parent_full)?;
+        reparent(&self.store, &child, &parent_full)?;
         self.auto_sync();
         Ok((child, parent_full))
     }
@@ -417,7 +421,7 @@ impl App {
                 }
             })
             .unwrap_or_default();
-        reparent(&self.keys, &self.store, &full, &grandparent)?;
+        reparent(&self.store, &full, &grandparent)?;
         self.auto_sync();
         Ok((full, grandparent))
     }
@@ -470,13 +474,7 @@ impl App {
     }
 
     fn resolve_entry(&self, prefix: &str) -> Result<MemoryEntry> {
-        let all = self.store.all(false)?;
-        let full = resolve_prefix(&all, prefix)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == full)
-            .ok_or_else(|| anyhow!("not found #{prefix}"))?;
-        MemoryEngine::open(&self.keys, stored)
+        Ok(resolve_local_record(&self.store, prefix)?.entry)
     }
 }
 

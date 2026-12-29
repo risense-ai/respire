@@ -23,7 +23,7 @@
                     );
                 }
             }
-            let (session, profile_owner) = build_session_with_owner()?;
+            let profile_owner = build_session_with_owner()?.1;
             let store = build_local()?;
             if metadata_patch.is_some() || new_kind {
                 anyhow::ensure!(store.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
@@ -54,7 +54,7 @@
                     let marker = diary_track_marker(&day);
                     let all = store.active_diary_tracks(&track_id, &track_title)?;
                     let tracks = select_diary_tracks(&all, &track_id, &track_title, |memory| {
-                        let author = MemoryEngine::open(&session, memory)?.user;
+                        let author = memory.entry.user.clone();
                         Ok(author == user || profile_owner.as_deref() == Some(author.as_str()))
                     })?;
                     if !tracks.is_empty() {
@@ -63,7 +63,7 @@
                         let main = tracks[0];
                         let mut merged = String::new();
                         for t in &tracks {
-                            let full = MemoryEngine::open(&session, t)?;
+                            let full = t.entry.clone();
                             for row in full.content.lines() {
                                 if row.trim() == marker
                                     || row.trim().is_empty()
@@ -77,13 +77,17 @@
                         }
                         merged.push_str(&line);
                         // Appending must preserve a user's title and other metadata.
-                        let mut e = MemoryEngine::open(&session, main)?;
+                        let mut e = main.entry.clone();
                         e.content = merged;
-                        e.updated_at = store.edit_stamp(&main.id)?;
+                        e.updated_at = store.edit_stamp(&main.entry.id)?;
                         e.modified_by = respire_app::service::device_tag();
-                        let metadata_receipt = metadata::prepare(&session, &store, &e)?;
-                        let stored = MemoryEngine::seal(&session, embedder!(), &e, &main.user)?;
-                        anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_diary_checked(&stored, &main.ciphertext, &tracks[1..]))?, "diary was not saved");
+                        let metadata_receipt = metadata::prepare(&store, &e)?;
+                        let artifact = respire_app::service::prepare_local_artifact(embedder!(), &e)?;
+                        commit_prepared_write(short_write, write_generation, || store.write_transaction(|| {
+                            respire_app::metadata_gate::ensure_sources(&store, &e)?;
+                            store.put_diary_entry(&e, main, &tracks[1..], &artifact)
+                        }))?;
+                        let stored = store.entry_record(&e.id)?.ok_or_else(|| anyhow!("diary missing after commit"))?.memory;
                         crate::hooks::record(
                             crate::hooks::HookEvent::PostRemember,
                             crate::hooks::remember_done_payload(&stored.id, &e.title, &e.importance),
@@ -132,12 +136,12 @@
                 !see_also.is_empty(),
                 &importance,
             ) {
-                let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&session, &store)?;
+                let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&store)?;
                 let _resident = lease.enter();
                 if pending > 0 { rpc::kick_index(); }
                 let q = MemoryQuery::new(&content).limit(respire_app::service::DEFAULT_CANDIDATE_LIMIT);
                 let candidates:respire_app::core_sdk::RememberCandidates=respire_app::core_sdk::execute("remember_candidates",serde_json::json!({
-                    "model":embedder!().model_name(),"snapshots":respire_app::memory::engine::snapshots(&session,&candidates_all)?,
+                    "model":embedder!().model_name(),"snapshots":Vec::<respire_app::core_sdk::Snapshot>::new(),
                     "query":q,"query_settings":respire_app::feedback::query_settings(&store,&q,&candidates_all)?
                 }))?;
                 let merge_cand = candidates.merge;
@@ -263,7 +267,7 @@
                     let first = to_merge.first().ok_or_else(|| anyhow!("merge needs at least one live entry"))?;
                     let full = respire_app::service::resolve_prefix(&all, first)?;
                     let row = all.iter().find(|row| row.id == full).ok_or_else(|| anyhow!("missing merge source"))?;
-                    MemoryEngine::open(&session, row)?.kind
+                    store.entry_record(&row.id)?.ok_or_else(|| anyhow!("merge source missing"))?.entry.kind
                 };
                 let mut entry = respire_app::MemoryEntry {
                     metadata: Default::default(),
@@ -293,8 +297,8 @@
                     modified_by: respire_app::service::device_tag(),
                 };
                 let (merged_full, record_revision) = respire_app::service::merge_entries_with_metadata_revision(
-                    &session, &store, embedder!(), &mut entry, &to_merge, &parent, true,
-                    metadata_patch.as_ref(),
+                    &store, Some(embedder!()), &mut entry, &to_merge, &parent, true,
+                    metadata_patch.as_ref(), |_, _, _| Ok(()),
                 )?;
                 let metadata_receipt = record_revision.as_deref().map(|revision| metadata::receipt(&entry, revision))
                     .unwrap_or_else(|| serde_json::json!({}));
@@ -335,7 +339,7 @@
                 metadata::add_receipt(&mut result, metadata_receipt);
                 result.details = serde_json::to_value(&entry)?;
                 emit_result(result)?;
-                schedule_autosync(&session, &store);
+                schedule_autosync();
                 return Ok(());
             }
 
@@ -380,7 +384,7 @@
                 modified_by: respire_app::service::device_tag(),
             };
             metadata.apply(&mut entry);
-            let metadata_receipt = metadata::prepare(&session, &store, &entry)?;
+            let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = skill::missing_sections(&entry.content);
                 if !missing.is_empty() {
@@ -395,11 +399,14 @@
                 Vec::new()
             };
             let stored = if supersedes.is_some() || !see_also.is_empty() {
-                respire_app::service::store_related(&session,&store,embedder!(),&mut entry,supersedes.as_deref(),&see_also)?
+                respire_app::service::store_related(&store,embedder!(),&mut entry,supersedes.as_deref(),&see_also)?
             } else {
-                let sealed = MemoryEngine::seal(&session, embedder!(), &entry, &entry.user)?;
-                anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_checked(&sealed, None))?, "memory was not saved");
-                sealed
+                let artifact = respire_app::service::prepare_local_artifact(embedder!(), &entry)?;
+                commit_prepared_write(short_write, write_generation, || store.write_transaction(|| {
+                    respire_app::metadata_gate::ensure_sources(&store, &entry)?;
+                    store.put_entry(&entry, &entry.user, &entry.updated_at, false, None, &artifact)
+                }))?;
+                store.entry_record(&entry.id)?.ok_or_else(|| anyhow!("memory missing after commit"))?.memory
             };
             crate::hooks::record(
                 crate::hooks::HookEvent::PostRemember,
@@ -439,5 +446,5 @@
             metadata::add_receipt(&mut result, metadata_receipt);
             result.details = serde_json::to_value(&entry)?;
             emit_result(result)?;
-            schedule_autosync(&session, &store);
+            schedule_autosync();
 }

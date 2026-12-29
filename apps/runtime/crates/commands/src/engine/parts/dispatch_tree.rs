@@ -1,6 +1,5 @@
 {
             let from = from.as_str();
-            let session = build_session()?;
             let store = build_local()?;
             let all = store.all(true)?;
             let by_id: std::collections::HashMap<String, &respire_app::StoredMemory> =
@@ -70,7 +69,6 @@
                     );
                 }
             }
-            let _ = &session;
             let mut out = Vec::new();
             if from.is_empty() {
                 let roots: Vec<String> = by_id

@@ -1,7 +1,6 @@
 /// Explicit diary search. Queries never prepare a whole year's embeddings on the foreground path.
 pub fn search(
     store: &LocalStore,
-    keys: &SessionKeys,
     query: &str,
     limit: usize,
     max_chars: usize,
@@ -36,10 +35,9 @@ pub fn search(
     let mut artifacts = db.as_ref().and_then(|db| db.prepare_cached(
         "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
     ).ok());
-    for source in diaries(store)? {
-        let entry = MemoryEngine::open(keys, &source)
-            .with_context(|| format!("cannot decode diary {}", source.id))?;
-        let revision = version(&source);
+    for source in store.active_diary_entries(None, |_| String::new())? {
+        let entry = &source.entry;
+        let revision = version(source.version);
         let (lexical_hits, more) = lexical(&entry, &revision, &terms);
         omitted |= more;
         hits.extend(lexical_hits);
@@ -68,8 +66,8 @@ pub fn search(
                     id: indexed.id.clone(),
                     deleted: false,
                     updated_at: indexed.updated_at.clone(),
-                    kind: source.local_kind.clone(),
-                    tags: source.local_tags.clone(),
+                    kind: source.memory.local_kind.clone(),
+                    tags: source.memory.local_tags.clone(),
                     title: indexed.title.clone(),
                     project: indexed.project.clone(),
                     computer: indexed.computer.clone(),
@@ -142,19 +140,17 @@ impl std::error::Error for FragmentSourceChanged {}
 
 pub fn read_fragment(
     store: &LocalStore,
-    keys: &SessionKeys,
     source_id: &str,
     fragment_id: &str,
     neighbors: usize,
     max_chars: usize,
 ) -> Result<FragmentResult> {
     anyhow::ensure!(neighbors <= 1, "neighbors must be 0 or 1");
-    let source = diaries(store)?
-        .into_iter()
-        .find(|m| m.id == source_id)
+    let source = store.active_memory_exact(source_id)?
+        .filter(|record| record.entry.importance == "trivial")
         .ok_or(FragmentSourceChanged)?;
-    let entry = MemoryEngine::open(keys, &source)?;
-    let revision = version(&source);
+    let entry = &source.entry;
+    let revision = version(source.version);
     let mut locator = fragment_id.split('.');
     anyhow::ensure!(
         locator.next() == Some("d1"),

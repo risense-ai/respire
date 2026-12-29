@@ -19,6 +19,7 @@ pub fn open_store_with_profile() -> Result<(PathBuf, LocalStore)> {
     } else {
         open_or_initialize_models(&db)
     }?;
+    store.require_plaintext()?;
     respire_core_sdk::profiles::set_active(store.active_selection()?);
     crate::embedding::install_transport()?;
     Ok((root, store))
@@ -56,7 +57,7 @@ pub fn initialize_runtime_store() -> Result<LocalStore> {
 }
 
 fn open_or_initialize_models(path: &Path) -> Result<LocalStore> {
-    LocalStore::open_with_model_default(path, || {
+    LocalStore::open_plaintext_with_model_default(path, || {
         if respire_core_sdk::onnx::has_legacy_settings()? { return Ok(None); }
         let mut selection = crate::embedding::default_selection()?;
         selection.generation = respire_core_sdk::profiles::generation_key_for_profile(&selection)?;

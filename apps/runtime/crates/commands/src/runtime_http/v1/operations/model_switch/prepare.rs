@@ -148,7 +148,7 @@ impl PendingSwitch {
                 &self.task_id,
                 target,
                 check,
-                |row| with_authority(scope, |library| library.open_model_switch_row(row)),
+                |row| with_authority(scope, |_| Ok(row.entry.clone())),
                 progress,
                 commit,
             )
@@ -156,11 +156,10 @@ impl PendingSwitch {
             rpc_serve::pause_shadow_serving()?;
             rpc_serve::drain_model_switch_requests(&check)?;
             rpc_serve::switch_store_fence(&check, || {
-                let vault = with_authority(scope, |library| Ok(library.model_switch_vault()))?;
+                with_authority(scope, |_| Ok(()))?;
                 commit(false, &mut || store.queue_selection(target, &self.task_id))?;
                 rpc_serve::run_model_switch(
                     &store,
-                    &vault,
                     &self.task_id,
                     target,
                     check,

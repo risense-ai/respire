@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             // Always resolve_prefix: exact id -> exact catalog title -> 8-char prefix (char-safe)
             let all = store.all(true)?;
@@ -14,7 +13,7 @@
                     return Err(respire_app::input_error::InputError("cycle: new parent is a descendant of this entry".into()).into());
                 }
             }
-            respire_app::service::reparent(&session, &store, &child, &parent_full)?;
+            respire_app::service::reparent(&store, &child, &parent_full)?;
             // Adoption: explicit attach is adoption (parent and child both count - choosing the hang and the attached entry are recall decisions)
             let _ = store.mark_adopted(&parent_full);
             let _ = store.mark_adopted(&child);
@@ -35,5 +34,5 @@
                     ),
                 ],
             ))?;
-            auto_sync(&session, &store);
+            schedule_autosync();
 }

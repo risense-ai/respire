@@ -25,13 +25,13 @@ fn checkpoint(
     store: &LocalStore,
     target: &Selection,
     task_id: &str,
-    rows: &[StoredMemory],
+    rows: &[LocalRecord],
 ) -> Result<usize> {
     let batch: Vec<_> = rows
         .iter()
         .map(|row| ModelSwitchArtifact {
-            id: &row.id,
-            ciphertext: &row.ciphertext,
+            id: &row.entry.id,
+            version: row.version,
             opaque: b"candidate opaque bytes",
         })
         .collect();
@@ -42,14 +42,14 @@ fn checkpoint(
 fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("shadow.db");
-    let store = LocalStore::open(&path)?;
+    let store = LocalStore::open_plaintext(&path)?;
     let (target, task_id) = admitted(&store)?;
     store.connection.execute_batch(
         "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<620)
-         INSERT INTO memories(id,ciphertext,updated_at,dirty,deleted)
-         SELECT cast(n AS TEXT),'source',printf('%04d',n),n%2,0 FROM rows;
-         INSERT INTO memories(id,ciphertext,deleted) VALUES('tombstone','deleted',1);
-         INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES('619','prior','source',X'0102');",
+         INSERT INTO memories(id,content,kind,tags,updated_at,dirty,deleted,local_version)
+         SELECT cast(n AS TEXT),'source','context','[]',printf('%04d',n),n%2,0,1 FROM rows;
+         INSERT INTO memories(id,content,kind,tags,deleted) VALUES('tombstone','deleted','context','[]',1);
+         INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES('619','prior','1',X'0102');",
     )?;
     assert_eq!(
         store.pending_candidate_counts(&target.generation)?,
@@ -61,13 +61,13 @@ fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
         .fetch_pending_candidate_batch(&target.generation, 0)?
         .is_empty());
     let first = reader.fetch_pending_candidate_batch(&target.generation, 128)?;
-    assert_eq!(first.first().context("expected first dirty row")?.id, "619");
-    assert!(first.iter().all(|row| row.local_artifact.is_empty()));
+    assert_eq!(first.first().context("expected first dirty row")?.entry.id, "619");
+    assert!(first.iter().all(|row| row.memory.local_artifact.is_empty()));
     assert_eq!(checkpoint(&store, &target, &task_id, &first)?, 128);
     drop(reader);
     drop(store);
 
-    let store = LocalStore::open_existing(&path)?;
+    let store = LocalStore::open_plaintext(&path)?;
     assert_eq!(
         store.pending_candidate_counts(&target.generation)?,
         (128, 620)
@@ -80,7 +80,7 @@ fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
         }
         assert!(batch
             .iter()
-            .all(|row| first.iter().all(|done| row.id != done.id)));
+            .all(|row| first.iter().all(|done| row.entry.id != done.entry.id)));
         resumed += checkpoint(&store, &target, &task_id, &batch)?;
     }
     assert_eq!(resumed, 492);
@@ -104,7 +104,7 @@ fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
     assert!(store.pending_selection()?.is_none());
     assert!(store.meta_get("embedding_pending_task_v1")?.is_none());
     let prior: Vec<u8> = store.connection.query_row(
-        "SELECT artifact FROM core_artifacts WHERE memory_id='619' AND model='prior' AND source='source'",
+        "SELECT artifact FROM core_artifacts WHERE memory_id='619' AND model='prior' AND source='1'",
         [], |row| row.get(0),
     )?;
     assert_eq!(prior, [1, 2]);
@@ -112,26 +112,26 @@ fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
 }
 
 #[test]
-fn checkpoint_rejects_bad_admission_and_retries_edited_ciphertext() -> Result<()> {
+fn checkpoint_rejects_bad_admission_and_retries_edited_version() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("catch-up.db");
-    let store = LocalStore::open(&path)?;
+    let store = LocalStore::open_plaintext(&path)?;
     let (target, task_id) = admitted(&store)?;
     store.connection.execute_batch(
-        "INSERT INTO memories(id,ciphertext,updated_at,deleted) VALUES
-         ('edited','old','2026-11-25T01:00:00Z',0),('removed','old','2026-11-25T00:00:00Z',0);",
+        "INSERT INTO memories(id,content,kind,tags,updated_at,deleted,local_version) VALUES
+         ('edited','old','context','[]','2026-11-25T01:00:00Z',0,1),('removed','old','context','[]','2026-11-25T00:00:00Z',0,1);",
     )?;
     let batch = store.fetch_pending_candidate_batch(&target.generation, 10)?;
-    let other = LocalStore::open_existing(&path)?;
+    let other = LocalStore::open_plaintext(&path)?;
     other.connection.execute_batch(
-        "UPDATE memories SET ciphertext='new' WHERE id='edited';
+        "UPDATE memories SET content='new',local_version=2 WHERE id='edited';
          UPDATE memories SET deleted=1 WHERE id='removed';",
     )?;
     assert_eq!(checkpoint(&store, &target, &task_id, &batch)?, 0);
     let batch = store.fetch_pending_candidate_batch(&target.generation, 10)?;
     assert_eq!(batch.len(), 1);
-    assert_eq!(batch[0].id, "edited");
-    assert_eq!(batch[0].ciphertext, "new");
+    assert_eq!(batch[0].entry.id, "edited");
+    assert_eq!(batch[0].entry.content, "new");
     assert!(checkpoint(&store, &target, "wrong-task", &batch).is_err());
     let mut wrong = target.clone();
     wrong.profile.embedding = json!({"changed": true});
@@ -140,12 +140,12 @@ fn checkpoint_rejects_bad_admission_and_retries_edited_ciphertext() -> Result<()
         let bad = [
             ModelSwitchArtifact {
                 id: "edited",
-                ciphertext: "new",
+                version: 2,
                 opaque: b"valid",
             },
             ModelSwitchArtifact {
                 id: "removed",
-                ciphertext: "old",
+                version: 1,
                 opaque: invalid,
             },
         ];

@@ -1,7 +1,5 @@
 use super::*;
 use crate::memory::search::{Embedder, HashingEmbedder};
-use crate::memory::{MemoryEngine, SessionKeys};
-use crate::transport::MemoryTransport;
 use crate::MemoryEntry;
 use anyhow::Context;
 use respire_core_sdk::{profiles, Prepared};
@@ -50,15 +48,14 @@ fn profile(model: &str, revision: &str) -> Result<profiles::Selection> {
     }))?)
 }
 
-fn source(keys: &SessionKeys, id: &str, timestamp: &str) -> Result<crate::StoredMemory> {
+fn source(id: &str, timestamp: &str) -> Result<MemoryEntry> {
     let entry: MemoryEntry = serde_json::from_value(json!({
         "id": id, "kind":"Context", "tags":[], "title": "Synthetic fixture",
         "content": format!("Synthetic index repair fixture {id}"),
         "user":"fixture", "computer":"", "project":"", "parent_id":"", "emotion":-1.0,
         "created_at":"2026-11-20T00:00:00Z", "updated_at":timestamp
     }))?;
-    let _deferred = respire_core_sdk::defer_indexing();
-    MemoryEngine::seal(keys, &HashingEmbedder::new(32), &entry, "fixture")
+    Ok(entry)
 }
 
 fn fixture(target: &profiles::Selection) -> FixtureEmbedder {
@@ -90,10 +87,23 @@ impl std::error::Error for FixtureCancelled {}
 #[test]
 fn candidate_cancellation_retains_completed_checkpoints_and_retries_only_missing() -> Result<()> {
     let temporary = tempfile::tempdir()?;
-    let store = LocalStore::open(&temporary.path().join("db.sqlite"))?;
-    let keys = SessionKeys::from_urk([7; 32])?;
-    store.put(&source(&keys, "first", "2026-11-22T00:00:00Z")?)?;
-    store.put(&source(&keys, "second", "2026-11-21T00:00:00Z")?)?;
+    let legacy = LocalStore::open(&temporary.path().join("legacy.sqlite"))?;
+    let keys = crate::SessionKeys::from_urk([37; 32])?;
+    let first = source("legacy-first", "2026-11-22T00:00:00Z")?;
+    legacy.put(&crate::MemoryEngine::seal_for_indexing(&keys, &first, "fixture")?)?;
+    let mut bad = super::super::tests::sample("legacy-second");
+    bad.updated_at = "2026-11-21T00:00:00Z".into();
+    legacy.put(&bad)?;
+    let provider = HashingEmbedder::new(32);
+    assert!(legacy.rebuild_index(&provider, provider.model_name()).is_err());
+    assert!(legacy.rebuild_legacy_index(&keys, &provider, provider.model_name()).is_err());
+    assert_eq!(legacy.connection.query_row::<i64, _, _>(
+        "SELECT count(*) FROM core_artifacts WHERE memory_id='legacy-first'", [], |row| row.get(0))?, 1,
+        "a later unreadable legacy row must retain the earlier checkpoint");
+    let store = LocalStore::open_plaintext(&temporary.path().join("db.sqlite"))?;
+    for (id, stamp) in [("first", "2026-11-22T00:00:00Z"), ("second", "2026-11-21T00:00:00Z")] {
+        store.put_entry(&source(id, stamp)?, "fixture", stamp, false, None, &[])?;
+    }
     let target = profile("fixture-target", "target-r1")?;
     let incumbent = profile("fixture-target", "incumbent-r1")?;
     let target_key = profiles::generation_key_for_profile(&target)?;
@@ -102,7 +112,7 @@ fn candidate_cancellation_retains_completed_checkpoints_and_retries_only_missing
     let embedder = fixture(&target);
     profiles::scoped(incumbent.clone(), || {
         let result =
-            store.build_candidate_index_with_progress(&keys, &embedder, &target, |done, total| {
+            store.build_candidate_index_with_progress(&embedder, &target, |done, total| {
                 let selected = profiles::current()?.context("candidate profile missing")?;
                 assert_eq!(selected.profile.embedding["revision"], "target-r1");
                 if done == 1 && total == 2 {
@@ -120,7 +130,7 @@ fn candidate_cancellation_retains_completed_checkpoints_and_retries_only_missing
         assert_eq!(store.meta_get("retrieval_model")?, None);
 
         assert_eq!(
-            store.build_candidate_index_with_progress(&keys, &embedder, &target, |_, _| Ok(()))?,
+            store.build_candidate_index_with_progress(&embedder, &target, |_, _| Ok(()))?,
             1
         );
         assert_eq!(embedder.calls.load(Ordering::Relaxed), 2);
@@ -139,20 +149,22 @@ fn candidate_cancellation_retains_completed_checkpoints_and_retries_only_missing
 fn candidate_checkpoint_cannot_publish_over_replaced_source() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("db.sqlite");
-    let store = LocalStore::open(&path)?;
-    let writer = LocalStore::open_existing(&path)?;
-    let keys = SessionKeys::from_urk([9; 32])?;
-    let first = source(&keys, "source", "2026-11-21T00:00:00Z")?;
-    let changed = source(&keys, "source", "2026-11-22T00:00:00Z")?;
-    assert!(store.put(&first)?);
+    let store = LocalStore::open_plaintext(&path)?;
+    let writer = LocalStore::open_plaintext(&path)?;
+    let mut first = source("source", "2026-11-21T00:00:00Z")?;
+    first.content = format!("{}old tail", "\u{8bb0}\u{5fc6}\u{1f680}".repeat(600));
+    let mut changed = first.clone();
+    changed.content = format!("{}new \u{5c3e}\u{90e8}", "\u{8bb0}\u{5fc6}\u{1f680}".repeat(600));
+    assert_eq!(first.content.chars().take(500).collect::<String>(), changed.content.chars().take(500).collect::<String>());
+    assert_eq!(store.put_entry(&first, "fixture", &first.updated_at, false, None, &[])?, 1);
     let target = profile("fixture-target", "target-r1")?;
     let target_key = profiles::generation_key_for_profile(&target)?;
     let embedder = fixture(&target);
     let mut edited = false;
     let result =
-        store.build_candidate_index_with_progress(&keys, &embedder, &target, |done, total| {
+        store.build_candidate_index_with_progress(&embedder, &target, |done, total| {
             if total == 1 && done == 0 && embedder.calls.load(Ordering::Relaxed) == 1 && !edited {
-                assert!(writer.put(&changed)?);
+                assert_eq!(writer.put_entry(&changed, "fixture", &changed.updated_at, false, Some(1), &[])?, 2);
                 edited = true;
             }
             Ok(())
@@ -166,8 +178,9 @@ fn candidate_checkpoint_cannot_publish_over_replaced_source() -> Result<()> {
         Some(1)
     );
     assert!(generation_records(&store, &target_key)?.is_empty());
+    assert_eq!(store.entry_record("source")?.unwrap().entry.content, changed.content);
     assert_eq!(
-        store.build_candidate_index_with_progress(&keys, &embedder, &target, |_, _| Ok(()))?,
+        store.build_candidate_index_with_progress(&embedder, &target, |_, _| Ok(()))?,
         1
     );
     assert_eq!(generation_records(&store, &target_key)?, ["source"]);
@@ -176,27 +189,26 @@ fn candidate_checkpoint_cannot_publish_over_replaced_source() -> Result<()> {
         [&target_key],
         |row| row.get(0),
     )?;
-    assert_eq!(actual_source, changed.ciphertext);
+    assert_eq!(actual_source, "2");
     Ok(())
 }
 
 #[test]
 fn candidate_cancellation_still_precedes_the_row_artifact_decode_error() -> Result<()> {
     let temporary = tempfile::tempdir()?;
-    let store = LocalStore::open(&temporary.path().join("db.sqlite"))?;
-    let keys = SessionKeys::from_urk([7; 32])?;
-    let memory = source(&keys, "source", "2026-11-22T00:00:00Z")?;
-    assert!(store.put(&memory)?);
+    let store = LocalStore::open_plaintext(&temporary.path().join("db.sqlite"))?;
+    let memory = source("source", "2026-11-22T00:00:00Z")?;
+    assert_eq!(store.put_entry(&memory, "fixture", &memory.updated_at, false, None, &[])?, 1);
     let target = profile("fixture-target", "target-r1")?;
     let target_key = profiles::generation_key_for_profile(&target)?;
     store.connection.execute(
         "INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES (?1,?2,?3,'invalid SQLite type')",
-        params![memory.id, target_key, memory.ciphertext],
+        params![memory.id, target_key, "1"],
     )?;
     let embedder = fixture(&target);
     let mut row_checkpoints = 0;
     let interrupted =
-        store.build_candidate_index_with_progress(&keys, &embedder, &target, |_, total| {
+        store.build_candidate_index_with_progress(&embedder, &target, |_, total| {
             if total == 1 {
                 row_checkpoints += 1;
                 if row_checkpoints == 2 {
@@ -210,7 +222,7 @@ fn candidate_cancellation_still_precedes_the_row_artifact_decode_error() -> Resu
         .context("candidate ignored cancellation")?;
     assert!(interrupted.downcast_ref::<FixtureCancelled>().is_some());
     let failed =
-        store.build_candidate_index_with_progress(&keys, &embedder, &target, |_, _| Ok(()));
+        store.build_candidate_index_with_progress(&embedder, &target, |_, _| Ok(()));
     let failed = failed.err().context("invalid artifact type accepted")?;
     assert!(matches!(
         failed.downcast_ref::<rusqlite::Error>(),
@@ -224,25 +236,23 @@ fn candidate_cancellation_still_precedes_the_row_artifact_decode_error() -> Resu
 fn candidate_observes_newly_published_artifact_after_progress_checkpoint() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("db.sqlite");
-    let store = LocalStore::open(&path)?;
-    let writer = LocalStore::open_existing(&path)?;
-    let keys = SessionKeys::from_urk([7; 32])?;
-    let memory = source(&keys, "source", "2026-11-22T00:00:00Z")?;
-    assert!(store.put(&memory)?);
+    let store = LocalStore::open_plaintext(&path)?;
+    let writer = LocalStore::open_plaintext(&path)?;
+    let memory = source("source", "2026-11-22T00:00:00Z")?;
+    assert_eq!(store.put_entry(&memory, "fixture", &memory.updated_at, false, None, &[])?, 1);
     let target = profile("fixture-target", "target-r1")?;
     let target_key = profiles::generation_key_for_profile(&target)?;
     let embedder = fixture(&target);
-    let opened = MemoryEngine::open(&keys, &memory)?;
-    let prepared = HashingEmbedder::new(32).prepare(&opened)?;
+    let prepared = HashingEmbedder::new(32).prepare(&memory)?;
     let mut row_checkpoints = 0;
     assert_eq!(
-        store.build_candidate_index_with_progress(&keys, &embedder, &target, |_, total| {
+        store.build_candidate_index_with_progress(&embedder, &target, |_, total| {
             if total == 1 {
                 row_checkpoints += 1;
                 if row_checkpoints == 2 {
                     writer.connection.execute(
                         "INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES (?1,?2,?3,?4)",
-                        params![memory.id, target_key, memory.ciphertext, prepared.artifact],
+                        params![memory.id, target_key, "1", prepared.artifact],
                     )?;
                 }
             }

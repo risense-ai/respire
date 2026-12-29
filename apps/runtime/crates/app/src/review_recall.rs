@@ -5,6 +5,7 @@ use super::*;
 pub struct AuthorizedRecallSource {
     view: View,
     has_metadata: bool,
+    memories: Vec<StoredMemory>,
 }
 
 impl AuthorizedRecallSource {
@@ -12,13 +13,13 @@ impl AuthorizedRecallSource {
         self.has_metadata
     }
     pub fn memories(&self) -> &[StoredMemory] {
-        &self.view.rows
+        &self.memories
     }
     pub fn snapshots(&self) -> &[crate::core_sdk::Snapshot] {
         &self.view.snapshots
     }
     pub fn entries(&self) -> impl Iterator<Item = &MemoryEntry> {
-        self.view.entries.values()
+        self.view.entries.values().map(|index| &self.view.rows[*index].entry)
     }
     pub fn memory_revision(&self) -> &str {
         &self.view.revision
@@ -35,19 +36,14 @@ impl ReviewService<'_> {
         let mut snapshots = Vec::new();
         let mut has_metadata = false;
         for row in snapshot.memories {
-            if row.deleted {
-                if row.user == self.owner {
-                    snapshots.push(crate::core_sdk::Snapshot::new(&row, None));
+            if row.memory.deleted {
+                if row.memory.user == self.owner {
+                    snapshots.push(crate::core_sdk::Snapshot::new(&row.memory, None));
                     rows.push(row);
                 }
                 continue;
             }
-            let entry = MemoryEngine::open(self.keys, &row)
-                .with_context(|| format!("decode recall source {}", row.id))?;
-            ensure!(
-                row.local_meta == entry.metadata,
-                "invalid_metadata: recall projection differs from encrypted payload"
-            );
+            let entry = &row.entry;
             has_metadata |= entry.metadata != respire_protocol::MemoryMeta::default()
                 || matches!(
                     entry.kind,
@@ -55,14 +51,16 @@ impl ReviewService<'_> {
                         | respire_protocol::Kind::Reflection
                         | respire_protocol::Kind::SelfNote
                 );
-            if row.user != self.owner {
+            if row.memory.user != self.owner {
                 continue;
             }
-            entries.insert(entry.id.clone(), entry.clone());
-            snapshots.push(crate::core_sdk::Snapshot::new(&row, Some(entry)));
+            entries.insert(entry.id.clone(), rows.len());
+            snapshots.push(crate::core_sdk::Snapshot::new(&row.memory, Some(entry.clone())));
             rows.push(row);
         }
+        let memories = rows.iter().map(|row| row.memory.clone()).collect();
         Ok(AuthorizedRecallSource {
+            memories,
             view: View {
                 revision: snapshot.memory_revision,
                 rows,

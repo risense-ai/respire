@@ -248,7 +248,6 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
     };
     let max_depth = active.iter().map(|m| depth(&m.id)).max().unwrap_or(0);
     // 6. Procedure template gaps: skill entries should read as a manual, not an essay.
-    //    Needs the body, so decryption is best-effort: a locked store reports `skipped` instead of failing audit.
     let skills: Vec<&&respire_app::StoredMemory> = active
         .iter()
         .filter(|m| m.local_kind == "skill")
@@ -261,36 +260,32 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
             m.local_kind != "skill" && m.local_recall_count >= skill::HOT_RECALL_THRESHOLD
         })
         .collect();
-    let bodies = if skills.is_empty() && hot_candidates.is_empty() {
-        None
-    } else {
-        build_session().ok()
-    };
+    let bodies: std::collections::HashMap<_, _> = store.active_entry_records(skills.iter()
+        .map(|row| row.id.as_str()).chain(hot_candidates.iter().map(|row| row.id.as_str())))?
+        .into_iter().map(|row| (row.entry.id.clone(), row.entry)).collect();
     let mut skill_gaps: Vec<(String, String, Vec<&'static str>)> = Vec::new();
     let mut hot_untyped: Vec<(String, String, i64)> = Vec::new();
-    if let Some(session) = &bodies {
-        for m in &skills {
-            if let Ok(full) = MemoryEngine::open(session, m) {
-                let missing = skill::missing_sections(&full.content);
-                if !missing.is_empty() {
-                    skill_gaps.push((m.id.clone(), m.local_title.clone(), missing));
-                }
-            }
-        }
-        for m in &hot_candidates {
-            if let Ok(full) = MemoryEngine::open(session, m) {
-                if skill::looks_operational(&full.content) {
-                    hot_untyped.push((
-                        m.id.clone(),
-                        m.local_title.clone(),
-                        m.local_recall_count,
-                    ));
-                }
+    for m in &skills {
+        if let Some(full) = bodies.get(&m.id) {
+            let missing = skill::missing_sections(&full.content);
+            if !missing.is_empty() {
+                skill_gaps.push((m.id.clone(), m.local_title.clone(), missing));
             }
         }
     }
-    let skill_gaps_skipped = !skills.is_empty() && bodies.is_none();
-    let hot_untyped_skipped = !hot_candidates.is_empty() && bodies.is_none();
+    for m in &hot_candidates {
+        if let Some(full) = bodies.get(&m.id) {
+            if skill::looks_operational(&full.content) {
+                hot_untyped.push((
+                    m.id.clone(),
+                    m.local_title.clone(),
+                    m.local_recall_count,
+                ));
+            }
+        }
+    }
+    let skill_gaps_skipped = false;
+    let hot_untyped_skipped = false;
     // 8. Procedures whose latest three runs all failed: doc says "keep it" but it is broken.
     let failing_skills = store.failing_skills(3)?;
 
@@ -393,11 +388,7 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
             } else {
                 OutputStatus::Warn
             },
-            if skill_gaps_skipped {
-                "skipped (locked)".to_owned()
-            } else {
-                skill_gaps.len().to_string()
-            },
+            skill_gaps.len().to_string(),
         ),
         OutputItem::new(
             "failing skills",
@@ -411,11 +402,7 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
         OutputItem::new(
             "hot untyped",
             OutputStatus::Ok,
-            if hot_untyped_skipped {
-                "skipped (locked)".to_owned()
-            } else {
-                hot_untyped.len().to_string()
-            },
+            hot_untyped.len().to_string(),
         ),
     ];
     items.extend(orphans.iter().map(|m| {
@@ -493,8 +480,13 @@ pub fn run_audit(json_flag: bool) -> Result<()> {
 }
 
 pub fn run_repack() -> Result<()> {
-    let session = build_session()?;
     let store = build_local()?;
+    if store.require_plaintext().is_ok() {
+        return Err(respire_app::input_error::InputError(
+            "repack repairs legacy ciphertext and is not applicable to plaintext libraries".into(),
+        ).into());
+    }
+    let session = build_session()?;
     let fixed = store.write_transaction(|| {
         let mut pending = Vec::new();
         for stored in store.all(true)? {
@@ -515,7 +507,7 @@ pub fn run_repack() -> Result<()> {
         }
         Ok(pending.len())
     })?;
-    auto_sync(&session, &store);
+    schedule_autosync();
     emit_result(ResultEnvelope::new(
         "repack",
         OutputStatus::Ok,

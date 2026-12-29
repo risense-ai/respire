@@ -67,15 +67,11 @@ fn seed(metadata: bool) -> Result<respire_app::MemoryEntry> {
         },
         ..Default::default()
     })?;
-    // Bind the synthetic row to the capture session owner, preserving LWW ordering.
+    // Bind the row to the capture session owner, preserving its captured version.
     entry.user = "test".into();
     entry.updated_at = app.store.edit_stamp(&entry.id)?;
-    anyhow::ensure!(
-        app.store.put(&respire_app::MemoryEngine::seal(
-            &app.keys, &NoPrepare, &entry, "test"
-        )?)?,
-        "fixture owner reseal was refused"
-    );
+    let previous = app.store.entry_record(&entry.id)?.context("fixture row")?;
+    app.store.put_entry(&entry, "test", &entry.updated_at, false, Some(previous.version), &[])?;
     app.store.meta_set("memory_metadata_v1_enabled", "0")?;
     Ok(entry)
 }
@@ -325,8 +321,7 @@ fn recall_scope_shares_sdk_time_and_stored_human_claim_is_not_authority() -> Res
         let _direct = DirectGuard::enter();
         let mut entry = seed(true)?;
         let store = crate::engine::build_local()?;
-        let keys = crate::engine::build_session()?;
-        let service = respire_app::review::ReviewService::new(&keys, &store, "test")?;
+        let service = respire_app::review::ReviewService::new(&store, "test")?;
         let source = service.recall_source()?;
         let query = respire_app::MemoryQuery::new("briefneedle").of_project("fixture-project");
         let settings = respire_app::feedback::query_settings(&store, &query, source.memories())?;
@@ -355,12 +350,8 @@ fn recall_scope_shares_sdk_time_and_stored_human_claim_is_not_authority() -> Res
         let _defer = respire_app::core_sdk::defer_indexing();
         entry.updated_at = store.edit_stamp(&entry.id)?;
         store.meta_set("memory_metadata_v1_enabled", "1")?;
-        anyhow::ensure!(
-            store.put(&respire_app::MemoryEngine::seal(
-                &keys, &NoPrepare, &entry, "test"
-            )?)?,
-            "self-report fixture reseal refused"
-        );
+        let previous = store.entry_record(&entry.id)?.context("self-report fixture")?;
+        store.put_entry(&entry, "test", &entry.updated_at, false, Some(previous.version), &[])?;
         store.meta_set("memory_metadata_v1_enabled", "0")?;
         let result = command(
             &[

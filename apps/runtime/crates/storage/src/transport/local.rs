@@ -45,6 +45,7 @@ mod model_switch_shadow;
 pub use model_switch_shadow::ModelSwitchArtifact;
 mod resident;
 pub use resident::MemorySourceChanged;
+pub use entries::LocalRecord;
 mod related;
 mod revision;
 pub use revision::read_memory_revision;
@@ -147,36 +148,45 @@ impl LocalStore {
         Self::open_with_model_default(path, || Ok(None))
     }
 
-    /// Explicit new-format library entry point. Legacy conversion is separate;
-    /// ordinary product startup keeps its encrypted writer until sync is ready.
+    /// Open a new or already verified plaintext library; legacy conversion is separate.
     pub fn open_plaintext(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-            respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
-        }
-        let mut store = Self {
-            connection: startup_schema::open_format(path, || Ok(None), true)?,
-            plaintext: true,
-        };
-        status_snapshot::observe(&mut store.connection);
-        invalidate_status_snapshot();
-        Ok(store)
+        Self::open_plaintext_with_model_default(path, || Ok(None))
+    }
+
+    pub fn open_plaintext_with_model_default(
+        path: &Path,
+        initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
+    ) -> Result<Self> {
+        Self::open_format(path, initial_model, true)
     }
 
     pub fn open_with_model_default(
         path: &Path,
         initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
     ) -> Result<Self> {
+        Self::open_format(path, initial_model, false)
+    }
+
+    fn open_format(path: &Path,
+        initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
+        plaintext: bool,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create data dir: {}", parent.display()))?;
             respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
         }
-        let mut store = Self { connection: startup_schema::open(path, initial_model)?, plaintext: false };
+        let mut store = Self { connection: startup_schema::open_format(path, initial_model, plaintext)?, plaintext };
         status_snapshot::observe(&mut store.connection);
         invalidate_status_snapshot();
-        store.maintain_sync_storage()?;
+        if !plaintext { store.maintain_sync_storage()?; }
         Ok(store)
+    }
+
+    pub fn require_plaintext(&self) -> Result<()> {
+        anyhow::ensure!(self.plaintext,
+            "legacy library requires verified plaintext conversion; original database unchanged");
+        Ok(())
     }
 
     /// Connect to a library already initialized by its runtime owner, without recovery writes.
@@ -187,7 +197,9 @@ impl LocalStore {
     /// A published device library is already initialized. Its caller holds
     /// the space ownership lock and supplies a scoped Core index root.
     pub fn open_existing_device_space(path: &Path) -> Result<Self> {
-        Self::open_existing_impl(path, Some(std::time::Duration::from_millis(150)))
+        let store = Self::open_existing_impl(path, Some(std::time::Duration::from_millis(150)))?;
+        store.require_plaintext()?;
+        Ok(store)
     }
 
     fn open_existing_impl(path: &Path, budget: Option<std::time::Duration>) -> Result<Self> {
@@ -204,7 +216,7 @@ impl LocalStore {
         .with_context(|| {
             format!("failed to open initialized local memory db: {}", path.display())
         })?;
-        schema_version::require_legacy_writer(&connection)?;
+        let plaintext = schema_version::require_supported(&connection)? == schema_version::PLAINTEXT;
         witness::register_witness_functions(&connection)?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         connection.busy_timeout(budget.unwrap_or(std::time::Duration::from_secs(30)))?;
@@ -212,7 +224,7 @@ impl LocalStore {
             .prepare("SELECT seq, op_id, state FROM sync_outbox LIMIT 0")
             .context("runtime library schema is not initialized")?;
         status_snapshot::observe(&mut connection);
-        Ok(Self { connection, plaintext: false })
+        Ok(Self { connection, plaintext })
     }
 
     /// Benchmark an initialized library without migrations or database writes.
@@ -249,16 +261,22 @@ impl LocalStore {
     /// Session refreshes must not replace pending local work, even with a newer
     /// source/import stamp. Keep the guard and write under the same write lock.
     /// Sync and ordinary user writes retain their existing LWW policy.
-    pub fn put_session_import(&self, memory: &StoredMemory) -> Result<bool> {
-        let immediate = self.connection.is_autocommit().then(||
-            rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
-        let protected: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND (dirty=1 OR deleted=1))",
-            params![memory.id], |row| row.get(0),
-        )?;
-        let wrote = if protected { false } else { self.put_inner(memory, true)? };
-        if let Some(immediate) = immediate { immediate.commit()?; }
-        Ok(wrote)
+    pub fn put_session_import(&self, entry: &respire_protocol::MemoryEntry,
+        expected_version: Option<i64>, artifact: &[u8]) -> Result<bool> {
+        self.write_transaction(|| {
+            let current: Option<(i64, bool, String)> = self.connection.query_row(
+                "SELECT local_version,dirty=1 OR deleted=1,updated_at FROM memories WHERE id=?1",
+                [&entry.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).optional()?;
+            if current.as_ref().map(|row| row.0) != expected_version { return Ok(false); }
+            if let Some((_, protected, stamp)) = current {
+                if protected || super::compare_timestamps(&stamp, &entry.updated_at)?.is_gt() {
+                    return Ok(false);
+                }
+            }
+            self.put_entry(entry, &entry.user, &entry.updated_at, false, expected_version, artifact)?;
+            Ok(true)
+        })
     }
 
     fn put_inner_policy(&self, memory: &StoredMemory, dirty: bool, authoritative: bool) -> Result<bool> {
@@ -303,10 +321,10 @@ impl LocalStore {
         }
         // Preserve legacy derived bytes only for an unchanged encrypted source.
         // New writers never provide or persist raw Core features.
-        let emb_blob = self.connection.query_row(
+        let emb_blob = if self.plaintext { None } else { self.connection.query_row(
             "SELECT embedding FROM memories WHERE id=?1 AND ciphertext=?2",
             params![memory.id, memory.ciphertext], |row| row.get::<_, Option<Vec<u8>>>(0),
-        ).optional()?.flatten();
+        ).optional()?.flatten() };
         memory.local_meta.validate()?;
         let (columns, placeholders, updates) = if entry.is_some() {
             (", content, emotion, supersedes, superseded_by, see_also, extras, payload_user, payload_updated_at, local_version",
@@ -395,6 +413,13 @@ impl LocalStore {
 
     /// Keep a compound local edit atomic, including any reads used to plan it.
     pub fn write_transaction<T>(&self, edit: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.connection.is_autocommit() {
+            self.connection.execute_batch("SAVEPOINT local_edit")?;
+            let result = edit();
+            if result.is_err() { self.connection.execute_batch("ROLLBACK TO local_edit")?; }
+            self.connection.execute_batch("RELEASE local_edit")?;
+            return result;
+        }
         let transaction = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         let result = edit()?;
         transaction.commit()?;
@@ -448,10 +473,10 @@ impl LocalStore {
     /// Called after cross-device sync — remote only syncs ciphertext; this machine recomputes vectors with its own model (frozen 2026-09-14).
     pub fn missing_embedding(&self) -> Result<Vec<StoredMemory>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
+            &format!("SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
                  kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
                  memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
-             FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source=memories.ciphertext AND a.model=?1)",
+             FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source={} AND a.model=?1)", self.index_source("memories")),
         )?;
         let rows = statement.query_map([self.active_generation_key()?], Self::row_to_memory)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()

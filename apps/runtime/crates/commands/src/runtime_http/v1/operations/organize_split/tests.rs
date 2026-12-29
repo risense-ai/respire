@@ -291,7 +291,7 @@ async fn check_commit_errors(app: &Router, scope: RestScope) -> Result<()> {
             .active_memory_exact(NODE)
             .map_err(|_| transport::unavailable())?
             .ok_or_else(writes::missing_memory)?;
-        assert_eq!(source.ciphertext, prepared.source.ciphertext);
+        assert_eq!(source.version, prepared.source.version);
         prepared.spec.items[1].kind = "context".into();
         let unadmitted = ctx.library.apply_split(
             ctx.store,
@@ -426,7 +426,7 @@ pub(in crate::runtime_http::v1::operations) async fn check_device_scope(
         let job = state::registry().begin(ctx.scope.clone(), "organize_split")?;
         assert!(job.start()?);
         let input = SplitRequest {
-            memory_id: prepared.source.id.clone(),
+            memory_id: prepared.source.entry.id.clone(),
             space_id: None,
         };
         job.fail_problem(

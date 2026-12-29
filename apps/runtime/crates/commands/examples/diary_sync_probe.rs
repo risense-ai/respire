@@ -114,7 +114,7 @@ fn main() -> Result<()> {
             prepared: prepared_tx,
             release: Mutex::new(release_rx),
         };
-        respire::diary::rebuild(&store, &keys, &provider, || Ok(()), |action| action())
+        respire::diary::rebuild(&store, &provider, || Ok(()), |action| action())
     });
     prepared_rx.recv_timeout(Duration::from_secs(120))?;
     eprintln!("diary sync probe: real M3 background artifact prepared; overlapping two-device writes and HTTP sync");
@@ -159,9 +159,9 @@ fn main() -> Result<()> {
                 && actual.modified_by == confirmed.modified_by,
             "confirmed diary regressed after sync/restart"
         );
-        respire::diary::rebuild(&b, &keys, &provider, || Ok(()), |action| action())?;
+        respire::diary::rebuild(&b, &provider, || Ok(()), |action| action())?;
         let result =
-            respire::diary::search(&b, &keys, "synthetic-confirmed-local-append", 5, 4000, true)?;
+            respire::diary::search(&b, "synthetic-confirmed-local-append", 5, 4000, true)?;
         anyhow::ensure!(
             result.semantic_ready && !result.items.is_empty(),
             "stable diary search failed after sync/index/restart"

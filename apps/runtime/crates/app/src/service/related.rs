@@ -1,14 +1,12 @@
-//! Explicit association edits share the existing encrypted local transaction.
-use super::{device_tag, resolve_prefix};
+//! Explicit association edits share the local entry transaction.
+use super::{device_tag, prepare_local_artifact, resolve_prefix};
 use crate::memory::search::Embedder;
-use crate::memory::{MemoryEngine, SessionKeys};
-use crate::transport::{local::LocalStore, MemoryTransport};
+use crate::transport::local::{LocalStore, LocalRecord};
 use crate::{MemoryEntry, StoredMemory};
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, HashSet};
 
 pub fn store_related<E: Embedder>(
-    keys: &SessionKeys,
     store: &LocalStore,
     embedder: &E,
     entry: &mut MemoryEntry,
@@ -21,30 +19,28 @@ pub fn store_related<E: Embedder>(
         "associations require important memory"
     );
     store.write_transaction(|| {
-        let all = store.all(false)?;
+        let all = store.entry_records(false)?;
+        let catalog: Vec<_> = all.iter().map(|row| row.memory.clone()).collect();
         ensure!(
-            !all.iter().any(|r| r.id == entry.id),
+            !all.iter().any(|r| r.entry.id == entry.id),
             "association replacement already exists"
         );
-        let mut edits = BTreeMap::<String, (&StoredMemory, MemoryEntry)>::new();
+        let mut edits = BTreeMap::<String, (&LocalRecord, MemoryEntry)>::new();
         if let Some(old) = supersedes {
-            let old = resolve_prefix(&all, old)?;
+            let old = resolve_prefix(&catalog, old)?;
             ensure!(old != entry.id, "cannot supersede itself");
             let row = all
                 .iter()
-                .find(|r| r.id == old)
+                .find(|r| r.entry.id == old)
                 .context("missing superseded memory")?;
-            let mut previous = MemoryEngine::open(keys, row)?;
+            let mut previous = row.entry.clone();
             if previous.importance != "important" {
                 return Err(crate::input_error::InputError("cannot supersede diary memory".into()).into());
             }
             ensure!(
                 !all.iter()
-                    .filter(|r| r.id != entry.id)
-                    .map(|r| MemoryEngine::open(keys, r))
-                    .collect::<Result<Vec<_>>>()?
-                    .iter()
-                    .any(|e| e.supersedes == old),
+                    .filter(|r| r.entry.id != entry.id)
+                    .any(|r| r.entry.supersedes == old),
                 "memory already has an active replacement"
             );
             let mut cursor = previous.supersedes.clone();
@@ -54,10 +50,10 @@ pub fn store_related<E: Embedder>(
                     cursor != entry.id && visited.insert(cursor.clone()),
                     "supersedes chain contains a cycle"
                 );
-                let Some(row) = all.iter().find(|r| r.id == cursor) else {
+                let Some(row) = all.iter().find(|r| r.entry.id == cursor) else {
                     break;
                 };
-                cursor = MemoryEngine::open(keys, row)?.supersedes;
+                cursor = row.entry.clone().supersedes;
             }
             entry.supersedes = old.clone();
             previous.superseded_by = entry.id.clone();
@@ -65,17 +61,17 @@ pub fn store_related<E: Embedder>(
         }
         let mut linked = std::collections::BTreeSet::new();
         for id in see_also {
-            let full = resolve_prefix(&all, id)?;
+            let full = resolve_prefix(&catalog, id)?;
             ensure!(full != entry.id, "cannot link itself");
             if !linked.insert(full.clone()) {
                 continue;
             }
             let row = all
                 .iter()
-                .find(|r| r.id == full)
+                .find(|r| r.entry.id == full)
                 .context("missing association target")?;
             if !edits.contains_key(&full) {
-                edits.insert(full.clone(), (row, MemoryEngine::open(keys, row)?));
+                edits.insert(full.clone(), (row, row.entry.clone()));
             }
             let (_, other) = edits.get_mut(&full).context("missing association edit")?;
             if other.importance != "important" {
@@ -87,21 +83,18 @@ pub fn store_related<E: Embedder>(
         }
         entry.see_also = linked.into_iter().collect();
         crate::metadata_gate::ensure_write(store, entry)?;
-        crate::metadata_gate::ensure_sources(keys, store, entry)?;
+        crate::metadata_gate::ensure_sources(store, entry)?;
         for (_, other) in edits.values() { crate::metadata_gate::ensure_write(store, other)?; }
-        let sealed = MemoryEngine::seal(keys, embedder, entry, &entry.user)?;
-        ensure!(store.put(&sealed)?, "association entry was not saved");
+        let artifact = prepare_local_artifact(embedder, entry)?;
+        store.put_entry(entry, &entry.user, &entry.updated_at, false, None, &artifact)?;
         for (id, (row, other)) in edits {
-            let stamp = store.edit_stamp(&id)?;
-            let updated = MemoryEngine::reseal_edges(keys, row, &stamp, |p| {
-                p.supersedes = other.supersedes;
-                p.superseded_by = other.superseded_by;
-                p.see_also = other.see_also;
-                p.modified_by = device_tag();
-            })?;
-            ensure!(store.put(&updated)?, "association target changed: {id}");
+            let mut updated = other;
+            updated.updated_at = store.edit_stamp(&id)?;
+            updated.modified_by = device_tag();
+            store.put_entry(&updated, &row.memory.user, &updated.updated_at, false,
+                Some(row.version), &row.memory.local_artifact)?;
         }
-        Ok(sealed)
+        Ok(store.entry_record(&entry.id)?.context("association entry missing")?.memory)
     })
 }
 

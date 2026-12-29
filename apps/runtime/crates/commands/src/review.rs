@@ -133,7 +133,7 @@ fn invoke(args: &ReviewArgs) -> Result<Value> {
     let (keys, owner) = crate::engine::build_session_with_owner()?;
     let owner = owner.unwrap_or_else(|| "local".to_owned());
     let store = crate::engine::build_local()?;
-    let service = ReviewService::new(&keys, &store, &owner)?;
+    let service = ReviewService::new(&store, &owner)?;
     let now = respire_app::review::now();
     let scope = respire_app::memory::model::Scope {
         project: args.project.clone(),

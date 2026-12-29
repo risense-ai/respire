@@ -17,7 +17,7 @@ mod diagnostics;
 pub(crate) fn record_show_read_evidence(
     store: &respire_app::transport::local::LocalStore,
     account: &str,
-    row: &respire_app::StoredMemory,
+    row: &respire_app::transport::local::LocalRecord,
     review_session: Option<&str>,
 ) {
     writes::memory_review_gate::record_show_read_evidence(store, account, row, review_session);

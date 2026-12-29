@@ -6,10 +6,10 @@
             if brief { recall_select::require_metadata(true,render_min_score)?; }
             if render_budget.is_some() { recall_select::require_render_budget(render_min_score)?; }
             let recall_generation = rpc::sync_generation();
-            let (session,owner) = build_session_with_owner()?;
+            let owner = build_session_with_owner()?.1;
             let owner=owner.unwrap_or_else(||"local".to_owned());
             let store = build_local()?;
-            let review=respire_app::review::ReviewService::new(&session,&store,&owner)?;
+            let review=respire_app::review::ReviewService::new(&store,&owner)?;
             let source=review.recall_source()?;
             let metadata_aware=brief || source.has_metadata();
             // Dynamic blocks from new records need complete qualified variants.
@@ -19,10 +19,10 @@
             let (candidates,index_pending,resident)=if metadata_aware {
                 let rows:Vec<_>=source.memories().iter().filter(|row|!row.deleted).cloned().collect();
                 let pending=rows.iter().filter(|row|row.local_artifact.is_empty()).count();
-                let lease=respire_app::resident::recall_authorized_lease(&session,&store,&owner,&source)?;
+                let lease=respire_app::resident::recall_authorized_lease(&store,&owner,&source)?;
                 (Arc::new(rows),pending,Some(lease))
             } else {
-                let (rows,pending,lease)=respire_app::resident::recall_catalog(&session,&store)?;
+                let (rows,pending,lease)=respire_app::resident::recall_catalog(&store)?;
                 (rows,pending,Some(lease))
             };
             let _resident_scope=resident.as_ref().map(|lease|lease.enter());
@@ -52,7 +52,7 @@
             let (mut ranked, recall_mode, selection_fallback, routing, retrieval, budget) = if metadata_aware {
                 recall_select::recall_metadata(&review,&source,embedder!(),&q,&store,render_budget,render_min_score,&intent,None)?
             } else {
-                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(&session, embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent)?;
+                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent)?;
                 (ranked,recall_mode,selection_fallback,routing,retrieval,budget.map(serde_json::to_value).transpose()?)
             };
             // Procedural-memory routing (P1/P2): a how-to question gets a second,
@@ -75,7 +75,6 @@
                 let mut q_skill = q.clone().of_kind(Kind::Skill);
                 q_skill.limit = limit;
                 let (skills, _, _, _, _, _) = recall_select::recall_with_mode(
-                    &session,
                     embedder!(),
                     &candidates,
                     &q_skill,
@@ -121,7 +120,7 @@
             } else if no_related {
                 Default::default()
             } else { respire_app::core_sdk::execute("related_business",serde_json::json!({
-                "model":embedder!().model_name(), "snapshots":respire_app::memory::engine::snapshots(&session,&candidates)?,
+                "model":embedder!().model_name(), "snapshots":[],
                 "query":q,"ids":hit_ids,"pairs":store.recall_pairs(&hit_ids)?
             }))? };
             let query_log_id=if respire_app::service::workspace_mode()=="normal" {Some(uuid::Uuid::new_v4().to_string())}else{None};

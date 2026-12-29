@@ -164,6 +164,8 @@ fn execute(args: Vec<String>) -> anyhow::Result<Captured> {
         Some(
             Command::Remember { .. }
                 | Command::Update { .. }
+                | Command::Retitle { .. }
+                | Command::RetitleMany { .. }
                 | Command::Import { .. }
                 | Command::Attach { .. }
                 | Command::Restore { .. }

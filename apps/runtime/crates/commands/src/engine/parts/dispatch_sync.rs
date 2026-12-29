@@ -15,7 +15,7 @@
                 purged = n;
                 if n > 0 {
                     // Maintenance creates later operations; never extend the caller's upload boundary.
-                    schedule_autosync(&session, &local);
+                    schedule_autosync();
                     stats.pending = sync_phase(|| local.sync_counts())?.0;
                 }
             }

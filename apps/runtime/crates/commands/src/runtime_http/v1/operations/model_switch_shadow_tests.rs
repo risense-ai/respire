@@ -1,16 +1,10 @@
 use super::super::super::super::{rest_dispatch, transport};
 use super::*;
 use crate::rpc_serve::{self, ModelSwitchReservation};
-use respire_app::{core_sdk::profiles, diary, MemoryEngine, MemoryTransport};
+use respire_app::{core_sdk::profiles, diary};
 use std::time::Duration;
 
-pub(super) static LARGE_LIBRARY_KEYS: std::sync::OnceLock<respire_app::SessionKeys> =
-    std::sync::OnceLock::new();
-
 fn seed_large_library(store: &LocalStore) -> Result<()> {
-    let keys = LARGE_LIBRARY_KEYS
-        .get()
-        .context("large library fixture keys")?;
     store.write_transaction(|| {
         for index in 0..513 {
             let entry = super::super::super::super::writes::new_entry(
@@ -18,11 +12,7 @@ fn seed_large_library(store: &LocalStore) -> Result<()> {
                 format!("Shadow fixture {index}"),
                 "Checkpoint coverage".to_owned(),
             );
-            assert!(store.put(&MemoryEngine::seal_for_indexing(
-                keys,
-                &entry,
-                "sse-fixture"
-            )?)?);
+            store.put_entry(&entry, "sse-fixture", &entry.updated_at, false, None, &[])?;
         }
         Ok(())
     })

@@ -184,17 +184,13 @@ pub fn portrait_material_from_store(store: &LocalStore, limit: usize) -> Result<
 
 pub fn tree_material_from_store(
     store: &LocalStore,
-    keys: &SessionKeys,
     prefix: &str,
 ) -> Result<TreeMaterial> {
     let all = store.all(false)?;
     let root_id = resolve_prefix(&all, prefix)?;
     let members = subtree_members(&all, &root_id);
-    let mut entries: Vec<MemoryEntry> = all
-        .iter()
-        .filter(|m| members.contains(&m.id))
-        .filter_map(|s| MemoryEngine::open(keys, s).ok())
-        .collect();
+    let mut entries: Vec<_> = store.active_entry_records(members.iter().map(String::as_str))?
+        .into_iter().map(|record| record.entry).collect();
     entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let mut md = String::new();
     md.push_str("# rsrs subtree material\n\n");

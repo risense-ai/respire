@@ -1,22 +1,20 @@
-//! Seal converted entries and import them through the runtime store.
+//! Prepare converted entries and import them through the shared local writer.
 //!
 //! Extract is a raw ingester: it does not judge or place memories. Entries land
 //! exactly as the converter wrote them (roots unless `--parent` was given), and a
 //! later AI-driven tidy attaches them. Mirrors `service::import_json`'s write
-//! path (seal each entry with BGE, batch import, one auto-sync) with a per-entry
+//! path (prepare each entry with BGE, batch import, one auto-sync) with a per-entry
 //! progress callback.
 
 use std::collections::HashMap;
 
 use anyhow::Result;
 
-use crate::memory::model::{MemoryEntry, StoredMemory};
+use crate::memory::model::MemoryEntry;
 use crate::memory::search::Embedder;
-use crate::memory::MemoryEngine;
 use crate::service::App;
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
-use crate::SessionKeys;
 
 /// Entries written per committed chunk, so a long import yields the SQLite write
 /// lock periodically instead of holding it for the whole batch.
@@ -29,13 +27,13 @@ pub struct ImportOutcome {
     pub completed: Vec<bool>,
 }
 
-/// Seal every entry, then import them in committed chunks, then auto-sync once.
+/// Prepare every entry, then import them in committed chunks, then auto-sync once.
 ///
 /// `parent_spec` (id / 8-char prefix / tree or anchor title) is an optional
 /// pre-attach: when non-empty it is resolved and applied to entries that have no
 /// parent. When empty, entries stay as-is (roots) for a later tidy.
 ///
-/// `progress(done, total)` runs as each entry is sealed (the slow embedding step,
+/// `progress(done, total)` runs as each entry is prepared (the slow embedding step,
 /// performed with no database lock held) and the count is reused for the writes.
 /// `on_commit(start, completed)` runs after each chunk commits, so the caller can
 /// persist its import cursor between chunks — a failure then resumes from the last
@@ -67,11 +65,10 @@ where
     })
 }
 
-/// Store-scoped session import supporting optional deferred-index sealing (`embedder: None`)
+/// Store-scoped session import supporting deferred indexing (`embedder: None`)
 /// and a pre-write admission check.
 pub fn import_entries_into_store<F, G, A, H, E>(
     store: &LocalStore,
-    keys: &SessionKeys,
     embedder: Option<&E>,
     entries: &mut [MemoryEntry],
     parent_spec: &str,
@@ -103,34 +100,37 @@ where
             }
         }
     }
-    // Phase 1: seal every entry with no database write, so the slow embedding does
+    // Phase 1: prepare every entry with no database write, so the slow embedding does
     // not hold the SQLite write lock.
-    let existing: HashMap<String, StoredMemory> = store
-        .all(true)?
-        .into_iter()
-        .map(|memory| (memory.id.clone(), memory))
-        .collect();
+    let mut existing = HashMap::new();
+    for entry in entries.iter() {
+        if !existing.contains_key(&entry.id) {
+            existing.insert(entry.id.clone(), store.entry_record(&entry.id)?);
+        }
+    }
     let total = entries.len();
     let mut completed = vec![false; total];
-    let mut sealed: Vec<Option<StoredMemory>> = Vec::with_capacity(total);
+    let mut prepared = Vec::with_capacity(total);
     for (index, entry) in entries.iter_mut().enumerate() {
-        if let Some(previous) = existing.get(&entry.id) {
-            if previous.deleted {
+        let previous = existing.get(&entry.id).and_then(Option::as_ref);
+        if let Some(previous) = previous {
+            if previous.memory.deleted {
                 completed[index] = true;
-                sealed.push(None);
+                prepared.push(None);
                 progress(index + 1, total);
                 continue;
             }
             if entry.parent_id.is_empty() {
-                entry.parent_id = previous.local_parent_id.clone();
+                entry.parent_id = previous.entry.parent_id.clone();
             }
-            entry.title = previous.local_title.clone();
+            entry.title = previous.entry.title.clone();
         }
-        let stored = match embedder {
-            Some(e) => MemoryEngine::seal(keys, e, entry, &entry.user)?,
-            None => MemoryEngine::seal_for_indexing(keys, entry, &entry.user)?,
+        crate::metadata_gate::ensure_write(store, entry)?;
+        let artifact = match embedder {
+            Some(e) => crate::service::prepare_local_artifact(e, entry)?,
+            None => Vec::new(),
         };
-        sealed.push(Some(stored));
+        prepared.push(Some((previous.map(|record| record.version), artifact)));
         progress(index + 1, total);
     }
     if !admit() {
@@ -146,9 +146,9 @@ where
             let end = (start + IMPORT_CHUNK).min(total);
             let flags = store.write_transaction(|| {
                 let mut flags = vec![false; end - start];
-                for (offset, plan) in sealed[start..end].iter().enumerate() {
-                    if let Some(stored) = plan {
-                        flags[offset] = store.put_session_import(stored)?;
+                for (offset, plan) in prepared[start..end].iter().enumerate() {
+                    if let Some((version, artifact)) = plan {
+                        flags[offset] = store.put_session_import(&entries[start + offset], *version, artifact)?;
                     }
                 }
                 Ok(flags)
@@ -191,7 +191,6 @@ where
 {
     import_entries_into_store(
         &app.store,
-        &app.keys,
         Some(&app.embedder),
         entries,
         parent_spec,
@@ -212,7 +211,7 @@ mod tests {
         let isolate = crate::test_lock::Isolate::new()?;
         let app = App {
             keys: crate::memory::SessionKeys::from_urk([7; 32])?,
-            store: crate::transport::local::LocalStore::open(&isolate.path().join("fixture.db"))?,
+            store: crate::transport::local::LocalStore::open_plaintext(&isolate.path().join("fixture.db"))?,
             embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
         };
         let entries = (0..count)
@@ -425,17 +424,13 @@ mod tests {
     }
 
     fn edit_fixture_body(app: &App, id: &str) -> Result<String> {
-        let stored = app
-            .store
-            .all(true)?
-            .into_iter()
-            .find(|row| row.id == id)
+        let stored = app.store.entry_record(id)?
             .ok_or_else(|| anyhow::anyhow!("fixture row missing"))?;
-        let mut entry = MemoryEngine::open(&app.keys, &stored)?;
+        let mut entry = stored.entry;
         entry.content = "synthetic unsynced user edit".into();
         entry.updated_at = app.store.edit_stamp(id)?;
-        let edited = MemoryEngine::seal(&app.keys, &app.embedder, &entry, &entry.user)?;
-        assert!(app.store.put(&edited)?);
+        let artifact = app.embedder.prepare(&entry)?.artifact;
+        app.store.put_entry(&entry, &entry.user, &entry.updated_at, false, Some(stored.version), &artifact)?;
         Ok(entry.updated_at)
     }
 
@@ -479,7 +474,7 @@ mod tests {
             assert_eq!(flags, vec![false]);
             let stored = app.store.all(true)?;
             assert_eq!(
-                MemoryEngine::open(&app.keys, &stored[0])?.content,
+                app.store.entry_record(&stored[0].id)?.unwrap().entry.content,
                 "synthetic unsynced user edit"
             );
             // After synchronization clears the pending edit, explicit/source
@@ -494,7 +489,7 @@ mod tests {
             assert_eq!(accepted.completed, vec![true]);
             let stored = app.store.all(true)?;
             assert_eq!(
-                MemoryEngine::open(&app.keys, &stored[0])?.content,
+                app.store.entry_record(&stored[0].id)?.unwrap().entry.content,
                 "synthetic refreshed source body"
             );
         }
@@ -525,7 +520,7 @@ mod tests {
         assert_eq!(outcome.completed, vec![false]);
         let stored = app.store.all(true)?;
         assert_eq!(
-            MemoryEngine::open(&app.keys, &stored[0])?.content,
+            app.store.entry_record(&stored[0].id)?.unwrap().entry.content,
             "synthetic unsynced user edit"
         );
         Ok(())
@@ -536,7 +531,6 @@ mod tests {
         let (_isolate, app, mut entries) = fixture(1)?;
         let denied = import_entries_into_store(
             &app.store,
-            &app.keys,
             None::<&crate::core_sdk::search::HashingEmbedder>,
             &mut entries,
             "",
@@ -551,7 +545,6 @@ mod tests {
         let mut any_committed = false;
         let err = import_entries_into_store(
             &app.store,
-            &app.keys,
             None::<&crate::core_sdk::search::HashingEmbedder>,
             &mut entries,
             "",
@@ -564,6 +557,14 @@ mod tests {
         );
         assert!(err.is_err());
         assert!(any_committed);
+        assert_eq!(app.store.all(true)?.len(), 1);
+        entries[0].id = "invalid-hypothesis".into();
+        entries[0].kind = crate::Kind::Hypothesis;
+        entries[0].metadata.memory_contract = 0;
+        assert!(import_entries_into_store(
+            &app.store, None::<&crate::core_sdk::search::HashingEmbedder>, &mut entries, "",
+            |_, _| {}, |_, _| Ok(()), || true, || panic!("invalid entry committed"),
+        ).is_err());
         assert_eq!(app.store.all(true)?.len(), 1);
         Ok(())
     }

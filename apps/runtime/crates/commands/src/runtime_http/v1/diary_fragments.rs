@@ -65,10 +65,9 @@ async fn search(
     {
         return Err(transport::invalid());
     }
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
         ctx.with_memory_store(space, |store, local| {
-            let result = respire_app::diary::search(store, &keys, &text, limit, max_chars, hybrid)
+            let result = respire_app::diary::search(store, &text, limit, max_chars, hybrid)
                 .map_err(writes::write_failure)?;
             if !local && result.pending_fragments > 0 {
                 respire_app::service::notify_index();
@@ -97,11 +96,10 @@ async fn fragment(
     if !query.is_empty() || neighbors > 1 || !(512..=12000).contains(&max_chars) {
         return Err(transport::invalid());
     }
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
         ctx.with_memory_store(space, |store, _| {
             respire_app::diary::read_fragment(
-                store, &keys, &source, &fragment, neighbors, max_chars,
+                store, &source, &fragment, neighbors, max_chars,
             )
             .map_err(|error| {
                 if error.is::<respire_app::diary::FragmentSourceChanged>() {

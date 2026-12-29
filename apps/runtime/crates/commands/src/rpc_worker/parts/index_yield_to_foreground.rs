@@ -156,7 +156,7 @@ pub fn index_loop_inner() -> Result<()> {
             let embedder = respire_app::memory::bge::BgeEmbedder::load_model(&model)?;
             while pending {
                 let rebuilt =
-                    store.rebuild_index_with_progress(&keys, &embedder, &model, |done, total| {
+                    store.rebuild_index_with_progress(&embedder, &model, |done, total| {
                         index_yield_to_foreground(generation)?;
                         crate::model_progress::update(
                             "index",
@@ -192,9 +192,7 @@ pub fn index_loop_inner() -> Result<()> {
             let repair_token = diary_repair.or_else(respire_app::diary::deep_repair_token);
             if let Some(token) = repair_token {
                 respire_app::diary::rebuild_with_progress(
-                    &store,
-                    &keys,
-                    &embedder,
+                    &store, &embedder,
                     || {
                         index_yield_to_foreground(generation)?;
                         crate::model_progress::check()
@@ -212,9 +210,7 @@ pub fn index_loop_inner() -> Result<()> {
                 respire_app::diary::mark_deep_repair_completed(token);
             } else if diary_pending || respire_app::diary::index_missing(&store)? {
                 respire_app::diary::rebuild_incremental_with_progress(
-                    &store,
-                    &keys,
-                    &embedder,
+                    &store, &embedder,
                     || {
                         index_yield_to_foreground(generation)?;
                         crate::model_progress::check()

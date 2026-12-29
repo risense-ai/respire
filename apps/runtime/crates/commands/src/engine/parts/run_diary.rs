@@ -55,11 +55,12 @@ pub fn run_diary(
         })
         .collect();
     if let Some(needle) = &needle {
-        let keys = build_session()?;
+        let mut bodies: std::collections::HashMap<_, _> = store.active_entry_records(
+            all.iter().map(|row| row.id.as_str()))?.into_iter()
+            .map(|row| (row.entry.id.clone(), row.entry)).collect();
         let mut matched = Vec::new();
         for mut memory in all {
-            let entry = MemoryEngine::open(&keys, &memory)
-                .with_context(|| format!("cannot decode diary entry {}", memory.id))?;
+            let Some(entry) = bodies.remove(&memory.id) else { continue; };
             let lowered = entry.content.to_lowercase();
             let position = lowered.find(needle);
             if position.is_some() || entry.title.to_lowercase().contains(needle) {
@@ -217,7 +218,7 @@ pub fn run_taxonomy(list: bool, ensure: Option<&str>) -> Result<()> {
                 )?;
                 built.push((name.to_owned(), rid));
             }
-            auto_sync(&app.keys, &app.store);
+            schedule_autosync();
             let mut result = ResultEnvelope::new(
                 "taxonomy",
                 OutputStatus::Ok,
@@ -332,9 +333,10 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         parent_id: String::new(),
         importance: "important".to_owned(),
     };
-    let stored = MemoryEngine::seal(&app.keys, &app.embedder, &entry, &entry.user)?;
-    app.store.put(&stored)?;
-    auto_sync(&app.keys, &app.store);
+    let previous = app.store.entry_record(&entry.id)?.map(|row| row.version);
+    let artifact = respire_app::service::prepare_local_artifact(&*app.embedder, &entry)?;
+    app.store.put_entry(&entry, &entry.user, &entry.updated_at, false, previous, &artifact)?;
+    schedule_autosync();
     let mut result = ResultEnvelope::new(
         "root-create",
         OutputStatus::Ok,
@@ -373,15 +375,15 @@ pub fn run_tree_cure(
             }),
         )?;
         app.store.write_transaction(|| {
-            let current = app.store.all(false)?;
+            let current = app.store.active_entry_records(report.suggests.iter()
+                .map(|suggestion| suggestion.orphan.id.as_str()))?;
             for suggestion in &report.suggests {
-                let row = current.iter().find(|row| row.id == suggestion.orphan.id)
+                let row = current.iter().find(|row| row.entry.id == suggestion.orphan.id)
                     .ok_or_else(|| anyhow!("tree-cure memory disappeared: {}", suggestion.orphan.id))?;
-                respire_app::metadata_gate::ensure_write(&app.store, &MemoryEngine::open(&app.keys, row)?)?;
+                respire_app::metadata_gate::ensure_write(&app.store, &row.entry)?;
             }
             for suggestion in &report.suggests {
                 respire_app::service::reparent(
-                    &app.keys,
                     &app.store,
                     &suggestion.orphan.id,
                     &suggestion.target.id,
@@ -390,7 +392,7 @@ pub fn run_tree_cure(
             Ok(())
         })?;
         if !report.suggests.is_empty() {
-            auto_sync(&app.keys, &app.store);
+            schedule_autosync();
         }
         let items = report
             .suggests

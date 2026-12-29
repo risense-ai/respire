@@ -100,13 +100,12 @@ macro_rules! dispatch_light {
         Some(command @ Command::Extract { .. }) => return run_extract_command(command),
         Some(Command::DiarySearch { query, limit, max_chars, mode }) => {
             let store = build_local()?;
-            let keys = build_session()?;
-            let result = respire_app::diary::search(&store, &keys, query, *limit, *max_chars, mode == "hybrid")?;
+            let result = respire_app::diary::search(&store, query, *limit, *max_chars, mode == "hybrid")?;
             if result.pending_fragments > 0 { respire_app::service::notify_index(); }
             return emit_diary_fragments("diary-search", result);
         }
         Some(Command::DiaryFragment { source_id, fragment_id, neighbors, max_chars }) => {
-            let result = respire_app::diary::read_fragment(&build_local()?, &build_session()?, source_id, fragment_id, *neighbors, *max_chars)?;
+            let result = respire_app::diary::read_fragment(&build_local()?, source_id, fragment_id, *neighbors, *max_chars)?;
             return emit_diary_fragments("diary-fragment", result);
         }
         Some(Command::Diary {
@@ -294,10 +293,8 @@ macro_rules! dispatch_light {
                         .ok_or_else(|| anyhow::anyhow!("another model operation is running"))?;
                     let store = build_local()?;
                     anyhow::ensure!(store.retrieval_model()? == *model,"legacy model activate cannot change a profile selection; use model switch m3");
-                    let keys = build_session()?;
                     let embedder = BgeEmbedder::load_model(model)?;
                     let count = store.rebuild_index_with_progress(
-                        &keys,
                         &embedder,
                         model,
                         |done, total| {

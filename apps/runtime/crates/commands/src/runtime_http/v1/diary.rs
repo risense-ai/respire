@@ -94,7 +94,7 @@ fn append(
     let (id, title) = crate::engine::diary_track_identity(&user, date);
     let rows = store.active_diary_tracks(&id, &title)?;
     let tracks = crate::engine::select_diary_tracks(&rows, &id, &title, |row| {
-        let author = ctx.library.open_memory(row)?.user;
+        let author = row.entry.clone().user;
         Ok(author == user || author == ctx.scope.account)
     })?;
     let Some((primary, duplicates)) = tracks.split_first() else {
@@ -105,11 +105,11 @@ fn append(
         ctx.library.create_memory_with_admission(store, &entry, admit)?;
         return Ok(entry);
     };
-    let mut entry = ctx.library.open_memory(primary)?;
+    let mut entry = primary.entry.clone();
     let marker = format!("{}\n", crate::engine::diary_track_marker(date));
     let mut merged = String::new();
     for row in &tracks {
-        let previous = ctx.library.open_memory(row)?;
+        let previous = row.entry.clone();
         let body = previous
             .content
             .strip_prefix(&marker)

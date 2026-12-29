@@ -1,6 +1,51 @@
+    #[test]
+    fn required_source_walk_reads_only_reachable_rows() -> anyhow::Result<()> {
+        let root = "00000000-0000-4000-8000-000000000001";
+        let first = "00000000-0000-4000-8000-000000000002";
+        let second = "00000000-0000-4000-8000-000000000003";
+        let poison = "00000000-0000-4000-8000-000000000004";
+        let reference = |id: &str, required| serde_json::json!({"id":id,"revision":format!("sha256:{}", "0".repeat(64)),"required":required});
+        for count in [500, 5000] {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("sources.db");
+            let store = LocalStore::open_plaintext(&path)?;
+            store.meta_set("memory_metadata_v1_enabled", "1")?;
+            let db = rusqlite::Connection::open(&path)?;
+            crate::transport::local::register_witness_functions(&db)?;
+            let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT source_refs FROM memories WHERE id=?1 AND deleted=0", [first], |row| row.get(3))?;
+            assert!(plan.contains("USING INDEX sqlite_autoindex_memories_1"));
+            eprintln!("source lookup plan: {plan}");
+            db.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+                INSERT INTO memories(id,source_refs,content,tags,dirty)
+                SELECT printf('unrelated-%06d',x),'invalid unrelated JSON','','[]',0 FROM n", [count])?;
+            for (id, refs) in [(first, serde_json::to_string(&vec![reference(second, true)])?),
+                (second, "[]".to_owned()), (poison, "invalid optional JSON".to_owned())] {
+                db.execute("INSERT INTO memories(id,source_refs,content,tags,dirty) VALUES(?1,?2,'','[]',0)",
+                    rusqlite::params![id, refs])?;
+            }
+            let entry: MemoryEntry = serde_json::from_value(serde_json::json!({
+                "id":root,"kind":"Context","tags":[],"title":"Graph fixture","content":"Candidate",
+                "user":"owner","computer":"","project":"","parent_id":"","emotion":-1,
+                "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z",
+                "memory_contract":1,"summary":"Graph fixture",
+                "source_refs":[reference(first,true),reference(second,true),reference(poison,false)]
+            }))?;
+            eprintln!("graph fixture unrelated={count}: acyclic");
+            crate::metadata_gate::ensure_sources(&store, &entry)?;
+            db.execute("UPDATE memories SET source_refs=?1 WHERE id=?2",
+                rusqlite::params![serde_json::to_string(&vec![reference(root, true)])?, second])?;
+            eprintln!("graph fixture unrelated={count}: cycle");
+            assert!(crate::metadata_gate::ensure_sources(&store, &entry).unwrap_err().to_string().contains("required source cycle"));
+            db.execute("UPDATE memories SET source_refs='invalid required JSON' WHERE id=?1", [second])?;
+            eprintln!("graph fixture unrelated={count}: malformed required source");
+            assert!(crate::metadata_gate::ensure_sources(&store, &entry).is_err());
+        }
+        Ok(())
+    }
+
     fn test_app(dir: &std::path::Path) -> anyhow::Result<App> {
         let keys = crate::memory::SessionKeys::from_urk([7u8; 32])?;
-        let store = LocalStore::open(&dir.join("t.db"))?;
+        let store = LocalStore::open_plaintext(&dir.join("t.db"))?;
         Ok(App {
             keys,
             store,
@@ -18,6 +63,12 @@
         }
     }
 
+    fn receive_unindexed(app: &App, entry: &MemoryEntry) -> Result<()> {
+        let wire = MemoryEngine::seal_for_indexing(&app.keys, entry, "fixture")?;
+        app.store.apply_legacy(&app.keys, vec![wire], 42)?;
+        Ok(())
+    }
+
     #[test]
     fn recall_keeps_indexed_memories_available_during_sync() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -29,10 +80,7 @@
         let mut incoming = app.create(&important("incoming", "rust memory"))?;
         incoming.updated_at = "2099-01-01T00:00:00Z".into();
         incoming.content = "synchronized rust memory".into();
-        let mut source = MemoryEngine::seal(&app.keys,
-            &crate::memory::search::HashingEmbedder::default(), &incoming, "fixture")?;
-        source.local_artifact.clear();
-        app.store.put_synced(&source)?;
+        receive_unindexed(&app, &incoming)?;
         let (ready, pending) = recall_candidates(&app.store)?;
         assert_eq!(pending, 1);
         assert_eq!(ready.len(), 1);
@@ -41,7 +89,7 @@
         assert!(hits.iter().any(|hit| hit.entry.id == indexed.id));
         assert!(hits.iter().all(|hit| hit.entry.id != incoming.id));
         assert_eq!(app.store.rebuild_index_with_progress(
-            &app.keys, &crate::memory::search::HashingEmbedder::default(), "m3", |_, _| Ok(())
+            &crate::memory::search::HashingEmbedder::default(), app.embedder.model_name(), |_, _| Ok(())
         )?, 1);
         let (ready, pending) = recall_candidates(&app.store)?;
         assert_eq!(ready.len(), 2);
@@ -55,15 +103,12 @@
         let app = test_app(dir.path())?;
         let mut memory = app.create(&important("source", "rust memory"))?;
         memory.updated_at = "2099-01-01T00:00:00Z".into();
-        let mut source = MemoryEngine::seal(&app.keys,
-            &crate::memory::search::HashingEmbedder::default(), &memory, "fixture")?;
-        source.local_artifact.clear();
-        app.store.put_synced(&source)?;
+        receive_unindexed(&app, &memory)?;
         let error = recall_candidates(&app.store).err()
             .ok_or_else(|| anyhow!("all-pending recall succeeded"))?;
         assert!(error.downcast_ref::<IndexPending>().is_some());
-        source.local_artifact = b"invalid artifact".to_vec();
-        app.store.put_inner(&source, false)?;
+        let version = app.store.entry_record(&memory.id)?.context("pending source")?.version;
+        app.store.put_entry(&memory, "fixture", &memory.updated_at, false, Some(version), b"invalid artifact")?;
         assert!(recall_candidates(&app.store).is_err());
         Ok(())
     }
@@ -130,10 +175,23 @@
             assert!(error.downcast_ref::<crate::input_error::InputError>().is_some(), "{error:#}");
         }
         assert_eq!(serde_json::to_value(app.store.all(true)?)?, before);
-        // A cryptographic failure is still a runtime error, not malformed command input.
+        // Local reads do not depend on the cloud key, including a live restore no-op.
         let wrong = App { keys: crate::memory::SessionKeys::from_urk([9; 32])?, store: app.store, embedder: app.embedder };
-        let error = wrong.restore(&child.id).err().ok_or_else(|| anyhow!("wrong key was accepted"))?;
+        let previous = wrong.store.entry_record(&child.id)?.context("local child")?;
+        assert_eq!(serde_json::to_value(wrong.restore(&child.id)?)?, serde_json::to_value(&child)?);
+        assert_eq!(wrong.store.entry_record(&child.id)?.unwrap().version, previous.version);
+        // Authentic old ciphertext and sync still reject the wrong cloud key.
+        let wire = MemoryEngine::seal_for_indexing(&app.keys, &child, &previous.memory.user)?;
+        let legacy = LocalStore::open(&dir.path().join("legacy-wire.db"))?;
+        legacy.put(&wire)?;
+        let original = legacy.all(false)?.remove(0);
+        assert_eq!((&original.ciphertext, &original.nonce), (&wire.ciphertext, &wire.nonce));
+        let error = MemoryEngine::open(&wrong.keys, &original).err().context("wrong legacy key was accepted")?;
         assert!(error.downcast_ref::<crate::input_error::InputError>().is_none());
+        let revision = wrong.store.memory_revision()?;
+        assert!(wrong.store.apply_legacy(&wrong.keys, vec![wire], 42).is_err());
+        assert_eq!(wrong.store.memory_revision()?, revision);
+        assert_eq!(wrong.store.entry_record(&child.id)?.unwrap().version, previous.version);
         Ok(())
     }
 

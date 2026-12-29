@@ -22,15 +22,22 @@ impl std::fmt::Display for IndexSourceChanged {
 impl std::error::Error for IndexSourceChanged {}
 
 impl LocalStore {
+    pub(super) fn index_source(&self, table: &str) -> String {
+        if self.plaintext { format!("CAST({table}.local_version AS TEXT)") }
+        else { format!("{table}.ciphertext") }
+    }
+
     /// Read an exact live source and its current-generation artifact together.
-    pub fn active_indexed_memory_exact(&self, id: &str, generation: &str) -> Result<Option<crate::StoredMemory>> {
+    pub fn active_indexed_memory_exact(&self, id: &str, generation: &str) -> Result<Option<super::LocalRecord>> {
         use rusqlite::OptionalExtension;
-        let Some(mut memory) = self.active_memory_exact(id)? else { return Ok(None); };
-        memory.local_artifact = self.connection.query_row(
+        let tx = self.connection.is_autocommit().then(|| self.connection.unchecked_transaction()).transpose()?;
+        let Some(mut record) = self.active_memory_exact(id)? else { return Ok(None); };
+        record.memory.local_artifact = self.connection.query_row(
             "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
-            params![id, generation, memory.ciphertext], |row| row.get(0),
+            params![id, generation, record.version.to_string()], |row| row.get(0),
         ).optional()?.unwrap_or_default();
-        Ok(Some(memory))
+        if let Some(tx) = tx { tx.commit()?; }
+        Ok(Some(record))
     }
 
     // Only production caller: LocalStore::all. Its SELECT reads the memories
@@ -49,7 +56,7 @@ impl LocalStore {
             if let Some(&index) = positions.get(id) {
                 let memory = &mut out[index];
                 // SQL checks the database source; also protect an earlier snapshot.
-                if memory.ciphertext == source {
+                if self.plaintext || memory.ciphertext == source {
                     memory.local_artifact = artifact.to_vec();
                 }
             }
@@ -60,9 +67,9 @@ impl LocalStore {
         &self, mut visit: impl FnMut(&str, &str, &[u8]),
     ) -> Result<()> {
         let mut stmt = self.connection.prepare(
-            "SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a
-             JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source
-             WHERE a.model=?1 AND m.deleted=0",
+            &format!("SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a
+             JOIN memories m ON m.id=a.memory_id AND {}=a.source
+             WHERE a.model=?1 AND m.deleted=0", self.index_source("m")),
         )?;
         let mut rows = stmt.query(params![self.active_generation_key()?])?;
         while let Some(row) = rows.next()? {
@@ -89,23 +96,27 @@ impl LocalStore {
         } else {
             Some(generation_key(&self.retrieval_model()?)?)
         };
-        self.store_artifact_in_generation(memory, generation.as_deref())
+        let source = if self.plaintext {
+            self.connection.query_row("SELECT CAST(local_version AS TEXT) FROM memories WHERE id=?1",
+                [&memory.id], |row| row.get(0))?
+        } else { memory.ciphertext.clone() };
+        self.store_artifact_in_generation(memory, generation.as_deref(), &source)
     }
 
-    fn store_artifact_in_generation(&self, memory: &crate::StoredMemory, generation: Option<&str>) -> Result<()> {
+    fn store_artifact_in_generation(&self, memory: &crate::StoredMemory, generation: Option<&str>, source: &str) -> Result<()> {
         // The source guard also protects a newer artifact from an older prepared snapshot.
         self.connection.execute_batch("SAVEPOINT core_artifact_publish")?;
         let result = (|| -> Result<()> {
             self.connection.execute(
-                "DELETE FROM core_artifacts WHERE memory_id=?1 AND (source<>?2 OR ?3=1)
-                 AND EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND m.ciphertext=?2 AND m.deleted=?3)",
-                params![memory.id, memory.ciphertext, memory.deleted as i64],
+                &format!("DELETE FROM core_artifacts WHERE memory_id=?1 AND (source<>?2 OR ?3=1)
+                 AND EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND {}=?2 AND m.deleted=?3)", self.index_source("m")),
+                params![memory.id, source, memory.deleted as i64],
             )?;
             if let Some(generation) = generation.filter(|_| !memory.deleted && !memory.local_artifact.is_empty()) {
                 self.connection.execute(
-                    "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
-                     SELECT id,?2,ciphertext,?4 FROM memories WHERE id=?1 AND ciphertext=?3 AND deleted=0",
-                    params![memory.id, generation, memory.ciphertext, memory.local_artifact],
+                    &format!("INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
+                     SELECT id,?2,?3,?4 FROM memories m WHERE id=?1 AND {}=?3 AND deleted=0", self.index_source("m")),
+                    params![memory.id, generation, source, memory.local_artifact],
                 )?;
             }
             Ok(())
@@ -136,12 +147,12 @@ impl LocalStore {
     /// This query does not materialize ciphertext or retrieval vectors.
     pub fn light_status_counts(&self, generation: &str) -> Result<(u64, u64, u64, Option<String>)> {
         Ok(self.connection.query_row(
-            "SELECT count(*), count(CASE WHEN m.importance = 'trivial' THEN 1 END),
+            &format!("SELECT count(*), count(CASE WHEN m.importance = 'trivial' THEN 1 END),
                     count(CASE WHEN EXISTS (
                         SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id
-                        AND a.model=?1 AND a.source=m.ciphertext
+                        AND a.model=?1 AND a.source={}
                     ) THEN 1 END), max(m.updated_at)
-             FROM memories m WHERE m.deleted=0",
+             FROM memories m WHERE m.deleted=0", self.index_source("m")),
             [generation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?)
@@ -153,8 +164,8 @@ impl LocalStore {
 
     pub(super) fn index_missing_in_generation(&self, generation: &str) -> Result<bool> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.deleted=0 AND NOT EXISTS
-             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext))",
+            &format!("SELECT EXISTS(SELECT 1 FROM memories m WHERE m.deleted=0 AND NOT EXISTS
+             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source={}))", self.index_source("m")),
             params![generation], |row| row.get(0))?)
     }
 
@@ -164,21 +175,33 @@ impl LocalStore {
 
     fn index_pending_by<Key: AsRef<str>>(&self, resolve: impl Fn() -> Result<Key>) -> Result<bool> {
         if self.index_missing_in_generation(resolve()?.as_ref())? { return Ok(true); }
-        let mut statement = self.connection.prepare("SELECT a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source WHERE a.model=?1 AND m.deleted=0")?;
+        let mut statement = self.connection.prepare(&format!("SELECT a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND {}=a.source WHERE a.model=?1 AND m.deleted=0", self.index_source("m")))?;
         let artifacts = statement.query_map([resolve()?.as_ref()], |row| row.get::<_, Vec<u8>>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(!respire_core_sdk::index_ready(&artifacts)?)
     }
 
     /// Model generations are local derived data. Checkpoint each row, then activate atomically.
-    /// A source-ciphertext check prevents a concurrent edit from publishing stale index locators.
+    /// The captured local version prevents publication for a concurrently edited source.
+    /// Explicit compatibility tooling for an unchanged encrypted library.
+    pub fn rebuild_legacy_index<E: crate::memory::search::Embedder>(
+        &self, keys: &crate::SessionKeys, embedder: &E, model: &str,
+    ) -> Result<usize> {
+        anyhow::ensure!(!self.plaintext, "legacy indexing requires an encrypted library");
+        let started = std::time::Instant::now();
+        self.build_index(embedder, model, true, None, Some(keys), |_, _| {
+            anyhow::ensure!(started.elapsed() < std::time::Duration::from_secs(15),
+                "legacy index rebuild exceeded the foreground budget");
+            Ok(())
+        })
+    }
+
     pub fn rebuild_index<E: crate::memory::search::Embedder>(
         &self,
-        keys: &crate::memory::SessionKeys,
         embedder: &E,
         model: &str,
     ) -> Result<usize> {
         let started = std::time::Instant::now();
-        self.rebuild_index_with_progress(keys, embedder, model, |done, total| {
+        self.rebuild_index_with_progress(embedder, model, |done, total| {
             anyhow::ensure!(
                 started.elapsed() < std::time::Duration::from_secs(15),
                 "local index rebuild exceeded the foreground budget ({done}/{total} checked); run `rsrs reembed` to resume with progress; saved memories and keys are unchanged"
@@ -189,41 +212,43 @@ impl LocalStore {
 
     pub fn rebuild_index_with_progress<E: crate::memory::search::Embedder>(
         &self,
-        keys: &crate::memory::SessionKeys,
         embedder: &E,
         model: &str,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
-        self.build_index_with_progress(keys, embedder, model, true, progress)
+        self.build_index_with_progress(embedder, model, true, progress)
     }
 
     /// Checkpoint a candidate generation without publishing an active model.
     pub fn build_index_with_progress<E: crate::memory::search::Embedder>(
-        &self, keys: &crate::memory::SessionKeys, embedder: &E, model: &str,
+        &self, embedder: &E, model: &str,
         activate: bool, progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
-        self.build_index(keys, embedder, model, activate, None, progress)
+        self.build_index(embedder, model, activate, None, None, progress)
     }
 
     /// Checkpoint a single immutable model-switch candidate. This does not
     /// replace the caller's Runtime identity, sync, or activation fences.
     pub fn build_candidate_index_with_progress<E: crate::memory::search::Embedder>(
-        &self, keys: &crate::memory::SessionKeys, embedder: &E,
+        &self, embedder: &E,
         selection: &respire_core_sdk::profiles::Selection,
         progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
         respire_core_sdk::profiles::exclusive(|| {
             respire_core_sdk::profiles::scoped(selection.clone(), || {
-                self.build_index(keys, embedder, &selection.model, false, Some(selection), progress)
+                self.build_index(embedder, &selection.model, false, Some(selection), None, progress)
             })
         })
     }
 
     fn build_index<E: crate::memory::search::Embedder>(
-        &self, keys: &crate::memory::SessionKeys, embedder: &E, model: &str,
+        &self, embedder: &E, model: &str,
         activate: bool, candidate: Option<&respire_core_sdk::profiles::Selection>,
+        legacy_keys: Option<&crate::SessionKeys>,
         mut progress: impl FnMut(usize, usize) -> Result<()>,
     ) -> Result<usize> {
+        anyhow::ensure!(self.plaintext || legacy_keys.is_some(),
+            "legacy library requires explicit compatibility indexing with original keys");
         progress(0, 0)?;
         if let Some(selection) = candidate {
             anyhow::ensure!(embedder.model_name() == selection.model, "candidate embedder does not match the immutable target");
@@ -244,25 +269,29 @@ impl LocalStore {
             return Ok(0);
         }
         progress(0, 0)?;
-        let candidates = if missing {
-            // Ordinary background work reads only current missing sources, with recent local writes first.
-            let mut statement = self.connection.prepare(
-                "SELECT id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,
-                 kind,tags,title,project,computer,embedding,created_at,parent_id,content_head,recall_count,importance,device,modified_by,
-                 memory_contract,summary,source_refs,valid_until,review_at,COALESCE(artifact,'null'),COALESCE(verification,'null')
-                 FROM memories m WHERE deleted=0 AND NOT EXISTS
-                 (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext)
-                 ORDER BY dirty DESC,updated_at DESC")?;
-            let rows = statement.query_map([resolve()?.as_ref()], Self::row_to_memory)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
+        let select = if self.plaintext { super::entries::record_select() }
+            else { format!("{} m", super::catalog::MEMORY_SELECT) };
+        let sql = if missing { format!("{select} WHERE deleted=0 AND NOT EXISTS
+            (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source={})
+            ORDER BY dirty DESC,updated_at DESC", self.index_source("m")) }
+            else { format!("{select} WHERE deleted=0") };
+        let mut statement = self.connection.prepare(&sql)?;
+        let generation = resolve()?;
+        let parameters = rusqlite::params_from_iter(missing.then_some(generation.as_ref()));
+        let candidates = if self.plaintext {
+            statement.query_map(parameters, super::entries::read_record)?
+                .map(|row| row.map(|record| (record.memory, Some(record.entry), Some(record.version.to_string()))))
+                .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
-            // An explicit repair still validates existing artifacts when none are missing.
-            self.all(false)?
+            statement.query_map(parameters, Self::row_to_memory)?.map(|row| {
+                let memory = row?;
+                Ok((memory, None, None))
+            }).collect::<Result<Vec<_>>>()?
         };
         progress(0, candidates.len())?;
         let mut completed = 0;
-        for (index, stored) in candidates.iter().enumerate() {
+        for (index, (stored, captured, source)) in candidates.iter().enumerate() {
+            let source = source.as_deref().unwrap_or(&stored.ciphertext);
             progress(index, candidates.len())?;
             let generation = resolve()?;
             // Reuse only the statement; observe artifacts after every progress
@@ -270,31 +299,32 @@ impl LocalStore {
             let artifact = self.connection.prepare_cached(
                 "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
             )?.query_row(
-                params![stored.id, generation.as_ref(), stored.ciphertext], |r| r.get::<_, Vec<u8>>(0),
+                params![stored.id, generation.as_ref(), source], |r| r.get::<_, Vec<u8>>(0),
             ).optional()?;
             if let Some(artifact) = artifact {
                 if respire_core_sdk::index_ready(&[artifact])? { continue; }
             }
-            let t_open = std::time::Instant::now();
-            let entry = crate::memory::MemoryEngine::open(keys, stored)?;
-            let open_ms = t_open.elapsed().as_millis();
+            let entry = match captured {
+                Some(entry) => Cow::Borrowed(entry),
+                None => Cow::Owned(crate::MemoryEngine::open(legacy_keys.ok_or_else(|| anyhow::anyhow!("original legacy keys required"))?, stored)?),
+            };
             let t_prep = std::time::Instant::now();
             let prepared = embedder.prepare(&entry)?;
             let prep_ms = t_prep.elapsed().as_millis();
             if std::env::var("RSRS_REBUILD_TRACE").as_deref() == Ok("1") {
-                eprintln!("[rebuild] {}/{} chars={} art={}B open={}ms prepare={}ms", index + 1, candidates.len(), entry.content.chars().count(), prepared.artifact.len(), open_ms, prep_ms);
+                eprintln!("[rebuild] {}/{} chars={} art={}B prepare={}ms", index + 1, candidates.len(), entry.content.chars().count(), prepared.artifact.len(), prep_ms);
             }
             progress(index, candidates.len())?;
             let mut derived = stored.clone();
             derived.local_artifact = prepared.artifact;
-            self.store_artifact_in_generation(&derived, Some(resolve()?.as_ref()))?;
+            self.store_artifact_in_generation(&derived, Some(resolve()?.as_ref()), source)?;
             completed += 1;
         }
         progress(candidates.len(), candidates.len())?;
         let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         let missing: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS
-             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext)",
+            &format!("SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS
+             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source={})", self.index_source("m")),
             params![resolve()?.as_ref()], |r| r.get(0))?;
         if missing != 0 {
             return Err(IndexSourceChanged { pending: missing }.into());
@@ -357,7 +387,7 @@ impl LocalStore {
         let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         let revision: String = tx.query_row("SELECT value FROM meta WHERE key='memory_revision_v1'", [], |r| r.get(0))?;
         anyhow::ensure!(revision == source_revision, "library sources changed before model activation; resume the switch");
-        let missing: i64 = tx.query_row("SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id AND a.model=?1 AND a.source=m.ciphertext)",[&selection.generation],|row|row.get(0))?;
+        let missing: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id AND a.model=?1 AND a.source={})", self.index_source("m")),[&selection.generation],|row|row.get(0))?;
         anyhow::ensure!(missing == 0,"candidate main index is incomplete");
         write_active_selection(&tx, selection, &serde_json::to_string(selection)?)?;
         tx.commit()?;

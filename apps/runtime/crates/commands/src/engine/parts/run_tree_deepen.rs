@@ -21,7 +21,6 @@ pub fn run_tree_deepen(
                 };
                 let titles: Vec<String> = plan.sub_roots.iter().map(|s| s.title.clone()).collect();
                 let (b, m) = respire_app::service::deepen_apply(
-                    &app.keys,
                     &app.embedder,
                     &app.store,
                     &r.id,
@@ -103,7 +102,6 @@ pub fn run_tree_deepen(
             let titles: Vec<String> = serde_json::from_str(tj)
                 .map_err(|e| anyhow!("title array failed to parse: {e}"))?;
             let (b, m) = respire_app::service::deepen_apply(
-                &app.keys,
                 &app.embedder,
                 &app.store,
                 &rid,
@@ -466,7 +464,7 @@ pub fn run_split(id: &str, go: bool, spec_json: Option<&str>) -> Result<()> {
     let spec: respire_app::service::SplitSpec =
         serde_json::from_str(spec_json).map_err(|e| respire_app::input_error::InputError(format!("plan JSON failed to parse: {e}")))?;
     let n =
-        respire_app::service::split_exec(&app.keys, &app.embedder, &app.store, &detail.entry, &spec)?;
+        respire_app::service::split_exec(&app.embedder, &app.store, &detail.entry.id, &spec)?;
     let mut result = ResultEnvelope::new(
         "split",
         OutputStatus::Ok,

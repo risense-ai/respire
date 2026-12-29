@@ -133,94 +133,109 @@
         assert!(store.review_history("id-2", 0).is_err());
         assert!(store.review_history("id-2", 201).is_err());
 
-        let mut reviewed = sample("id-2");
-        reviewed.ciphertext = "newly sealed review".into();
+        Ok(())
+    }
+
+    #[test]
+    fn plaintext_review_commits_state_history_and_outbox_atomically() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = LocalStore::open_plaintext(&dir.path().join("review.db"))?;
+        let original: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+            "id":"id-2","kind":"Context","tags":[],"title":"Review target","content":"original body",
+            "user":"author","computer":"","project":"","created_at":"2026-09-02T00:00:00.000Z",
+            "updated_at":"2026-09-02T00:00:00.000Z","emotion":-1,"parent_id":"","importance":"important"}))?;
+        let version = store.put_entry(&original, "alice", &original.updated_at, false, None, &[])?;
+        let mut deleted = original.clone(); deleted.id = "id-1".into();
+        store.put_entry(&deleted, "alice", &deleted.updated_at, true, None, &[])?;
+        store.connection.execute("INSERT INTO review_history(entry_id,record_revision,action,actor,happened_at)
+            VALUES('id-2','target-revision','reschedule','test','now')", [])?;
+        let mut reviewed = original.clone();
         reviewed.updated_at = "2026-11-01T00:00:00.000Z".into();
-        reviewed.local_meta.memory_contract = 1;
-        reviewed.local_meta.review_at = Some("2026-12-01T00:00:00.000Z".into());
+        reviewed.metadata.memory_contract = 1;
+        reviewed.metadata.review_at = Some("2026-12-01T00:00:00.000Z".into());
         let review = ReviewHistoryRow {
             seq: None, entry_id: reviewed.id.clone(),
             record_revision: format!("sha256:{}", "a".repeat(64)),
             action: "reschedule".into(), actor: r#"{"kind":"owner_client","id":"alice"}"#.into(),
             happened_at: "2026-11-01T00:00:00.000Z".into(),
             previous_verification: None, next_verification: None,
-            previous_review_at: None, next_review_at: reviewed.local_meta.review_at.clone(), reason: None,
+            previous_review_at: None, next_review_at: reviewed.metadata.review_at.clone(), reason: None,
         };
         store.connection.execute(
             "INSERT INTO core_artifacts(memory_id,model,source,artifact)
-             VALUES('id-2','review-rollback','aabbcc',x'0102')", [],
+             VALUES('id-2','review-rollback','1',x'0102')", [],
         )?;
         let before_review = store.memory_revision()?;
-        let outgoing_before = store.outgoing()?.len();
-        assert!(store.commit_review(&before_review, &reviewed, &review).is_err());
+        let outgoing_before = store.sync_counts()?.0;
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &review).is_err());
         assert_eq!(store.memory_revision()?, before_review);
         store.meta_set("memory_metadata_v1_enabled", "1")?;
-        assert!(store.commit_review(&"0".repeat(32), &reviewed, &review).is_err());
+        assert!(store.commit_review(&"0".repeat(32), version, &reviewed, "alice", &review).is_err());
         let mut invalid = review.clone();
         invalid.next_review_at = None;
-        assert!(store.commit_review(&before_review, &reviewed, &invalid).is_err());
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &invalid).is_err());
         invalid = review.clone();
         invalid.previous_review_at = Some("2026-10-01T00:00:00.000Z".into());
-        assert!(store.commit_review(&before_review, &reviewed, &invalid).is_err());
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &invalid).is_err());
         invalid = review.clone();
         invalid.action = "unsupported".into();
-        assert!(store.commit_review(&before_review, &reviewed, &invalid).is_err());
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &invalid).is_err());
         invalid.action = "revoke".into();
         invalid.reason = Some("  ".into());
-        assert!(store.commit_review(&before_review, &reviewed, &invalid).is_err());
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &invalid).is_err());
         store.connection.execute_batch(
             "CREATE TEMP TRIGGER fail_review_history BEFORE INSERT ON review_history
              BEGIN SELECT RAISE(ABORT,'simulated review history write failure'); END;",
         )?;
-        assert!(store.commit_review(&before_review, &reviewed, &review).is_err());
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &review).is_err());
         assert_eq!(store.memory_revision()?, before_review);
-        assert_eq!(store.outgoing()?.len(), outgoing_before);
+        assert_eq!(store.sync_counts()?.0, outgoing_before);
         assert_eq!(store.review_history("id-2", 20)?.len(), 1);
         let unchanged = store.all(false)?.into_iter().find(|row| row.id == "id-2")
             .ok_or_else(|| anyhow::anyhow!("missing review target"))?;
-        assert_eq!(unchanged.ciphertext, "aabbcc");
+        assert_eq!(serde_json::to_value(store.entry("id-2")?)?, serde_json::to_value(Some((&original, version)))?);
         assert_eq!(unchanged.local_meta, Default::default());
         assert_eq!(store.connection.query_row(
             "SELECT artifact FROM core_artifacts WHERE memory_id='id-2' AND model='review-rollback'",
             [], |row| row.get::<_, Vec<u8>>(0),
         )?, vec![1, 2]);
         store.connection.execute_batch("DROP TRIGGER fail_review_history;")?;
-        store.commit_review(&before_review, &reviewed, &review)?;
+        store.commit_review(&before_review, version, &reviewed, "alice", &review)?;
         assert_ne!(store.memory_revision()?, before_review);
-        assert_eq!(store.outgoing()?.len(), outgoing_before + 1);
+        assert_eq!(store.sync_counts()?.0, outgoing_before + 1);
         let saved = store.all(false)?.into_iter().find(|row| row.id == "id-2")
             .ok_or_else(|| anyhow::anyhow!("missing saved review target"))?;
-        assert_eq!(saved.ciphertext, reviewed.ciphertext);
-        assert_eq!(saved.local_meta, reviewed.local_meta);
+        assert_eq!(serde_json::to_value(store.entry("id-2")?)?, serde_json::to_value(Some((&reviewed, version + 1)))?);
+        assert_eq!(saved.local_meta, reviewed.metadata);
         let saved_history = store.review_history("id-2", 1)?;
         let mut expected_history = review.clone();
         expected_history.seq = Some(2);
         assert_eq!(saved_history, vec![expected_history]);
         let after_review = store.memory_revision()?;
-        let outgoing_after = store.outgoing()?.len();
-        assert!(store.commit_review(&before_review, &reviewed, &review).is_err());
+        let outgoing_after = store.sync_counts()?.0;
+        assert!(store.commit_review(&before_review, version, &reviewed, "alice", &review).is_err());
         let mut older = reviewed.clone();
         older.updated_at = "2026-10-01T00:00:00.000Z".into();
-        older.ciphertext = "stale review payload".into();
+        older.content = "stale review payload".into();
         let mut next_review = review.clone();
         next_review.previous_review_at = review.next_review_at.clone();
-        assert!(store.commit_review(&after_review, &older, &next_review).is_err());
+        assert!(store.commit_review(&after_review, version, &older, "alice", &next_review).is_err());
         assert_eq!(store.memory_revision()?, after_review);
-        assert_eq!(store.outgoing()?.len(), outgoing_after);
+        assert_eq!(store.sync_counts()?.0, outgoing_after);
         assert_eq!(store.review_history("id-2", 20)?.len(), 2);
         let (_, delta, _) = store.retrieval_delta(None)?;
-        assert!(delta.iter().any(|row| row.id == "id-2" && row.local_meta == reviewed.local_meta));
+        assert!(delta.iter().any(|row| row.memory.id == "id-2" && row.memory.local_meta == reviewed.metadata));
         let snapshot = store.review_snapshot()?;
         assert_eq!(snapshot.memory_revision, store.memory_revision()?);
-        assert!(snapshot.memories.iter().any(|row| row.id == "id-1" && row.deleted));
+        assert!(snapshot.memories.iter().any(|row| row.entry.id == "id-1" && row.memory.deleted));
         assert!(snapshot.unavailable_ids.is_empty());
         let head = serde_json::to_string(&reviewed)?;
         store.connection.execute(
             "INSERT INTO sync_remote_heads(id,rev,wire) VALUES('id-2',1,?1)", [&head],
         )?;
-        assert!(store.review_snapshot()?.unavailable_ids.is_empty());
+        assert_eq!(store.review_snapshot()?.unavailable_ids, vec!["id-2"]);
         let mut pending = reviewed.clone();
-        pending.ciphertext = "unmaterialized head".into();
+        pending.content = "unmaterialized head".into();
         store.connection.execute(
             "UPDATE sync_remote_heads SET wire=?1 WHERE id='id-2'",
             [serde_json::to_string(&pending)?],

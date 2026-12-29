@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             let all = store.all(true)?;
             // Short prefix is ok (counted in chars, CJK/multibyte-safe)
@@ -36,12 +35,12 @@
                     }
                 })
                 .unwrap_or_default();
-            respire_app::service::reparent(&session, &store, &full, &grandparent)?;
+            respire_app::service::reparent(&store, &full, &grandparent)?;
             emit_result(ResultEnvelope::new(
                 "promote",
                 OutputStatus::Ok,
                 serde_json::json!({"id": full, "new_parent": grandparent}),
                 vec![OutputItem::new("entry", OutputStatus::Ok, short_id(&full))],
             ))?;
-            auto_sync(&session, &store);
+            schedule_autosync();
 }

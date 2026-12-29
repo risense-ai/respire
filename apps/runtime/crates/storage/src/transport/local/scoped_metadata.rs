@@ -18,34 +18,32 @@ impl LocalStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn active_diary_tracks(&self, id: &str, title: &str) -> Result<Vec<crate::memory::model::StoredMemory>> {
+    pub fn active_diary_tracks(&self, id: &str, title: &str) -> Result<Vec<super::LocalRecord>> {
         let sql = format!(
             "{} WHERE deleted = 0 AND (id = ?1 OR title = ?2)",
-            super::catalog::MEMORY_SELECT
+            super::entries::record_select()
         );
         let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map(params![id, title], Self::row_to_memory)?;
+        let rows = statement.query_map(params![id, title], super::entries::read_record)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn active_diary_entries(
         &self,
         date: Option<&str>,
-        day_of: impl Fn(&str) -> String,
-    ) -> Result<Vec<crate::memory::model::StoredMemory>> {
-        let sql = format!(
-            "{} WHERE deleted = 0 AND importance = 'trivial' ORDER BY created_at DESC, id",
-            super::catalog::MEMORY_SELECT
-        );
-        let mut statement = self.connection.prepare(&sql)?;
-        let mut rows = statement.query([])?;
-        let mut entries = Vec::new();
-        while let Some(row) = rows.next()? {
-            let created: &str = row.get_ref(13)?.as_str()?;
-            if date.is_none_or(|date| day_of(created) == date) {
-                entries.push(Self::row_to_memory(row)?);
-            }
+        day_of: impl Fn(&str) -> String + Send + 'static,
+    ) -> Result<Vec<super::LocalRecord>> {
+        if date.is_some() {
+            self.connection.create_scalar_function("rsrs_diary_day", 1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |context| Ok(day_of(&context.get::<String>(0)?)))?;
         }
+        let day = if date.is_some() { " AND rsrs_diary_day(created_at)=?1" } else { "" };
+        let sql = format!("{} WHERE deleted=0 AND importance='trivial'{day} ORDER BY created_at DESC,id",
+            super::entries::record_select());
+        let mut statement = self.connection.prepare(&sql)?;
+        let entries = statement.query_map(rusqlite::params_from_iter(date), super::entries::read_record)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
     }
 
@@ -53,13 +51,8 @@ impl LocalStore {
     pub fn active_memory_exact(
         &self,
         full_id: &str,
-    ) -> Result<Option<crate::memory::model::StoredMemory>> {
-        use rusqlite::OptionalExtension;
-        let sql = format!(
-            "{} WHERE deleted = 0 AND id = ?1",
-            super::catalog::MEMORY_SELECT
-        );
-        Ok(self.connection.query_row(&sql, [full_id], Self::row_to_memory).optional()?)
+    ) -> Result<Option<super::LocalRecord>> {
+        Ok(self.entry_record(full_id)?.filter(|record| !record.memory.deleted))
     }
 
     /// Tombstone exactly one ID; REST identifiers never use the legacy prefix resolver.
@@ -74,21 +67,11 @@ impl LocalStore {
         })
     }
 
-    /// Look up any stored row (active or deleted) by exact primary key.
-    pub fn memory_exact(
-        &self,
-        full_id: &str,
-    ) -> Result<Option<crate::memory::model::StoredMemory>> {
-        use rusqlite::OptionalExtension;
-        let sql = format!("{} WHERE id = ?1", super::catalog::MEMORY_SELECT);
-        Ok(self.connection.query_row(&sql, [full_id], Self::row_to_memory).optional()?)
-    }
-
     /// Permanently clear ciphertext and artifacts for one exact ID; never uses prefix or `#` resolution.
     pub fn purge_memory_exact(&self, full_id: &str) -> Result<bool> {
         self.write_transaction(|| {
             let stamp = chrono::Utc::now().to_rfc3339();
-            self.clear_entry_rows(full_id, &stamp, true)
+            self.clear_entry_rows(full_id, Some(&stamp), true)
         })
     }
 
@@ -98,9 +81,9 @@ impl LocalStore {
         &self,
         limit: usize,
         after: Option<(&str, i64)>,
-    ) -> Result<Vec<(i64, crate::memory::model::StoredMemory)>> {
+    ) -> Result<Vec<(i64, super::LocalRecord)>> {
         anyhow::ensure!((1..=201).contains(&limit), "invalid memory page size");
-        let select = super::catalog::MEMORY_SELECT.replacen(" FROM memories", ", rowid AS page_row_id FROM memories", 1);
+        let select = super::entries::record_select().replacen(" FROM memories", ", rowid AS page_row_id FROM memories", 1);
         let filter = if after.is_some() {
             " AND (updated_at, rowid) < (?2, ?3)"
         } else {
@@ -117,7 +100,7 @@ impl LocalStore {
         };
         let mut page = Vec::new();
         while let Some(row) = rows.next()? {
-            page.push((row.get("page_row_id")?, Self::row_to_memory(row)?));
+            page.push((row.get("page_row_id")?, super::entries::read_record(row)?));
         }
         Ok(page)
     }
@@ -276,11 +259,12 @@ mod tests {
     #[test]
     fn active_memory_reads_use_full_ids_tombstones_and_stable_ties() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = LocalStore::open(&temp.path().join("library.db"))?;
+        let store = LocalStore::open_plaintext(&temp.path().join("library.db"))?;
         for (id, stamp) in [("abc-older", "1"), ("abc-first", "2"), ("abc-last", "2")] {
-            let mut row = crate::memory::model::StoredMemory::new_pending(id.into(), "owner".into());
-            row.updated_at = stamp.into();
-            store.put_inner(&row, false)?;
+            let entry = serde_json::from_value(serde_json::json!({"id":id,"kind":"Context","tags":[],
+                "title":id,"content":id,"user":"owner","computer":"","project":"",
+                "created_at":stamp,"updated_at":stamp,"emotion":-1,"parent_id":"","importance":"important"}))?;
+            store.put_entry(&entry, "owner", stamp, false, None, &[])?;
         }
         store.connection.execute("UPDATE memories SET deleted=1 WHERE id='abc-older'", [])?;
 
@@ -289,9 +273,9 @@ mod tests {
         assert!(store.active_memory_exact("abc-first")?.is_some());
         let first = store.active_memory_page(1, None)?;
         let (row_id, first) = first.first().ok_or_else(|| anyhow::anyhow!("empty first page"))?;
-        assert_eq!(first.id, "abc-last");
-        let next = store.active_memory_page(201, Some((&first.updated_at, *row_id)))?;
-        assert_eq!(next.iter().map(|(_, row)| row.id.as_str()).collect::<Vec<_>>(), ["abc-first"]);
+        assert_eq!(first.entry.id, "abc-last");
+        let next = store.active_memory_page(201, Some((&first.memory.updated_at, *row_id)))?;
+        assert_eq!(next.iter().map(|(_, row)| row.entry.id.as_str()).collect::<Vec<_>>(), ["abc-first"]);
         assert!(store.active_memory_page(202, None).is_err());
         assert!(!store.forget_memory_exact("abc")?);
         assert!(!store.forget_memory_exact("abc-%")?);
@@ -312,6 +296,25 @@ mod tests {
         assert!(crate::transport::timestamp_after(Some(&stamp)).is_ok());
         assert!(stamp.as_str() > "2026-01-01T00:00:00Z");
         assert!(store.sync_counts()?.0 > 0);
+        for size in [500, 5000] {
+            store.connection.execute("DELETE FROM memories WHERE importance='trivial'", [])?;
+            store.connection.execute(&format!(
+                "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<{size})
+                 INSERT INTO memories(id,content,kind,tags,importance,created_at,extras)
+                 SELECT 'diary-'||n,'body','time','[]','trivial',
+                    CASE WHEN n=1 THEN 'selected-offset' ELSE 'other-day' END,
+                    CASE WHEN n=1 THEN '{{}}' ELSE 'invalid unselected extras' END FROM rows"), [])?;
+            let visits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let observed = visits.clone();
+            let selected = store.active_diary_entries(Some("requested-day"), move |stamp| {
+                observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if stamp == "selected-offset" { "requested-day" } else { "other-day" }.into()
+            })?;
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].entry.id, "diary-1");
+            assert_eq!(visits.load(std::sync::atomic::Ordering::Relaxed), size);
+            println!("diary date filter: candidates={size}, date_visits={size}, decoded_entries=1, SQL_queries=1");
+        }
         Ok(())
     }
 

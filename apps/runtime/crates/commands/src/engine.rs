@@ -167,10 +167,11 @@ pub fn scoped_candidates(store: &LocalStore) -> Result<Vec<respire_app::StoredMe
     Ok(candidates)
 }
 
-pub fn dedup_candidates_ready(store: &LocalStore) -> Result<Vec<respire_app::StoredMemory>> {
-    let eligible = respire_app::service::eligible_dedup_candidates(&store.all(false)?);
+pub fn dedup_candidates_ready(store: &LocalStore) -> Result<Vec<respire_app::transport::local::LocalRecord>> {
+    let eligible: Vec<_> = store.entry_records(false)?.into_iter().filter(|row| row.entry.importance != "trivial").collect();
     if !eligible.is_empty() {
-        respire_app::service::require_candidates_ready(store, &eligible)?;
+        let catalog: Vec<_> = eligible.iter().map(|row| row.memory.clone()).collect();
+        respire_app::service::require_candidates_ready(store, &catalog)?;
     }
     Ok(eligible)
 }
@@ -346,7 +347,6 @@ pub fn run_resort(
         }
     }
     let spec = spec.ok_or_else(|| respire_app::input_error::InputError("need --spec (or --status to inspect the counter / --reset to zero it / --threshold to set it)".into()))?;
-    let session = build_session()?;
     let store = build_local()?;
     let v: serde_json::Value = serde_json::from_str(spec).map_err(|e| {
         respire_app::input_error::InputError(format!("spec JSON failed to parse: {e} (shape {{\"ops\":[{{\"id\":\"child\",\"parent\":\"parent\"}}]}})"))
@@ -368,7 +368,7 @@ pub fn run_resort(
     let stamp = now_stamp();
     let outcome = respire_app::service::resort_from_store(
         &store,
-        go.then_some(&session),
+        go,
         &ops,
         Some(&stamp),
     )?;
@@ -388,7 +388,7 @@ pub fn run_resort(
         })
         .collect();
     if outcome.applied && outcome.moved > 0 {
-        auto_sync(&session, &store);
+        schedule_autosync();
         emit_result(ResultEnvelope::new(
             "resort",
             OutputStatus::Ok,
@@ -420,26 +420,26 @@ pub fn diary_track_marker(day: &str) -> String {
 }
 
 pub fn select_diary_tracks<'a>(
-    memories: &'a [respire_app::StoredMemory],
+    memories: &'a [respire_app::transport::local::LocalRecord],
     track_id: &str,
     track_title: &str,
-    mut accepted_author: impl FnMut(&respire_app::StoredMemory) -> Result<bool>,
-) -> Result<Vec<&'a respire_app::StoredMemory>> {
+    mut accepted_author: impl FnMut(&respire_app::transport::local::LocalRecord) -> Result<bool>,
+) -> Result<Vec<&'a respire_app::transport::local::LocalRecord>> {
     let mut tracks = Vec::new();
-    for memory in memories.iter().filter(|memory| !memory.deleted) {
+    for memory in memories.iter().filter(|memory| !memory.memory.deleted) {
         // Envelope IDs and wire owners are not authenticated payload identity.
         // Accept authors only from the logical identity or unlocked local profile.
-        if memory.id == track_id || memory.local_title == track_title {
+        if memory.entry.id == track_id || memory.entry.title == track_title {
             let accepted = accepted_author(memory)?;
-            anyhow::ensure!(memory.id != track_id || accepted,
+            anyhow::ensure!(memory.entry.id != track_id || accepted,
                 "daily track author does not match this profile; append was not applied");
             if accepted { tracks.push(memory); }
         }
     }
     tracks.sort_by(|left, right| {
-        (left.id != track_id).cmp(&(right.id != track_id))
-            .then_with(|| left.local_created_at.cmp(&right.local_created_at))
-            .then_with(|| left.id.cmp(&right.id))
+        (left.entry.id != track_id).cmp(&(right.entry.id != track_id))
+            .then_with(|| left.entry.created_at.cmp(&right.entry.created_at))
+            .then_with(|| left.entry.id.cmp(&right.entry.id))
     });
     Ok(tracks)
 }
@@ -468,22 +468,14 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/parts/run_local_inner.
 mod dedup_candidates_ready_tests {
     use super::*;
     use respire_app::{
-        memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys, StoredMemory,
+        memory::search::HashingEmbedder,
     };
 
     #[test]
     fn dedup_candidates_ready_ignores_unindexed_trivial_and_fails_closed_for_important() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("test.db"))?;
-        let keys = SessionKeys::from_urk([7u8; 32])?;
+        let store = LocalStore::open_plaintext(&dir.path().join("test.db"))?;
         let embedder = HashingEmbedder::default();
-
-        let mut trivial = StoredMemory::new_pending("triv-1".into(), "tester".into());
-        trivial.local_importance = "trivial".into();
-        trivial.local_title = "trivial".into();
-        trivial.local_content_head = "trivial".into();
-        store.put(&trivial)?;
-        assert!(dedup_candidates_ready(&store)?.is_empty());
 
         let imp_entry = respire_app::MemoryEntry {
             id: "imp-1".into(),
@@ -507,17 +499,20 @@ mod dedup_candidates_ready_tests {
             metadata: Default::default(),
             unknown_fields: Default::default(),
         };
-        let sealed = MemoryEngine::seal(&keys, &embedder, &imp_entry, "tester")?;
-        store.put(&sealed)?;
+        let mut trivial = imp_entry.clone();
+        trivial.id = "triv-1".into(); trivial.importance = "trivial".into();
+        store.put_entry(&trivial, "tester", &trivial.updated_at, false, None, &[])?;
+        assert!(dedup_candidates_ready(&store)?.is_empty());
+
+        let prepared = embedder.prepare(&imp_entry)?;
+        store.put_entry(&imp_entry, "tester", &imp_entry.updated_at, false, None, &prepared.artifact)?;
         let mixed = dedup_candidates_ready(&store)?;
         assert_eq!(mixed.len(), 1);
-        assert_eq!(mixed[0].id, "imp-1");
+        assert_eq!(mixed[0].entry.id, "imp-1");
 
-        let mut pending_imp = StoredMemory::new_pending("imp-pending".into(), "tester".into());
-        pending_imp.local_importance = "important".into();
-        pending_imp.local_title = "pending".into();
-        pending_imp.local_content_head = "pending".into();
-        store.put(&pending_imp)?;
+        let mut pending_imp = imp_entry;
+        pending_imp.id = "imp-pending".into();
+        store.put_entry(&pending_imp, "tester", &pending_imp.updated_at, false, None, &[])?;
         assert!(dedup_candidates_ready(&store).is_err());
         Ok(())
     }

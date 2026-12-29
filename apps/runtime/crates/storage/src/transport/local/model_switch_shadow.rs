@@ -1,19 +1,18 @@
-use super::catalog::MEMORY_SELECT;
 use super::retrieval::write_active_selection;
-use super::{LocalStore, StoredMemory};
+use super::{LocalStore, LocalRecord};
 use anyhow::{ensure, Context, Result};
 use respire_core_sdk::profiles::Selection;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 pub struct ModelSwitchArtifact<'a> {
     pub id: &'a str,
-    pub ciphertext: &'a str,
+    pub version: i64,
     pub opaque: &'a [u8],
 }
 
 const INSERT_INLINE_ARTIFACT: &str =
     "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
-     SELECT id,?2,ciphertext,?4 FROM memories WHERE id=?1 AND ciphertext=?3 AND deleted=0";
+     SELECT id,?2,CAST(local_version AS TEXT),?4 FROM memories WHERE id=?1 AND local_version=?3 AND deleted=0";
 
 fn validate_inline_artifact(opaque: &[u8]) -> Result<()> {
     ensure!(
@@ -60,16 +59,16 @@ impl LocalStore {
         &self,
         generation: &str,
         limit: usize,
-    ) -> Result<Vec<StoredMemory>> {
+    ) -> Result<Vec<LocalRecord>> {
         let mut statement = self.connection.prepare(&format!(
-            "{MEMORY_SELECT} m WHERE m.deleted=0 AND NOT EXISTS (
+            "{} WHERE m.deleted=0 AND NOT EXISTS (
                 SELECT 1 FROM core_artifacts a
-                WHERE a.memory_id=m.id AND a.model=?1 AND a.source=m.ciphertext
-             ) ORDER BY m.dirty DESC, m.updated_at DESC LIMIT ?2"
+                WHERE a.memory_id=m.id AND a.model=?1 AND a.source=CAST(m.local_version AS TEXT)
+             ) ORDER BY m.dirty DESC, m.updated_at DESC LIMIT ?2", super::entries::record_select()
         ))?;
         let rows = statement.query_map(
             params![generation, i64::try_from(limit)?],
-            Self::row_to_memory,
+            super::entries::read_record,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -90,7 +89,7 @@ impl LocalStore {
                 indexed += insert.execute(params![
                     row.id,
                     target.generation,
-                    row.ciphertext,
+                    row.version,
                     row.opaque
                 ])?;
             }

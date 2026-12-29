@@ -56,7 +56,7 @@ pub(super) async fn plan(scope: RestScope, input: PlanRequest) -> V1Result<Respo
                 .active_memory_exact(id)
                 .map_err(|_| transport::unavailable())?
                 .is_some_and(|row| {
-                    row.user == ctx.scope.account && row.local_importance != "trivial"
+                    row.memory.user == ctx.scope.account && row.entry.importance != "trivial"
                 });
             if !owned {
                 return Err(writes::missing_memory());

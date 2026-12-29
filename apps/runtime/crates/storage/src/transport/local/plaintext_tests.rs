@@ -20,14 +20,98 @@ fn sample() -> Result<MemoryEntry> {
 }
 
 #[test]
+fn plaintext_permanent_clear_includes_rows_without_ciphertext() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = LocalStore::open_plaintext(&directory.path().join("working.db"))?;
+    store.meta_set("memory_metadata_v1_enabled", "1")?;
+    for (id, automatic) in [("explicit", false), ("expired", true)] {
+        let mut entry = sample()?;
+        entry.id = id.into();
+        store.put_entry(&entry, "owner", &entry.updated_at, false, None, &[])?;
+        if automatic {
+            store.forget(id)?;
+            store.connection.execute("UPDATE memories SET updated_at='2000-01-01T00:00:00Z' WHERE id=?1", [id])?;
+            assert_eq!(store.auto_purge_old(1)?, 1);
+            assert_eq!(store.auto_purge_old(1)?, 0);
+        } else {
+            assert!(store.purge_entry(id)?);
+        }
+        let remaining: (String, f64, String, String, String, String, String, String) = store.connection.query_row(
+            "SELECT content,emotion,supersedes,superseded_by,see_also,extras,payload_user,payload_updated_at FROM memories WHERE id=?1",
+            [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?)))?;
+        assert_eq!(remaining, (String::new(), -1.0, String::new(), String::new(), "[]".into(), "{}".into(), String::new(), String::new()));
+        assert!(store.entry(id)?.unwrap().0.content.is_empty());
+        assert!(store.active_entry_records([id])?.is_empty());
+    }
+    let mut restored = sample()?;
+    restored.id = "restored".into();
+    store.put_entry(&restored, "owner", &restored.updated_at, true, None, &[])?;
+    let writer = LocalStore::open_plaintext(&directory.path().join("working.db"))?;
+    let (ready, written) = std::sync::mpsc::channel();
+    let (release, proceed) = std::sync::mpsc::channel();
+    let expected = restored.content.clone();
+    let purged = std::thread::scope(|scope| -> Result<usize> {
+    let restore = scope.spawn(move || -> Result<()> {
+        writer.write_transaction(|| {
+            let version = writer.entry_record("restored")?.unwrap().version;
+            writer.put_entry(&restored, "owner", &restored.updated_at, false, Some(version), &[])?;
+            ready.send(())?;
+            proceed.recv_timeout(std::time::Duration::from_secs(5))?;
+            Ok(())
+        })
+    });
+    written.recv_timeout(std::time::Duration::from_secs(5))?;
+    let unlock = scope.spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        release.send(())
+    });
+    let purged = store.auto_purge_old(1);
+    unlock.join().unwrap()?;
+    restore.join().unwrap()?;
+    purged
+    })?;
+    assert_eq!(purged, 0);
+    let record = store.entry_record("restored")?.unwrap();
+    assert!(!record.memory.deleted);
+    assert_eq!(record.entry.content, expected);
+
+    let legacy = LocalStore::open(&directory.path().join("legacy.db"))?;
+    for (id, ciphertext) in [("legacy-body", "original bytes"), ("legacy-empty", "")] {
+        let mut memory = StoredMemory::new_pending(id.into(), "owner".into());
+        memory.ciphertext = ciphertext.into();
+        memory.local_title = "legacy projection".into();
+        memory.updated_at = "2000-01-01T00:00:00Z".into();
+        memory.deleted = true;
+        legacy.put(&memory)?;
+    }
+    assert_eq!(legacy.auto_purge_old(1)?, 1);
+    assert_eq!(legacy.auto_purge_old(1)?, 0);
+    let rows = legacy.all(true)?;
+    assert!(rows.iter().find(|row| row.id == "legacy-body").unwrap().local_title.is_empty());
+    assert_eq!(rows.iter().find(|row| row.id == "legacy-empty").unwrap().local_title, "legacy projection");
+    Ok(())
+}
+
+#[test]
 fn complete_plaintext_roundtrip_is_readable_with_stock_sqlite() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("working.db");
     let entry = sample()?;
     let store = LocalStore::open_plaintext(&path)?;
     store.meta_set("memory_metadata_v1_enabled", "1")?;
-    assert_eq!(store.put_entry(&entry, "storage-owner", "2026-12-03T00:00:00Z", false, None)?, 1);
+    assert_eq!(store.put_entry(&entry, "storage-owner", "2026-12-03T00:00:00Z", false, None, &[])?, 1);
+    let record = store.entry_record(&entry.id)?.unwrap();
+    assert_eq!(record.version, 1);
+    assert_eq!(record.memory.user, "storage-owner");
+    assert_eq!(record.memory.updated_at, "2026-12-03T00:00:00Z");
+    assert_eq!(serde_json::to_value(&record.entry)?, serde_json::to_value(&entry)?);
+    let selected = store.active_entry_records([entry.id.as_str(), entry.id.as_str(), "missing"])?;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(serde_json::to_value(&selected[0].entry)?, serde_json::to_value(&entry)?);
+    assert!(store.active_entry_records(std::iter::empty::<&str>())?.is_empty());
+    assert_eq!(store.entry_records(false)?.len(), 1);
     assert_eq!(serde_json::to_value(store.entry(&entry.id)?.unwrap().0)?, serde_json::to_value(&entry)?);
+    store.connection.execute_batch("DROP INDEX retrieval_changes_revision")?;
     drop(store);
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let actual: (String, String, String, String, String, String) = db.query_row(
@@ -38,6 +122,8 @@ fn complete_plaintext_roundtrip_is_readable_with_stock_sqlite() -> Result<()> {
     assert_eq!(db.query_row::<i64,_,_>("PRAGMA user_version", [], |r| r.get(0))?, 2);
     drop(db);
     let reopened = LocalStore::open_plaintext(&path)?;
+    assert_eq!(reopened.connection.query_row::<i64, _, _>(
+        "SELECT count(*) FROM sqlite_schema WHERE name='retrieval_changes_revision'", [], |row| row.get(0))?, 1);
     assert_eq!(serde_json::to_value(reopened.entry(&entry.id)?.unwrap().0)?, serde_json::to_value(entry)?);
     assert!(reopened.witness_verify()?.intact);
     Ok(())
@@ -52,7 +138,7 @@ fn offline_edits_capture_immutable_versions_and_relationship_delete_changes() ->
     store.connection.execute("INSERT INTO sync_base(id,rev) VALUES(?1,7)", [&entry.id])?;
     for expected in [None, Some(1), Some(2)] {
         entry.content.push_str("\ntail edit");
-        store.put_entry(&entry, "owner", "2026-12-03T00:00:00Z", false, expected)?;
+        store.put_entry(&entry, "owner", "2026-12-03T00:00:00Z", false, expected, &[])?;
     }
     let snapshots = store.connection.prepare("SELECT op_id,parent_op_id,local_version,entry,extras FROM sync_outbox ORDER BY seq")?
         .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?
@@ -90,12 +176,12 @@ fn queue_failure_and_stale_version_roll_back_every_write() -> Result<()> {
     let store = LocalStore::open_plaintext(&directory.path().join("working.db"))?;
     store.meta_set("memory_metadata_v1_enabled", "1")?;
     let mut entry = sample()?;
-    store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    store.put_entry(&entry, "owner", &entry.updated_at, false, None, &[])?;
     let revision = store.memory_revision()?;
     let witness = store.witness_verify()?.head;
     store.connection.execute_batch("CREATE TRIGGER fail_queue BEFORE INSERT ON sync_outbox BEGIN SELECT RAISE(ABORT,'queue failure'); END;")?;
     entry.content.push_str("should roll back");
-    let error = store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1)).unwrap_err();
+    let error = store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1), &[]).unwrap_err();
     assert!(error.to_string().contains("queue failure"));
     assert_eq!(store.entry(&entry.id)?.unwrap().0.content, sample()?.content);
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 1);
@@ -105,12 +191,24 @@ fn queue_failure_and_stale_version_roll_back_every_write() -> Result<()> {
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 1);
     let mut new_entry = entry.clone();
     new_entry.id = "new-id".into();
-    assert!(store.put_entry(&new_entry, "owner", &entry.updated_at, false, None).is_err());
+    assert!(store.put_entry(&new_entry, "owner", &entry.updated_at, false, None, &[]).is_err());
     assert!(store.entry(&new_entry.id)?.is_none());
     assert_eq!(store.memory_revision()?, revision);
     assert_eq!(store.witness_verify()?.head, witness);
     store.connection.execute_batch("DROP TRIGGER fail_queue;")?;
-    assert!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(0)).unwrap_err().is::<MemorySourceChanged>());
+    store.connection.execute("INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES(?1,'fixture','stale',x'01')", [&entry.id])?;
+    store.connection.execute_batch("CREATE TRIGGER fail_artifact BEFORE DELETE ON core_artifacts BEGIN SELECT RAISE(ABORT,'artifact failure'); END;")?;
+    store.write_transaction(|| {
+        let error = store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1), &[]).unwrap_err();
+        assert!(error.to_string().contains("artifact failure"));
+        assert_eq!(store.entry(&entry.id)?.unwrap().1, 1);
+        assert_eq!(store.entry(&entry.id)?.unwrap().0.content, sample()?.content);
+        assert_eq!(store.memory_revision()?, revision);
+        assert_eq!(store.witness_verify()?.head, witness);
+        Ok(())
+    })?;
+    store.connection.execute_batch("DROP TRIGGER fail_artifact;")?;
+    assert!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(0), &[]).unwrap_err().is::<MemorySourceChanged>());
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 1);
     Ok(())
 }
@@ -130,6 +228,7 @@ fn plaintext_open_refuses_legacy_without_mutating_rows_or_pending_operations() -
         drop(store);
         let before = std::fs::read(&path)?;
         assert!(LocalStore::open_plaintext(&path).err().unwrap().to_string().contains("verified plaintext conversion"));
+        assert!(LocalStore::open_existing_device_space(&path).err().unwrap().to_string().contains("verified plaintext conversion"));
         assert_eq!(std::fs::read(&path)?, before);
         let db = Connection::open(&path)?;
         assert_eq!(db.query_row::<String,_,_>("SELECT ciphertext FROM memories",[],|r|r.get(0))?,"original bytes");
@@ -144,11 +243,11 @@ fn unchanged_save_keeps_version_clean_state_revision_and_snapshot_count() -> Res
     let store = LocalStore::open_plaintext(&directory.path().join("working.db"))?;
     store.meta_set("memory_metadata_v1_enabled", "1")?;
     let entry = sample()?;
-    store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    store.put_entry(&entry, "owner", &entry.updated_at, false, None, &[])?;
     store.connection.execute_batch("UPDATE memories SET dirty=0; UPDATE sync_outbox SET state='applied';")?;
     let revision = store.memory_revision()?;
     let witness = store.witness_verify()?.head;
-    assert_eq!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1))?, 1);
+    assert_eq!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1), &[])?, 1);
     assert_eq!(store.memory_revision()?, revision);
     assert_eq!(store.witness_verify()?.head, witness);
     assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |r| r.get(0))?, 0);
@@ -157,14 +256,19 @@ fn unchanged_save_keeps_version_clean_state_revision_and_snapshot_count() -> Res
 }
 
 #[test]
-fn ordinary_writers_refuse_v2_but_read_only_inspection_remains_available() -> Result<()> {
+fn legacy_initializer_refuses_v2_and_initialized_connections_preserve_it() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("working.db");
     drop(LocalStore::open_plaintext(&path)?);
-    for open in [LocalStore::open, LocalStore::open_existing, LocalStore::open_existing_device_space] {
-        assert!(open(&path).err().unwrap().to_string().contains("explicit local writer"));
+    let before = std::fs::read(&path)?;
+    assert!(LocalStore::open(&path).err().unwrap().to_string().contains("explicit local writer"));
+    for open in [LocalStore::open_existing, LocalStore::open_existing_device_space] {
+        let store = open(&path)?;
+        store.require_plaintext()?;
+        assert_eq!(store.count()?, 0);
     }
     assert_eq!(LocalStore::open_read_only(&path)?.count()?, 0);
+    assert_eq!(std::fs::read(&path)?, before);
     Ok(())
 }
 
@@ -220,7 +324,7 @@ fn ordinary_metadata_validation_is_preserved_for_plaintext_writes() -> Result<()
     store.meta_set("memory_metadata_v1_enabled", "1")?;
     let mut entry = sample()?;
     entry.metadata.artifact.as_mut().unwrap().unknown_fields.insert("unapproved".into(), serde_json::json!({"nested":true}));
-    assert!(store.put_entry(&entry, "owner", &entry.updated_at, false, None).unwrap_err().to_string().contains("unsupported_metadata"));
+    assert!(store.put_entry(&entry, "owner", &entry.updated_at, false, None, &[]).unwrap_err().to_string().contains("unsupported_metadata"));
     assert_eq!(store.count()?, 0);
     assert_eq!(store.connection.query_row::<i64,_,_>("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))?, 0);
     Ok(())
@@ -232,10 +336,10 @@ fn subsequent_plaintext_edit_retains_original_encrypted_provenance() -> Result<(
     let store = LocalStore::open_plaintext(&directory.path().join("working.db"))?;
     store.meta_set("memory_metadata_v1_enabled", "1")?;
     let mut entry = sample()?;
-    store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    store.put_entry(&entry, "owner", &entry.updated_at, false, None, &[])?;
     store.connection.execute_batch("UPDATE memories SET ciphertext='retained-ciphertext',nonce='retained-nonce',embedding_enc='retained-embedding';")?;
     entry.content.push_str("changed tail");
-    assert_eq!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1))?, 2);
+    assert_eq!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1), &[])?, 2);
     let original: (String,String,String) = store.connection.query_row(
         "SELECT ciphertext,nonce,embedding_enc FROM memories", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     assert_eq!(original, ("retained-ciphertext".into(), "retained-nonce".into(), "retained-embedding".into()));

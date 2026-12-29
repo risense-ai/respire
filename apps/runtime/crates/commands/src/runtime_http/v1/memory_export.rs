@@ -39,10 +39,9 @@ async fn get(
     if !query.is_empty() {
         return Err(invalid());
     }
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| {
         reads::with_memory_store(ctx, space, |store, _| {
-            let items = service::export_json_from_store(store, &keys).map_err(write_failure)?;
+            let items = service::export_json_from_store(store).map_err(write_failure)?;
             Ok(json!({
                 "exported": items.len(),
                 "items": items,

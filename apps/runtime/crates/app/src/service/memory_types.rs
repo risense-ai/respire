@@ -130,41 +130,40 @@ pub fn eligible_dedup_candidates(
 
 /// Store-candidate report shared by App and CLI, produced by the private Core.
 pub fn candidate_report<E: crate::memory::search::Embedder>(
-    keys: &crate::memory::SessionKeys,
     store: &LocalStore,
     embedder: &E,
-    all: &[crate::memory::model::StoredMemory],
+    all: &[crate::transport::local::LocalRecord],
     content: &str,
 ) -> Result<CandidateReport> {
-    candidate_report_for_model(keys, store, embedder.model_name(), all, content)
+    candidate_report_for_model(store, embedder.model_name(), all, content)
 }
 
 pub fn candidate_report_for_model(
-    keys: &crate::memory::SessionKeys,
     store: &LocalStore,
     model: &str,
-    all: &[crate::memory::model::StoredMemory],
+    all: &[crate::transport::local::LocalRecord],
     content: &str,
 ) -> Result<CandidateReport> {
-    candidate_report_page_for_model(keys, store, model, all, content, DEFAULT_CANDIDATE_LIMIT, 0)
+    candidate_report_page_for_model(store, model, all, content, DEFAULT_CANDIDATE_LIMIT, 0)
 }
 
 pub fn candidate_report_page_for_model(
-    keys: &crate::memory::SessionKeys,
     store: &LocalStore,
     model: &str,
-    all: &[crate::memory::model::StoredMemory],
+    all: &[crate::transport::local::LocalRecord],
     content: &str,
     limit: usize,
     offset: usize,
 ) -> Result<CandidateReport> {
     let query = MemoryQuery::new(content).limit(limit);
-    let query_settings = crate::feedback::query_settings(store, &query, all)?;
+    let catalog: Vec<_> = all.iter().map(|row| row.memory.clone()).collect();
+    let query_settings = crate::feedback::query_settings(store, &query, &catalog)?;
+    let snapshots: Vec<_> = all.iter().map(|row| crate::core_sdk::Snapshot::new(&row.memory, Some(row.entry.clone()))).collect();
     respire_core_sdk::execute(
         "candidate_report",
         serde_json::json!({
             "model": model,
-            "snapshots": respire_crypto::engine::snapshots(keys, all)?,
+            "snapshots": snapshots,
             "content": content,
             "query_settings": query_settings,
             "limit": limit,
@@ -173,42 +172,30 @@ pub fn candidate_report_page_for_model(
     )
 }
 
-fn reparent_stored(
-    keys: &SessionKeys,
-    store: &LocalStore,
-    stored: &crate::StoredMemory,
-    new_parent: &str,
-) -> Result<(String, String)> {
-    anyhow::ensure!(!stored.deleted, "cannot reparent deleted entry");
-    if stored.id == new_parent {
-        anyhow::bail!("cannot attach to self");
-    }
-    for anc in store.ancestor_chain(new_parent)? {
-        if anc == stored.id {
-            anyhow::bail!("cycle: new parent is a descendant of this entry");
-        }
-    }
-    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
-    let stamp = store.edit_stamp(&stored.id)?;
-    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
-    store.put(&out)?;
-    Ok((stored.id.clone(), new_parent.to_owned()))
-}
-
-/// Exact-ID reparent without full-table scan or `#`/prefix resolution.
+/// Reparent the captured exact entry version without changing derived content artifacts.
 pub fn reparent_exact(
-    keys: &SessionKeys,
     store: &LocalStore,
-    stored: &crate::StoredMemory,
+    stored: &crate::transport::local::LocalRecord,
     new_parent: &str,
 ) -> Result<(String, String)> {
-    reparent_stored(keys, store, stored, new_parent)
+    store.write_transaction(|| {
+        anyhow::ensure!(!stored.memory.deleted, "cannot reparent deleted entry");
+        anyhow::ensure!(stored.entry.id != new_parent, "cannot attach to self");
+        for ancestor in store.ancestor_chain(new_parent)? {
+            anyhow::ensure!(ancestor != stored.entry.id, "cycle: new parent is a descendant of this entry");
+        }
+        let mut entry = stored.entry.clone();
+        entry.parent_id = new_parent.to_owned();
+        entry.updated_at = store.edit_stamp(&entry.id)?;
+        crate::metadata_gate::ensure_write(store, &entry)?;
+        store.put_entry(&entry, &stored.memory.user, &entry.updated_at, false,
+            Some(stored.version), &stored.memory.local_artifact)?;
+        Ok((entry.id, new_parent.to_owned()))
+    })
 }
 
-/// Attach (change parent) — reseal ciphertext: payload.parent_id and the plaintext column change together so the two sources cannot drift.
-/// (Hit 2026-09-08: changing only the plaintext column left list/recall reading the old parent from payload; client tree broke, other devices too.)
+/// Resolve a local identifier and apply the shared version-checked reparent.
 pub fn reparent(
-    keys: &SessionKeys,
     store: &LocalStore,
     id_prefix: &str,
     new_parent: &str,
@@ -218,7 +205,8 @@ pub fn reparent(
     let Some(stored) = all.iter().find(|m| m.id == id && !m.deleted) else {
         anyhow::bail!("no such entry: {id_prefix}");
     };
-    reparent_stored(keys, store, stored, new_parent)
+    let record = store.entry_record(&stored.id)?.context("memory missing")?;
+    reparent_exact(store, &record, new_parent)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -246,7 +234,7 @@ pub struct ResortOutcome {
 
 pub fn resort_from_store(
     store: &LocalStore,
-    keys: Option<&SessionKeys>,
+    applied: bool,
     ops: &[ResortOp],
     stamp: Option<&str>,
 ) -> Result<ResortOutcome> {
@@ -297,11 +285,10 @@ pub fn resort_from_store(
             .unwrap_or_default();
         resolved.push((child, parent, title));
     }
-    let applied = keys.is_some();
     let mut items = Vec::with_capacity(resolved.len());
     for (child, parent, title) in resolved {
-        if let Some(session) = keys {
-            reparent(session, store, &child, &parent)?;
+        if applied {
+            reparent(store, &child, &parent)?;
         }
         items.push(ResortItem {
             short_id: short_id(&child),

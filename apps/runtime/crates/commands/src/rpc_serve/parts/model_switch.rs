@@ -1,5 +1,4 @@
 use respire_app::{
-    auth::ModelSwitchVault,
     core_sdk::profiles::{self, Selection},
     memory::bge::BgeEmbedder,
     transport::local::LocalStore,
@@ -151,7 +150,6 @@ impl Drop for IncumbentRead {
 
 pub(crate) fn run_model_switch(
     store: &LocalStore,
-    vault: &ModelSwitchVault,
     task_id: &str,
     target: &mut Selection,
     check: impl Fn() -> Result<()>,
@@ -198,7 +196,7 @@ pub(crate) fn run_model_switch(
                 checkpoint()?;
                 let embedder = BgeEmbedder::load_model(&target.model)?;
                 phase("main-index")?;
-                vault.build_main(store, &embedder, target, |done, total| {
+                store.build_candidate_index_with_progress(&embedder, target, |done, total| {
                     check()?;
                     report(
                         "switch-index",
@@ -208,7 +206,7 @@ pub(crate) fn run_model_switch(
                     )
                 })?;
                 phase("diary-index")?;
-                vault.build_diary(
+                respire_app::diary::rebuild_with_progress(
                     store,
                     &embedder,
                     checkpoint,

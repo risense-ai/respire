@@ -156,7 +156,6 @@ pub(super) struct CandidatePage {
 
 pub(super) fn classify_candidates_snapshot(
     store: &respire_app::transport::local::LocalStore,
-    keys: &respire_app::SessionKeys,
     account: &str,
     content: &str,
     limit: usize,
@@ -164,8 +163,14 @@ pub(super) fn classify_candidates_snapshot(
 ) -> V1Result<CandidatePage> {
     let decoded_cursor = cursor.map(decode_candidates_cursor).transpose()?;
     let library_key = library_key(store, account).map_err(super::write_failure)?;
-    let (retrieval_revision, all, _) = store.retrieval_delta(None).map_err(super::write_failure)?;
+    let (retrieval_revision, records, _) = store.retrieval_delta(None).map_err(super::write_failure)?;
+    let all: Vec<_> = records.iter().map(|record| record.memory.clone()).collect();
     let eligible = service::eligible_dedup_candidates(&all);
+    let eligible_ids: std::collections::HashSet<_> = eligible.iter().map(|row| row.id.as_str()).collect();
+    let rev_by_id: HashMap<_, _> = records.iter().filter(|row| eligible_ids.contains(row.entry.id.as_str()))
+        .map(|row| (row.entry.id.clone(), memory_revision_token(row))).collect();
+    let snapshots: Vec<_> = records.into_iter().filter(|record| eligible_ids.contains(record.entry.id.as_str()))
+        .map(|record| respire_app::core_sdk::Snapshot::new(&record.memory, Some(record.entry))).collect();
     let model = store.retrieval_model().map_err(super::write_failure)?;
     let query = MemoryQuery::new(content).limit(limit);
     let mut query_settings =
@@ -228,7 +233,7 @@ pub(super) fn classify_candidates_snapshot(
         "candidate_report",
         json!({
             "model": model,
-            "snapshots": respire_app::memory::engine::snapshots(keys, &eligible).map_err(super::write_failure)?,
+            "snapshots": snapshots,
             "content": content,
             "query_settings": query_settings,
             "limit": limit,
@@ -240,10 +245,6 @@ pub(super) fn classify_candidates_snapshot(
         return Err(transport::invalid());
     }
     let (review_token, review_session) = if !report.truncated {
-        let rev_by_id: HashMap<&str, String> = eligible
-            .iter()
-            .map(|row| (row.id.as_str(), memory_revision_token(row)))
-            .collect();
         let mut candidates: Vec<(String, String)> = Vec::new();
         if offset == 0 || report.total_candidates == 0 {
             for scored in report.merge.iter().chain(report.parent.iter()) {
@@ -252,8 +253,6 @@ pub(super) fn classify_candidates_snapshot(
                 }
             }
         } else {
-            let snapshots = respire_app::memory::engine::snapshots(keys, &eligible)
-                .map_err(super::write_failure)?;
             let mut page_offset = 0usize;
             while page_offset < report.total_candidates {
                 let chunk = respire_app::core_sdk::execute::<service::CandidateReport>(
@@ -345,12 +344,10 @@ async fn candidates(
     }
     let cursor = input.cursor;
     let account = scope.account.clone();
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_recall(scope, move |ctx| {
         ctx.with_memory_store(input.space_id, |store, _| {
             let page = classify_candidates_snapshot(
                 store,
-                &keys,
                 &account,
                 &input.content,
                 limit,
@@ -423,7 +420,6 @@ async fn merge(
         "merge",
         serde_json::to_value(&input).map_err(|_| transport::invalid())?,
     )?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit_memory_create(scope, move |ctx, admission| {
         let ids = input.ids;
         let source_revisions = input.source_revisions;
@@ -472,7 +468,6 @@ async fn merge(
             let patch = input.fields.metadata_patch()?;
             input.fields.apply(&mut entry)?;
             let mut item = memory_merge::commit(
-                &keys,
                 store,
                 &mut entry,
                 &ids,
@@ -508,17 +503,8 @@ pub(super) fn replay(
     admission: &rest_dispatch::Admission,
     receipt: Value,
 ) -> V1Result<Value> {
-    let mut snapshot: respire_app::StoredMemory =
-        serde_json::from_value(receipt["snapshot"].clone())
-            .map_err(|_| transport::unavailable())?;
-    snapshot.local_parent_id = receipt["parent_id"]
-        .as_str()
-        .ok_or_else(transport::unavailable)?
-        .to_owned();
-    let entry = ctx
-        .library
-        .open_memory(&snapshot)
-        .map_err(super::write_failure)?;
+    let entry: respire_app::MemoryEntry = serde_json::from_value(receipt["snapshot"].clone())
+        .map_err(|_| transport::unavailable())?;
     let mut item = memory_fields::item(&entry)?;
     item["operation_id"] = receipt["operation_id"].clone();
     if !super::admit_device_write(ctx, admission) {

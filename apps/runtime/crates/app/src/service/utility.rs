@@ -147,3 +147,15 @@ pub fn resolve_prefix(all: &[crate::memory::model::StoredMemory], prefix: &str) 
     }
 }
 
+/// Capture body, live state and version together, retaining the shared prefix rules.
+pub fn resolve_local_record(store: &LocalStore, id: &str) -> Result<crate::transport::local::LocalRecord> {
+    match store.entry_record(id.trim_start_matches('#'))? {
+        Some(record) if !record.memory.deleted => Ok(record),
+        _ => {
+            let full = resolve_prefix(&store.all(false)?, id)?;
+            store.entry_record(&full)?.filter(|record| !record.memory.deleted)
+                .ok_or_else(|| anyhow!("not found #{id}"))
+        }
+    }
+}
+

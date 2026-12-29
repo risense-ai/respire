@@ -316,13 +316,10 @@ pub fn background_sync_once() -> Result<bool> {
 
 /// Implicit synchronization only notifies the resident runtime after local commit.
 /// Direct writes leave durable work for an explicit sync or runtime recovery.
-pub fn schedule_autosync(_session: &SessionKeys, _local: &LocalStore) {
+pub fn schedule_autosync() {
     if rpc::worker_active() && respire_app::service::autosync_active() && remote_configured() {
         crate::rpc_serve::kick_autosync();
     }
-}
-pub fn auto_sync(session: &SessionKeys, local: &LocalStore) {
-    schedule_autosync(session, local);
 }
 
 
@@ -408,9 +405,8 @@ pub fn open_app_status() -> Option<respire_app::service::StatusInfo> {
 /// Subtree material: export this node's subtree as Markdown (for an external AI/App to install).
 /// 2026-09-21: moved here from `scope --material` (local-subtree feature dropped; material export stays for install).
 pub fn run_tree_material(prefix: &str) -> Result<()> {
-    let session = build_session()?;
     let store = build_local()?;
-    let tm = respire_app::service::tree_material_from_store(&store, &session, prefix)?;
+    let tm = respire_app::service::tree_material_from_store(&store, prefix)?;
     let mut result = ResultEnvelope::new(
         "tree-material",
         OutputStatus::Ok,

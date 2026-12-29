@@ -14,7 +14,8 @@ use crate::transport::{
     local::{LocalStore, ReviewHistoryRow},
     MemoryTransport,
 };
-use crate::{MemoryEngine, SessionKeys, StoredMemory};
+use crate::StoredMemory;
+use crate::transport::local::LocalRecord;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -112,15 +113,14 @@ pub fn now() -> String {
 }
 
 pub struct ReviewService<'a> {
-    keys: &'a SessionKeys,
     store: &'a LocalStore,
     owner: &'a str,
 }
 
 struct View {
     revision: String,
-    rows: Vec<StoredMemory>,
-    entries: HashMap<String, MemoryEntry>,
+    rows: Vec<LocalRecord>,
+    entries: HashMap<String, usize>,
     snapshots: Vec<crate::core_sdk::Snapshot>,
     unavailable: Vec<String>,
 }

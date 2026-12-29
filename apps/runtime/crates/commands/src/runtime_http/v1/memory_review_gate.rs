@@ -2,7 +2,7 @@
 use super::super::{transport, Problem, V1Result};
 use axum::http::StatusCode;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use respire_app::{transport::local::LocalStore, StoredMemory};
+use respire_app::{transport::local::{LocalStore, LocalRecord}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -64,13 +64,13 @@ pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub(in crate::runtime_http::v1) fn memory_revision_token(row: &StoredMemory) -> String {
-    sha256_hex(row.ciphertext.as_bytes())
+pub(in crate::runtime_http::v1) fn memory_revision_token(row: &LocalRecord) -> String {
+    sha256_hex(row.version.to_string().as_bytes())
 }
 
 pub(in crate::runtime_http::v1) fn entry_record_revision(
     entry: &respire_app::MemoryEntry,
-    row: &StoredMemory,
+    row: &LocalRecord,
 ) -> String {
     super::memory_fields::item(entry)
         .ok()
@@ -115,7 +115,7 @@ pub(in crate::runtime_http::v1) fn record_read_evidence(
 pub(crate) fn record_show_read_evidence(
     store: &LocalStore,
     account: &str,
-    row: &StoredMemory,
+    row: &LocalRecord,
     review_session: Option<&str>,
 ) {
     let Some(session) = review_session.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -123,7 +123,7 @@ pub(crate) fn record_show_read_evidence(
     };
     let rev = memory_revision_token(row);
     if let Ok(lib_key) = library_key(store, account) {
-        record_read_evidence(session, &lib_key, &row.id, &rev);
+        record_read_evidence(session, &lib_key, &row.entry.id, &rev);
     }
 }
 
@@ -252,7 +252,6 @@ fn has_active_important_memory(store: &LocalStore) -> anyhow::Result<bool> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn enforce_create_dedup_gate(
     store: &LocalStore,
-    keys: &respire_app::SessionKeys,
     account: &str,
     entry: &respire_app::MemoryEntry,
     has_metadata_patch: bool,
@@ -279,7 +278,6 @@ pub(super) fn enforce_create_dedup_gate(
     } else {
         let page = super::memory_business::classify_candidates_snapshot(
             store,
-            keys,
             account,
             &entry.content,
             respire_app::service::DEFAULT_CANDIDATE_LIMIT,

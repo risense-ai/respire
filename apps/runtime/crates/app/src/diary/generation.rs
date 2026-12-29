@@ -26,19 +26,17 @@ pub fn clear_if_empty(
 /// executed exactly once by the runtime's short context/cancellation commit guard.
 pub fn rebuild<E: Embedder>(
     store: &LocalStore,
-    keys: &SessionKeys,
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<()> {
-    rebuild_with_progress(store, keys, provider, check, commit, |_, _| Ok(()))
+    rebuild_with_progress(store, provider, check, commit, |_, _| Ok(()))
 }
 
 /// Incremental background rebuild: skips decryption, full-file artifact hashing, and redundant
 /// write transactions for historical diary sources whose recorded version and generation match.
 pub fn rebuild_incremental_with_progress<E: Embedder>(
     store: &LocalStore,
-    keys: &SessionKeys,
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
@@ -46,7 +44,6 @@ pub fn rebuild_incremental_with_progress<E: Embedder>(
 ) -> Result<()> {
     rebuild_inner(
         store,
-        keys,
         provider,
         check,
         commit,
@@ -58,18 +55,16 @@ pub fn rebuild_incremental_with_progress<E: Embedder>(
 /// Report completed fragments and the final total after processing all sources.
 pub fn rebuild_with_progress<E: Embedder>(
     store: &LocalStore,
-    keys: &SessionKeys,
     provider: &E,
     check: impl FnMut() -> Result<()>,
     commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     progress: impl FnMut(usize, Option<usize>) -> Result<()>,
 ) -> Result<()> {
-    rebuild_inner(store, keys, provider, check, commit, progress, true)
+    rebuild_inner(store, provider, check, commit, progress, true)
 }
 
 fn rebuild_inner<E: Embedder>(
     store: &LocalStore,
-    keys: &SessionKeys,
     provider: &E,
     mut check: impl FnMut() -> Result<()>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
@@ -95,11 +90,11 @@ fn rebuild_inner<E: Embedder>(
     let mut live_sources = HashSet::new();
     for source in sources {
         check()?;
-        live_sources.insert(source.id.clone());
-        let current_version = version(&source);
+        live_sources.insert(source.0.clone());
+        let current_version = version(source.1);
         if !verify_unchanged {
             if let Some(cached_count) =
-                cached_source_fragment_count(&db, &source.id, &current_version, &generation)?
+                cached_source_fragment_count(&db, &source.0, &current_version, &generation)?
             {
                 for _ in 0..cached_count {
                     check()?;
@@ -111,14 +106,13 @@ fn rebuild_inner<E: Embedder>(
         }
         #[cfg(test)]
         REBUILD_DECODES.with(|count| count.fetch_add(1, Ordering::Relaxed));
-        let entry = MemoryEngine::open(keys, &source)
-            .with_context(|| format!("cannot decode diary {}", source.id))?;
+        let entry = store.entry_record_at(&source.0, source.1)?.ok_or(MemorySourceChanged)?.entry;
         let cached = {
             let mut stmt = db.prepare(
                 "SELECT id,artifact FROM diary_artifacts WHERE source_id=?1 AND generation=?2",
             )?;
             let rows = stmt
-                .query_map(params![source.id, generation], |r| {
+                .query_map(params![source.0, generation], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
                 })?
                 .collect::<rusqlite::Result<HashMap<_, _>>>()?;
@@ -134,7 +128,7 @@ fn rebuild_inner<E: Embedder>(
             if !(ready && cached.contains_key(&fragment.index_id)) {
                 let prepared = provider.prepare(&indexed_entry(&entry, &fragment))?;
                 guarded(store, &revision, &mut commit, || {
-                    db.execute("INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",params![fragment.index_id,source.id,generation,prepared.artifact])?;
+                    db.execute("INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",params![fragment.index_id,source.0,generation,prepared.artifact])?;
                     Ok(())
                 })?;
             }
@@ -147,7 +141,7 @@ fn rebuild_inner<E: Embedder>(
             let ids = {
                 let mut stmt = tx.prepare("SELECT id FROM diary_artifacts WHERE source_id=?1")?;
                 let rows = stmt
-                    .query_map([&source.id], |r| r.get::<_, String>(0))?
+                    .query_map([&source.0], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 rows
             };
@@ -158,7 +152,7 @@ fn rebuild_inner<E: Embedder>(
             }
             tx.execute(
                 "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
-                params![source.id, current_version],
+                params![source.0, current_version],
             )?;
             tx.commit()?;
             Ok(())

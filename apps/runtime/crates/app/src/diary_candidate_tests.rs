@@ -11,8 +11,9 @@ fn source(id: &str, content: &str) -> Result<MemoryEntry> {
     }))?)
 }
 
-fn put(store: &LocalStore, keys: &SessionKeys, entry: &MemoryEntry) -> Result<()> {
-    assert!(store.put(&MemoryEngine::seal_for_indexing(keys, entry, "fixture")?)?);
+fn put(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
+    let previous = store.entry_record(&entry.id)?.map(|row| row.version);
+    store.put_entry(entry, "fixture", &entry.updated_at, false, previous, &[])?;
     Ok(())
 }
 
@@ -44,8 +45,7 @@ fn selection(model: &str, generation: &str) -> Result<core_sdk::profiles::Select
 fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
-    let store = LocalStore::open(&library)?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&library)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let generation = "fixture-candidate";
     let task_id = "fixture-switch";
@@ -54,9 +54,9 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     store.meta_set(core_sdk::profiles::ACTIVE_SELECTION_KEY, &active_wire)?;
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
     let opened = Cell::new(0);
-    let open = |row: &StoredMemory| {
+    let open = |row: &crate::transport::local::LocalRecord| {
         opened.set(opened.get() + 1);
-        MemoryEngine::open(&keys, row)
+        Ok(row.entry.clone())
     };
     let incumbent_paths = [cache_path(), candidate_cache_path(&active.generation)?];
     for path in &incumbent_paths {
@@ -79,9 +79,9 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     db.execute("DELETE FROM diary_artifacts", [])?;
     let content = "first diary record\n[10:00] stable second record";
     let mut original = source("original", content)?;
-    put(&store, &keys, &original)?;
+    put(&store, &original)?;
     let sources = store.active_diary_entries(None, |_| String::new())?;
-    let revision = version(sources.first().context("diary source missing")?);
+    let revision = version(sources.first().context("diary source missing")?.version);
     let insert = "INSERT INTO diary_sources VALUES(?1,?2)";
     db.execute(insert, params![original.id, revision])?;
     drop(db);
@@ -91,13 +91,13 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     store.meta_set(&manifest_key(generation), &manifest.to_string())?;
     assert!(candidate_needs_rebuild(&store, generation)?);
 
-    let other = LocalStore::open_existing(&library)?;
+    let other = LocalStore::open_plaintext(&library)?;
     let mut ordinary = source("ordinary", "unrelated memory written during preparation")?;
     ordinary.importance = "important".to_owned();
     let mut prepared_count = 0;
     let mut prepare = |entry: &MemoryEntry| {
         if prepared_count == 0 {
-            put(&other, &keys, &ordinary)?;
+            put(&other, &ordinary)?;
         }
         prepared_count += 1;
         raw_artifact(isolate.path(), provider.prepare(entry)?)
@@ -165,7 +165,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
         |action| action(),
         |done, _| {
             if done == 1 {
-                put(&other, &keys, &added)?;
+                put(&other, &added)?;
             }
             Ok(())
         },
@@ -173,7 +173,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     assert!(candidate_needs_rebuild(&store, generation)?);
     original.content = "edited diary record".into();
     original.updated_at = "2026-10-27T09:00:01Z".into();
-    put(&store, &keys, &original)?;
+    put(&store, &original)?;
     rebuild_candidate_with_progress(
         &store,
         generation,
@@ -250,8 +250,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
 fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
-    let store = LocalStore::open(&library)?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&library)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let active = selection(provider.model_name(), "fixture-incumbent")?;
     store.meta_set(
@@ -259,9 +258,9 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
         &serde_json::to_string(&active)?,
     )?;
     let entry = source("original", "first record\n[10:00] second record")?;
-    put(&store, &keys, &entry)?;
+    put(&store, &entry)?;
     let stored = store.active_diary_entries(None, |_| String::new())?;
-    let revision = version(stored.first().context("diary source missing")?);
+    let revision = version(stored.first().context("diary source missing")?.version);
     let legacy_path = library.with_file_name("diary-fragments-v1.db");
     let incumbent_path = library.with_file_name(candidate_filename(&active.generation));
     let db = writable_cache(&incumbent_path)?;
@@ -289,7 +288,7 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
             || Ok(()),
             |row| {
                 opened += 1;
-                MemoryEngine::open(&keys, row)
+                Ok(row.entry.clone())
             },
             |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
             |action| action(),
@@ -309,7 +308,7 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
     let legacy_bytes = std::fs::read(&legacy_path)?;
     assert_eq!(run("fixture-legacy", 1)?, streaming);
     assert_eq!(std::fs::read(&legacy_path)?, legacy_bytes);
-    put(&store, &keys, &source("unindexed", "one more record")?)?;
+    put(&store, &source("unindexed", "one more record")?)?;
     assert_eq!(
         run("fixture-legacy", 1)?,
         [(0, None), (1, None), (2, None), (3, None), (3, Some(3))]
@@ -328,14 +327,13 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
 #[test]
 fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let generation = "fixture-candidate";
     let task_id = "fixture-switch";
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
     for id in ["diary-a", "diary-b", "diary-c"] {
-        put(&store, &keys, &source(id, "one fragment")?)?;
+        put(&store, &source(id, "one fragment")?)?;
     }
 
     for stop_after in [0, 1] {
@@ -355,7 +353,7 @@ fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
                 Ok(())
             },
             |row| {
-                let entry = MemoryEngine::open(&keys, row)?;
+                let entry = row.entry.clone();
                 decoded.set(decoded.get() + 1);
                 Ok(entry)
             },
@@ -395,8 +393,7 @@ fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
 fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
-    let store = LocalStore::open(&library)?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&library)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let generation = "fixture-candidate";
     let task_id = "fixture-switch";
@@ -405,7 +402,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         "original",
         "first diary record\n[10:00] second diary record",
     )?;
-    put(&store, &keys, &entry)?;
+    put(&store, &entry)?;
     let mut commits = 0;
     let mut progress = Vec::new();
     let result = rebuild_candidate_with_progress(
@@ -413,7 +410,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         generation,
         task_id,
         || Ok(()),
-        |row| MemoryEngine::open(&keys, row),
+        |row| Ok(row.entry.clone()),
         |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
         |action| {
             commits += 1;
@@ -442,7 +439,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
     let stored = store.active_diary_entries(None, |_| String::new())?;
     let fragments = split(
         &entry,
-        &version(stored.first().context("diary source missing")?),
+        &version(stored.first().context("diary source missing")?.version),
     );
     assert_eq!(fragments.len(), 2);
     assert_eq!(ids, [fragments[0].index_id.clone()]);
@@ -454,13 +451,12 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
 fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corruption() -> Result<()>
 {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let (generation, task_id) = ("fixture-candidate", "fixture-switch");
     store.queue_selection(&selection("candidate", generation)?, task_id)?;
-    put(&store, &keys, &source("diary-a", "one fragment")?)?;
-    put(&store, &keys, &source("diary-b", "first\n[10:00] second")?)?;
+    put(&store, &source("diary-a", "one fragment")?)?;
+    put(&store, &source("diary-b", "first\n[10:00] second")?)?;
     let rebuild = |stop_after| {
         let completed = Cell::new(0);
         let (mut opened, mut commits) = (0, 0);
@@ -475,7 +471,7 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
             },
             |row| {
                 opened += 1;
-                MemoryEngine::open(&keys, row)
+                Ok(row.entry.clone())
             },
             |entry| {
                 prepared.push(entry.id.clone());
@@ -564,8 +560,7 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
 #[test]
 fn diary_search_and_readiness_accept_locators_and_raw_core_artifacts() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let generation = core_sdk::generation_key(provider.model_name())?;
     let active = selection(provider.model_name(), &generation)?;
@@ -575,13 +570,12 @@ fn diary_search_and_readiness_accept_locators_and_raw_core_artifacts() -> Result
     )?;
     put(
         &store,
-        &keys,
         &source("fixture", "searchable diary keyword")?,
     )?;
-    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    rebuild(&store, &provider, || Ok(()), |action| action())?;
     let check = || -> Result<()> {
         assert!(!needs_rebuild(&store)?);
-        let result = search(&store, &keys, "keyword", 5, 4000, true)?;
+        let result = search(&store, "keyword", 5, 4000, true)?;
         assert!(result.semantic_ready);
         assert_eq!(result.pending_fragments, 0);
         assert_eq!(result.items.len(), 1);

@@ -20,6 +20,12 @@ use crate::sync::{remote_configured, sync_all};
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
 
+/// Preserve deferred indexing for local writers without preparing a model artifact.
+pub fn prepare_local_artifact(embedder: &dyn Embedder, entry: &MemoryEntry) -> Result<Vec<u8>> {
+    if crate::core_sdk::indexing_deferred() { return Ok(Vec::new()); }
+    Ok(embedder.prepare(entry)?.artifact)
+}
+
 mod host_config_transaction;
 pub use host_config_transaction::{recover_host_config, HostConfigTransaction};
 mod deepen;

@@ -3,25 +3,18 @@
 /// Export all plaintext memories as JSON (backup/migrate).
 pub fn export_json(path: &std::path::Path) -> Result<usize> {
     crate::input_error::validate_output_parent(path)?;
-    let keys = auth::load_local_session()?;
     let store = open_store()?;
-    let items = export_json_from_store(&store, &keys)?;
+    let items = export_json_from_store(&store)?;
     std::fs::write(path, serde_json::to_string_pretty(&items)?)?;
     Ok(items.len())
 }
 
-/// Export all plaintext memories from an already-opened store and session keys.
+/// Export complete entries from an already-opened local store.
 pub fn export_json_from_store(
     store: &LocalStore,
-    keys: &crate::memory::SessionKeys,
 ) -> Result<Vec<serde_json::Value>> {
-    let blobs = store.all(false)?;
-    let mut items = Vec::with_capacity(blobs.len());
-    for s in &blobs {
-        let e = MemoryEngine::open(keys, s)?;
-        items.push(serde_json::to_value(&e)?);
-    }
-    Ok(items)
+    store.entry_records(false)?.into_iter()
+        .map(|row| serde_json::to_value(row.entry).map_err(Into::into)).collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -163,11 +156,11 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
     let app = App::open()?;
     app.store.write_transaction(|| {
         let mut contents = HashMap::new();
-        let mut existing = app.store.all(false)?;
-        existing.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut existing = app.store.entry_records(false)?;
+        existing.sort_by(|left, right| left.entry.id.cmp(&right.entry.id));
         let mut canonical = HashMap::new();
         for stored in existing {
-            let entry = MemoryEngine::open(&app.keys, &stored)?;
+            let entry = stored.entry.clone();
             contents.entry(entry.content.clone()).or_insert(entry.id.clone());
             canonical.insert(entry.id.clone(), (stored, entry));
         }
@@ -243,25 +236,21 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
         }
         for entry in &fresh {
             crate::metadata_gate::ensure_write(&app.store, entry)?;
-            crate::metadata_gate::ensure_sources(&app.keys, &app.store, entry)?;
+            crate::metadata_gate::ensure_sources(&app.store, entry)?;
         }
         for id in linked {
             let (row, entry) = canonical.get(&id).context("missing deduplicated association target")?;
-            let stamp = app.store.edit_stamp(&id)?;
-            let updated = MemoryEngine::reseal_edges(&app.keys, row, &stamp, |payload| {
-                payload.superseded_by = entry.superseded_by.clone();
-                payload.see_also = entry.see_also.clone();
-                payload.modified_by = device_tag();
-            })?;
-            ensure!(app.store.put_inner(&updated, true)?, "deduplicated association target changed");
+            let mut updated = entry.clone();
+            updated.updated_at = app.store.edit_stamp(&id)?;
+            updated.modified_by = device_tag();
+            app.store.put_entry(&updated, &row.memory.user, &updated.updated_at, false,
+                Some(row.version), &row.memory.local_artifact)?;
         }
-        let stored = fresh.iter()
-            .map(|entry| MemoryEngine::seal(&app.keys, &app.embedder, entry, &entry.user))
-            .collect::<Result<Vec<_>>>()?;
-        for memory in &stored {
-            if !app.store.put_inner(memory, true)? { anyhow::bail!("import conflict: {}", memory.id); }
+        for entry in &fresh {
+            let artifact = prepare_local_artifact(&*app.embedder, entry)?;
+            app.store.put_entry(entry, &entry.user, &entry.updated_at, false, None, &artifact)?;
         }
-        report.imported = stored.len();
+        report.imported = fresh.len();
         Ok(())
     })?;
     if report.imported > 0 { app.auto_sync(); }

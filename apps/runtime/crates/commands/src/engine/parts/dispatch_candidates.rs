@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             let all = dedup_candidates_ready(&store)?;
             let report = if all.is_empty() {
@@ -12,7 +11,7 @@
                     next_offset: None,
                 }
             } else {
-                respire_app::service::candidate_report(&session, &store, embedder!(), &all, &content)?
+                respire_app::service::candidate_report(&store, embedder!(), &all, &content)?
             };
             let mut result = ResultEnvelope::new(
                 "candidates",

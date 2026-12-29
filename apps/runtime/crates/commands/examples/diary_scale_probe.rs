@@ -52,7 +52,7 @@ fn main() -> Result<()> {
     let mut counts = Vec::new();
     for _ in 0..3 {
         counts.push(
-            diary::search(&store, &keys, "needle", 5, 4000, false)?
+            diary::search(&store, "needle", 5, 4000, false)?
                 .items
                 .len(),
         );

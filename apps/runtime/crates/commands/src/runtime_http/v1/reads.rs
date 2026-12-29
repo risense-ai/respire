@@ -364,11 +364,8 @@ fn memory_page(
             return Ok(json!({"items":items,"next_cursor":null}));
         }
         for (row_id, row) in rows {
-            after = Some((row.updated_at.clone(), row_id));
-            let entry = ctx
-                .library
-                .open_memory(&row)
-                .map_err(super::writes::write_failure)?;
+            after = Some((row.memory.updated_at.clone(), row_id));
+            let entry = row.entry.clone();
             if filter.matches(&entry) {
                 items.push(super::writes::memory_fields::item(&entry)?);
             }
@@ -413,10 +410,7 @@ impl Call {
                     .active_memory_exact(&id)
                     .map_err(|_| unavailable())?
                     .ok_or_else(super::writes::missing_memory)?;
-                let entry = ctx
-                    .library
-                    .open_memory(&row)
-                    .map_err(super::writes::write_failure)?;
+                let entry = row.entry.clone();
                 if let Some(session) = review_session.as_deref() {
                     let revision = super::writes::memory_review_gate::memory_revision_token(&row);
                     let lib_key = super::writes::memory_review_gate::library_key(

@@ -2,12 +2,12 @@
 
 use anyhow::Result;
 
-use super::{LocalStore, MemoryTransport};
+use super::{LocalStore, LocalRecord};
 
 #[derive(Debug, Clone)]
 pub struct ReviewSnapshot {
     pub memory_revision: String,
-    pub memories: Vec<crate::StoredMemory>,
+    pub memories: Vec<LocalRecord>,
     pub unavailable_ids: Vec<String>,
 }
 
@@ -16,10 +16,9 @@ impl LocalStore {
     pub fn review_snapshot(&self) -> Result<ReviewSnapshot> {
         let transaction = self.connection.unchecked_transaction()?;
         let memory_revision = self.memory_revision()?;
-        let memories = self.all(true)?;
+        let memories = self.entry_records(true)?;
         let unavailable_ids = {
-            let mut statement = self.connection.prepare(
-                "SELECT h.id FROM sync_remote_heads h LEFT JOIN sync_base b ON b.id=h.id
+            let legacy = "SELECT h.id FROM sync_remote_heads h LEFT JOIN sync_base b ON b.id=h.id
                  WHERE h.decode_error<>'' OR (
                    (b.rev IS NULL OR b.rev<h.rev) AND
                    CASE WHEN h.wire='' OR NOT json_valid(h.wire) THEN 1 ELSE NOT EXISTS(
@@ -30,8 +29,12 @@ impl LocalStore {
                        AND m.updated_at IS json_extract(h.wire,'$.updated_at')
                        AND m.deleted IS json_extract(h.wire,'$.deleted')
                    ) END
-                 ) ORDER BY h.id",
-            )?;
+                 ) ORDER BY h.id";
+            let query = if self.plaintext {
+                "SELECT h.id FROM sync_remote_heads h LEFT JOIN sync_base b ON b.id=h.id
+                 WHERE h.decode_error<>'' OR b.rev IS NULL OR b.rev<h.rev ORDER BY h.id"
+            } else { legacy };
+            let mut statement = self.connection.prepare(query)?;
             let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };

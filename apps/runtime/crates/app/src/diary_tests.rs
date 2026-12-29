@@ -1,9 +1,8 @@
 use super::*;
 
-fn fixture(content: String) -> Result<(crate::test_lock::Isolate, LocalStore, SessionKeys)> {
+fn fixture(content: String) -> Result<(crate::test_lock::Isolate, LocalStore)> {
     let isolate = crate::test_lock::Isolate::new()?;
-    let store = LocalStore::open(&isolate.path().join("diary.db"))?;
-    let keys = SessionKeys::from_urk([37; 32])?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
     let entry = MemoryEntry {
         metadata: Default::default(),
         unknown_fields: Default::default(),
@@ -26,14 +25,8 @@ fn fixture(content: String) -> Result<(crate::test_lock::Isolate, LocalStore, Se
         superseded_by: String::new(),
         see_also: vec![],
     };
-    let stored = MemoryEngine::seal(
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
-        &entry,
-        "synthetic",
-    )?;
-    assert!(store.put(&stored)?);
-    Ok((isolate, store, keys))
+    store.put_entry(&entry, "synthetic", &entry.updated_at, false, None, &[])?;
+    Ok((isolate, store))
 }
 
 #[test]
@@ -42,8 +35,8 @@ fn lexical_finds_long_keyword_across_index_fragment_boundary() -> Result<()> {
         .map(|n| char::from_u32(0x4e00 + n).context("invalid fixture character"))
         .collect::<Result<_>>()?;
     let content = format!("{}{}{}", "x".repeat(700), query, "x".repeat(700));
-    let (_isolate, store, keys) = fixture(content.clone())?;
-    let result = search(&store, &keys, &query, 5, 4000, false)?;
+    let (_isolate, store) = fixture(content.clone())?;
+    let result = search(&store, &query, 5, 4000, false)?;
     assert!(
         !result.items.is_empty(),
         "full-text keyword must not disappear at an indexing boundary"
@@ -58,19 +51,19 @@ fn lexical_finds_long_keyword_across_index_fragment_boundary() -> Result<()> {
             .take(hit.end - hit.start)
             .collect::<String>()
     );
-    let read = read_fragment(&store, &keys, &hit.source_id, &hit.fragment_id, 0, 4000)?;
+    let read = read_fragment(&store, &hit.source_id, &hit.fragment_id, 0, 4000)?;
     assert!(read.items.iter().any(|item| item.text.contains(&query)));
     Ok(())
 }
 
 #[test]
 fn lexical_does_not_depend_on_corrupt_derived_cache() -> Result<()> {
-    let (isolate, store, keys) = fixture("authoritative original diary keyword".into())?;
+    let (isolate, store) = fixture("authoritative original diary keyword".into())?;
     std::fs::write(
         isolate.path().join("diary-fragments-v1.db"),
         b"corrupt derived cache",
     )?;
-    let result = search(&store, &keys, "keyword", 5, 4000, false)?;
+    let result = search(&store, "keyword", 5, 4000, false)?;
     assert_eq!(result.items.len(), 1);
     assert!(!result.semantic_ready);
     Ok(())
@@ -79,8 +72,8 @@ fn lexical_does_not_depend_on_corrupt_derived_cache() -> Result<()> {
 #[test]
 fn unicode_case_expansion_and_multiple_terms_keep_original_offsets() -> Result<()> {
     let content = format!("{}\u{130}STANBUL \u{4e2d}\u{6587}🧠{}", "🙂".repeat(795), "x".repeat(900));
-    let (_isolate, store, keys) = fixture(content.clone())?;
-    let result = search(&store, &keys, "i\u{307}stanbul \u{4e2d}\u{6587}", 5, 4000, false)?;
+    let (_isolate, store) = fixture(content.clone())?;
+    let result = search(&store, "i\u{307}stanbul \u{4e2d}\u{6587}", 5, 4000, false)?;
     assert_eq!(result.items.len(), 1);
     let hit = &result.items[0];
     assert!(hit.text.contains("\u{130}STANBUL \u{4e2d}\u{6587}🧠"));
@@ -102,31 +95,29 @@ fn full_maximum_keyword_is_found_and_invalid_query_does_not_create_cache() -> Re
     let query: String = (0..500)
         .map(|n| char::from_u32(0x4e00 + n).context("invalid fixture character"))
         .collect::<Result<_>>()?;
-    let (_isolate, store, keys) =
+    let (_isolate, store) =
         fixture(format!("{}{}{}", "x".repeat(700), query, "x".repeat(700)))?;
-    let result = search(&store, &keys, &query, 5, 4000, false)?;
+    let result = search(&store, &query, 5, 4000, false)?;
     assert!(result.items.iter().any(|hit| hit.text.contains(&query)));
-    assert!(search(&store, &keys, &format!("{query}x"), 5, 4000, false).is_err());
-    assert!(search(&store, &keys, " \n ", 5, 4000, false).is_err());
+    assert!(search(&store, &format!("{query}x"), 5, 4000, false).is_err());
+    assert!(search(&store, " \n ", 5, 4000, false).is_err());
     assert!(!cache_path().exists());
     Ok(())
 }
 
 #[test]
 fn hybrid_falls_back_and_background_reconstructs_bad_derived_bytes() -> Result<()> {
-    let (isolate, store, keys) = fixture("original diary keyword".into())?;
+    let (isolate, store) = fixture("original diary keyword".into())?;
     let path = isolate.path().join("diary-fragments-v1.db");
     let original = b"broken derived cache";
     std::fs::write(&path, original)?;
-    let result = search(&store, &keys, "keyword", 5, 4000, true)?;
+    let result = search(&store, "keyword", 5, 4000, true)?;
     assert_eq!(result.items.len(), 1);
     assert!(!result.semantic_ready);
     assert!(result.pending_fragments > 0 && needs_rebuild(&store)?);
     assert_eq!(std::fs::read(&path)?, original);
     rebuild(
-        &store,
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
+        &store, &core_sdk::search::HashingEmbedder::new(8),
         || Ok(()),
         |action| action(),
     )?;
@@ -162,13 +153,11 @@ impl Embedder for CancelOnPrepare {
 
 #[test]
 fn cancellation_during_prepare_cannot_publish_a_cache_artifact() -> Result<()> {
-    let (_isolate, store, keys) = fixture("synthetic cancelled source".into())?;
+    let (_isolate, store) = fixture("synthetic cancelled source".into())?;
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let before = store.meta_get("memory_revision_v1")?;
     let result = rebuild(
-        &store,
-        &keys,
-        &CancelOnPrepare(cancelled.clone()),
+        &store, &CancelOnPrepare(cancelled.clone()),
         || Ok(()),
         |action| {
             anyhow::ensure!(
@@ -203,7 +192,7 @@ impl Embedder for DeleteOnPrepare {
         8
     }
     fn prepare(&self, entry: &MemoryEntry) -> Result<core_sdk::Prepared> {
-        let other = LocalStore::open_existing(&self.0)?;
+        let other = LocalStore::open_plaintext(&self.0)?;
         assert!(other.forget("synthetic-diary-source")?);
         core_sdk::search::HashingEmbedder::new(8).prepare(entry)
     }
@@ -211,11 +200,9 @@ impl Embedder for DeleteOnPrepare {
 
 #[test]
 fn source_changes_during_prepare_reject_the_derived_commit() -> Result<()> {
-    let (isolate, store, keys) = fixture("synthetic source deletion".into())?;
+    let (isolate, store) = fixture("synthetic source deletion".into())?;
     let result = rebuild(
-        &store,
-        &keys,
-        &DeleteOnPrepare(isolate.path().join("diary.db")),
+        &store, &DeleteOnPrepare(isolate.path().join("diary.db")),
         || Ok(()),
         |action| action(),
     );
@@ -232,23 +219,21 @@ fn source_changes_during_prepare_reject_the_derived_commit() -> Result<()> {
 
 #[test]
 fn cache_cannot_be_an_unrelated_database() -> Result<()> {
-    let (isolate, store, keys) = fixture("synthetic source keyword".into())?;
+    let (isolate, store) = fixture("synthetic source keyword".into())?;
     let path = isolate.path().join("diary-fragments-v1.db");
     let other = Connection::open(&path)?;
     other.execute("CREATE TABLE memories(secret TEXT)", [])?;
     drop(other);
     let before = std::fs::read(&path)?;
     assert!(rebuild(
-        &store,
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
+        &store, &core_sdk::search::HashingEmbedder::new(8),
         || Ok(()),
         |action| action()
     )
     .is_err());
     assert_eq!(std::fs::read(&path)?, before);
     assert_eq!(
-        search(&store, &keys, "keyword", 5, 4000, false)?
+        search(&store, "keyword", 5, 4000, false)?
             .items
             .len(),
         1
@@ -259,20 +244,18 @@ fn cache_cannot_be_an_unrelated_database() -> Result<()> {
 #[cfg(unix)]
 #[test]
 fn cache_symlink_never_mutates_the_source_database() -> Result<()> {
-    let (isolate, store, keys) = fixture("synthetic source keyword".into())?;
+    let (isolate, store) = fixture("synthetic source keyword".into())?;
     std::os::unix::fs::symlink(isolate.path().join("diary.db"), cache_path())?;
     let revision = store.meta_get("memory_revision_v1")?;
     assert!(rebuild(
-        &store,
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
+        &store, &core_sdk::search::HashingEmbedder::new(8),
         || Ok(()),
         |action| action()
     )
     .is_err());
     assert_eq!(revision, store.meta_get("memory_revision_v1")?);
     assert_eq!(
-        search(&store, &keys, "keyword", 5, 4000, false)?
+        search(&store, "keyword", 5, 4000, false)?
             .items
             .len(),
         1
@@ -282,15 +265,15 @@ fn cache_symlink_never_mutates_the_source_database() -> Result<()> {
 
 #[test]
 fn limit_omission_is_reported_even_when_the_character_budget_is_large() -> Result<()> {
-    let (_isolate, store, keys) = fixture("first matching keyword".into())?;
-    let first = store.all(false)?.remove(0);
+    let (_isolate, store) = fixture("first matching keyword".into())?;
+    let first = store.entry_records(false)?.remove(0);
     let mut second = first.clone();
-    second.id = "another-synthetic-diary".into();
-    assert!(store.put(&second)?);
-    let result = search(&store, &keys, "keyword", 1, 4000, false)?;
+    second.entry.id = "another-synthetic-diary".into();
+    store.put_entry(&second.entry, "synthetic", &second.entry.updated_at, false, None, &[])?;
+    let result = search(&store, "keyword", 1, 4000, false)?;
     assert_eq!(result.items.len(), 1);
     assert!(result.truncated);
-    let result = search(&store, &keys, "keyword", 2, 4000, false)?;
+    let result = search(&store, "keyword", 2, 4000, false)?;
     assert_eq!(result.items.len(), 2);
     assert!(!result.truncated);
     Ok(())
@@ -298,12 +281,12 @@ fn limit_omission_is_reported_even_when_the_character_budget_is_large() -> Resul
 
 #[test]
 fn fixed_overlapping_neighbors_are_immediately_adjacent() -> Result<()> {
-    let (_isolate, store, keys) = fixture("x".repeat(2400))?;
-    let source = store.all(false)?.remove(0);
-    let entry = MemoryEngine::open(&keys, &source)?;
-    let pieces = split(&entry, &version(&source));
+    let (_isolate, store) = fixture("x".repeat(2400))?;
+    let source = store.entry_records(false)?.remove(0);
+    let entry = source.entry.clone();
+    let pieces = split(&entry, &version(source.version));
     assert_eq!((pieces[1].start, pieces[1].end), (720, 1520));
-    let result = read_fragment(&store, &keys, &source.id, &pieces[1].fragment_id, 1, 12000)?;
+    let result = read_fragment(&store, &source.entry.id, &pieces[1].fragment_id, 1, 12000)?;
     assert_eq!(
         result
             .items
@@ -318,12 +301,12 @@ fn fixed_overlapping_neighbors_are_immediately_adjacent() -> Result<()> {
 #[test]
 fn dynamic_lexical_neighbors_extend_both_sides_without_skipping_overlap() -> Result<()> {
     let content = format!("{}uniquekeyword{}", "x".repeat(800), "x".repeat(1600));
-    let (_isolate, store, keys) = fixture(content)?;
-    let hit = search(&store, &keys, "uniquekeyword", 1, 4000, false)?
+    let (_isolate, store) = fixture(content)?;
+    let hit = search(&store, "uniquekeyword", 1, 4000, false)?
         .items
         .remove(0);
     assert!(hit.start > 0 && hit.start < 720);
-    let result = read_fragment(&store, &keys, &hit.source_id, &hit.fragment_id, 1, 12000)?;
+    let result = read_fragment(&store, &hit.source_id, &hit.fragment_id, 1, 12000)?;
     assert_eq!(result.items.len(), 3);
     assert_eq!(result.items[0].start, 0);
     assert_eq!(result.items[1].fragment_id, hit.fragment_id);
@@ -333,11 +316,9 @@ fn dynamic_lexical_neighbors_extend_both_sides_without_skipping_overlap() -> Res
 
 #[test]
 fn deleting_last_diary_cleans_derived_rows_without_a_model_provider() -> Result<()> {
-    let (_isolate, store, keys) = fixture("synthetic former diary".into())?;
+    let (_isolate, store) = fixture("synthetic former diary".into())?;
     rebuild(
-        &store,
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
+        &store, &core_sdk::search::HashingEmbedder::new(8),
         || Ok(()),
         |action| action(),
     )?;
@@ -366,9 +347,9 @@ fn escaped_json_budget_and_target_priority_hold_at_all_supported_sizes() -> Resu
         "\"\\\u{0001}\n🙂".repeat(250),
         "\"\\\u{0001}\n🙂".repeat(250)
     );
-    let (_isolate, store, keys) = fixture(content.clone())?;
+    let (_isolate, store) = fixture(content.clone())?;
     for maximum in [512, 640, 1024, 4000, 12000] {
-        let result = search(&store, &keys, "needle", 5, maximum, false)?;
+        let result = search(&store, "needle", 5, maximum, false)?;
         assert!(serde_json::to_string(&result)?.chars().count() <= maximum);
         if result.items.is_empty() {
             assert!(result.truncated);
@@ -390,9 +371,7 @@ fn escaped_json_budget_and_target_priority_hold_at_all_supported_sizes() -> Resu
                 .collect::<String>()
         );
         let read = read_fragment(
-            &store,
-            &keys,
-            &target.source_id,
+            &store, &target.source_id,
             &target.fragment_id,
             1,
             maximum,
@@ -405,33 +384,27 @@ fn escaped_json_budget_and_target_priority_hold_at_all_supported_sizes() -> Resu
                 .any(|f| f.fragment_id == target.fragment_id));
         }
     }
-    assert!(search(&store, &keys, "needle", 5, 511, false).is_err());
-    assert!(read_fragment(&store, &keys, "s", "f", 2, 4000).is_err());
+    assert!(search(&store, "needle", 5, 511, false).is_err());
+    assert!(read_fragment(&store, "s", "f", 2, 4000).is_err());
     Ok(())
 }
 
 #[test]
 fn appending_rotates_public_locators_but_keeps_unchanged_embedding_keys() -> Result<()> {
-    let (_isolate, store, keys) = fixture(format!("needle{}", "x".repeat(1800)))?;
-    let old_source = store.all(false)?.remove(0);
-    let mut entry = MemoryEngine::open(&keys, &old_source)?;
-    let before = split(&entry, &version(&old_source));
+    let (_isolate, store) = fixture(format!("needle{}", "x".repeat(1800)))?;
+    let old_source = store.entry_records(false)?.remove(0);
+    let mut entry = old_source.entry.clone();
+    let before = split(&entry, &version(old_source.version));
     let old_locator = before[0].fragment_id.clone();
     entry.content.push_str("\n\u{3010}10:00\u{3011}new synthetic tail");
     entry.updated_at = "2026-10-27T09:00:01Z".into();
-    let updated = MemoryEngine::seal(
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
-        &entry,
-        "synthetic",
-    )?;
-    assert!(store.put(&updated)?);
-    let after = split(&entry, &version(&updated));
+    let updated = store.put_entry(&entry, "synthetic", &entry.updated_at, false, Some(old_source.version), &[])?;
+    let after = split(&entry, &version(updated));
     assert_eq!(before[0].index_id, after[0].index_id);
     assert_ne!(before[0].fragment_id, after[0].fragment_id);
-    assert!(read_fragment(&store, &keys, &old_source.id, &old_locator, 0, 4000).is_err());
+    assert!(read_fragment(&store, &old_source.entry.id, &old_locator, 0, 4000).is_err());
     assert_eq!(
-        read_fragment(&store, &keys, &updated.id, &after[0].fragment_id, 0, 4000)?.items[0].text,
+        read_fragment(&store, &entry.id, &after[0].fragment_id, 0, 4000)?.items[0].text,
         after[0].text
     );
     Ok(())
@@ -439,26 +412,18 @@ fn appending_rotates_public_locators_but_keeps_unchanged_embedding_keys() -> Res
 
 #[test]
 fn promoting_the_final_diary_cleans_derived_cache_and_excludes_the_source() -> Result<()> {
-    let (_isolate, store, keys) = fixture("synthetic promotion keyword".into())?;
+    let (_isolate, store) = fixture("synthetic promotion keyword".into())?;
     rebuild(
-        &store,
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
+        &store, &core_sdk::search::HashingEmbedder::new(8),
         || Ok(()),
         |action| action(),
     )?;
-    let old = store.all(false)?.remove(0);
-    let mut entry = MemoryEngine::open(&keys, &old)?;
+    let old = store.entry_records(false)?.remove(0);
+    let mut entry = old.entry.clone();
     entry.importance = "important".into();
     entry.updated_at = "2026-10-27T09:00:01Z".into();
-    let updated = MemoryEngine::seal(
-        &keys,
-        &core_sdk::search::HashingEmbedder::new(8),
-        &entry,
-        "synthetic",
-    )?;
-    assert!(store.put(&updated)?);
-    assert!(search(&store, &keys, "keyword", 5, 4000, false)?
+    store.put_entry(&entry, "synthetic", &entry.updated_at, false, Some(old.version), &[])?;
+    assert!(search(&store, "keyword", 5, 4000, false)?
         .items
         .is_empty());
     assert!(needs_rebuild(&store)? && clear_if_empty(&store, |action| action())?);
@@ -471,14 +436,12 @@ fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
     let text = "synthetic diary content ".repeat(100);
     let expected_total = fragments::ranges(&text).len();
     assert!(expected_total > 1);
-    let (_isolate, store, keys) = fixture(text)?;
+    let (_isolate, store) = fixture(text)?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
     let run = || -> Result<Vec<_>> {
         let mut progress = Vec::new();
         rebuild_with_progress(
-            &store,
-            &keys,
-            &provider,
+            &store, &provider,
             || Ok(()),
             |action| action(),
             |done, total| {
@@ -504,31 +467,25 @@ fn rebuild_progress_counts_committed_and_cached_fragments() -> Result<()> {
 
 #[test]
 fn account_and_library_sources_remain_isolated_with_a_shared_disposable_cache() -> Result<()> {
-    let (isolate, first, first_keys) = fixture("private first-account needle".into())?;
+    let (isolate, first) = fixture("private first-account needle".into())?;
     let provider = core_sdk::search::HashingEmbedder::new(8);
-    rebuild(&first, &first_keys, &provider, || Ok(()), |action| action())?;
-    let other = LocalStore::open(&isolate.path().join("other-account.db"))?;
-    let other_keys = SessionKeys::from_urk([83; 32])?;
-    assert!(search(&other, &other_keys, "needle", 5, 4000, true)?
+    rebuild(&first, &provider, || Ok(()), |action| action())?;
+    let other = LocalStore::open_plaintext(&isolate.path().join("other-account.db"))?;
+    assert!(search(&other, "needle", 5, 4000, true)?
         .items
         .is_empty());
-    let mut entry = MemoryEngine::open(&first_keys, &first.all(false)?[0])?;
+    let mut entry = first.entry_records(false)?.remove(0).entry;
     // Even coincident IDs in another account cannot select the old account's text.
     entry.content = "independent other-account pineapple".into();
-    assert!(other.put(&MemoryEngine::seal(
-        &other_keys,
-        &provider,
-        &entry,
-        "other"
-    )?)?);
-    assert!(search(&other, &other_keys, "needle", 5, 4000, false)?
+    other.put_entry(&entry, "other", &entry.updated_at, false, None, &[])?;
+    assert!(search(&other, "needle", 5, 4000, false)?
         .items
         .is_empty());
-    rebuild(&other, &other_keys, &provider, || Ok(()), |action| action())?;
-    assert!(search(&first, &first_keys, "pineapple", 5, 4000, false)?
+    rebuild(&other, &provider, || Ok(()), |action| action())?;
+    assert!(search(&first, "pineapple", 5, 4000, false)?
         .items
         .is_empty());
-    let result = search(&first, &first_keys, "needle", 5, 4000, false)?;
+    let result = search(&first, "needle", 5, 4000, false)?;
     assert_eq!(result.items.len(), 1);
     assert!(result.items[0].text.contains("first-account"));
     Ok(())
@@ -537,12 +494,12 @@ fn account_and_library_sources_remain_isolated_with_a_shared_disposable_cache() 
 #[cfg(unix)]
 #[test]
 fn existing_library_directory_alias_does_not_disable_cache_file_link_protection() -> Result<()> {
-    let (isolate, store, keys) = fixture("existing library through a directory alias".into())?;
+    let (isolate, store) = fixture("existing library through a directory alias".into())?;
     let alias = isolate.path().join("library-alias");
     std::os::unix::fs::symlink(isolate.path(), &alias)?;
     std::env::set_var("RSRS_DATA_DIR", &alias);
     let provider = core_sdk::search::HashingEmbedder::new(8);
-    rebuild(&store, &keys, &provider, || Ok(()), |action| action())?;
+    rebuild(&store, &provider, || Ok(()), |action| action())?;
     // This path test uses the explicit test-hash generation, not m3 readiness.
     let db = cache(true)?.context("canonical directory cache must open read-only")?;
     assert!(
@@ -556,7 +513,7 @@ fn existing_library_directory_alias_does_not_disable_cache_file_link_protection(
     let unrelated = isolate.path().join("untouched.db");
     std::fs::write(&unrelated, b"unrelated cache target")?;
     std::os::unix::fs::symlink(&unrelated, isolate.path().join("diary-fragments-v1.db"))?;
-    assert!(rebuild(&store, &keys, &provider, || Ok(()), |action| action()).is_err());
+    assert!(rebuild(&store, &provider, || Ok(()), |action| action()).is_err());
     assert_eq!(std::fs::read(&unrelated)?, b"unrelated cache target");
     Ok(())
 }

@@ -112,7 +112,7 @@ impl RuntimeLibrary<'_> {
         respire_core_sdk::with_index_root(Some(&path), || {
             let child_lock = LibraryLock::acquire(&path, LOCK_WAIT)?;
             ensure!(child_lock.protects(&path)?, "local space library ownership changed");
-            let store = LocalStore::open(&path.join("onememory.db"))?;
+            let store = LocalStore::open_plaintext(&path.join("onememory.db"))?;
             ensure!(
                 self.memory_page(&store, 1, None)?.entries.is_empty(),
                 "device local space cannot adopt existing data",

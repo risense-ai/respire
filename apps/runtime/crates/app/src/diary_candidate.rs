@@ -73,7 +73,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
+    let sources = diaries(store)?;
     let Some(db) = cache_at(&path, true)? else {
         return Ok(!sources.is_empty());
     };
@@ -96,8 +96,8 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
         || sources.iter().any(|source| {
             manifest
                 .sources
-                .get(&source.id)
-                .is_none_or(|expected| expected.source != version(source))
+                .get(&source.0)
+                .is_none_or(|expected| expected.source != version(source.1))
         })
     {
         return Ok(true);
@@ -113,7 +113,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     if recorded.len() != sources.len()
         || sources
             .iter()
-            .any(|source| recorded.get(&source.id) != Some(&version(source)))
+            .any(|source| recorded.get(&source.0) != Some(&version(source.1)))
     {
         return Ok(true);
     }
@@ -147,8 +147,8 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     }
     let mut all_artifacts = Vec::new();
     for source in &sources {
-        let expected = &manifest.sources[&source.id];
-        let artifacts = artifacts_by_source.remove(&source.id).unwrap_or_default();
+        let expected = &manifest.sources[&source.0];
+        let artifacts = artifacts_by_source.remove(&source.0).unwrap_or_default();
         if expected.count != artifacts.len()
             || expected.ids_digest != ids_digest(artifacts.iter().map(|(id, _, _)| id))
             || artifacts
@@ -171,7 +171,7 @@ pub fn rebuild_candidate_with_progress(
     generation: &str,
     task_id: &str,
     mut check: impl FnMut() -> Result<()>,
-    mut open_entry: impl FnMut(&StoredMemory) -> Result<MemoryEntry>,
+    mut open_entry: impl FnMut(&crate::transport::local::LocalRecord) -> Result<MemoryEntry>,
     mut prepare_entry: impl FnMut(&MemoryEntry) -> Result<core_sdk::Prepared>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     mut progress: impl FnMut(usize, Option<usize>) -> Result<()>,
@@ -183,7 +183,7 @@ pub fn rebuild_candidate_with_progress(
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
+    let sources = diaries(store)?;
     let mut commit_checkpoint = |action: &mut dyn FnMut() -> Result<()>| {
         commit(&mut || checkpoint(store, task_id, generation, &mut *action))
     };
@@ -201,18 +201,18 @@ pub fn rebuild_candidate_with_progress(
     let mut live_sources = HashSet::new();
     for source in sources {
         check()?;
-        live_sources.insert(source.id.clone());
+        live_sources.insert(source.0.clone());
         let recorded: Option<String> = db
             .query_row(
                 "SELECT source FROM diary_sources WHERE id=?1",
-                [&source.id],
+                [&source.0],
                 |row| row.get(0),
             )
             .optional()?;
         let cached = {
             let mut statement = db
                 .prepare("SELECT id,generation,artifact FROM diary_artifacts WHERE source_id=?1")?;
-            let rows = statement.query_map([&source.id], |row| {
+            let rows = statement.query_map([&source.0], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     (row.get::<_, String>(1)?, row.get::<_, Vec<u8>>(2)?),
@@ -220,8 +220,8 @@ pub fn rebuild_candidate_with_progress(
             })?;
             rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
         };
-        let current_version = version(&source);
-        if let Some(expected) = manifest.sources.get(&source.id) {
+        let current_version = version(source.1);
+        if let Some(expected) = manifest.sources.get(&source.0) {
             if recorded.as_ref() == Some(&expected.source)
                 && current_version == expected.source
                 && expected.count == cached.len()
@@ -246,8 +246,8 @@ pub fn rebuild_candidate_with_progress(
             }
         }
         check()?;
-        let entry =
-            open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
+        let record = store.entry_record_at(&source.0, source.1)?.ok_or(MemorySourceChanged)?;
+        let entry = open_entry(&record).with_context(|| format!("cannot read diary {}", source.0))?;
         let fragments = split(&entry, &current_version);
         let mut live = HashSet::new();
         let mut changed = recorded.as_deref() != Some(current_version.as_str());
@@ -272,7 +272,7 @@ pub fn rebuild_candidate_with_progress(
                 commit_checkpoint(&mut || {
                     db.execute(
                         "INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",
-                        params![fragment.index_id, source.id, generation, prepared.artifact],
+                        params![fragment.index_id, source.0, generation, prepared.artifact],
                     )?;
                     Ok(())
                 })?;
@@ -293,9 +293,9 @@ pub fn rebuild_candidate_with_progress(
         };
         if changed
             || !stale_artifacts.is_empty()
-            || manifest.sources.get(&source.id) != Some(&expected)
+            || manifest.sources.get(&source.0) != Some(&expected)
         {
-            manifest.sources.insert(source.id.clone(), expected);
+            manifest.sources.insert(source.0.clone(), expected);
             commit_checkpoint(&mut || {
                 let tx = db.transaction()?;
                 for &id in &stale_artifacts {
@@ -303,7 +303,7 @@ pub fn rebuild_candidate_with_progress(
                 }
                 tx.execute(
                     "INSERT OR REPLACE INTO diary_sources(id,source) VALUES(?1,?2)",
-                    params![source.id, current_version],
+                    params![source.0, current_version],
                 )?;
                 store.meta_set(&manifest_key, &serde_json::to_string(&manifest)?)?;
                 tx.commit()?;

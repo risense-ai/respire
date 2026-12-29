@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             let all = store.all(true)?;
             let full = respire_app::service::resolve_prefix(&all, &id)?;
@@ -28,6 +27,6 @@
                 )],
             ))?;
             if deleted {
-                schedule_autosync(&session, &store);
+                schedule_autosync();
             }
 }

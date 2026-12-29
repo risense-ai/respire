@@ -14,11 +14,10 @@ static NOTIFICATIONS: Mutex<Vec<std::result::Result<Vec<String>, String>>> =
     Mutex::new(Vec::new());
 
 fn pending_ids(path: &Path) -> Result<Vec<String>> {
-    Ok(LocalStore::open_existing(path)?
-        .outgoing()?
-        .into_iter()
-        .map(|operation| operation.op_id)
-        .collect())
+    let database = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut statement = database.prepare("SELECT op_id FROM sync_outbox WHERE state='pending' ORDER BY seq")?;
+    let ids = statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
 }
 
 // Observe from another SQLite connection, deliberately without running a
@@ -48,7 +47,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
     std::env::set_var("no_proxy", "*");
 
     let path = service::database_path(temp.path())?;
-    let store = LocalStore::open(&path)?;
+    let store = LocalStore::open_plaintext(&path)?;
     let keys = SessionKeys::from_urk([42; 32])?;
     let provider = respire_core_sdk::search::HashingEmbedder::default();
     let _defer = respire_core_sdk::defer_indexing();
@@ -62,7 +61,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
     member.id = "fixture-member".into();
     member.parent_id = root.id.clone();
     for entry in [&root, &member] {
-        store.put_inner(&MemoryEngine::seal(&keys, &provider, entry, &entry.user)?, false)?;
+        store.apply_legacy(&keys, vec![MemoryEngine::seal(&keys, &provider, entry, &entry.user)?], 0)?;
     }
     assert!(pending_ids(&path)?.is_empty());
 
@@ -81,7 +80,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
 
     // Standalone library invocation has no resident notifier: local receipt
     // and durable outgoing versions still succeed without starting a worker.
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&provider, &store, &root.id, &spec)?, 2);
     let standalone = pending_ids(&path)?;
     assert_eq!(standalone.len(), 2);
 
@@ -94,15 +93,15 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
         }],
         leftovers: Vec::new(),
     };
-    assert_eq!(service::deepen_apply(&keys, &provider, &store, &root.id, &plan, &["Cluster".into()])?, (1, 1));
+    assert_eq!(service::deepen_apply(&provider, &store, &root.id, &plan, &["Cluster".into()])?, (1, 1));
     let deepened = pending_ids(&path)?;
     assert_eq!(deepened.len(), 4);
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&provider, &store, &root.id, &spec)?, 2);
     let split = pending_ids(&path)?;
     assert_eq!(split.len(), 6);
 
-    assert!(service::deepen_apply(&keys, &provider, &store, &root.id, &plan, &[]).is_err());
-    assert!(service::split_exec(&keys, &provider, &store, &root, &SplitSpec {
+    assert!(service::deepen_apply(&provider, &store, &root.id, &plan, &[]).is_err());
+    assert!(service::split_exec(&provider, &store, &root.id, &SplitSpec {
         summary: None, items: Vec::new()
     }).is_err());
     assert_eq!(pending_ids(&path)?, split);
@@ -119,20 +118,28 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
             parent: String::new(),
         }).collect(),
     };
-    let Err(error) = service::split_exec(&keys, &provider, &store, &root, &partial) else {
+    let Err(error) = service::split_exec(&provider, &store, &root.id, &partial) else {
         panic!("invalid second split child unexpectedly succeeded");
     };
     assert_eq!(error.to_string(), "unsupported_metadata: unknown memory kind");
     assert_eq!(pending_ids(&path)?.len(), 7);
+    let retained = pending_ids(&path)?;
+    let mut unsupported = partial;
+    unsupported.items[0].kind = "hypothesis".into();
+    let error = service::split_exec(&provider, &store, &root.id, &unsupported)
+        .err().expect("contract-less hypothesis child was accepted");
+    assert!(matches!(error.downcast_ref::<respire_app::metadata_gate::WriteError>(),
+        Some(respire_app::metadata_gate::WriteError::InvalidMetadata("new kind requires memory contract 1"))));
+    assert_eq!(pending_ids(&path)?, retained);
 
     std::env::set_var("RSRS_NO_AUTOSYNC", "1");
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&provider, &store, &root.id, &spec)?, 2);
     let disabled = pending_ids(&path)?;
     assert_eq!(disabled.len(), 9);
     std::env::set_var("RSRS_NO_AUTOSYNC", "0");
     std::env::set_var("RSRS_ADDR", "");
     assert!(!respire_app::sync::remote_configured());
-    assert_eq!(service::split_exec(&keys, &provider, &store, &root, &spec)?, 2);
+    assert_eq!(service::split_exec(&provider, &store, &root.id, &spec)?, 2);
     let unconfigured = pending_ids(&path)?;
     assert_eq!(unconfigured.len(), 11);
     assert_eq!(

@@ -3,32 +3,22 @@
             let Some(new_title) = title.as_ref().filter(|t| !t.trim().is_empty()) else {
                 anyhow::bail!("need --title <new-title> (omitting it would blank the title, so there is no empty default)");
             };
-            let session = build_session()?;
             let store = build_local()?;
-            let all = store.all(true)?;
             // M4: use the shared prefix resolver (used to be exact match; 8-char short id said "not found").
-            let full = respire_app::service::resolve_prefix(&all, id.as_str())?;
-            let Some(stored) = all.iter().find(|m| m.id == full && !m.deleted) else {
-                emit_result(ResultEnvelope::new(
-                    "retitle",
-                    OutputStatus::Fail,
-                    serde_json::json!({"id": id}),
-                    vec![OutputItem::new("entry", OutputStatus::Fail, "not found")],
-                ))?;
-                return Ok(());
-            };
-            let mut entry = MemoryEngine::open(&session, stored)?;
+            let captured = respire_app::service::resolve_local_record(&store, id.as_str())?;
+            let mut entry = captured.entry.clone();
             respire_app::metadata_gate::ensure_write(&store, &entry)?;
             let old = entry.title.clone();
             entry.title = new_title.clone();
             // Bump updated_at (LWW needs a new timestamp so a remote old blob cannot push back)
-            entry.updated_at = store.edit_stamp(&stored.id)?;
+            entry.updated_at = store.edit_stamp(&entry.id)?;
             entry.modified_by = respire_app::service::device_tag();
-            let user = entry.user.clone();
-            let new_stored = MemoryEngine::seal(&session, embedder!(), &entry, &user)?;
-            store.put(&new_stored)?;
+            let artifact = respire_app::service::prepare_local_artifact(embedder!(), &entry)?;
+            store.put_entry(&entry, &captured.memory.user, &entry.updated_at, false,
+                Some(captured.version), &artifact)?;
             // Adoption: a retitle is adoption
-            let _ = store.mark_adopted(&stored.id);
+            let _ = store.mark_adopted(&entry.id);
+            respire_app::service::notify_index();
             let mut result = ResultEnvelope::new(
                 "retitle",
                 OutputStatus::Ok,
@@ -41,5 +31,5 @@
             );
             result.details = serde_json::json!({"entry": entry});
             emit_result(result)?;
-            auto_sync(&session, &store);
+            schedule_autosync();
 }

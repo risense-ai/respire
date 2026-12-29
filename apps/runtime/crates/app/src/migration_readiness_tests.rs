@@ -299,7 +299,7 @@ fn readable_rows_are_reencrypted_and_unreadable_tombstones_block_full_migration(
     fixture.assert_converted(&[("live", 0), ("old-local", 1)])?;
     let store = crate::transport::local::LocalStore::open(&fixture.target().join("rsrs.db"))?;
     let embedder = crate::memory::search::HashingEmbedder::default();
-    assert_eq!(store.rebuild_index(&fixture.keys, &embedder, "m3")?, 1);
+    assert_eq!(store.rebuild_legacy_index(&fixture.keys, &embedder, "m3")?, 1);
     assert!(!store.index_pending("m3")?);
     Ok(())
 }

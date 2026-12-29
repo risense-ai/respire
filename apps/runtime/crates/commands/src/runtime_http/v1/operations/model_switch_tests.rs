@@ -21,9 +21,9 @@ fn switch_uses_serving_store_and_rolls_back() -> Result<()> {
     production_router_fixture(TEST)
 }
 
-pub(super) fn seed(store: &LocalStore, urk: [u8; 32]) -> Result<()> {
+pub(super) fn seed(store: &LocalStore) -> Result<()> {
     use respire_app::{
-        memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys,
+        memory::search::{Embedder, HashingEmbedder},
     };
     // ONNX opset 13, Identity of one float initializer shaped [1, 4].
     let weights = hex::decode(concat!(
@@ -54,33 +54,21 @@ pub(super) fn seed(store: &LocalStore, urk: [u8; 32]) -> Result<()> {
             }))?),
         })?;
     }
-    let keys = SessionKeys::from_urk(urk)?;
     let entry = super::super::super::writes::new_entry(
         "sse-fixture".to_owned(),
         "Synthetic title".to_owned(),
         "Synthetic body".to_owned(),
     );
-    assert!(store.put(&MemoryEngine::seal(
-        &keys,
-        &HashingEmbedder::default(),
-        &entry,
-        "sse-fixture",
-    )?)?);
+    store.put_entry(&entry, "sse-fixture", &entry.updated_at, false, None,
+        &HashingEmbedder::default().prepare(&entry)?.artifact)?;
     let mut diary = super::super::super::writes::new_entry(
         "sse-fixture".to_owned(),
         "Synthetic diary".to_owned(),
         "[09:00] Synthetic diary fragment\n[10:00] Second synthetic diary fragment".to_owned(),
     );
     diary.importance = "trivial".to_owned();
-    assert!(store.put(&MemoryEngine::seal(
-        &keys,
-        &HashingEmbedder::default(),
-        &diary,
-        "sse-fixture",
-    )?)?);
-    shadow::LARGE_LIBRARY_KEYS
-        .set(keys)
-        .map_err(|_| anyhow::anyhow!("fixture keys already installed"))?;
+    store.put_entry(&diary, "sse-fixture", &diary.updated_at, false, None,
+        &HashingEmbedder::default().prepare(&diary)?.artifact)?;
     Ok(())
 }
 

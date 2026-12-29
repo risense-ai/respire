@@ -5,8 +5,8 @@ use super::{
 };
 use respire_app::{
     memory::{model::SourceRef, Kind},
-    transport::{local::LocalStore, MemoryTransport},
-    MemoryEntry, StoredMemory,
+    transport::{local::{LocalStore, LocalRecord}, MemoryTransport},
+    MemoryEntry,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -226,63 +226,43 @@ pub(super) fn item_with_revision(entry: &MemoryEntry, revision: Option<&str>) ->
     value
 }
 
-/// Called inside the receipt's transaction; checked storage writes start their own
-/// transaction and therefore cannot be nested in this publication.
+/// Publish through the shared version-checked writer in the receipt transaction.
 pub(in crate::runtime_http::v1) fn commit(
-    keys: &respire_app::SessionKeys,
     store: &LocalStore,
     entry: &MemoryEntry,
-    previous: Option<&str>,
+    previous: Option<i64>,
     admit: impl FnOnce() -> bool,
 ) -> anyhow::Result<()> {
-    let current = store.active_memory_exact(&entry.id)?;
-    anyhow::ensure!(
-        match (previous, current.as_ref()) {
-            (None, None) => true,
-            (Some(expected), Some(row)) => row.ciphertext == expected,
-            _ => false,
-        },
-        respire_app::transport::local::MemorySourceChanged
-    );
-    respire_app::metadata_gate::ensure_write(store, entry)?;
-    respire_app::metadata_gate::ensure_sources(keys, store, entry)?;
-    let old = current
-        .as_ref()
-        .map(|row| respire_app::MemoryEngine::open(keys, row))
-        .transpose()?;
-    relations::update(keys, store, entry, old.as_ref())?;
-    let owner = current
-        .as_ref()
-        .map(|row| row.user.as_str())
-        .unwrap_or(&entry.user);
-    let sealed = respire_app::MemoryEngine::seal_for_indexing(keys, entry, owner)?;
-    anyhow::ensure!(admit(), "memory commit was not admitted");
-    anyhow::ensure!(
-        store.put_inner(&sealed, true)?,
-        "memory write was not committed"
-    );
-    Ok(())
+    store.write_transaction(|| {
+        let current = store.entry_record(&entry.id)?;
+        anyhow::ensure!(current.as_ref().map(|row| row.version) == previous,
+            respire_app::transport::local::MemorySourceChanged);
+        respire_app::metadata_gate::ensure_write(store, entry)?;
+        respire_app::metadata_gate::ensure_sources(store, entry)?;
+        relations::update(store, entry, current.as_ref().map(|row| &row.entry))?;
+        let owner = current.as_ref().map(|row| row.memory.user.as_str()).unwrap_or(&entry.user);
+        anyhow::ensure!(admit(), "memory commit was not admitted");
+        store.put_entry(entry, owner, &entry.updated_at, false, previous, &[])?;
+        Ok(())
+    })
 }
 
-/// Single-transaction diary commit; validates every merged duplicate inside the caller's transaction.
+/// Validate every merged duplicate and publish atomically with the receipt.
 pub(in crate::runtime_http::v1) fn commit_diary(
-    keys: &respire_app::SessionKeys,
     store: &LocalStore,
     entry: &MemoryEntry,
-    previous: Option<&str>,
-    duplicates: &[StoredMemory],
+    previous: Option<i64>,
+    duplicates: &[LocalRecord],
     admit: impl FnOnce() -> bool,
 ) -> anyhow::Result<()> {
-    for duplicate in duplicates {
-        let current = store.active_memory_exact(&duplicate.id)?;
-        let matches = current
-            .as_ref()
-            .is_some_and(|row| row.ciphertext == duplicate.ciphertext);
-        anyhow::ensure!(matches, respire_app::transport::local::MemorySourceChanged);
-    }
-    commit(keys, store, entry, previous, admit)?;
-    for duplicate in duplicates {
-        store.forget(&duplicate.id)?;
-    }
-    Ok(())
+    store.write_transaction(|| {
+        for duplicate in duplicates {
+            let current = store.active_memory_exact(&duplicate.entry.id)?;
+            anyhow::ensure!(current.as_ref().is_some_and(|row| row.version == duplicate.version),
+                respire_app::transport::local::MemorySourceChanged);
+        }
+        commit(store, entry, previous, admit)?;
+        for duplicate in duplicates { store.forget(&duplicate.entry.id)?; }
+        Ok(())
+    })
 }

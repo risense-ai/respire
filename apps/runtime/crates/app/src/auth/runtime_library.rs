@@ -1,7 +1,5 @@
 use super::{current_runtime_session, SessionKeys, RUNTIME_SESSION};
-use crate::{
-    core_sdk::profiles::Selection, memory::search::Embedder, transport::local::LocalStore,
-};
+use crate::transport::local::{LocalRecord, LocalStore};
 use anyhow::Result;
 
 /// Only typed library operations can use the verified vault.
@@ -38,12 +36,12 @@ pub fn with_runtime_library<T>(
 
 pub fn open_runtime_model_switch_row(
     canonical_profile: &std::path::Path,
-    stored: &crate::StoredMemory,
+    stored: &LocalRecord,
 ) -> Result<Option<crate::MemoryEntry>> {
-    let Some(session) = verified_session(canonical_profile)? else {
+    let Some(_) = verified_session(canonical_profile)? else {
         return Ok(None);
     };
-    Ok(Some(crate::MemoryEngine::open(&session.keys, stored)?))
+    Ok(Some(stored.entry.clone()))
 }
 
 pub(super) fn verified_session(profile: &std::path::Path) -> Result<Option<super::RuntimeSession>> {
@@ -66,12 +64,6 @@ pub(super) fn verified_session(profile: &std::path::Path) -> Result<Option<super
 pub struct ModelSwitchVault(SessionKeys);
 
 impl RuntimeLibrary<'_> {
-    /// Decrypt one prepared candidate input under the live Runtime vault.
-    /// This returns no key or session context to the isolate.
-    pub fn open_model_switch_row(&self, stored: &crate::StoredMemory) -> Result<crate::MemoryEntry> {
-        crate::MemoryEngine::open(self.0, stored)
-    }
-
     pub fn model_switch_vault(&self) -> ModelSwitchVault {
         ModelSwitchVault(self.0.clone())
     }
@@ -115,37 +107,6 @@ impl ModelSwitchVault {
         )
     }
 
-    /// Repair missing or outdated memory embeddings in `store` for `model` without activating yet.
-    pub fn rebuild_index_with_progress(
-        &self,
-        store: &LocalStore,
-        embedder: &impl Embedder,
-        model: &str,
-        progress: impl FnMut(usize, usize) -> Result<()>,
-    ) -> Result<usize> {
-        store.build_index_with_progress(&self.0, embedder, model, false, progress)
-    }
-
-    pub fn build_main(
-        &self,
-        store: &LocalStore,
-        embedder: &impl Embedder,
-        target: &Selection,
-        progress: impl FnMut(usize, usize) -> Result<()>,
-    ) -> Result<usize> {
-        store.build_candidate_index_with_progress(&self.0, embedder, target, progress)
-    }
-
-    pub fn build_diary(
-        &self,
-        store: &LocalStore,
-        embedder: &impl Embedder,
-        check: impl FnMut() -> Result<()>,
-        commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
-        progress: impl FnMut(usize, Option<usize>) -> Result<()>,
-    ) -> Result<()> {
-        crate::diary::rebuild_with_progress(store, &self.0, embedder, check, commit, progress)
-    }
 }
 
 #[cfg(test)]
@@ -155,6 +116,50 @@ mod tests {
     use respire_protocol::credentials::{RuntimeUnlock, CREDENTIAL_SCHEMA_V};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    fn dependency_commit_fence(library: &RuntimeLibrary<'_>, owner: &str, profile: &std::path::Path) -> Result<()> {
+        let path = profile.join("rsrs.db");
+        let store = LocalStore::open_plaintext(&path)?;
+        store.meta_set("memory_metadata_v1_enabled", "1")?;
+        let mut entry: crate::MemoryEntry = serde_json::from_value(json!({
+            "id":"00000000-0000-4000-8000-000000000001","kind":"Context","tags":[],
+            "title":"Source fence","content":"Fixture","user":owner,"computer":"","project":"",
+            "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z",
+            "emotion":-1,"parent_id":"","memory_contract":1,"summary":"Source fence"
+        }))?;
+        let mut other = entry.clone();
+        other.id = "00000000-0000-4000-8000-000000000002".into();
+        library.create_memory(&store, &other)?;
+        let reference = |id: &str| serde_json::from_value::<crate::memory::model::SourceRef>(
+            json!({"id":id,"revision":format!("sha256:{}", "0".repeat(64)),"required":true}));
+        entry.metadata.source_refs = vec![reference(&other.id)?];
+        let back = reference(&entry.id)?;
+        let writer = LocalStore::open_plaintext(&path)?;
+        let (start, begin) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| -> Result<()> {
+            let other_id = other.id.clone();
+            let writer = scope.spawn(move || -> Result<Option<crate::MemoryEntry>> {
+                begin.recv_timeout(std::time::Duration::from_secs(5))?;
+                let result = library.update_memory_exact(&writer, &other_id, |entry| entry.metadata.source_refs = vec![back]);
+                done.send(())?;
+                result
+            });
+            let mut blocked = false;
+            library.create_memory_with_admission(&store, &entry, || {
+                start.send(()).unwrap();
+                blocked = matches!(finished.recv_timeout(std::time::Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+                true
+            })?;
+            let result = writer.join().unwrap();
+            assert!(blocked, "source check must retain its writer through commit");
+            assert!(result.unwrap_err().to_string().contains("required source cycle"));
+            Ok(())
+        })?;
+        assert!(store.entry_record(&other.id)?.unwrap().entry.metadata.source_refs.is_empty());
+        assert_eq!(store.entry_record(&entry.id)?.unwrap().entry.metadata.source_refs, entry.metadata.source_refs);
+        Ok(())
+    }
 
     #[test]
     fn runtime_callback_releases_session_lock_and_rejects_changed_session() -> Result<()> {
@@ -172,10 +177,12 @@ mod tests {
         });
         input["super_password"] = json!(credential);
         supply_runtime_session(serde_json::from_value(input)?)?;
-        let released = with_runtime_library(&profile, |owner, _, _| {
+        let released = with_runtime_library(&profile, |owner, _, library| -> Result<bool> {
             assert_eq!(owner, "callback-owner");
-            RUNTIME_SESSION.try_lock().is_ok()
-        })?;
+            let released = RUNTIME_SESSION.try_lock().is_ok();
+            dependency_commit_fence(&library, owner, &profile)?;
+            Ok(released)
+        })?.transpose()?;
         assert_eq!(released, Some(true));
         let mut changed = super::super::read_session_json()?;
         changed["user"] = json!("replacement-owner");
@@ -188,7 +195,7 @@ mod tests {
     #[test]
     fn offline_session_can_open_model_switch_rows_until_cleared() -> Result<()> {
         let _isolate = crate::test_lock::Isolate::new()?;
-        let (super_password, urk, kdf_salt, wrapped_urk, urk_nonce) = new_vault_v4()?;
+        let (super_password, _, kdf_salt, wrapped_urk, urk_nonce) = new_vault_v4()?;
         let path = write_session_json(&json!({
             "vault_version": 4,
             "kdf_salt": kdf_salt,
@@ -202,8 +209,9 @@ mod tests {
             "created_at": "2026-10-27T09:00:00Z", "updated_at": "2026-10-27T09:00:00Z",
             "emotion": 0, "parent_id": "", "importance": "trivial",
         }))?;
-        let keys = SessionKeys::from_urk(urk)?;
-        let stored = crate::MemoryEngine::seal_for_indexing(&keys, &entry, "local")?;
+        let store = LocalStore::open_plaintext(&profile.join("rsrs.db"))?;
+        store.put_entry(&entry, "local", &entry.updated_at, false, None, &[])?;
+        let stored = store.entry_record(&entry.id)?.ok_or_else(|| anyhow::anyhow!("offline row missing"))?;
         supply_runtime_session(RuntimeUnlock {
             schema_version: CREDENTIAL_SCHEMA_V,
             profile: profile.clone(),

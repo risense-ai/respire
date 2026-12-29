@@ -1,10 +1,10 @@
 impl<'a> ReviewService<'a> {
-    pub fn new(keys: &'a SessionKeys, store: &'a LocalStore, owner: &'a str) -> Result<Self> {
+    pub fn new(store: &'a LocalStore, owner: &'a str) -> Result<Self> {
         ensure!(
             !owner.trim().is_empty(),
             "verification_authority_unavailable: no current library owner"
         );
-        Ok(Self { keys, store, owner })
+        Ok(Self { store, owner })
     }
 
     fn view(&self) -> Result<View> {
@@ -12,19 +12,13 @@ impl<'a> ReviewService<'a> {
         let rows: Vec<_> = snapshot
             .memories
             .into_iter()
-            .filter(|row| row.user == self.owner)
+            .filter(|row| row.memory.user == self.owner)
             .collect();
         let mut entries = HashMap::new();
         let mut snapshots = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let entry = MemoryEngine::open(self.keys, row)
-                .with_context(|| format!("decode review snapshot {}", row.id))?;
-            ensure!(
-                row.local_meta == entry.metadata,
-                "invalid_metadata: review projection differs from encrypted payload"
-            );
-            entries.insert(row.id.clone(), entry.clone());
-            let mut snapshot = crate::core_sdk::Snapshot::new(row, Some(entry));
+        for (index, row) in rows.iter().enumerate() {
+            entries.insert(row.entry.id.clone(), index);
+            let mut snapshot = crate::core_sdk::Snapshot::new(&row.memory, Some(row.entry.clone()));
             // This operation is pure metadata; no semantic artifact/model is needed.
             snapshot.features = None;
             snapshots.push(snapshot);
@@ -58,17 +52,12 @@ impl<'a> ReviewService<'a> {
         })
     }
 
-    fn target<'v>(&self, view: &'v View, id: &str) -> Result<(&'v StoredMemory, &'v MemoryEntry)> {
+    fn target<'v>(&self, view: &'v View, id: &str) -> Result<(&'v LocalRecord, &'v MemoryEntry)> {
         respire_protocol::metadata::validate_full_id(id)?;
-        let row = view
-            .rows
-            .iter()
-            .find(|row| row.id == id && !row.deleted)
-            .context("evidence_unavailable: no authorized live review target")?;
-        let entry = view
-            .entries
-            .get(id)
-            .context("evidence_unavailable: target body unavailable")?;
+        let index = view.entries.get(id).context("evidence_unavailable: target body unavailable")?;
+        let row = &view.rows[*index];
+        ensure!(!row.memory.deleted, "evidence_unavailable: no authorized live review target");
+        let entry = &row.entry;
         ensure!(
             !view.unavailable.iter().any(|value| value == id),
             "evidence_unavailable: unmaterialized target head"
@@ -163,7 +152,8 @@ impl<'a> ReviewService<'a> {
         let authority = ReviewAuthority::configured();
         let mut checks = Vec::new();
         let mut errors = Vec::new();
-        for entry in view.entries.values() {
+        for index in view.entries.values() {
+            let entry = &view.rows[*index].entry;
             if let Some((id, proof)) = &replacement {
                 if entry.id == *id {
                     checks.push(proof.clone());
@@ -388,7 +378,7 @@ impl<'a> ReviewService<'a> {
     fn commit(
         &self,
         view: &View,
-        previous: &StoredMemory,
+        previous: &LocalRecord,
         entry: &MemoryEntry,
         action: &str,
         reason: Option<String>,
@@ -400,9 +390,6 @@ impl<'a> ReviewService<'a> {
         let mut updated = entry.clone();
         updated.updated_at = self.store.edit_stamp(&entry.id)?;
         updated.modified_by = self.owner.to_owned();
-        let _deferred = crate::core_sdk::defer_indexing();
-        let embedder = crate::memory::bge::BgeEmbedder::load_model(&self.store.retrieval_model()?)?;
-        let sealed = MemoryEngine::seal(self.keys, &embedder, &updated, self.owner)?;
         let encode =
             |value: &Option<Verification>| value.as_ref().map(serde_json::to_string).transpose();
         let actor = if action == "confirm" {
@@ -424,24 +411,19 @@ impl<'a> ReviewService<'a> {
             action: action.to_owned(),
             actor: actor.to_string(),
             happened_at: now.to_owned(),
-            previous_verification: encode(&previous.local_meta.verification)?,
+            previous_verification: encode(&previous.entry.metadata.verification)?,
             next_verification: encode(&entry.metadata.verification)?,
-            previous_review_at: previous.local_meta.review_at.clone(),
+            previous_review_at: previous.entry.metadata.review_at.clone(),
             next_review_at: entry.metadata.review_at.clone(),
             reason,
         };
         self.store
-            .commit_review(&view.revision, &sealed, &history)?;
+            .commit_review(&view.revision, previous.version, &updated, self.owner, &history)?;
         let verify = || -> Result<Value> {
             crate::resident::clear()?;
             crate::service::notify_index();
-            let readback = self
-                .store
-                .all(true)?
-                .into_iter()
-                .find(|row| row.id == entry.id)
-                .context("review read-back missing target")?;
-            let reopened = MemoryEngine::open(self.keys, &readback)?;
+            let reopened = self.store.entry_record(&entry.id)?
+                .context("review read-back missing target")?.entry;
             ensure!(
                 reopened.metadata == updated.metadata,
                 "review read-back metadata mismatch"
@@ -530,7 +512,7 @@ impl<'a> ReviewService<'a> {
         let view = self.view()?;
         respire_protocol::metadata::validate_full_id(id)?;
         ensure!(
-            view.rows.iter().any(|row| row.id == id),
+            view.rows.iter().any(|row| row.entry.id == id),
             "evidence_unavailable: no authorized target"
         );
         Ok(json!({"id":id,"local_only":true,"history":self.store.review_history(id,limit)?}))

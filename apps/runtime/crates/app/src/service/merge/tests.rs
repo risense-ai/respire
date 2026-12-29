@@ -1,6 +1,7 @@
     use super::*;
+    use anyhow::Context;
     use crate::memory::search::HashingEmbedder;
-    use crate::{Kind, MemoryQuery};
+    use crate::{Kind, MemoryQuery, MemoryEngine, SessionKeys, StoredMemory};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -43,26 +44,26 @@
         }
     }
 
-    fn seed(store: &LocalStore, keys: &SessionKeys, rows: &[(&str, &str)]) -> Result<()> {
+    fn seed(store: &LocalStore, rows: &[(&str, &str)]) -> Result<()> {
         for (id, parent) in rows {
             let row = entry(id, parent);
-            let sealed = MemoryEngine::seal(keys, &HashingEmbedder::default(), &row, &row.user)?;
-            assert!(store.put(&sealed)?);
+            let prepared = HashingEmbedder::default().prepare(&row)?;
+            store.put_entry(&row, &row.user, &row.updated_at, false, None, &prepared.artifact)?;
         }
         Ok(())
     }
 
-    fn assert_tree(store: &LocalStore, keys: &SessionKeys) -> Result<()> {
-        let all = store.all(false)?;
-        let by_id: HashMap<&str, &StoredMemory> = all.iter().map(|r| (r.id.as_str(), r)).collect();
+    fn assert_tree(store: &LocalStore) -> Result<()> {
+        let all = store.entry_records(false)?;
+        let by_id: HashMap<&str, &LocalRecord> = all.iter().map(|r| (r.entry.id.as_str(), r)).collect();
         let mut checked = HashSet::new();
         for row in &all {
             assert_eq!(
-                MemoryEngine::payload_parent(keys, row)?,
-                row.local_parent_id
+                row.entry.parent_id,
+                row.memory.local_parent_id
             );
             validate_chain(
-                &row.id,
+                &row.entry.id,
                 &by_id,
                 &HashSet::new(),
                 &HashMap::new(),
@@ -81,12 +82,10 @@
                 vec!["b", "a", "c"],
             ] {
                 let dir = tempfile::tempdir()?;
-                let store = LocalStore::open(&dir.path().join("merge.db"))?;
-                let keys = SessionKeys::from_urk([7; 32])?;
-                let parent = if root { "" } else { "p" };
+                let store = LocalStore::open_plaintext(&dir.path().join("merge.db"))?;
+                        let parent = if root { "" } else { "p" };
                 seed(
                     &store,
-                    &keys,
                     &[
                         ("p", ""),
                         ("a", parent),
@@ -96,6 +95,11 @@
                         ("other", "p"),
                     ],
                 )?;
+                let captured_leaf = store.entry_record("leaf")?.context("leaf missing")?;
+                let mut linked_leaf = captured_leaf.entry.clone();
+                linked_leaf.see_also = vec!["a".into()];
+                let leaf_version = store.put_entry(&linked_leaf, "test", &linked_leaf.updated_at,
+                    false, Some(captured_leaf.version), &captured_leaf.memory.local_artifact)?;
                 let before = store.all(false)?;
                 let old_leaf = before
                     .iter()
@@ -105,7 +109,7 @@
                 let mut merged = entry("merged", "");
                 let ids: Vec<String> = order.iter().map(|s| (*s).to_owned()).collect();
                 assert_eq!(
-                    merge_entries(&keys, &store, &embedder, &mut merged, &ids, "", true)?.len(),
+                    merge_entries(&store, &embedder, &mut merged, &ids, "", true)?.len(),
                     3
                 );
                 assert_eq!(merged.parent_id, parent);
@@ -121,7 +125,10 @@
                     .ok_or_else(|| anyhow!("lost leaf"))?;
                 assert_eq!(leaf.local_parent_id, parent);
                 assert_eq!(leaf.local_artifact, old_leaf.local_artifact);
-                assert_eq!(MemoryEngine::open(&keys, leaf)?.content, "memory leaf");
+                let combined = store.entry_record("leaf")?.context("leaf missing")?;
+                assert_eq!(combined.version, leaf_version + 1, "parent and relation changes share one CAS");
+                assert_eq!(combined.entry.see_also, ["merged"]);
+                assert_eq!(combined.entry.content, "memory leaf");
                 let old_other = before
                     .iter()
                     .find(|r| r.id == "other")
@@ -132,7 +139,7 @@
                     .ok_or_else(|| anyhow!("lost other"))?;
                 assert_eq!(other.ciphertext, old_other.ciphertext);
                 assert_eq!(other.updated_at, old_other.updated_at);
-                assert_tree(&store, &keys)?;
+                assert_tree(&store)?;
             }
         }
         Ok(())
@@ -141,36 +148,23 @@
     #[test]
     fn merge_siblings_aliases_duplicates_and_explicit_parent() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("merge.db"))?;
-        let keys = SessionKeys::from_urk([7; 32])?;
+        let store = LocalStore::open_plaintext(&dir.path().join("merge.db"))?;
         let a = "aaaaaaaa-0000-4000-8000-000000000001";
         let b = "bbbbbbbb-0000-4000-8000-000000000002";
         seed(
             &store,
-            &keys,
             &[("p", ""), ("q", ""), (a, "p"), (b, "p"), ("leaf", a)],
         )?;
-        let mut renamed = MemoryEngine::open(
-            &keys,
-            &store
-                .all(false)?
-                .into_iter()
-                .find(|r| r.id == b)
-                .ok_or_else(|| anyhow!("no b"))?,
-        )?;
+        let captured = store.entry_record(b)?.context("no b")?;
+        let mut renamed = captured.entry.clone();
         renamed.title = "unique title".into();
         renamed.updated_at = store.edit_stamp(b)?;
-        assert!(store.put(&MemoryEngine::seal(
-            &keys,
-            &HashingEmbedder::default(),
-            &renamed,
-            "test"
-        )?)?);
+        let prepared = HashingEmbedder::default().prepare(&renamed)?;
+        store.put_entry(&renamed, "test", &renamed.updated_at, false, Some(captured.version), &prepared.artifact)?;
         let ids = vec!["aaaaaaaa".into(), "unique title".into(), a.into()];
         let mut merged = entry("merged", "");
         merged.importance = "trivial".into();
         let resolved = merge_entries(
-            &keys,
             &store,
             &HashingEmbedder::default(),
             &mut merged,
@@ -184,7 +178,7 @@
             merged.importance, "trivial",
             "App keeps explicit importance"
         );
-        assert_tree(&store, &keys)?;
+        assert_tree(&store)?;
         Ok(())
     }
 
@@ -200,14 +194,12 @@
             (vec![("a", "b"), ("b", "a")], vec!["a"], ""),
         ] {
             let dir = tempfile::tempdir()?;
-            let store = LocalStore::open(&dir.path().join("merge.db"))?;
-            let keys = SessionKeys::from_urk([7; 32])?;
-            seed(&store, &keys, &rows)?;
+            let store = LocalStore::open_plaintext(&dir.path().join("merge.db"))?;
+                seed(&store, &rows)?;
             let before = serde_json::to_value(store.all(true)?)?;
             let ids: Vec<String> = ids.iter().map(|s| (*s).into()).collect();
             let embedder = CountingEmbedder::default();
             assert!(merge_entries(
-                &keys,
                 &store,
                 &embedder,
                 &mut entry("merged", ""),
@@ -226,11 +218,9 @@
     fn merge_rolls_back_replacement_reparents_and_tombstones_on_write_failure() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("merge.db");
-        let store = LocalStore::open(&path)?;
-        let keys = SessionKeys::from_urk([7; 32])?;
+        let store = LocalStore::open_plaintext(&path)?;
         seed(
             &store,
-            &keys,
             &[("p", ""), ("a", "p"), ("b", "a"), ("leaf", "b")],
         )?;
         let connection = rusqlite::Connection::open(&path)?;
@@ -238,7 +228,6 @@
         let before = serde_json::to_value(store.all(true)?)?;
         let ids = vec!["a".into(), "b".into()];
         let error = merge_entries(
-            &keys,
             &store,
             &HashingEmbedder::default(),
             &mut entry("merged", ""),
@@ -250,7 +239,7 @@
         .ok_or_else(|| anyhow!("expected injected failure"))?;
         assert!(error.to_string().contains("injected merge failure"));
         assert_eq!(serde_json::to_value(store.all(true)?)?, before);
-        assert_tree(&store, &keys)?;
+        assert_tree(&store)?;
         Ok(())
     }
 
@@ -258,17 +247,14 @@
     fn merge_restores_context_and_matches_correct_tree_ranking() -> Result<()> {
         let _guard = crate::test_lock::guard();
         let dir = tempfile::tempdir()?;
-        let store = LocalStore::open(&dir.path().join("merge.db"))?;
-        let keys = SessionKeys::from_urk([7; 32])?;
+        let store = LocalStore::open_plaintext(&dir.path().join("merge.db"))?;
         seed(
             &store,
-            &keys,
             &[("p", ""), ("a", "p"), ("b", "a"), ("other", "p")],
         )?;
         let embedder = HashingEmbedder::default();
         let mut merged = entry("merged", "");
         merge_entries(
-            &keys,
             &store,
             &embedder,
             &mut merged,
@@ -276,25 +262,24 @@
             "",
             true,
         )?;
-        let actual = store.all(false)?;
+        let actual: Vec<_> = store.entry_records(false)?.into_iter()
+            .map(|record| crate::core_sdk::Snapshot::new(&record.memory, Some(record.entry))).collect();
         // Independently build the expected healthy tree, with the same text,
         // timestamps and vectors, to compare the unchanged ranking algorithm.
+        let keys = SessionKeys::from_urk([7; 32])?;
         let expected: Vec<StoredMemory> =
             [entry("p", ""), entry("other", "p"), entry("merged", "p")]
                 .iter()
                 .map(|e| MemoryEngine::seal(&keys, &embedder, e, &e.user))
                 .collect::<Result<_>>()?;
         let query = MemoryQuery::new("memory merged").limit(3);
-        let score = |rows: &[StoredMemory]| -> Result<Vec<(String, f32)>> {
-            Ok(
-                MemoryEngine::recall_local_scored(&keys, &embedder, rows, &query)?
-                    .into_iter()
-                    .map(|(score, e)| (e.id, score))
-                    .collect(),
-            )
+        let expected_snapshots = crate::memory::engine::snapshots(&keys, &expected)?;
+        let score = |rows: &[crate::core_sdk::Snapshot]| -> Result<Vec<(String, f32)>> {
+            let ranked: Vec<(f32,MemoryEntry)> = crate::core_sdk::query(&embedder, rows, &query, "scored")?;
+            Ok(ranked.into_iter().map(|(score, entry)| (entry.id, score)).collect())
         };
-        assert_eq!(score(&actual)?, score(&expected)?);
-        let contexts = MemoryEngine::recall_local_contextual(&keys, &embedder, &actual, &query)?;
+        assert_eq!(score(&actual)?, score(&expected_snapshots)?);
+        let contexts: Vec<crate::memory::engine::RecalledWithContext> = crate::core_sdk::query(&embedder, &actual, &query, "contextual")?;
         let hit = contexts
             .iter()
             .find(|hit| hit.entry.id == "merged")
@@ -314,14 +299,18 @@
         let isolate = crate::test_lock::Isolate::new()?;
         let app = super::super::App {
             keys: SessionKeys::from_urk([7; 32])?,
-            store: LocalStore::open(&isolate.path().join("merge.db"))?,
+            store: LocalStore::open_plaintext(&isolate.path().join("merge.db"))?,
             embedder: Box::new(HashingEmbedder::default()),
         };
         seed(
             &app.store,
-            &app.keys,
             &[("a", ""), ("b", "a"), ("leaf", "b")],
         )?;
+        let captured = app.store.entry_record("a")?.context("source missing")?;
+        let mut source = captured.entry.clone();
+        source.see_also = vec!["missing-inherited-target".into()];
+        app.store.put_entry(&source, "test", &source.updated_at, false, Some(captured.version),
+            &captured.memory.local_artifact)?;
         let merged = app.create(&super::super::CreateReq {
             title: "merged".into(),
             content: "combined memory".into(),
@@ -331,7 +320,26 @@
         })?;
         assert!(merged.parent_id.is_empty());
         assert_eq!(merged.importance, "important");
+        assert_eq!(merged.see_also, ["missing-inherited-target"]);
         assert_eq!(app.store.all(false)?.len(), 2);
-        assert_tree(&app.store, &app.keys)?;
+        assert_tree(&app.store)?;
+        seed(&app.store, &[("甲乙丙丁戊己庚辛-a", ""), ("甲乙丙丁戊己庚辛-b", "")])?;
+        let error = app.update("甲乙丙丁戊己庚辛", Some("ambiguous".into()), None, None, None)
+            .err().context("ambiguous prefix was accepted")?;
+        assert!(error.to_string().contains("prefix is not unique (2 hits)"));
+        let renamed = app.update("#甲乙丙丁戊己庚辛-a", Some("unique outline title".into()), None, None, None)?;
+        assert_eq!(renamed.id, "甲乙丙丁戊己庚辛-a");
+        assert_eq!(app.update("unique outline title", None, Some("resolved by title".into()), None, None)?.id,
+            renamed.id);
+        let _defer = crate::core_sdk::defer_indexing();
+        let deferred = app.create(&super::super::CreateReq {
+            title: "deferred".into(), content: "saved before indexing".into(),
+            ..Default::default()
+        })?;
+        app.update(&deferred.id, None, Some("updated before indexing".into()), None, None)?;
+        assert!(app.delete(&deferred.id)?);
+        assert_eq!(app.restore(&deferred.id)?.content, "updated before indexing");
+        assert!(app.store.entry_record(&deferred.id)?.context("deferred entry")?
+            .memory.local_artifact.is_empty());
         Ok(())
     }

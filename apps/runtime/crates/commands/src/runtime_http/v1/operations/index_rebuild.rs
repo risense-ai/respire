@@ -184,7 +184,7 @@ async fn rebuild(
                     .map_err(|_| anyhow::anyhow!("authorization revoked"))?;
                 let embedder = respire_app::memory::bge::BgeEmbedder::load_model(&model)?;
                 let reembedded =
-                    vault.rebuild_index_with_progress(store, &embedder, &model, |done, total| {
+                    store.build_index_with_progress(&embedder, &model, false, |done, total| {
                         if entry.cancelled().unwrap_or(true) {
                             anyhow::bail!(crate::model_progress::OperationStopped::Cancelled);
                         }

@@ -6,6 +6,10 @@ pub(super) const TEST: &str =
 
 #[test]
 fn review_gate_and_atomic_revisions_on_production_router() -> Result<()> {
+    let mut reverse_only = crate::runtime_http::v1::writes::new_entry("fixture".into(), "trivial".into(), "body".into());
+    reverse_only.importance = "trivial".into();
+    reverse_only.superseded_by = "surviving-replacement".into();
+    assert!(crate::runtime_http::v1::writes::memory_fields::relations::validate(&reverse_only, std::iter::empty()).is_err());
     production_router_fixture(TEST)
 }
 
@@ -71,16 +75,15 @@ fn fixture_selection() -> Result<respire_app::core_sdk::profiles::Selection> {
     Ok(selection)
 }
 
-pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 32]) -> Result<()> {
+pub(super) fn seed(store: &respire_app::transport::local::LocalStore, _urk: [u8; 32]) -> Result<()> {
     use respire_app::{
-        core_sdk::profiles, memory::bge::BgeEmbedder, MemoryEngine, MemoryTransport, SessionKeys,
+        core_sdk::profiles, memory::bge::BgeEmbedder, memory::search::Embedder,
     };
     profiles::set_transport(fixture_hash_transport)?;
     let selection = fixture_selection()?;
     let rev = store.memory_revision()?;
     store.activate_selection(&selection, &rev)?;
     profiles::set_active(Some(selection.clone()));
-    let keys = SessionKeys::from_urk(urk)?;
     let embedder = BgeEmbedder::load_model(&selection.model)?;
 
     let mut cand = crate::runtime_http::v1::writes::new_entry(
@@ -90,7 +93,7 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 
     );
     cand.id = "rev-cand-a".into();
     cand.importance = "important".into();
-    assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &cand, "sse-fixture")?)?);
+    store.put_entry(&cand, "sse-fixture", &cand.updated_at, false, None, &embedder.prepare(&cand)?.artifact)?;
 
     let mut parent = crate::runtime_http::v1::writes::new_entry(
         "sse-fixture".into(),
@@ -99,7 +102,7 @@ pub(super) fn seed(store: &respire_app::transport::local::LocalStore, urk: [u8; 
     );
     parent.id = "rev-parent-1".into();
     parent.importance = "important".into();
-    assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &parent, "sse-fixture")?)?);
+    store.put_entry(&parent, "sse-fixture", &parent.updated_at, false, None, &embedder.prepare(&parent)?.artifact)?;
     Ok(())
 }
 

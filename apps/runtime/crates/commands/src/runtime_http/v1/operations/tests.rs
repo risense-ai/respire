@@ -116,17 +116,17 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
     let dispatcher = thread::spawn(move || -> Result<()> {
         let lock = respire_app::lock::LibraryLock::acquire(&profile, WAIT)?;
         if test != TEST {
-            respire_app::transport::local::LocalStore::open(&profile.join("onememory.db"))?;
+            respire_app::transport::local::LocalStore::open_plaintext(&profile.join("onememory.db"))?;
         }
         let (store, _) = service::open_runtime_store(&lock)?;
         if test == DEEPEN_TEST {
-            seed_deepen(&store, urk)?;
+            seed_deepen(&store)?;
         }
         if test == model_switch_tests::TEST {
-            model_switch_tests::seed(&store, urk)?;
+            model_switch_tests::seed(&store)?;
         }
         if test == memory_candidates_tests::TEST {
-            memory_candidates_tests::seed(&store, urk)?;
+            memory_candidates_tests::seed(&store)?;
         }
         if test == memory_diary_parity_tests::TEST {
             memory_diary_parity_tests::seed(&store, urk)?;
@@ -135,7 +135,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
             memory_review_gate_tests::seed(&store, urk)?;
         }
         if test == memory_governance_regression_tests::TEST {
-            memory_governance_regression_tests::seed(&store, urk)?;
+            memory_governance_regression_tests::seed(&store)?;
         }
         let mut dispatch =
             crate::runtime_http::start_owner_dispatch().context("fixture dispatcher")?;
@@ -147,7 +147,7 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         }
         if test == DEEPEN_TEST {
             let foreign = store.active_memory_exact("foreign-child")?.context("foreign fixture child")?;
-            assert_eq!(foreign.local_parent_id, OUTLINE);
+            assert_eq!(foreign.entry.parent_id, OUTLINE);
         }
         if test == model_switch_tests::TEST {
             model_switch_tests::check_store(&store)?;
@@ -464,15 +464,14 @@ async fn check_organize_suggestions(app: &Router) -> Result<()> {
 
 const OUTLINE: &str = "fixture-outline-root";
 
-fn seed_deepen(store: &respire_app::transport::local::LocalStore, urk: [u8; 32]) -> Result<()> {
-    use respire_app::{memory::search::HashingEmbedder, MemoryEngine, MemoryTransport, SessionKeys};
-    let keys = SessionKeys::from_urk(urk)?;
+fn seed_deepen(store: &respire_app::transport::local::LocalStore) -> Result<()> {
+    use respire_app::memory::search::{Embedder, HashingEmbedder};
     let embedder = HashingEmbedder::default();
     let put = |id: &str, owner: &str, parent: &str, text: &str| -> Result<()> {
         let mut entry = super::super::writes::new_entry(owner.to_owned(), text.to_owned(), text.to_owned());
         entry.id = id.to_owned();
         entry.parent_id = parent.to_owned();
-        assert!(store.put(&MemoryEngine::seal(&keys, &embedder, &entry, owner)?)?);
+        store.put_entry(&entry, owner, &entry.updated_at, false, None, &embedder.prepare(&entry)?.artifact)?;
         Ok(())
     };
     put(OUTLINE, "sse-fixture", "", "Owner outline")?;

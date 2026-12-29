@@ -24,9 +24,8 @@ pub fn run_bench_run(
         None => None,
     };
 
-    let session = build_session()?;
     let store = build_local()?;
-    let (candidates, index_pending, resident) = respire_app::resident::recall_catalog(&session, &store)?;
+    let (candidates, index_pending, resident) = respire_app::resident::recall_catalog(&store)?;
     let _resident_scope = resident.enter();
     let active_ids: std::collections::HashSet<String> =
         candidates.iter().map(|m| m.id.clone()).collect();
@@ -54,7 +53,7 @@ pub fn run_bench_run(
             }
         }
         let started = std::time::Instant::now();
-        let (ranked, _, fallback, _, _, _) = recall_select::recall(&session, &embedder, &candidates, &q, &store, None, None, None)?;
+        let (ranked, _, fallback, _, _, _) = recall_select::recall(&embedder, &candidates, &q, &store, None, None, None)?;
         latency.push(started.elapsed().as_micros());
         selector_fallbacks += usize::from(fallback.is_some());
         let ids: Vec<String> = ranked.iter().map(|r| r.entry.id.clone()).collect();
@@ -337,7 +336,7 @@ pub fn run_classify(
     rounds: usize,
 ) -> Result<()> {
     let generation = rpc::sync_generation();
-    let (store, memories, selected_root, backend, session) =
+    let (store, memories, selected_root, backend, apply) =
         rpc::foreground_phase(generation, || {
             let store = build_local()?;
             let memories = store.all(false)?;
@@ -351,12 +350,7 @@ pub fn run_classify(
                     api_base, model, dry_run, ds, backend,
                 )?)
             };
-            let session = if auto && !dry_run && !plan {
-                Some(build_session()?)
-            } else {
-                None
-            };
-            Ok((store, memories, selected_root, backend, session))
+            Ok((store, memories, selected_root, backend, auto && !dry_run && !plan))
         })?;
     let source_revision = classify_source_revision(&memories);
     let mode = if plan {
@@ -386,7 +380,7 @@ pub fn run_classify(
 
     rpc::foreground_phase(generation, || Ok(()))?;
     let mut applied = 0usize;
-    if let Some(session) = session.as_ref() {
+    if apply {
         applied = rpc::foreground_phase(generation, || {
             let current = store.all(false)?;
             anyhow::ensure!(
@@ -418,14 +412,14 @@ pub fn run_classify(
                 );
             }
             store.write_transaction(|| {
-                let current = store.all(false)?;
+                let current = store.active_entry_records(result.actions.iter().map(|action| action.id.as_str()))?;
                 for action in &result.actions {
-                    let row = current.iter().find(|row| row.id == action.id)
+                    let row = current.iter().find(|row| row.entry.id == action.id)
                         .ok_or_else(|| anyhow!("classification memory disappeared: {}", action.id))?;
-                    respire_app::metadata_gate::ensure_write(&store, &MemoryEngine::open(session, row)?)?;
+                    respire_app::metadata_gate::ensure_write(&store, &row.entry)?;
                 }
                 for action in &result.actions {
-                    respire_app::service::reparent(session, &store, &action.id, &action.parent_id)?;
+                    respire_app::service::reparent(&store, &action.id, &action.parent_id)?;
                 }
                 Ok(())
             })?;
@@ -438,7 +432,7 @@ pub fn run_classify(
             Ok(result.actions.len())
         })?;
         if applied > 0 {
-            auto_sync(session, &store);
+            schedule_autosync();
         }
     }
 

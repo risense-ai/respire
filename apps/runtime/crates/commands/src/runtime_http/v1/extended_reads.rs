@@ -129,7 +129,7 @@ async fn handle(
                     let scope = respire_app::memory::model::Scope { project: query.remove("project"), ..Default::default() };
                     let now = query.remove("at").map(|value| writes::memory_fields::utc_timestamp(&value))
                         .transpose()?.unwrap_or_else(respire_app::review::now);
-                    respire_app::review::ReviewService::new(keys, store, &ctx.scope.account).and_then(|review| review.due(&scope, &now)).map_err(writes::write_failure)?
+                    respire_app::review::ReviewService::new(store, &ctx.scope.account).and_then(|review| review.due(&scope, &now)).map_err(writes::write_failure)?
                 }
                 Read::Resort => {
                     let (count, threshold) = service::counter_peek(&service::maintenance_path());
@@ -185,18 +185,16 @@ fn chain(
     ancestors.reverse();
     let mut descendants = Vec::new();
     let mut frontier = HashSet::from([entry.id.clone()]);
-    let rows = store.all(false).map_err(writes::write_failure)?;
+    let rows = store.entry_records(false).map_err(writes::write_failure)?;
     for _ in 0..depth {
         let mut next = HashSet::new();
         for row in rows
             .iter()
-            .filter(|r| frontier.contains(&r.local_parent_id))
+            .filter(|r| frontier.contains(&r.entry.parent_id))
         {
-            next.insert(row.id.clone());
+            next.insert(row.entry.id.clone());
             descendants.push(writes::memory_fields::item(
-                &ctx.library
-                    .open_memory(row)
-                    .map_err(writes::write_failure)?,
+                &row.entry,
             )?);
         }
         frontier = next;

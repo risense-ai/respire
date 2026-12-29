@@ -1,5 +1,4 @@
 {
-            let session = build_session()?;
             let store = build_local()?;
             let all = store.all(false)?;
             let full = match respire_app::service::resolve_prefix(&all, id.as_str()) {
@@ -34,19 +33,8 @@
             };
             // 1. Cause chain: root -> direct parent, full body per layer (no truncate - chain is an explicit "I want the whole picture")
             let anc_ids = store.ancestor_chain(&full).unwrap_or_default();
-            let mut ancestors: Vec<respire_app::MemoryEntry> = Vec::new();
-            for pid in &anc_ids {
-                if let Some(s) = by_id.get(pid) {
-                    if let Ok(e) = MemoryEngine::open(&session, s) {
-                        ancestors.push(e);
-                    }
-                }
-            }
-            let entry = by_id
-                .get(&full)
-                .and_then(|s| MemoryEngine::open(&session, s).ok());
             // 2. Effect chain: BFS down `depth` layers
-            let mut descendants: Vec<(usize, respire_app::MemoryEntry)> = Vec::new();
+            let mut descendant_ids = Vec::new();
             let mut frontier: Vec<(String, usize)> = vec![(full.clone(), 1)];
             let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
             while let Some((cur, lv)) = frontier.pop() {
@@ -57,13 +45,19 @@
                     if !seen.insert(c.id.clone()) {
                         continue;
                     }
-                    if let Ok(e) = MemoryEngine::open(&session, &c) {
-                        let next = e.id.clone();
-                        descendants.push((lv, e));
-                        frontier.push((next, lv + 1));
-                    }
+                    descendant_ids.push((lv, c.id.clone()));
+                    frontier.push((c.id, lv + 1));
                 }
             }
+            let needed = anc_ids.iter().filter(|id| by_id.contains_key(*id)).map(String::as_str)
+                .chain(std::iter::once(full.as_str()))
+                .chain(descendant_ids.iter().map(|(_, id)| id.as_str()));
+            let mut bodies: std::collections::HashMap<_, _> = store.active_entry_records(needed)?
+                .into_iter().map(|row| (row.entry.id.clone(), row.entry)).collect();
+            let ancestors: Vec<_> = anc_ids.iter().filter_map(|id| bodies.get(id).cloned()).collect();
+            let entry = bodies.get(&full).cloned();
+            let descendants: Vec<_> = descendant_ids.into_iter()
+                .filter_map(|(level, id)| bodies.remove(&id).map(|entry| (level, entry))).collect();
             let anc_json: Vec<serde_json::Value> = ancestors
                 .iter()
                 .map(|a| serde_json::json!({ "id": a.id, "title": a.title, "content": a.content }))

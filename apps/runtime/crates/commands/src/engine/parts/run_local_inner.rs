@@ -215,11 +215,10 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
         Command::Reembed => {
             let _operation = crate::model_progress::Operation::try_begin_background_index()?.acquired()
                 .ok_or_else(|| anyhow::anyhow!("another model operation is running"))?;
-            let session = build_session()?;
             let store = build_local()?;
             let model = store.retrieval_model()?;
             let n = store.rebuild_index_with_progress(
-                &session, embedder!(), &model,
+                embedder!(), &model,
                 |done, total| crate::model_progress::update(
                     "index", &model, done as u64, Some(total as u64),
                 ),
@@ -263,7 +262,6 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                     );
                 }
             }
-            let session = build_session()?;
             let store = build_local()?;
             let all = store.all(true)?;
             let full = respire_app::service::resolve_prefix(&all, &id)?;
@@ -271,7 +269,8 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 .iter()
                 .find(|m| m.id == full && !m.deleted)
                 .ok_or_else(|| anyhow!("not found #{id}"))?;
-            let mut entry = MemoryEngine::open(&session, stored)?;
+            let captured = store.entry_record(&stored.id)?.ok_or_else(|| anyhow!("memory missing"))?;
+            let mut entry = captured.entry.clone();
             let original_entry = entry.clone();
             if let Some(t) = title {
                 entry.title = t;
@@ -300,7 +299,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 entry.importance = imp;
             }
             metadata.apply(&mut entry);
-            let metadata_receipt = metadata::prepare(&session, &store, &entry)?;
+            let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
                 let missing = skill::missing_sections(&entry.content);
                 if !missing.is_empty() {
@@ -316,14 +315,16 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
             };
             entry.updated_at = store.edit_stamp(&stored.id)?;
             entry.modified_by = respire_app::service::device_tag();
-            let user = entry.user.clone();
-            let mut new_stored = MemoryEngine::seal(&session, embedder!(), &entry, &user)?;
+            let mut artifact = respire_app::service::prepare_local_artifact(embedder!(), &entry)?;
             if respire_app::core_sdk::indexing_deferred() && !stored.local_artifact.is_empty() {
                 let reusable: bool = respire_app::core_sdk::execute("index_reusable",
                     serde_json::json!({"before":original_entry,"after":entry}))?;
-                if reusable { new_stored.local_artifact = stored.local_artifact.clone(); }
+                if reusable { artifact = captured.memory.local_artifact.clone(); }
             }
-            anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_checked(&new_stored, Some(&stored.ciphertext)))?, "memory was not saved");
+            commit_prepared_write(short_write, write_generation, || store.write_transaction(|| {
+                respire_app::metadata_gate::ensure_sources(&store, &entry)?;
+                store.put_entry(&entry, &captured.memory.user, &entry.updated_at, false, Some(captured.version), &artifact)
+            }))?;
             // Adoption: an update is adoption - if a query in the last 10 minutes hit this entry, record it in query_log
             let _ = store.mark_adopted(&stored.id);
             let hint = note_write_maintenance();
@@ -336,7 +337,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 },
                 serde_json::json!({"action":"written", "id": stored.id, "maintenance_hint": hint,
                     "skill_template_missing": skill_missing,
-                    "index_state": if new_stored.local_artifact.is_empty() { "pending" } else { "ready" }}),
+                    "index_state": if artifact.is_empty() { "pending" } else { "ready" }}),
                 vec![OutputItem::new(
                     "entry",
                     OutputStatus::Ok,
@@ -357,7 +358,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
             metadata::add_receipt(&mut result, metadata_receipt);
             result.details = serde_json::to_value(entry)?;
             emit_result(result)?;
-            schedule_autosync(&session, &store);
+            schedule_autosync();
         }
         // The commands above already returned at the top of this function (no embedder needed); this arm is unreachable - only to exhaust the match.
         Command::MemoryRevision

@@ -103,16 +103,7 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
             "created_at":"2026-10-10T00:00:00Z","updated_at":"2026-10-10T00:00:00Z",
             "emotion":0,"parent_id":"","importance":"important"
         }))?;
-        let stored = {
-            let _defer = respire_app::core_sdk::defer_indexing();
-            respire_app::MemoryEngine::seal(
-                &keys,
-                &respire_app::core_sdk::search::HashingEmbedder::new(1024),
-                &entry,
-                "test",
-            )?
-        };
-        store.put_checked(&stored, None)?;
+        store.put_entry(&entry, "test", &entry.updated_at, false, None, &[])?;
         let eval = root.join("eval.jsonl");
         let output = root.join("bench.json");
         std::fs::write(
@@ -137,7 +128,8 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
         assert_eq!(report.n_entries, 1);
         let current = store.all(false)?;
         assert_eq!(current.len(), 1);
-        assert_eq!(current[0].ciphertext, stored.ciphertext);
+        assert_eq!(serde_json::to_value(store.entry("pending-bench")?.expect("bench source"))?,
+            serde_json::to_value(Some((&entry, 1)))?);
         assert!(current[0].local_artifact.is_empty());
         respire_app::resident::clear()?;
         Ok(())
@@ -239,12 +231,9 @@ fn worker_schedules_autosync_without_waiting_on_the_remote() -> anyhow::Result<(
             root.join("session.json"),
             format!(r#"{{"addr":"http://127.0.0.1:{port}","token":"hang"}}"#),
         )?;
-        // This scheduling fixture owns its temporary store, not the in-process runtime's boot profile.
-        let store = respire_app::transport::local::LocalStore::open(&root.join("onememory.db"))?;
-        let keys = respire_app::SessionKeys::from_urk([9u8; 32])?;
         crate::rpc_worker::set_worker_active(true);
         let started = std::time::Instant::now();
-        crate::engine::schedule_autosync(&keys, &store);
+        crate::engine::schedule_autosync();
         let elapsed = started.elapsed();
         crate::rpc_worker::set_worker_active(false);
         assert!(
@@ -321,6 +310,33 @@ fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Re
         assert_eq!(updated.exit, 0, "{:?}", updated.envelope);
         assert_eq!(updated.envelope.summary["index_state"], "pending");
         assert!(!indexing_deferred());
+        let retitled = super::super::capture_run(vec![
+            "--json".into(), "retitle".into(), id.into(), "--title".into(), "Retitled fixture".into(),
+        ]);
+        assert_eq!(retitled.exit, 0, "{:?}", retitled.envelope);
+        let store = crate::engine::build_local()?;
+        let before_batch = store.entry_record(id)?.context("retitled entry")?.version;
+        let batch = root.join("retitle.json");
+        std::fs::write(&batch, serde_json::to_vec(&serde_json::json!([
+            {"id":id,"title":"First batch title"}, {"id":id,"title":"Last batch title"}
+        ]))?)?;
+        let retitled = super::super::capture_run(vec![
+            "--json".into(), "retitle-many".into(), batch.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(retitled.exit, 0, "{:?}", retitled.envelope);
+        assert_eq!(retitled.envelope.summary["updated"], 2);
+        let record = store.entry_record(id)?.context("batch entry")?;
+        assert_eq!(record.version, before_batch + 2);
+        assert_eq!(record.entry.title, "Last batch title");
+        for args in [vec!["list"], vec!["chain", id]] {
+            let read = super::super::capture_run(std::iter::once("--json".to_owned())
+                .chain(args.iter().map(|arg| (*arg).to_owned())).collect());
+            assert_eq!(read.exit, 0, "{args:?}: {:?}", read.envelope);
+            let body = if args[0] == "list" { &read.envelope.details[0] }
+                else { &read.envelope.details["entry"] };
+            assert_eq!(body["content"], "updated deferred source");
+            assert_eq!(body["title"], "Last batch title");
+        }
         let shown = super::super::capture_run(vec![
             "--json".into(), "show".into(), id.into(),
         ]);

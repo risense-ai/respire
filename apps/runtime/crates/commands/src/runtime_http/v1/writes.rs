@@ -184,7 +184,6 @@ async fn create(
         "create",
         serde_json::to_value(&input).map_err(|_| transport::invalid())?,
     )?;
-    let keys = transport::session_keys(scope.clone()).await?;
     let entry = rest_dispatch::submit_memory_create(scope, move |ctx, admission| {
         memory_fields::check_scope(
             ctx,
@@ -212,7 +211,6 @@ async fn create(
             let expected_snapshot = if dedup_gate {
                 Some(memory_review_gate::enforce_create_dedup_gate(
                     store,
-                    &keys,
                     &ctx.scope.account,
                     &entry,
                     has_metadata_patch,
@@ -235,7 +233,6 @@ async fn create(
             }
             let diary_plan = memory_diary::prepare_create_diary(
                 store,
-                &keys,
                 &ctx.scope.account,
                 explicit_title,
                 has_metadata_patch,
@@ -271,10 +268,9 @@ async fn create(
                         return Err(missing_memory().into());
                     }
                     memory_fields::commit_diary(
-                        &keys,
                         store,
                         &entry,
-                        diary_plan.previous.as_deref(),
+                        diary_plan.previous,
                         &diary_plan.duplicates,
                         || {
                             #[cfg(test)]
@@ -338,7 +334,6 @@ async fn update(
         &format!("update:{id}"),
         serde_json::to_value(&input).map_err(|_| transport::invalid())?,
     )?;
-    let keys = transport::session_keys(scope.clone()).await?;
     validate_fields(
         input.content.as_deref(),
         input.tags.as_deref().unwrap_or_default(),
@@ -350,7 +345,7 @@ async fn update(
                 return memory_business::replay(ctx, admission, receipt);
             }
             let previous = store.active_memory_exact(&id).map_err(write_failure)?.ok_or_else(missing_memory)?;
-            let mut current = ctx.library.open_memory(&previous).map_err(write_failure)?;
+            let mut current = previous.entry.clone();
             if dedup_gate
                 && input
                     .expected_revision
@@ -395,7 +390,7 @@ async fn update(
                         let current_row = store
                             .active_memory_exact(&id)?
                             .ok_or_else(missing_memory)?;
-                        let current_opened = ctx.library.open_memory(&current_row)?;
+                        let current_opened = current_row.entry.clone();
                         anyhow::ensure!(
                             memory_review_gate::entry_record_revision(&current_opened, &current_row)
                                 == expected_rev,
@@ -406,10 +401,9 @@ async fn update(
                     entry.updated_at = store.edit_stamp(&id)?;
                     entry.modified_by = service::device_tag();
                     memory_fields::commit(
-                        &keys,
                         store,
                         &entry,
-                        Some(&previous.ciphertext),
+                        Some(previous.version),
                         || admit_device_write(ctx, admission),
                     )?;
                     let item = memory_fields::item(&entry)?;

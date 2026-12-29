@@ -14,7 +14,7 @@ use axum::{
     response::Response,
     Router,
 };
-use respire_app::{service, StoredMemory};
+use respire_app::service;
 use serde::Deserialize;
 use std::{net::SocketAddr, sync::Arc};
 
@@ -30,7 +30,7 @@ struct SplitRequest {
 
 struct Prepared {
     space: String,
-    source: StoredMemory,
+    source: respire_app::transport::local::LocalRecord,
     spec: service::SplitSpec,
 }
 
@@ -103,16 +103,13 @@ fn prepare(ctx: &LibraryContext<'_>, input: &SplitRequest) -> V1Result<Prepared>
         let source = store
             .active_memory_exact(&input.memory_id)
             .map_err(|_| transport::unavailable())?
-            .filter(|row| row.user == ctx.scope.account)
+            .filter(|row| row.memory.user == ctx.scope.account)
             .ok_or_else(writes::missing_memory)?;
-        let entry = ctx
-            .library
-            .open_memory(&source)
-            .map_err(|_| transport::unavailable())?;
+        let entry = source.entry.clone();
         if entry.user != ctx.scope.account {
             return Err(writes::missing_memory());
         }
-        if entry.importance == "trivial" || source.local_importance == "trivial" {
+        if entry.importance == "trivial" || source.entry.importance == "trivial" {
             return Err(Problem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "split_ineligible",

@@ -1,8 +1,10 @@
 //! Explicit, bounded diary retrieval. Diary matches never enter normal recall.
-//! Only derived opaque Core artifacts are persisted; original encrypted records stay intact.
+//! Derived opaque Core artifacts reference captured local entry versions.
 use crate::core_sdk::{self, search::Embedder, Snapshot};
-use crate::transport::local::LocalStore;
-use crate::{MemoryEngine, MemoryEntry, MemoryQuery, MemoryTransport, SessionKeys, StoredMemory};
+use crate::transport::local::{LocalStore, MemorySourceChanged};
+use crate::{MemoryEntry, MemoryQuery};
+#[cfg(test)]
+use crate::MemoryTransport;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -201,17 +203,13 @@ fn writable_cache(path: &std::path::Path) -> Result<Connection> {
     }
 }
 
-fn diaries(store: &LocalStore) -> Result<Vec<StoredMemory>> {
-    Ok(store
-        .all(false)?
-        .into_iter()
-        .filter(|m| m.local_importance == "trivial")
-        .collect())
+fn diaries(store: &LocalStore) -> Result<Vec<(String, i64)>> {
+    store.diary_versions()
 }
-fn version(m: &StoredMemory) -> String {
+fn version(local_version: i64) -> String {
     #[cfg(test)]
     VERSION_HASHES.with(|count| count.fetch_add(1, Ordering::Relaxed));
-    digest(&format!("{}:{}", m.nonce, m.ciphertext))
+    digest(&local_version.to_string())
 }
 
 #[cfg(test)]
@@ -431,7 +429,7 @@ fn check_rebuild_mode(store: &LocalStore, deep_verify: bool) -> Result<bool> {
 
 fn cache_needs_rebuild(
     db: &Connection,
-    sources: &[StoredMemory],
+    sources: &[(String, i64)],
     generation: impl FnOnce() -> Result<String>,
 ) -> Result<bool> {
     cache_needs_rebuild_mode(db, sources, generation, true)
@@ -439,7 +437,7 @@ fn cache_needs_rebuild(
 
 fn cache_needs_rebuild_mode(
     db: &Connection,
-    sources: &[StoredMemory],
+    sources: &[(String, i64)],
     generation: impl FnOnce() -> Result<String>,
     deep_verify: bool,
 ) -> Result<bool> {
@@ -452,7 +450,7 @@ fn cache_needs_rebuild_mode(
         rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
     };
     if cached.len() != sources.len()
-        || sources.iter().any(|source| cached.get(&source.id) != Some(&version(source)))
+        || sources.iter().any(|source| cached.get(&source.0) != Some(&version(source.1)))
     {
         return Ok(true);
     }

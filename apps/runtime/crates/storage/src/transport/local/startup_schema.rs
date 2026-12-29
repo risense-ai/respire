@@ -125,13 +125,6 @@ pub(super) fn requires_repair(db: &Connection) -> Result<bool> {
     Ok(false)
 }
 
-pub(super) fn open(
-    path: &Path,
-    initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
-) -> Result<Connection> {
-    open_format(path, initial_model, false)
-}
-
 pub(super) fn open_format(
     path: &Path,
     initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
@@ -156,6 +149,7 @@ pub(super) fn open_format(
     ensure!(!create_plaintext || !existing || old == schema_version::PLAINTEXT,
         "legacy library requires verified plaintext conversion; original database unchanged");
     if old == schema_version::PLAINTEXT {
+        tx.execute_batch(super::resident::CHANGE_INDEX)?;
         super::entries::validate_plaintext_schema(&tx)?;
         tx.commit()?;
         db.execute_batch("PRAGMA journal_mode=WAL;")?;

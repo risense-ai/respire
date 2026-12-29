@@ -26,7 +26,9 @@ impl LocalStore {
     pub fn commit_review(
         &self,
         expected_memory_revision: &str,
-        memory: &crate::StoredMemory,
+        expected_version: i64,
+        memory: &crate::MemoryEntry,
+        owner: &str,
         history: &ReviewHistoryRow,
     ) -> Result<()> {
         use respire_protocol::metadata::{validate_revision, validate_timestamp};
@@ -38,16 +40,16 @@ impl LocalStore {
             anyhow::ensure!(history.entry_id == memory.id && history.seq.is_none(), "invalid review history target");
             validate_revision(&history.record_revision)?;
             validate_timestamp(&history.happened_at)?;
-            memory.local_meta.validate()?;
-            anyhow::ensure!(memory.local_meta.memory_contract == 1, "review requires memory contract 1");
+            memory.metadata.validate()?;
+            anyhow::ensure!(memory.metadata.memory_contract == 1, "review requires memory contract 1");
             let actor: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&history.actor)?;
 
-            let (old_verification, old_review_at, old_ciphertext, old_owner, deleted):
-                (Option<String>, Option<String>, String, String, bool) = self.connection.query_row(
-                "SELECT verification,review_at,ciphertext,user,deleted FROM memories WHERE id=?1",
+            let (old_verification, old_review_at, old_version, old_owner, deleted):
+                (Option<String>, Option<String>, i64, String, bool) = self.connection.query_row(
+                "SELECT verification,review_at,local_version,user,deleted FROM memories WHERE id=?1",
                 [&memory.id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
             )?;
-            anyhow::ensure!(!deleted && !memory.deleted && old_owner == memory.user, "review target is unavailable");
+            anyhow::ensure!(!deleted && old_owner == owner && old_version == expected_version, "review target is unavailable");
             let old_verification = old_verification.as_deref()
                 .map(serde_json::from_str::<Verification>).transpose()?;
             let previous_verification = history.previous_verification.as_deref()
@@ -59,8 +61,8 @@ impl LocalStore {
                 "review_conflict: previous review state changed"
             );
             anyhow::ensure!(
-                next_verification == memory.local_meta.verification
-                    && history.next_review_at == memory.local_meta.review_at,
+                next_verification == memory.metadata.verification
+                    && history.next_review_at == memory.metadata.review_at,
                 "review history does not match the saved projection"
             );
             match history.action.as_str() {
@@ -96,8 +98,7 @@ impl LocalStore {
                     "review action requires the owner_client actor"
                 );
             }
-            anyhow::ensure!(memory.ciphertext != old_ciphertext, "review requires a newly sealed payload");
-            anyhow::ensure!(self.put_inner(memory, true)?, "review_conflict: target write was rejected");
+            self.put_entry(memory, owner, &memory.updated_at, false, Some(expected_version), &[])?;
             self.connection.execute(
                 "INSERT INTO review_history(entry_id,record_revision,action,actor,happened_at,
                  previous_verification,next_verification,previous_review_at,next_review_at,reason)

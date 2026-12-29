@@ -312,7 +312,7 @@ async fn post_classify(
                                 )?;
                             }
                             for action in &actions_to_apply {
-                                respire_app::service::reparent(&keys, store, &action.id, &action.parent_id)?;
+                                respire_app::service::reparent(store, &action.id, &action.parent_id)?;
                             }
                             Ok(())
                         })

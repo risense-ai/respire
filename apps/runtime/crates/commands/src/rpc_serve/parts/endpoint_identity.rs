@@ -113,7 +113,7 @@ fn verified_locked_profile() -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn open_locked_model_switch_row(
-    row: &respire_app::StoredMemory,
+    row: &respire_app::transport::local::LocalRecord,
 ) -> Result<Option<respire_app::MemoryEntry>> {
     let Some(profile) = verified_locked_profile() else {
         return Ok(None);

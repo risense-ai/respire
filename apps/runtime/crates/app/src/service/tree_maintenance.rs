@@ -142,15 +142,15 @@ impl App {
             return Ok(TreeFloatReport { items, applied: 0 });
         }
         let applied = self.store.write_transaction(|| {
-            let current = self.store.all(false)?;
+            let current = self.store.active_entry_records(cands.iter().map(|(id, _)| id.as_str()))?;
             for (child_id, _) in &cands {
-                if let Some(row) = current.iter().find(|row| &row.id == child_id) {
-                    crate::metadata_gate::ensure_write(&self.store, &MemoryEngine::open(&self.keys, row)?)?;
+                if let Some(row) = current.iter().find(|row| &row.entry.id == child_id) {
+                    crate::metadata_gate::ensure_write(&self.store, &row.entry)?;
                 }
             }
             let mut applied = 0;
             for (child_id, new_parent) in &cands {
-                if reparent(&self.keys, &self.store, child_id, new_parent).is_ok() {
+                if reparent(&self.store, child_id, new_parent).is_ok() {
                     applied += 1;
                 }
             }
@@ -193,7 +193,6 @@ pub struct DeepenSubRoot {
 /// Apply deepen: write the AI-chosen sub-outline titles. spec.title = sub-outline title (sub_roots order).
 /// Per sub-outline: create a child under root → move cluster members under it. Returns (sub-outlines created, members moved).
 pub fn deepen_apply<E: crate::memory::search::Embedder>(
-    keys: &crate::memory::SessionKeys,
     embedder: &E,
     store: &LocalStore,
     root_id: &str,
@@ -209,27 +208,25 @@ pub fn deepen_apply<E: crate::memory::search::Embedder>(
     }
     let (built, moved) = store.write_transaction(|| {
         let all = store.all(true)?;
-        let root = all.iter().find(|m| m.id == root_id)
+        let root = store.entry_record(root_id)?
             .ok_or_else(|| anyhow!("root does not exist: {root_id}"))?;
-        for mid in plan.sub_roots.iter().flat_map(|sub| &sub.member_ids) {
-            if let Ok(full) = resolve_prefix(&all, mid) {
-                if let Some(row) = all.iter().find(|row| row.id == full && !row.deleted) {
-                    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, row)?)?;
-                }
-            }
+        let members: Vec<_> = plan.sub_roots.iter().flat_map(|sub| &sub.member_ids)
+            .filter_map(|id| resolve_prefix(&all, id).ok()).collect();
+        for row in store.active_entry_records(members.iter().map(String::as_str))? {
+            crate::metadata_gate::ensure_write(store, &row.entry)?;
         }
-        let user = root.user.clone();
+        let user = root.memory.user.clone();
         let stamp = now_stamp();
         let mut built = 0usize;
         let mut moved = 0usize;
         for (sub, title) in plan.sub_roots.iter().zip(titles) {
             let id = uuid::Uuid::new_v4().to_string();
-            let node = deepen_node(root, id, title, sub.member_ids.len(), &stamp);
-            let stored = MemoryEngine::seal(keys, embedder, &node, &user)?;
-            store.put(&stored)?;
+            let node = deepen_node(&root, id, title, sub.member_ids.len(), &stamp);
+            let artifact = prepare_local_artifact(embedder, &node)?;
+            store.put_entry(&node, &user, &node.updated_at, false, None, &artifact)?;
             built += 1;
             for mid in &sub.member_ids {
-                if reparent(keys, store, mid, &node.id).is_ok() {
+                if reparent(store, mid, &node.id).is_ok() {
                     moved += 1;
                 }
             }
@@ -241,7 +238,7 @@ pub fn deepen_apply<E: crate::memory::search::Embedder>(
 }
 
 pub(crate) fn deepen_node(
-    root: &crate::StoredMemory,
+    root: &crate::transport::local::LocalRecord,
     id: String,
     title: &str,
     count: usize,
@@ -256,22 +253,21 @@ pub(crate) fn deepen_node(
         id,
         kind: Kind::Context,
         tags: {
-            let mut tags = root.local_tags.split(',').map(str::trim).filter(|tag| !tag.is_empty())
-                .map(ToOwned::to_owned).collect::<Vec<_>>();
+            let mut tags = root.entry.tags.clone();
             tags.push("\u{5b50}\u{7eb2}".to_owned());
             tags
         },
         title: title.to_owned(),
-        content: format!("sub-outline of `{}` \u{2014} absorbs {} same-topic entries (auto-outline from tree-deepen 2026-09-06).", root.local_title, count),
-        user: root.user.clone(),
-        computer: root.local_computer.clone(),
+        content: format!("sub-outline of `{}` \u{2014} absorbs {} same-topic entries (auto-outline from tree-deepen 2026-09-06).", root.entry.title, count),
+        user: root.memory.user.clone(),
+        computer: root.entry.computer.clone(),
         device: device_tag(),
         modified_by: device_tag(),
-        project: root.local_project.clone(),
+        project: root.entry.project.clone(),
         created_at: stamp.to_owned(),
         updated_at: stamp.to_owned(),
         emotion: -1.0,
-        parent_id: root.id.clone(),
+        parent_id: root.entry.id.clone(),
         importance: "normal".to_owned(),
     }
 }
@@ -333,18 +329,19 @@ pub struct SplitSpec {
     pub items: Vec<SplitOp>,
 }
 
-/// Execute the AI split spec: resolve each parent and seal the children,
-/// if the original has a summary it becomes an outline (body replaced, resealed). Returns children actually split.
+/// Execute the AI split against the current complete parent, retaining per-child commits.
 pub fn split_exec<E: crate::memory::search::Embedder>(
-    keys: &crate::memory::SessionKeys,
     embedder: &E,
     store: &LocalStore,
-    entry: &MemoryEntry,
+    id: &str,
     spec: &SplitSpec,
 ) -> Result<usize> {
-    let count = split_exec_with(store, entry, spec, |entry, owner| {
-        let stored = MemoryEngine::seal(keys, embedder, entry, owner)?;
-        store.put(&stored)?;
+    let source = store.active_memory_exact(id)?.context("split source missing")?;
+    let count = split_exec_with(store, &source.entry, spec, |entry, _| {
+        crate::metadata_gate::ensure_write(store, entry)?;
+        let artifact = prepare_local_artifact(embedder, entry)?;
+        let previous = (entry.id == source.entry.id).then_some(source.version);
+        store.put_entry(entry, &source.memory.user, &entry.updated_at, false, previous, &artifact)?;
         Ok(())
     })?;
     notify_autosync();

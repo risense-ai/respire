@@ -47,20 +47,18 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
         "seed diary"
     );
     let before = store.meta_get("memory_revision_v1")?;
-    let fallback = respire::diary::search(&store, &keys, "bicycle", 5, 4000, true)?;
+    let fallback = respire::diary::search(&store, "bicycle", 5, 4000, true)?;
     anyhow::ensure!(
         !fallback.semantic_ready && fallback.pending_fragments > 0 && !fallback.items.is_empty(),
         "missing index must retain lexical results"
     );
-    respire::diary::rebuild(&store, &keys, &embedder, || Ok(()), |action| action())?;
+    respire::diary::rebuild(&store, &embedder, || Ok(()), |action| action())?;
     anyhow::ensure!(
         before == store.meta_get("memory_revision_v1")?,
         "derived indexing mutated authoritative source"
     );
     let semantic = respire::diary::search(
-        &store,
-        &keys,
-        "I fixed the bike and changed a flat tire",
+        &store, "I fixed the bike and changed a flat tire",
         5,
         4000,
         true,
@@ -74,9 +72,7 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
     );
     anyhow::ensure!(
         respire::diary::search(
-            &store,
-            &keys,
-            "I fixed the bike and changed a flat tire",
+            &store, "I fixed the bike and changed a flat tire",
             5,
             4000,
             false
@@ -92,7 +88,7 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
     );
     let old_locator = hit.fragment_id.clone();
     anyhow::ensure!(
-        !respire::diary::read_fragment(&store, &keys, &diary.id, &old_locator, 1, 4000)?
+        !respire::diary::read_fragment(&store, &diary.id, &old_locator, 1, 4000)?
             .items
             .is_empty(),
         "fragment read"
@@ -205,14 +201,14 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
         "append fixture"
     );
     anyhow::ensure!(
-        respire::diary::read_fragment(&store, &keys, &diary.id, &old_locator, 0, 4000).is_err(),
+        respire::diary::read_fragment(&store, &diary.id, &old_locator, 0, 4000).is_err(),
         "stale locator accepted"
     );
     anyhow::ensure!(
         respire::diary::needs_rebuild(&store)?,
         "append was not invalidated"
     );
-    respire::diary::rebuild(&store, &keys, &embedder, || Ok(()), |action| action())?;
+    respire::diary::rebuild(&store, &embedder, || Ok(()), |action| action())?;
     anyhow::ensure!(!respire::diary::needs_rebuild(&store)?, "append rebuild");
     eprintln!("diary probe: background inference and readonly acknowledgement fence");
     // Observe real diary inference before pausing it through the normal RPC mode gate.
@@ -395,7 +391,7 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
         "last diary cleanup"
     );
     anyhow::ensure!(
-        respire::diary::search(&store, &keys, "bicycle", 5, 4000, true)?
+        respire::diary::search(&store, "bicycle", 5, 4000, true)?
             .items
             .is_empty(),
         "deleted source reappeared"
