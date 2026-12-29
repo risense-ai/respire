@@ -1,6 +1,6 @@
 ## Context
 
-At #359, protocol/src/lib.rs defines StoredMemory with serializable ciphertext and skipped local projections. crypto/src/engine.rs seals PayloadV2 and derives a 500-character head. storage/src/transport/local/sync_schema.sql copies sealed rows on writes and backfills dirty rows. local/sync.rs uses envelope equality for pending guards, cleanup and acknowledgements. app/src/sync.rs negotiates V2 and V1. app/src/transport/remote.rs includes the V1 single-record fallback. Replacing encrypted strings with text at any of these sites could send content to the server.
+At #359 the local store captures encrypted rows, derives a 500-character preview and matches acknowledgements against envelopes. Upload adapters share these types. Keep local records separate from both V1 and V2 serializers to prevent plaintext egress.
 
 ## Goals / Non-Goals
 
@@ -22,9 +22,9 @@ Reuse the existing memories table. Provide one conversion between local rows and
 | MemoryMeta and unknown_fields | Reuse lossless existing metadata columns and store unrepresented extensions in JSON | Preserve unrecognized nested values without a second editable payload |
 | Local embedding, chunks, artifacts, counts | Existing local tables and columns | Keep bytes and ownership. Rebuild only derived retrieval and diary caches |
 | Legacy ciphertext, nonce, embedding_enc | Preserved historical evidence on converted rows | Exclude from ordinary reads and all new local authority |
-| Local operation identity | Prefer existing scoped operation identity, subject to #376 | Separate from global memory_revision_v1, sync_base and arrival cursor |
+| Local operation identity | Prefer existing scoped operation identity, subject to #375 | Separate from global memory_revision_v1, sync_base and arrival cursor |
 
-Before adding a column, #362 and #368 document its source, owner, null and unknown semantics, lifetime, and why an existing column or deterministic projection cannot represent it. The table above describes logical values. Store each business fact once. Recompute only derived projections. Keep PayloadV2 transient for encoding and decoding. Preserve original ciphertext and nonce columns on upgraded rows as read-only evidence of their legacy version per AGENTS.md. During conversion preserve the tuples exactly. Later explicit purge or eligible content expiry clears the corresponding live tuple under the existing lifecycle contract. Never refresh them on local edits or infer present ownership or current content from their presence. They remain under the shipped retention contract. Dropping the columns or changing the retention policy requires a separate reviewed compatibility change. The pre-upgrade backup remains a distinct recovery generation.
+At #361 and #367 justify each column by source, owner, lifetime, null and unknown semantics and why existing fields cannot represent it. Store each fact once. Keep PayloadV2 transient. Retain exact legacy ciphertext and nonce as read-only evidence under AGENTS.md. Never update those tuples on edits or use them to infer current content or ownership. Only explicit purge or eligible expiry clears a live tuple. Preserve the independent pre-upgrade backup. Changing retention or dropping columns requires separate compatibility review.
 
 Publish memory_entries with ordered id, title, content, kind, tags, project, importance, parent_id, created_at, updated_at for active rows. External readers use SQLite mode=ro on an accessible live database or a consistent backup. A live WAL reader needs compatible shared-memory access. Runtime remains the owner of writes, witness functions, invalidation and supported imports. First-party CLI and Client2 use HTTP or MCP.
 
@@ -34,7 +34,7 @@ Use the existing lifecycle contract on both freshly created and migrated rows. K
 
 For permanent manual purge, application of a winning remote empty tombstone and age-based cleanup of due deleted rows, use one content-clearing rule. Determine eligibility from the structured lifecycle and retained content, never solely from ciphertext presence. Remove live business fields, extensions, content head, old ciphertext, nonce, embeddings, chunks and derived artifacts. Invalidate recall and diary projections. Preserve the minimal tombstone, ownership and ordering required by the existing protocol. Keep non-due controls intact. A repeated manual purge succeeds without a second content event. Ordinary restore returns 404. Reopen, search and index rebuild must never resurrect content from stale columns or caches.
 
-Witness must distinguish a soft delete from a purge even when old ciphertext was already empty. A bound manual purge emits the existing empty-tombstone effect. Applying remote purge or local expiry creates no user edit or upload echo. Protect newer pending edits. Keep only the separately required immutable retry, conflict, audit and backup evidence under the frozen retention rules. Such evidence cannot feed ordinary restore or visible local reads. Test clearing on isolated structured fixtures at M21, transport and queue behavior at M22–M23, then on actually converted copies at #397.
+Witness must distinguish a soft delete from a purge even when old ciphertext was already empty. A bound manual purge emits the existing empty-tombstone effect. Applying remote purge or local expiry creates no user edit or upload echo. Protect newer pending edits. Keep only the separately required immutable retry, conflict, audit and backup evidence under the frozen retention rules. Such evidence cannot feed ordinary restore or visible local reads. Test clearing on isolated structured fixtures at M21, transport and queue behavior at M22, then on actually converted copies at #397.
 
 ### Local lifecycle
 
@@ -44,7 +44,7 @@ Keep unbound edits local. On explicit first binding, establish account and space
 
 ### Durable edits
 
-Decide edit identity in #376 before #375. First test a scoped op_id with the existing sequence or durable head reference. Test equal timestamps, A → B → A, deletion and recreation, interrupted acknowledgement, restart and pre-binding use. Add a per-object revision only if an observed failure cannot be resolved with existing identity. Document one mapping from the local head to its pending effect. Never use a timestamp, full body, ciphertext, global invalidation token or server cursor as the sole edit identity.
+In #375 decide edit identity before capture and receipt handling. First test a scoped op_id with the existing sequence or durable head reference. Test equal timestamps, A → B → A, deletion and recreation, interrupted acknowledgement, restart and pre-binding use. Add a per-object revision only if an observed failure cannot be resolved with existing identity. Document one mapping from the local head to its pending effect. Never use a timestamp, full body, ciphertext, global invalidation token or server cursor as the sole edit identity.
 
 Use one transaction and one capture mechanism per eligible mutation. Preserve each required historical version, tombstone, op_id, parent and base. Pulls, conversion, cache maintenance and receipts never enqueue user changes. A model edit invalidates derived data even when only text beyond the head changes. Version the witness input and link the first new event to the preserved prior chain. Keep the current audit prefix verifiable.
 
@@ -103,7 +103,7 @@ Plain files and backups expose content to local readers. Disclose the boundary o
 
 ## Migration Plan
 
-Follow [migration.md](migration.md). Keep changes in isolated fixtures until the final release decision. Land adapters before switching their callers and remove transitional wiring at cutover. Keep the legacy decoder for import, historical envelopes and verified rollback.
+Follow [migration.md](migration.md). Keep changes in isolated fixtures until the final release decision. Replace the old path at its real caller and remove superseded wiring in the same change. Keep the legacy decoder for import, historical envelopes and verified rollback.
 
 ## Open Questions
 
