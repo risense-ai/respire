@@ -89,11 +89,27 @@
         assert!(hits.iter().any(|hit| hit.entry.id == indexed.id));
         assert!(hits.iter().all(|hit| hit.entry.id != incoming.id));
         assert_eq!(app.store.rebuild_index_with_progress(
-            &crate::memory::search::HashingEmbedder::default(), app.embedder.model_name(), |_, _| Ok(())
+            &crate::memory::search::HashingEmbedder::default(), "m3", |_, _| Ok(())
         )?, 1);
         let (ready, pending) = recall_candidates(&app.store)?;
         assert_eq!(ready.len(), 2);
         assert_eq!(pending, 0);
+        let (_, _, retained) = crate::resident::recall_catalog(&app.store, app.embedder.model_name(), true)?;
+        assert!(crate::resident::recall_catalog(&app.store, "test-hash:8", true).is_err(),
+            "a model change reused the old same-revision lease");
+        let previous = app.store.entry_record(&incoming.id)?.context("indexed incoming row")?;
+        incoming.content = "new source awaiting indexing".into();
+        incoming.updated_at = app.store.edit_stamp(&incoming.id)?;
+        app.store.put_entry(&incoming, &previous.memory.user, &incoming.updated_at,
+            false, Some(previous.version), &[])?;
+        assert!(app.search("rust memory", 10, None)?.iter().all(|hit| hit.entry.id != incoming.id),
+            "ready-to-pending kept the old body in the incremental view");
+        assert!(app.list(10).is_err(), "full list silently accepted a pending index");
+        let _retained = retained.enter();
+        let old_entries: Vec<MemoryEntry> = crate::core_sdk::query(&app.embedder, &[],
+            &MemoryQuery::default().limit(10), "plain")?;
+        assert_eq!(old_entries.iter().find(|entry| entry.id == incoming.id)
+            .context("retained source missing")?.content, "synchronized rust memory");
         Ok(())
     }
 
@@ -218,9 +234,7 @@
             assert_eq!((first.imported, first.duplicates), (3, 2));
             let again = import_json_text(snapshot)?;
             assert_eq!((again.imported, again.duplicates), (0, 5));
-            let keys = auth::load_local_session()?;
-            let entries: Vec<_> = open_store()?.all(false)?.iter()
-                .map(|stored| MemoryEngine::open(&keys, stored)).collect::<Result<_>>()?;
+            let entries: Vec<_> = open_store()?.entry_records(false)?.into_iter().map(|row| row.entry).collect();
             let parent = entries.iter().find(|entry| entry.content == "unique parent").ok_or_else(|| anyhow!("parent missing"))?;
             let child = entries.iter().find(|entry| entry.content == "third body").ok_or_else(|| anyhow!("child missing"))?;
             assert_eq!(child.parent_id, parent.id);
@@ -228,12 +242,14 @@
             assert!(import_json_text(r#"[{"id":"a","content":"a","parent_id":"b"},{"id":"b","content":"b","parent_id":"a"}]"#).is_err());
             assert_eq!(open_store()?.all(false)?.len(), 3);
             let snapshot = local_snapshot(Some(&code))?;
-            assert_eq!(serde_json::from_str::<Vec<MemoryEntry>>(&snapshot)?.len(), 3);
+            let snapshot_entries: Vec<MemoryEntry> = serde_json::from_str(&snapshot)?;
+            assert_eq!(snapshot_entries.len(), 3);
+            assert!(snapshot_entries.windows(2).all(|pair| pair[0].id < pair[1].id));
+            assert_eq!(local_snapshot(Some(&code))?, snapshot);
             let extra = r#"[{"id":"existing","content":"unique parent"},{"id":"new","content":"fourth body","supersedes":"existing","see_also":["existing"]}]"#;
             assert_eq!((import_json_text(extra)?.imported, import_json_text(extra)?.duplicates), (1, 2));
             let store = open_store()?;
-            let all = store.all(false)?;
-            let entries = all.iter().map(|stored| MemoryEngine::open(&keys, stored)).collect::<Result<Vec<_>>>()?;
+            let entries: Vec<_> = store.entry_records(false)?.into_iter().map(|row| row.entry).collect();
             let parent = entries.iter().find(|entry| entry.content == "unique parent").ok_or_else(|| anyhow!("parent missing"))?;
             let replacement = entries.iter().find(|entry| entry.content == "fourth body").ok_or_else(|| anyhow!("replacement missing"))?;
             assert_eq!(parent.superseded_by, replacement.id);

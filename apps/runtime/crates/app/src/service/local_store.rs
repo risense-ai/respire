@@ -103,6 +103,13 @@ pub fn local_snapshot_with_keys(keys: &crate::memory::SessionKeys) -> Result<Str
     let directory = crate::service::data_dir();
     let path = crate::service::database_path(&directory)?;
     anyhow::ensure!(path.is_file(), "selected source has no local library; nothing was migrated");
+    let store = LocalStore::open_read_only(&path)?;
+    if store.require_plaintext().is_ok() {
+        let mut entries = export_json_from_store(&store)?;
+        entries.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+        return Ok(serde_json::to_string(&entries)?);
+    }
+    drop(store);
     let database = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut statement = database.prepare("SELECT id,ciphertext,nonce,COALESCE(parent_id,'') FROM memories WHERE COALESCE(deleted,0)=0 ORDER BY id")?;
     let mut rows = statement.query([])?;

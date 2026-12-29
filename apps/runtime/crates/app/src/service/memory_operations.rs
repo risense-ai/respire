@@ -28,7 +28,7 @@ impl App {
 
     /// List using Core's combined-score order; CLI list uses metadata ordering.
     pub fn list(&self, limit: usize) -> Result<Vec<MemoryEntry>> {
-        let (candidates, _, lease) = crate::resident::recall_catalog(&self.store)?;
+        let (candidates, _, lease) = crate::resident::recall_catalog(&self.store, self.embedder.model_name(), false)?;
         require_candidates_ready(&self.store, &candidates)?;
         let q = MemoryQuery::default().limit(limit);
         let _scope = lease.enter();
@@ -46,7 +46,11 @@ impl App {
         if let Some(k) = kind {
             q = q.of_kind(k);
         }
-        let (candidates, _, lease) = crate::resident::recall_catalog(&self.store)?;
+        let (candidates, pending, lease) = crate::resident::recall_catalog(&self.store, self.embedder.model_name(), true)?;
+        if pending > 0 {
+            notify_index();
+            if candidates.is_empty() { return Err(IndexPending.into()); }
+        }
         require_candidates_ready(&self.store, &candidates)?;
         let _scope = lease.enter();
         let ranked:Vec<(f32,MemoryEntry)>=crate::core_sdk::execute("query",serde_json::json!({
