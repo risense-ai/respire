@@ -4,6 +4,10 @@
 
 Requires lists direct prerequisites. All must pass independently. Issue numbers are identifiers. Siblings may proceed independently when their inputs are ready. A phase ends with a separate review of every task in its dependency closure. #376 precedes #375 because the identity decision governs capture. Use one coordinated integration change for coupled contract and client updates.
 
+Deliver implementation through small PRs targeting `Preview`, each with one coherent responsibility, an explicit dependency closure, targeted execution and independent audit. Remove superseded logic in the same PR as its replacement. Each submitted head requires bot review and passing integration checks before merge.
+
+Draft [#414](https://github.com/risense-ai/respire/pull/414) retains the full candidate and historical evidence. The assembled `Preview` branch receives final phase qualification after the individual PRs land. Preparatory PR integration leaves task prerequisites and formal acceptance gates in force.
+
 ## 1. [M20 · Baseline and compatibility contract](https://github.com/risense-ai/respire/milestone/20)
 
 Freeze authority, fixtures, compatibility and budgets at #359. Gate #366 — All 11 requirements mapped, every source and endpoint classified, old builds pinned, corruption controls detected and numeric budgets frozen.
