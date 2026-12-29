@@ -1,206 +1,141 @@
 #![cfg(test)]
-
-//! Read-only classification within one admitted store. A newer unsealed edit
-//! also owns the head, even though it cannot appear in a submitted batch.
+//! Exercise real receipts against captured edits; no separate classifier.
 use super::*;
 use crate::transport::local::store_scope::tests::{fixture, record};
-use rusqlite::OptionalExtension;
-
-const RECEIPT_LOOKUP: &str = "SELECT o.seq, o.id=?2, CASE WHEN m.dirty IN (0,1) THEN m.dirty=1 AND o.seq=(
-    SELECT h.seq FROM sync_outbox h WHERE h.id=o.id ORDER BY h.seq DESC LIMIT 1
-) END FROM sync_outbox o LEFT JOIN memories m ON m.id=o.id
-WHERE o.op_id=?1 AND o.state='pending'";
-
-fn classify(store: &LocalStore, op: &Operation) -> Result<Option<(i64, bool)>> {
-    let row = store.connection.query_row(
-        RECEIPT_LOOKUP, params![op.op_id, op.blob.id],
-        |row| Ok((row.get(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<bool>>(2)?)),
-    ).optional()?;
-    match row {
-        None => Ok(None),
-        Some((_, false, _)) => bail!("sync ack object mismatch"),
-        Some((_, _, None)) => bail!("missing or invalid memory for pending operation"),
-        Some((seq, true, Some(current))) => Ok(Some((seq, current))),
-    }
+fn receipt(op: &Operation) -> Receipt {
+    Receipt { op_id: op.op_id.clone(), status: "applied".into(), stored_rev: 1, head_rev: 1 }
 }
-
+fn dirty(store: &LocalStore) -> Result<bool> {
+    Ok(store.connection.query_row("SELECT dirty FROM memories WHERE id='entry'",[],|r|r.get(0))?)
+}
 #[test]
-fn equal_time_edits_and_recreation_choose_the_latest_capture_across_restart() -> Result<()> {
-    let (_dir, store, scope) = fixture()?;
-    store.install_store_scope(&scope, Some("https://fixture.invalid"))?;
-    let keys = SessionKeys::from_urk([19; 32])?;
-    let mut edit = record("entry")?;
-    // Start with a wire-supported fixture. Unknown fields must stay local.
-    edit.payload.unknown_fields = Default::default();
-    let original = edit.payload.content.clone();
-    let mut submitted = Vec::new();
-    for (index, (deleted, content)) in [
-        (false, &original[..]), (false, "B"), (false, &original),
-        (true, &original), (false, &original),
-    ].into_iter().enumerate() {
-        edit.deleted = deleted;
-        edit.payload.content = content.into();
-        store.put_record(&edit)?;
-        for (prior, op) in submitted.iter().enumerate() {
-            assert_eq!(classify(&store, op)?, Some((prior as i64 + 1, false)));
+fn real_receipt_clears_only_current_capture_across_restart() -> Result<()> {
+    for legacy in [false,true] {
+        for keys in [SessionKeys::from_urk([19;32])?,SessionKeys::from_legacy_urk([17;32])?] {
+            let (_dir,store,scope)=fixture()?;
+            store.install_store_scope(&scope,Some("https://fixture.invalid"))?;
+            let mut edit=record("entry")?;
+            edit.payload.unknown_fields=Default::default();
+            store.put_record(&edit)?;
+            store.commit_outbox_seal(store.prepare_outbox_seal(&keys,1)?.unwrap())?;
+            let sent=store.outgoing()?;
+            edit.payload.content="successor".into();
+            store.put_record(&edit)?;
+            assert_eq!(store.acknowledge(&sent,&[receipt(&sent[0])],legacy)?,1);
+            assert!(dirty(&store)?,"late receipt cleared unsealed successor");
+            drop(store);
+            let store=LocalStore::open_existing(&scope.database)?;
+            assert!(dirty(&store)?);
+            store.commit_outbox_seal(store.prepare_outbox_seal(&keys,2)?.unwrap())?;
+            let next=store.outgoing()?;
+            assert_eq!(next.len(),1);
+            let plain=keys.decrypt_content(&next[0].blob.ciphertext,&next[0].blob.nonce)?;
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&plain)?["content"],"successor");
+            assert_eq!(store.acknowledge(&next,&[receipt(&next[0])],legacy)?,1);
+            assert!(!dirty(&store)?,"current sealed receipt left head dirty");
+            assert_eq!(store.acknowledge(&sent,&[receipt(&sent[0])],legacy)?,0);
         }
-        let seq = index as i64 + 1;
-        store.commit_outbox_seal(store.prepare_outbox_seal(&keys, seq)?.unwrap())?;
-        let mut sent = store.outgoing()?;
-        assert_eq!(sent.len(), index + 1);
-        let op = sent.pop().unwrap();
-        assert_eq!(op.blob.updated_at, edit.updated_at);
-        assert_eq!(op.blob.deleted, deleted);
-        assert_eq!(classify(&store, &op)?, Some((seq, true)));
-        submitted.push(op);
     }
-    let revision = store.memory_revision()?;
-    drop(store);
-    let store = LocalStore::open_existing(&scope.database)?;
-    assert_eq!(serde_json::to_vec(&store.outgoing()?)?, serde_json::to_vec(&submitted)?);
-    for (i, op) in submitted.iter().enumerate() {
-        assert_eq!(classify(&store, op)?, Some((i as i64 + 1, i == 4)));
+    Ok(())
+}
+#[test]
+fn real_receipt_does_not_clear_later_equal_time_a_b_a_capture() -> Result<()> {
+    for legacy in [false,true] {
+        let dir=tempfile::tempdir()?;
+        let store=LocalStore::open(&dir.path().join("queue.db"))?;
+        let mut edit=StoredMemory::new_pending("entry".into(),"owner".into());
+        edit.updated_at="2026-09-19T00:00:00.001Z".into(); edit.nonce="fixture".into(); edit.ciphertext="A".into();
+        store.put_inner_policy(&edit,true,true)?;
+        let sent=store.outgoing()?;
+        for body in ["B","A"] { edit.ciphertext=body.into(); store.put_inner_policy(&edit,true,true)?; }
+        store.acknowledge(&sent,&[receipt(&sent[0])],legacy)?;
+        assert!(dirty(&store)?,"first A receipt cleared later A");
+        let next=store.outgoing()?;
+        let receipts:Vec<_>=next.iter().map(receipt).collect();
+        assert_eq!(store.acknowledge(&next,&receipts,legacy)?,2);
+        assert!(!dirty(&store)?);
     }
-    let mut wrong = submitted.pop().unwrap();
-    wrong.blob.id = "other".into();
-    assert!(classify(&store, &wrong).is_err());
-    assert_eq!(store.memory_revision()?, revision);
     Ok(())
 }
 
 #[test]
-fn unbound_edits_create_no_identity_until_binding_captures_the_winner() -> Result<()> {
-    let (_dir, store, scope) = fixture()?;
-    store.install_store_scope(&scope, None)?;
-    let mut edit = record("unbound")?;
-    edit.payload.unknown_fields = Default::default();
-    for body in ["A", "B", "latest"] {
-        edit.payload.content = body.into();
-        store.put_record(&edit)?;
+fn invalid_receipt_rolls_back_the_whole_batch() -> Result<()> {
+    let dir=tempfile::tempdir()?;
+    let store=LocalStore::open(&dir.path().join("queue.db"))?;
+    for id in ["entry","other"] {
+        let mut edit=StoredMemory::new_pending(id.into(),"owner".into());
+        edit.updated_at="2026-09-19T00:00:00.001Z".into(); edit.deleted=true;
+        store.put_inner_policy(&edit,true,true)?;
     }
-    drop(store);
-    let store = LocalStore::open_existing(&scope.database)?;
-    assert!(!store.connection.prepare("SELECT 1 FROM sync_outbox")?.exists([])?);
-    assert_eq!(store.bind_after_pull(&scope, "owner", "https://fixture.invalid", &Default::default())?, 1);
-    let keys = SessionKeys::from_legacy_urk([17; 32])?;
-    store.commit_outbox_seal(store.prepare_outbox_seal(&keys, 1)?.unwrap())?;
-    let sent = store.outgoing()?;
-    assert_eq!(sent.len(), 1);
-    assert_eq!(classify(&store, &sent[0])?, Some((1, true)));
-    let blob = &sent[0].blob;
-    let plain = keys.decrypt_content(&blob.ciphertext, &blob.nonce)?;
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&plain)?["content"], "latest");
+    let sent=store.outgoing()?;
+    let before=serde_json::to_vec(&sent)?;
+    let receipts:Vec<_>=sent.iter().map(receipt).collect();
+    for field in ["id","ciphertext","parent"] {
+        let mut wrong=sent.clone();
+        match field {
+            "id" => wrong[1].blob.id="entry".into(),
+            "ciphertext" => wrong[1].blob.ciphertext="different".into(),
+            _ => wrong[1].parent_op_id=Some("different".into()),
+        }
+        assert!(store.acknowledge(&wrong,&receipts,false).is_err(),"{field}");
+        assert_eq!(serde_json::to_vec(&store.outgoing()?)?,before);
+        assert!(dirty(&store)?);
+    }
     Ok(())
 }
 
 #[test]
-fn unsupported_successor_stays_authoritative_when_sealing_fails() -> Result<()> {
-    let (_dir, store, scope) = fixture()?;
-    store.install_store_scope(&scope, Some("https://fixture.invalid"))?;
-    let keys = SessionKeys::from_urk([19; 32])?;
-    let future = record("entry")?;
-    let mut first = record("entry")?;
-    first.payload.unknown_fields = Default::default();
-    store.put_record(&first)?;
-    store.commit_outbox_seal(store.prepare_outbox_seal(&keys, 1)?.unwrap())?;
-    let sent = store.outgoing()?.remove(0);
-    store.put_record(&future)?;
-    let raw = || store.connection.query_row(
-        "SELECT local_payload FROM sync_outbox WHERE seq=2 AND state='unsealed'",
-        [], |row| row.get::<_, Vec<u8>>(0),
-    );
-    let before = raw()?;
-    assert!(store.prepare_outbox_seal(&keys, 2).is_err());
-    assert_eq!(raw()?, before);
-    assert_eq!(classify(&store, &sent)?, Some((1, false)));
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&before)?["future"]["nested"][1], 2);
+fn receipt_refuses_unknown_working_head_without_retiring_pending_evidence() -> Result<()> {
+    for damage in ["UPDATE memories SET dirty=2 WHERE id='entry'",
+        "UPDATE memories SET dirty=x'ff' WHERE id='entry'", "DELETE FROM memories WHERE id='entry'"] {
+        let dir=tempfile::tempdir()?;
+        let store=LocalStore::open(&dir.path().join("queue.db"))?;
+        let mut edit=StoredMemory::new_pending("entry".into(),"owner".into());
+        edit.updated_at="2026-09-19T00:00:00.001Z".into(); edit.deleted=true;
+        store.put_inner_policy(&edit,true,true)?;
+        let sent=store.outgoing()?;
+        store.connection.execute(damage,[])?;
+        assert!(store.acknowledge(&sent,&[receipt(&sent[0])],false).is_err(),"{damage}");
+        assert_eq!(serde_json::to_vec(&store.outgoing()?)?,serde_json::to_vec(&sent)?);
+    }
     Ok(())
 }
 
 #[test]
-fn sealed_legacy_parent_negotiation_and_reset_replace_identity_but_retry_does_not() -> Result<()> {
+fn late_receipts_cannot_acquire_reissued_identity_after_negotiation_or_reset() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("legacy.db");
-    let mut store = LocalStore::open(&path)?;
-    // Fixed opaque fixture fields exercise the shipped capture and selector.
-    for value in ["parent", "child", "head"] {
-        let mut row = StoredMemory::new_pending("x".into(), "owner".into());
-        row.updated_at = "2026-09-19T00:00:00.001Z".into();
-        row.ciphertext = value.into();
-        row.nonce = "fixture".into();
-        assert!(store.put_inner_policy(&row, true, true)?);
+    let path = dir.path().join("queue.db");
+    let store = LocalStore::open(&path)?;
+    for millis in [1, 2, 3] {
+        let mut edit = StoredMemory::new_pending("entry".into(), "owner".into());
+        edit.updated_at = format!("2026-09-19T00:00:00.{millis:03}Z");
+        edit.deleted = true;
+        store.put_inner_policy(&edit, true, true)?;
     }
-    let parent = store.outgoing()?.remove(0);
-    let receipt = Receipt {
-        op_id: parent.op_id.clone(), status: "applied".into(), stored_rev: 1, head_rev: 1,
-    };
-    assert_eq!(store.acknowledge(std::slice::from_ref(&parent), &[receipt], true)?, 1);
-    assert_eq!(classify(&store, &parent)?, None);
-    assert_eq!(store.outgoing()?[0].parent_op_id.as_ref(), Some(&parent.op_id));
-    for first in [4, 6] {
-        let before = store.outgoing()?;
-        let boundary = store.outgoing_boundary()?;
-        if first == 4 {
-            assert!(store.begin_sync_epoch_requeued("v2")?);
-        } else {
-            assert!(store.begin_sync_epoch_requeued("changed").is_err());
-            store.reset_sync_snapshot()?;
-        }
-        assert!(store.outgoing_through(boundary)?.is_empty());
-        let after = store.outgoing()?;
-        assert_eq!((before.len(), after.len()), (2, 2));
-        for (old, new) in before.iter().zip(&after) {
-            assert_eq!(classify(&store, old)?, None);
-            assert_ne!(old.op_id, new.op_id);
-            assert_eq!(serde_json::to_vec(&old.blob)?, serde_json::to_vec(&new.blob)?);
-        }
-        assert_eq!(after[0].parent_op_id, None);
-        assert_eq!(after[1].parent_op_id.as_ref(), Some(&after[0].op_id));
-        drop(store);
-        store = LocalStore::open(&path)?;
-        assert!(!store.begin_sync_epoch_requeued("v2")?);
-        assert_eq!(serde_json::to_vec(&store.outgoing()?)?, serde_json::to_vec(&after)?);
-        assert_eq!(classify(&store, &after[0])?, Some((first, false)));
-        assert_eq!(classify(&store, &after[1])?, Some((first + 1, true)));
-    }
-    Ok(())
-}
-
-#[test]
-fn independent_head_does_not_mask_an_invalid_or_missing_memory() -> Result<()> {
-    let (_dir, store, scope) = fixture()?;
-    store.install_store_scope(&scope, Some("https://fixture.invalid"))?;
-    let keys = SessionKeys::from_urk([19; 32])?;
-    let mut first = record("one")?;
-    first.payload.unknown_fields = Default::default();
-    store.put_record(&first)?;
-    store.commit_outbox_seal(store.prepare_outbox_seal(&keys, 1)?.unwrap())?;
-    let op = store.outgoing()?.remove(0);
-    store.put_record(&record("other")?)?;
-    assert_eq!(classify(&store, &op)?, Some((1, true)));
-    for sql in [
-        "UPDATE memories SET dirty=2 WHERE id='one'",
-        "UPDATE memories SET dirty=x'ff' WHERE id='one'",
-        "DELETE FROM memories WHERE id='one'",
-    ] {
-        let tx = store.connection.unchecked_transaction()?;
-        tx.execute(sql, [])?;
-        assert!(classify(&store, &op).is_err(), "{sql}");
-        tx.rollback()?;
-    }
-    assert_eq!(classify(&store, &op)?, Some((1, true)));
-    Ok(())
-}
-
-#[test]
-fn receipt_lookup_uses_operation_object_and_head_indexes() -> Result<()> {
-    let (_dir, store, _scope) = fixture()?;
-    let mut query = store.connection.prepare(&format!("EXPLAIN QUERY PLAN {RECEIPT_LOOKUP}"))?;
-    let plan = query.query_map(["op", "x"], |row| row.get::<_, String>(3))?
-        .collect::<rusqlite::Result<Vec<_>>>()?.join("\n");
-    for detail in ["SEARCH o", "(op_id=?)", "SEARCH m", "SEARCH h USING COVERING INDEX sync_outbox_object (id=?)"] {
-        assert!(plan.contains(detail), "{plan}");
-    }
-    assert!(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), "{plan}");
+    let first = store.outgoing()?.remove(0);
+    store.acknowledge(std::slice::from_ref(&first), &[receipt(&first)], true)?;
+    let before_negotiation = store.outgoing()?;
+    assert!(store.begin_sync_epoch_requeued("epoch")?);
+    let after_negotiation = store.outgoing()?;
+    assert_eq!(after_negotiation.len(), 2);
+    let receipts: Vec<_> = before_negotiation.iter().map(receipt).collect();
+    assert_eq!(store.acknowledge(&before_negotiation, &receipts, false)?, 0);
+    assert!(dirty(&store)?);
+    assert_eq!(serde_json::to_vec(&store.outgoing()?)?, serde_json::to_vec(&after_negotiation)?);
+    store.reset_sync_snapshot()?;
+    let after_reset = store.outgoing()?;
+    assert_eq!(after_reset.len(), 2);
+    // Reclamation may remove the old identities entirely; late receipts remain harmless.
+    store.maintain_sync_storage()?;
+    drop(store);
+    let store = LocalStore::open(&path)?;
+    let receipts: Vec<_> = after_negotiation.iter().map(receipt).collect();
+    assert_eq!(store.acknowledge(&after_negotiation, &receipts, false)?, 0);
+    assert!(dirty(&store)?);
+    assert_eq!(serde_json::to_vec(&store.outgoing()?)?, serde_json::to_vec(&after_reset)?);
+    assert!(after_reset.iter().all(|op| op.blob.deleted && op.blob.ciphertext.is_empty()));
+    let receipts: Vec<_> = after_reset.iter().map(receipt).collect();
+    assert_eq!(store.acknowledge(&after_reset, &receipts, false)?, 2);
+    assert!(!dirty(&store)?);
     Ok(())
 }

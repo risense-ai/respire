@@ -276,41 +276,6 @@ impl LocalStore {
         Ok(requeued)
     }
 
-    /// Receipts clear only the sent version, never a later local edit.
-    pub fn acknowledge(
-        &self,
-        sent: &[Operation],
-        receipts: &[Receipt],
-        legacy: bool,
-    ) -> Result<usize> {
-        if sent.len() != receipts.len() {
-            bail!("sync ack count mismatch");
-        }
-        let tx = self.connection.unchecked_transaction()?;
-        let mut applied = 0;
-        for (op, r) in sent.iter().zip(receipts) {
-            if r.op_id != op.op_id
-                || !matches!(
-                    r.status.as_str(),
-                    "applied" | "conflict_saved" | "legacy_rejected"
-                )
-            {
-                bail!("sync ack does not match operations");
-            }
-            self.connection.execute(
-                "UPDATE sync_outbox SET state=?2 WHERE op_id=?1 AND state='pending'",
-                params![op.op_id, if legacy { "legacy" } else { r.status.as_str() }],
-            )?;
-            self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1 AND ciphertext=?2 AND nonce=?3 AND updated_at=?4 AND deleted=?5",
-                params![op.blob.id,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,i64::from(op.blob.deleted)])?;
-            if r.status == "applied" {
-                applied += 1;
-            }
-        }
-        tx.commit()?;
-        Ok(applied)
-    }
-
     /// Raw ciphertext and cursor commit together, even if local keys cannot decode it.
     pub fn apply_page(&self, keys: &SessionKeys, page: &Page, snapshot: bool) -> Result<usize> {
         let key = if snapshot {
@@ -506,6 +471,7 @@ impl LocalStore {
 }
 
 mod history;
+mod receipts;
 
 #[cfg(test)]
 #[path = "sync/tests.rs"]
