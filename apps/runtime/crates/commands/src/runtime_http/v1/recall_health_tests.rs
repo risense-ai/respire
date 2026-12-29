@@ -11,7 +11,7 @@ fn recall_keeps_health_and_status_responsive() -> Result<()> {
 }
 
 pub(super) async fn check(app: &Router) -> Result<()> {
-    // Let the first dispatch tick establish owner capabilities before sampling health.
+    // The owner fixture has completed its first capability refresh before this warm read.
     json_response(
         request(app, "GET", "/v1/status/light", Some(TOKEN)).await?,
         StatusCode::OK,
