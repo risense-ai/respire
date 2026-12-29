@@ -57,10 +57,11 @@ fn device_local_space_patch_on_production_router() -> Result<()> {
     production_router_fixture(SPACE_TEST)
 }
 pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
+    let owner_fixture = matches!(test, SPACE_TEST | recall_health_tests::TEST);
     if std::env::var_os(CHILD).is_none() {
         let directory = tempfile::tempdir()?;
         let fixture_root = space_members_tests::fixture_root(directory.path(), matches!(test, TEST | SPACE_TEST | recall_health_tests::TEST))?;
-        let fixture_root = route_fixture_helpers::owner_fixture_root(fixture_root, test == SPACE_TEST || test == recall_health_tests::TEST)?;
+        let fixture_root = route_fixture_helpers::owner_fixture_root(fixture_root, owner_fixture)?;
         if !matches!(test, TEST | SPACE_TEST | recall_health_tests::TEST) {
             let profile = fixture_root.join("accounts").join("outline-fixture");
             fs::create_dir_all(&profile)?;
@@ -139,6 +140,12 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         }
         let mut dispatch =
             crate::runtime_http::start_owner_dispatch().context("fixture dispatcher")?;
+        if owner_fixture {
+            // Publish owner-fixture readiness only after startup and its first
+            // capability refresh. A cached status read is not a dispatcher barrier.
+            crate::rpc_serve::mark_http_fixture_ready();
+            dispatch.tick(Some(&store), &lock);
+        }
         ready.send(())?;
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             stopped.recv_timeout(Duration::from_millis(5))
@@ -161,7 +168,6 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
         .block_on(async {
             let app = crate::runtime_http::router(BOUND);
             if test == recall_health_tests::TEST {
-                crate::rpc_serve::mark_http_fixture_ready();
                 return recall_health_tests::check(&app).await;
             }
             if matches!(test, space_members_tests::INVITE_TEST | main_create_tests::CREATE_TEST | main_create_tests::PATCH_TEST) {
@@ -169,7 +175,6 @@ pub(super) fn production_router_fixture(test: &'static str) -> Result<()> {
                 return main_create_tests::check(&app, test).await;
             }
             if test == SPACE_TEST {
-                crate::rpc_serve::mark_http_fixture_ready();
                 let pending = send(&app, "POST", "/v1/spaces/main/members", Some(TOKEN),
                     Some(json!({"identifier":"tablet","role":"viewer"}))).await?;
                 assert_eq!(pending.status(), StatusCode::CONFLICT);
