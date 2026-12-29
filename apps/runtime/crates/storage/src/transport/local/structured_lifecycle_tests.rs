@@ -47,6 +47,68 @@ fn cleared(store: &LocalStore,id: &str) -> Result<()> {
 }
 
 #[test]
+fn checked_edit_rejects_stale_dependencies_and_rolls_back_compound_edits() -> Result<()> {
+    let (_dir, store, scope) = fixture()?;
+    store.install_store_scope(&scope, None)?;
+    let mut row = seed(&store, "main")?;
+    let stale = store.memory_revision()?;
+    let other = LocalStore::open_existing(&scope.database)?;
+    seed(&other, "dependency")?;
+    row.payload.content.push_str("edited tail");
+    let error = store.put_record_checked(&row, &stale, &[]).unwrap_err();
+    assert!(error.is::<super::super::MemorySourceChanged>());
+    let current = store.memory_revision()?;
+    let result = store.write_transaction(|| {
+        store.put_record_checked(&row, &current, &[])?;
+        store.put_record_checked(&row, &current, &[])
+    });
+    assert!(result.unwrap_err().is::<super::super::MemorySourceChanged>());
+    assert_eq!(other.memory_revision()?, current);
+    assert_eq!(other.read_record("main")?.unwrap().payload.content, "🌲".repeat(501));
+    store.put_record_checked(&row, &current, &[])?;
+    assert_eq!(other.read_record("main")?.unwrap().payload.content, row.payload.content);
+    assert!(!other.connection.prepare("SELECT 1 FROM sync_outbox")?.exists([])?);
+    assert!(store.outgoing()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn checked_diary_rolls_back_partial_retirement_and_preserves_bound_history() -> Result<()> {
+    let (_dir, store, scope) = fixture()?;
+    store.install_store_scope(&scope, Some("https://fixture.invalid"))?;
+    let mut main = seed(&store, "main")?;
+    let duplicate = seed(&store, "duplicate")?;
+    let revision = store.memory_revision()?;
+    store.connection.execute_batch("CREATE TEMP TABLE original AS SELECT * FROM sync_outbox")?;
+    main.payload.content.push_str("merged");
+    for bad in ["missing", "main", "duplicate"] {
+        let error = store.put_record_checked(&main, &revision, &["duplicate", bad]).unwrap_err();
+        assert!(error.is::<super::super::MemorySourceChanged>());
+        assert_eq!(store.memory_revision()?, revision);
+        assert!(!store.read_record("duplicate")?.unwrap().deleted);
+        assert_ne!(store.read_record("main")?.unwrap().payload.content, main.payload.content);
+        assert!(!store.connection.prepare("SELECT * FROM sync_outbox EXCEPT SELECT * FROM original")?.exists([])?);
+        assert!(!store.connection.prepare("SELECT * FROM original EXCEPT SELECT * FROM sync_outbox")?.exists([])?);
+        assert!(store.witness_verify()?.intact);
+    }
+    store.put_record_checked(&main, &revision, &["duplicate"])?;
+    assert!(!store.connection.prepare("SELECT * FROM original EXCEPT SELECT * FROM sync_outbox")?.exists([])?);
+    drop(store);
+    let store = LocalStore::open_existing(&scope.database)?;
+    assert_eq!(store.read_record("main")?.unwrap().payload.content, main.payload.content);
+    let retired = store.read_record("duplicate")?.unwrap();
+    assert!(retired.deleted);
+    assert_eq!(retired.payload.content, duplicate.payload.content);
+    assert!(store.connection.query_row(
+        "SELECT count(*)=2 AND sum(child.deleted)=1 FROM sync_outbox child
+         JOIN sync_outbox parent ON child.parent_op_id=parent.op_id AND child.id=parent.id
+         WHERE child.state='unsealed' AND child.local_payload IS NOT NULL",
+        [], |row| row.get::<_, bool>(0))?);
+    assert!(store.witness_verify()?.intact);
+    Ok(())
+}
+
+#[test]
 fn soft_delete_prefix_restart_restore_preserves_body_and_legacy_tuple() -> Result<()> {
     let (_dir,store,scope)=fixture()?;
     store.install_store_scope(&scope,None)?;

@@ -28,11 +28,33 @@ impl LocalStore {
     /// Decide capture under the same writer lock as first binding, including
     /// compound edits. Offline writes retain their original destination.
     pub fn put_record(&self, record: &LocalRecord) -> Result<()> {
+        self.edit_record(record, None)
+    }
+
+    /// The revision covers the target, its dependencies and every duplicate.
+    /// Compound callers must propagate failure to roll back the outer edit.
+    pub fn put_record_checked(&self, record: &LocalRecord, revision: &str, duplicate_ids: &[&str]) -> Result<()> {
+        self.edit_record(record, Some((revision, duplicate_ids)))
+    }
+
+    fn edit_record(&self, record: &LocalRecord, plan: Option<(&str, &[&str])>) -> Result<()> {
         let edit = || {
+            if let Some((revision, _)) = plan {
+                if self.memory_revision()? != revision {
+                    return Err(super::MemorySourceChanged.into());
+                }
+            }
             let bound = self.capture_required()?;
             structured_record::write(&self.connection, record, Some(bound))?;
             if bound {
                 self.capture_head(record, false)?;
+            }
+            if let Some((_, duplicates)) = plan {
+                for &id in duplicates {
+                    if id == record.id || !self.forget_record_exact(id)? {
+                        return Err(super::MemorySourceChanged.into());
+                    }
+                }
             }
             Ok(())
         };
