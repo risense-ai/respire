@@ -46,17 +46,6 @@ class Smoke(ProfileMigrationScenarios, support.Smoke):
         for slot in ("super:", "pass:"):
             self.keys.reserve("rsrs", slot + user)
 
-    def profile(self, env):
-        # Compare both paths in Rust's canonical form, including Windows verbatim prefixes.
-        root = Path(canonical_scope_path(env["RSRS_DATA_DIR"]))
-        config_path = root / "client.json"
-        config = json.loads(config_path.read_text()) if config_path.exists() else {}
-        selected = config.get("data_dir", str(root))
-        require(isinstance(selected, str) and bool(selected), "login_profile_selection_invalid")
-        profile = Path(canonical_scope_path(selected))
-        require(profile.is_relative_to(root), "login_profile_selection_outside_fixture")
-        return profile
-
     def registration_diagnostics(self, env, text):
         result = {"journal_status": "not_found"}
         try:
