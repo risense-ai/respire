@@ -4,6 +4,12 @@ use super::*;
 #[path = "meta_tests.rs"]
 mod meta_tests;
 
+pub(super) fn read_meta(db: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(db.prepare_cached("SELECT value FROM meta WHERE key=?1")?
+        .query_row([key], |row| row.get(0))
+        .optional()?)
+}
+
 impl LocalStore {
     /// Query log: each recall writes one candidate row (including empty — empty is a search negative, DPO material).
     /// Note: this records the candidate set, not hits — a hit is a model mark --good, see mark_verdict.
@@ -363,11 +369,7 @@ impl LocalStore {
 
     /// Only an absent key returns None. An unreadable value must never enable a default.
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .connection
-            .prepare_cached("SELECT value FROM meta WHERE key=?1")?
-            .query_row([key], |row| row.get(0))
-            .optional()?)
+        read_meta(&self.connection, key)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
