@@ -10,7 +10,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 #[cfg(test)]
 #[path = "store_scope_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 pub(super) const KEY: &str = "preview.store.scope.v1";
 

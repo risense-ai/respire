@@ -6,7 +6,7 @@ use super::*;
 use respire_protocol::LocalRecord;
 use serde_json::{json, Value};
 
-fn fixture() -> Result<(tempfile::TempDir, LocalStore, StoreScope)> {
+pub(in crate::transport::local) fn fixture() -> Result<(tempfile::TempDir, LocalStore, StoreScope)> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("scope.db");
     let store = LocalStore::open(&path)?;
@@ -20,7 +20,7 @@ fn fixture() -> Result<(tempfile::TempDir, LocalStore, StoreScope)> {
     };
     Ok((dir, store, scope))
 }
-fn record(id: &str) -> Result<LocalRecord> {
+pub(in crate::transport::local) fn record(id: &str) -> Result<LocalRecord> {
     Ok(LocalRecord {
         id: id.into(), user: "owner".into(), updated_at: "outer".into(), deleted: false,
         payload: serde_json::from_value(json!({"kind":"context","tags":"","computer":"host","project":"project","created_at":"created","title":"first","content":"🌲".repeat(501),

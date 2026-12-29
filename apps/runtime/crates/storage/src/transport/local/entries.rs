@@ -1,10 +1,19 @@
 use super::*;
 
+#[cfg(test)]
+pub(super) const DUE_RECORDS: &str = "SELECT id FROM memories WHERE deleted=1 AND content IS NOT NULL AND dirty=0
+    AND julianday(updated_at) <= julianday(?1)";
+
 /// purge helpers
 impl LocalStore {
     /// Purge entry content: tombstone first, then clear ciphertext/body/vectors.
     pub fn purge_entry(&self, id: &str) -> Result<bool> {
         let id = id.trim_start_matches('#');
+
+        #[cfg(test)]
+        if self.has_structured_records()? {
+            return self.write_transaction(|| self.clear_record(id, true));
+        }
         let stamp = chrono::Utc::now().to_rfc3339();
         self.forget(id)?;
         self.clear_entry_rows(id, &stamp, false)
@@ -22,6 +31,11 @@ impl LocalStore {
 
     /// Clear local content fields (called on an empty tombstone — remote already purged, local syncs the clear).
     pub fn purge_content(&self, id: &str) -> Result<()> {
+        #[cfg(test)]
+        if self.has_structured_records()? {
+            return self.write_transaction(|| self.clear_record(id, false).map(|_| ()));
+        }
+
         self.connection
             .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![id])?;
         self.connection.execute(
@@ -34,6 +48,22 @@ impl LocalStore {
     /// Clear tombstone content older than purge_days (auto-clean old tombstones).
     /// purge_days=0 → clear now; returns rows cleared.
     pub fn auto_purge_old(&self, days: i64) -> Result<usize> {
+        #[cfg(test)]
+        if self.has_structured_records()? {
+            anyhow::ensure!(days >= 0, "invalid purge age");
+            let age = chrono::Duration::try_days(days).context("invalid purge age")?;
+            let cutoff = chrono::Utc::now().checked_sub_signed(age).context("invalid purge cutoff")?.to_rfc3339();
+            return self.write_transaction(|| {
+                let mut due = self.connection.prepare(DUE_RECORDS)?;
+                let ids = due.query_map([cutoff], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for id in &ids {
+                    self.clear_record(id, false)?;
+                }
+                Ok(ids.len())
+            });
+        }
+
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
         let ids: Vec<String> = {
             let mut stmt = self.connection.prepare(
@@ -73,6 +103,29 @@ impl MemoryTransport for LocalStore {
     fn forget(&self, id: &str) -> Result<bool> {
         // list/show print 🆔 with a # prefix; paste as-is — this entry strips #
         let id = id.trim_start_matches('#');
+
+        #[cfg(test)]
+        if self.has_structured_records()? {
+            let forget = || {
+                if self.updated_at_of(id)?.is_some() {
+                    return self.forget_record_exact(id);
+                }
+                let mut query = self.connection.prepare(
+                    "SELECT id FROM memories WHERE deleted=0 AND id LIKE ?1 || '%' LIMIT 2",
+                )?;
+                let mut rows = query.query([id])?;
+                let Some(row) = rows.next()? else { return Ok(false) };
+                let found: String = row.get(0)?;
+                if rows.next()?.is_some() { return Ok(false); }
+                drop(rows);
+                self.forget_record_exact(&found)
+            };
+            return if self.connection.is_autocommit() {
+                self.write_transaction(forget)
+            } else {
+                forget()
+            };
+        }
         let stamp = self.edit_stamp(id)?;
         // Prefix match: exact id first, else unique prefix (ambiguous → leave and report)
         let n = self.connection.execute(
