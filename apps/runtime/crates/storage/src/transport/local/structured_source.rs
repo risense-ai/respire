@@ -57,7 +57,11 @@ fn digest(row: &str, fields: &[&str]) -> String {
 }
 
 impl LocalStore {
-    pub(in crate::transport::local) fn install_structured_triggers(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    pub(in crate::transport::local) fn install_structured_source(&self) -> Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        anyhow::ensure!(self.witness_verify()?.intact, "broken witness prefix");
+        crate::transport::local::schema::add_structured_columns(&tx)?;
+        crate::transport::local::schema::add_memory_entries_view(&tx)?;
         let fields = [BUSINESS, REVIEW, &["superseded_by"]].concat();
         let columns = fields.join(",");
         let source_changed = changed(&fields);
@@ -134,6 +138,7 @@ impl LocalStore {
                  END;"
             ))?;
         }
+        tx.commit()?;
         Ok(())
     }
 }
