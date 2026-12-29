@@ -1,26 +1,7 @@
-use super::with_isolated_session;
+use super::{command, with_isolated_session, DirectGuard};
 use anyhow::{Context, Result};
 use respire_app::MemoryTransport;
 use serde_json::{json, Value};
-
-struct DirectGuard {
-    direct: bool,
-    defer: bool,
-}
-impl DirectGuard {
-    fn enter() -> Self {
-        Self {
-            direct: crate::engine::DIRECT_MODE.swap(true, std::sync::atomic::Ordering::Relaxed),
-            defer: crate::output_state::DEFER_PROFILE_OUTPUT.replace(true),
-        }
-    }
-}
-impl Drop for DirectGuard {
-    fn drop(&mut self) {
-        crate::engine::DIRECT_MODE.store(self.direct, std::sync::atomic::Ordering::Relaxed);
-        crate::output_state::DEFER_PROFILE_OUTPUT.set(self.defer);
-    }
-}
 
 struct NoPrepare;
 impl respire_app::memory::search::Embedder for NoPrepare {
@@ -33,19 +14,6 @@ impl respire_app::memory::search::Embedder for NoPrepare {
     fn prepare(&self, _: &respire_app::MemoryEntry) -> Result<respire_app::core_sdk::Prepared> {
         anyhow::bail!("brief fixture must never prepare a model")
     }
-}
-
-fn command(args: &[&str], exit: i32) -> Result<crate::output::ResultEnvelope> {
-    let mut input = vec!["--json".to_owned()];
-    input.extend(args.iter().map(|arg| (*arg).to_owned()));
-    let result = super::capture_run(input);
-    anyhow::ensure!(
-        result.exit == exit,
-        "{args:?}: expected {exit}, got {}: {:?}",
-        result.exit,
-        result.envelope
-    );
-    Ok(result.envelope)
 }
 
 fn seed(metadata: bool) -> Result<respire_app::MemoryEntry> {
