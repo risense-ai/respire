@@ -5,6 +5,10 @@ use anyhow::Result;
 use rusqlite::{functions::FunctionFlags, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+#[path = "structured_source.rs"]
+mod structured_source;
+
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 fn hash(domain: &[u8], payload: &[u8]) -> String {
     let mut digest = Sha256::new();
@@ -44,6 +48,12 @@ pub fn register_witness_functions(connection: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
+    #[cfg(test)]
+    connection.create_scalar_function("rsrs_witness_source_v2", 1, flags, |context| {
+        let input = context.get_raw(0).as_str()?;
+        let digest = hash(b"rsrs:witness:source:v2\0", input.as_bytes());
+        Ok(format!("v2:{digest}"))
+    })?;
     connection.create_scalar_function("rsrs_witness_source_v1", 18, flags, |context| {
         let fields = (0..18)
             .map(|index| context.get::<Option<String>>(index))
