@@ -1,8 +1,8 @@
 # Preview delivery plan V2
 
-[Project 5](https://github.com/orgs/risense-ai/projects/5) has 25 core issues across six milestones. Run M20 and M27 in parallel. Both must pass before M21. M22 includes transport. M21 covers fresh entry points and M24 covers migration and integrated access.
+[Project 5](https://github.com/orgs/risense-ai/projects/5) has 25 core issues across six milestones. Run M20 and M27 preparation in parallel. M21 requires the independent #366 PASS and the reviewed #447 preparation checkpoint, not full closure of the M27 issues. M22 includes transport. M21 covers fresh entry points and M24 covers migration and integrated access.
 
-Each task requires independent PASS on its inputs. The linked legacy check numbers below retain **all** original acceptance cases and independent audits at [the frozen plan](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md). Use the owners, dependencies and sequencing here in place of the old graph. Apply the [11 requirements and evidence rules](acceptance.md) and [migration and rollback gates](migration.md) throughout. Historical observations alone cannot close a task.
+Each task requires independent PASS on its inputs. A dependency explicitly naming a preparation checkpoint requires independent review of that bounded preparation, not full issue or milestone closure. The linked legacy check numbers below retain **all** original acceptance cases and independent audits at [the frozen plan](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md). Use the owners, dependencies and sequencing here in place of the old graph. Apply the [11 requirements and evidence rules](acceptance.md) and [migration and rollback gates](migration.md) throughout. Historical observations alone cannot close a task.
 
 Use one authoritative implementation. Exercise the real caller on isolated data. Each small Preview PR identifies the failing requirement, root cause, replacement, deletions, net production/test/docs lines, reproducer, expected and observed results and rollback. Require independent review, exact-head bot PASS, resolved discussions and applicable CI. Merge by commit into Preview only. No live conversion, server change or release.
 
@@ -22,38 +22,40 @@ Use one authoritative implementation. Exercise the real caller on isolated data.
 
 ## 2. [M27 · Cleanup before local integration](https://github.com/risense-ai/respire/milestone/27)
 
+M27 preparation checkpoints cover deduplication of existing Preview paths and independent review of preparation. Each checkpoint records the exact head, changed existing callers, removed duplication, execution results and outstanding integration cases. Exercise changed existing callers on isolated data; share their implementation with tests. Do not add fixture business dispatch, dormant public APIs or a parallel store to simulate later integration. A preparation checkpoint does not establish structured local operation or close its cleanup issue. #442–#444, #446 and #447 retain their deferred full acceptance obligations until the real entry tests and integrated audits below pass. The full schema/write/reopen checks from #442 belong to #367 and #371, transaction and lifecycle checks from #443 and #446 to #371, and recall checks from #444 to #373. These remain required acceptance cases, with integrated independent audits at #374, #387 and #397 and final qualification at M26. Neither a reviewed preparation checkpoint nor this ordering correction changes a task's acceptance state or waives #363, #366, the 11 requirements, isolation, migration or rollback gates.
+
 - [ ] 2.1 [#441](https://github.com/risense-ai/respire/issues/441) R01. Archive #414 unmerged. Pin both heads and audit the graph, retained branch, reviews and evidence for bulk imports.
   - Requires — None
 
-- [ ] 2.2 [#442](https://github.com/risense-ai/respire/issues/442) R02. Make the real SQLite schema, typed record, view and invalidation functions serve tests and normal callers. Remove fixture algorithms. Trace write, reopen, ordered links, unknown fields, read-only results and trigger ownership.
+- [ ] 2.2 [#442](https://github.com/risense-ai/respire/issues/442) R02. Deduplicate existing SQLite initialization, record and invalidation helpers; remove fixture algorithms where the existing normal implementation can serve tests. Independently review preparation and its changed existing callers. Full shared structured schema, typed write/read, reopen, ordered links, unknown fields, read-only view and trigger ownership are required at #367 and #371 once the normal entry path is ready.
   - Requires — #441
 
-- [ ] 2.3 [#443](https://github.com/risense-ai/respire/issues/443) R03. Resolve schema mode once per opened generation. Share the scoped edit transaction. Check exact tombstones against live prefixes, ambiguity, restore, purge, expiry, account isolation, pending history, rollback and probe counts.
-  - Requires — #442
+- [ ] 2.3 [#443](https://github.com/risense-ai/respire/issues/443) R03. Deduplicate existing schema-mode probes and scoped edit transaction helpers without introducing structured business dispatch. Verify changed existing callers and preserve refusal and rollback behavior. Once #367 provides the real entry path, #371 requires generation-scoped mode resolution and the full shared transaction, tombstone, live-prefix, ambiguity, restore, purge, expiry, account-isolation, pending-history and probe-count acceptance.
+  - Requires — reviewed #442 preparation checkpoint
 
-- [ ] 2.4 [#444](https://github.com/risense-ai/respire/issues/444) R04. Pass the complete decoded entry through recall_catalog to Core. Remove duplicate projection, truncation and decrypt. Check Unicode bodies, cold and incremental reads, reopen and delete against installed indexes without Vault.
-  - Requires — #442
+- [ ] 2.4 [#444](https://github.com/risense-ai/respire/issues/444) R04. Deduplicate existing recall projection and decoding where behavior is preserved; independently review preparation through existing callers. The complete decoded entry through recall_catalog to Core, removal of truncation and redundant decrypt, Unicode bodies, cold and incremental reads, reopen and delete against installed indexes without Vault remain required at #373 after #371.
+  - Requires — reviewed #442 preparation checkpoint
 
 - [ ] 2.5 [#445](https://github.com/risense-ai/respire/issues/445) R05. Replace the standalone classifier with real acknowledge and sync calls. Trace pending selection and sealing, late receipts, blocked-prefix reads over multiple batches, valid delivery, pull, conflicts, restart and tombstones. Preserve V1/V2 and reject false receipts or unbounded retries.
   - Requires — #441
 
-- [ ] 2.6 [#446](https://github.com/risense-ai/respire/issues/446) R06. Metadata may proceed after #441. Collapse duplicate readers, preserve quarantine, distinguish absent keys from unreadable values and prove epoch and queue preservation. Compound edits require #443. Count binding reads and test duplicate retirement and rollback through real writes. Reproduce failures on the parent and fixes on the head.
-  - Requires — #441 for metadata, #443 for compound edits
+- [ ] 2.6 [#446](https://github.com/risense-ai/respire/issues/446) R06. Metadata may proceed after #441. Collapse duplicate readers, preserve quarantine, distinguish absent keys from unreadable values and prove epoch and queue preservation. Deduplicate existing compound-edit and binding reads after #443 and exercise changed existing writes. Full structured transaction, binding-read counts, duplicate retirement and rollback acceptance remains required at #371, with identity and receipt replay at #375. Reproduce failures on the parent and fixes on the head.
+  - Requires — #441 for metadata, reviewed #443 preparation checkpoint for existing compound-edit preparation
 
-- [ ] 2.7 [#447](https://github.com/risense-ai/respire/issues/447) R07. Require the reviewed V2 OpenSpec revision. Independently trace real read, write, delete, recall, sync, failure and recovery against #359 and c880536b. Account for all deletions and cumulative production, test and documentation changes. Check reviews, CI and rollback evidence.
-  - Requires — #441, #442, #443, #444, #445, #446
+- [ ] 2.7 [#447](https://github.com/risense-ai/respire/issues/447) R07. Require the reviewed V2 OpenSpec revision. Independently trace changed existing Preview read, write, delete, recall, sync, failure and recovery paths against #359 and c880536b. Account for all deletions and cumulative production, test and documentation changes; check reviews, CI and rollback evidence. Record the reviewed preparation checkpoint without requiring the later structured entry path or full cleanup issue closure. Record each outstanding integration check under #367, #371 or #373 and its phase audit; preparation evidence cannot close those checks.
+  - Requires — #441 and reviewed preparation checkpoints for #442, #443, #444, #445 and #446
 
 ## 3. [M21 · Structured local operation and fresh startup](https://github.com/risense-ai/respire/milestone/21)
 
-- [ ] 3.1 [#367](https://github.com/risense-ai/respire/issues/367) Separate network types, install the additive schema, round-trip all fields and verify the read-only memory_entries view with stock SQLite. Preserve legacy tuples and unknown values.
-  - Requires — #447, #366
+- [ ] 3.1 [#367](https://github.com/risense-ai/respire/issues/367) Separate network types, install the additive schema, round-trip all fields and verify the read-only memory_entries view with stock SQLite. Preserve legacy tuples and unknown values. Complete #442's shared normal/test schema and typed record path, including write, reopen, ordered links, unknown fields and read-only results.
+  - Requires — independent #366 PASS and reviewed #447 preparation checkpoint
   - Original checks — [367](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L56-L61), [368](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L62-L67), [369](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L68-L73), [370](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L74-L79)
 
-- [ ] 3.2 [#371](https://github.com/risense-ai/respire/issues/371) Route CRUD, diary, review, reparenting, restore, purge and expiry through one writer. Validate invalidation and witness inputs, exact rollback, no echoes and zero Vault calls on fresh and converted-shape fixtures.
+- [ ] 3.2 [#371](https://github.com/risense-ai/respire/issues/371) Route CRUD, diary, review, reparenting, restore, purge and expiry through one writer. Validate invalidation and witness inputs, exact rollback, no echoes and zero Vault calls on fresh and converted-shape fixtures. Complete #442's trigger ownership and #443/#446's real transaction acceptance: resolve schema mode once per opened generation, share the scoped edit transaction, check exact tombstones against live prefixes and ambiguity, account isolation, pending history, binding-read counts, duplicate retirement, rollback and probe counts.
   - Requires — #367
   - Original checks — [371](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L80-L85), [372](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L86-L91)
 
-- [ ] 3.3 [#373](https://github.com/risense-ai/respire/issues/373) Compare same-model recall IDs across restart. Edit a Unicode tail and delete. Verify scoped row visits, lock duration and fresh results without reload or decrypt.
+- [ ] 3.3 [#373](https://github.com/risense-ai/respire/issues/373) Compare same-model recall IDs across restart. Edit a Unicode tail and delete. Verify scoped row visits, lock duration and fresh results without reload or decrypt. Complete #444's normal recall_catalog-to-Core path with the complete decoded entry, removal of duplicate projection, truncation and decrypt, and cold/incremental reads, reopen and delete against installed indexes without Vault.
   - Requires — #371
   - Original checks — [373](https://github.com/risense-ai/respire/blob/c880536b957e4dfdb49efbcb1f9c4be8c90232a8/openspec/changes/adopt-plaintext-local-sqlite/tasks.md#L92-L97)
 
