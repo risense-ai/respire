@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::{schema, LocalStore};
+use super::super::{startup_schema, register_witness_functions, LocalStore};
 use super::*;
 use serde_json::{json, Value};
 
@@ -23,17 +23,14 @@ pub(super) fn fixture() -> Value {
     })
 }
 
-// Use today's schema and capture triggers unchanged. These SQL tests do not
-// admit a structured sync worker or claim the captured empty tuple is sendable.
-// device_pending admission and structured capture remain a later dependency.
 pub(super) fn store(db: Connection) -> Result<LocalStore> {
-    schema::migrate(&db)?;
-    db.execute_batch(include_str!("sync_schema.sql"))?;
-    let mut store = LocalStore { connection: db };
-    store.meta_set("memory_metadata_v1_enabled", "1")?;
-    let tx = store.connection.transaction()?;
-    schema::add_structured_columns(&tx)?;
+    register_witness_functions(&db)?;
+    let tx = db.unchecked_transaction()?;
+    startup_schema::all_steps(&tx)?;
     tx.commit()?;
+    let store = LocalStore { connection: db };
+    store.meta_set("memory_metadata_v1_enabled", "1")?;
+    store.install_structured_source()?;
     Ok(store)
 }
 
@@ -108,7 +105,9 @@ fn unchanged_nested_shapes_survive_shared_record_writes() -> Result<()> {
 fn create_edit_reparent_and_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("structured.db");
-    let mut store = store(Connection::open(&path)?)?;
+    let mut store = LocalStore::open(&path)?;
+    store.meta_set("memory_metadata_v1_enabled", "1")?;
+    store.install_structured_source()?;
     let mut expected = fixture();
     let mut record = LocalRecord {
         id: "child".into(),
@@ -160,9 +159,13 @@ fn create_edit_reparent_and_reopen() -> Result<()> {
         record = loaded;
     }
     drop(store);
-    let db = Connection::open(path)?;
+    let reopened = LocalStore::open_read_only(&path)?;
+    assert!(reopened.witness_verify()?.intact);
+    assert_eq!(reopened.connection.query_row(
+        "SELECT content FROM memory_entries WHERE id='child'", [], |row| row.get::<_,String>(0)
+    )?, record.payload.content);
     assert_eq!(
-        serde_json::to_value(read(&db, "child")?.unwrap().payload)?,
+        serde_json::to_value(reopened.read_record("child")?.unwrap().payload)?,
         expected
     );
     Ok(())

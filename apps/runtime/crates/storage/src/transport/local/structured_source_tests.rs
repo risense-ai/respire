@@ -1,17 +1,6 @@
 use super::*;
 use crate::transport::protocol::Receipt;
 
-impl LocalStore {
-    pub(in crate::transport::local) fn install_structured_source(&self) -> Result<()> {
-        let tx = self.connection.unchecked_transaction()?;
-        anyhow::ensure!(self.witness_verify()?.intact, "broken witness prefix");
-        crate::transport::local::schema::add_structured_columns(&tx)?;
-        Self::install_structured_triggers(&tx)?;
-        tx.commit()?;
-        Ok(())
-    }
-}
-
 fn counts(store: &LocalStore) -> Result<(i64, i64, u64)> {
     let rotations = store
         .connection
@@ -35,7 +24,7 @@ fn tail_only_then_counter_and_receipt_across_verified_prefix() -> Result<()> {
     assert_eq!(store.memory_revision()?, token);
     assert_eq!(store.witness_verify()?.head, prefix.head);
     drop(store);
-    let store = reopen_structured_fixture(&path)?;
+    let store = LocalStore::open_existing(&path)?;
     let db = &store.connection;
     db.execute_batch(PROBE)?;
     let head = "\u{754c}".repeat(500);
@@ -160,13 +149,6 @@ fn empty_legacy_tuple_soft_delete_restore_and_purge_once() -> Result<()> {
     )?;
     assert_eq!(actions, "create,tombstone,restore,tombstone,purge,prune");
     Ok(())
-}
-
-// Reopen only this partially prepared SQL fixture; this is not Runtime migration admission.
-fn reopen_structured_fixture(path: &std::path::Path) -> Result<LocalStore> {
-    let connection = rusqlite::Connection::open(path)?;
-    crate::transport::local::register_witness_functions(&connection)?;
-    Ok(LocalStore { connection })
 }
 
 #[test]

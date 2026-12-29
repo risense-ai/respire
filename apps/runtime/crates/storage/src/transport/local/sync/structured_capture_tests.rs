@@ -12,8 +12,6 @@ use serde_json::{json, Value};
 // witness state in the same transaction as the immutable snapshot.
 pub(super) fn fixture(db: Connection) -> Result<LocalStore> {
     let store = store(db)?;
-    store.connection.execute_batch(include_str!("../resident_schema.sql"))?;
-    store.install_structured_source()?;
     store.install_structured_capture()?;
     install_bound_scope(&store)?;
     Ok(store)
