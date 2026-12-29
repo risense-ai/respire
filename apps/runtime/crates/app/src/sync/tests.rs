@@ -314,3 +314,6 @@
             self.cloud.count()
         }
     }
+
+    #[path = "invalid_pending_tests.rs"]
+    mod invalid_pending_tests;

@@ -152,6 +152,31 @@ of erasure from snapshots or SSD history (`retirement_rechecks_journals_and_slot
 Lifecycle sweeps warn about skipped entries and continue; direct slot access
 remains fail-closed. Preserve these distinct failure policies.
 
+## Retained malformed pending work
+
+The shared V1/V2 outgoing selector withholds an object's pending history when a
+live version inside the captured boundary has empty ciphertext or nonce. Both
+wire protocols reject that envelope; empty fields do not establish deletion.
+Explicitly deleted empty tombstones remain eligible. The original operation IDs,
+bytes, order, ancestry, states and working row remain unchanged. This selector
+returns send-eligible batches, not a complete pending-history export; migration
+and oracle retention comparisons must inspect the persisted raw history.
+
+Selection streams ordered sequence/ID headers and probes each encountered
+object's invalid lineage once using temporary per-call bookkeeping. It reads
+full envelopes only for eligible candidates within the existing item/byte
+limits. The active header cursor keeps eligibility and body reads in one WAL
+snapshot; no selection state or schema changes are persisted.
+
+Independent objects can receive durable receipts first, including across multiple
+bounded batches. Once only blocked work remains, sync returns an explicit
+unresolved error. This is partial upload progress: the error occurs before the
+post-upload pull and materialization, and does not claim complete recovery or a
+successful full sync. Higher-sequence work stays outside an already captured
+boundary. The `invalid_pending_tests` sync regressions exercise copies and
+restart using the shared exact-empty wire-contract intersection; they do not
+establish deployed-server or historical-binary acceptance.
+
 ## Local verification
 
 Run from the repository root; native custody and Golden tests need the platform

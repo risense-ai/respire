@@ -187,6 +187,7 @@
         let mut b = tomb("a", "2026-09-19T00:00:00.001Z");
         b.deleted = false;
         b.ciphertext = "source".into();
+        b.nonce = "nonce".into();
         s.put(&b)?;
         let op = s.outgoing()?[0].op_id.clone();
         assert!(s.set_artifact("a", b"locator", "source")?);
@@ -307,3 +308,6 @@
         assert!(s.sync_history(None)?.len() >= 3);
         Ok(())
     }
+
+    #[path = "selector_cost_tests.rs"]
+    mod selector_cost_tests;

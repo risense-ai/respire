@@ -193,40 +193,58 @@ impl LocalStore {
     }
 
     pub fn outgoing_through(&self, boundary: i64) -> Result<Vec<Operation>> {
-        let mut stmt=self.connection.prepare("SELECT op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted FROM sync_outbox WHERE state='pending' AND seq<=?2 ORDER BY seq LIMIT ?1")?;
-        let rows = stmt.query_map([PUSH_ITEMS as i64, boundary], |r| {
-            Ok(Operation {
-                op_id: r.get(0)?,
-                base_rev: r.get(2)?,
-                parent_op_id: r.get(3)?,
-                blob: StoredMemory {
-                    id: r.get(1)?,
-                    user: r.get(4)?,
-                    ciphertext: r.get(5)?,
-                    nonce: r.get(6)?,
-                    embedding_enc: r.get(7)?,
-                    updated_at: r.get(8)?,
-                    deleted: r.get::<_, i64>(9)? != 0,
-                    ..StoredMemory::new_pending(String::new(), String::new())
-                },
-            })
-        })?;
+        // Keep this cursor active across probes and exact reads: all envelopes
+        // and eligibility decisions belong to its one SQLite read snapshot.
+        let mut headers = self.connection.prepare(
+            "SELECT seq,id FROM sync_outbox WHERE state='pending' AND seq<=?1 ORDER BY seq"
+        )?;
+        let mut rows = headers.query([boundary])?;
+        let mut invalid = self.connection.prepare_cached(
+            "SELECT 1 FROM sync_outbox WHERE id=?1 AND state='pending' AND seq<=?2
+                AND deleted=0 AND (ciphertext='' OR nonce='')"
+        )?;
+        let mut exact = self.connection.prepare_cached(
+            "SELECT op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted
+                FROM sync_outbox WHERE seq=?1"
+        )?;
+        // Temporary selection bookkeeping only. Repeating the same lineage
+        // scan per version is quadratic for a long blocked object history.
+        let mut blocked = std::collections::HashMap::new();
+        let mut unresolved = false;
         let mut batch = Vec::new();
         let mut bytes = 256;
-        for row in rows {
-            let op = row?;
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(1)?.as_str()?;
+            let is_blocked = if let Some(value) = blocked.get(id) { *value } else {
+                let value = invalid.exists(params![id,boundary])?;
+                blocked.insert(id.to_owned(),value);
+                value
+            };
+            if is_blocked { unresolved = true; continue; }
+            let op = exact.query_row([row.get::<_,i64>(0)?], |r| {
+                Ok(Operation {
+                    op_id: r.get(0)?, base_rev: r.get(2)?, parent_op_id: r.get(3)?,
+                    blob: StoredMemory {
+                        id: r.get(1)?, user: r.get(4)?, ciphertext: r.get(5)?,
+                        nonce: r.get(6)?, embedding_enc: r.get(7)?, updated_at: r.get(8)?,
+                        deleted: r.get::<_, i64>(9)? != 0,
+                        ..StoredMemory::new_pending(String::new(), String::new())
+                    },
+                })
+            })?;
             let size = serde_json::to_vec(&op)?.len() + 1;
-            if !batch.is_empty() && bytes + size > BATCH_BYTES {
-                break;
-            }
+            if !batch.is_empty() && bytes + size > BATCH_BYTES { break; }
             if bytes + size > BATCH_BYTES {
-                bail!(
-                    "single sync item exceeds server batch limit: {} (kept locally)",
-                    op.blob.id
-                );
+                bail!("single sync item exceeds server batch limit: {} (kept locally)", op.blob.id);
             }
             bytes += size;
             batch.push(op);
+            if batch.len() == PUSH_ITEMS { break; }
+        }
+        // Independent receipts commit before the caller returns here. Preserve
+        // ambiguous work and report partial progress, never successful recovery.
+        if batch.is_empty() && unresolved {
+            bail!("unresolved live sync operation lacks ciphertext or nonce; pending history kept locally");
         }
         Ok(batch)
     }
