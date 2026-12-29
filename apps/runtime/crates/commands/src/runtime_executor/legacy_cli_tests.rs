@@ -101,6 +101,38 @@ fn with_isolated_session<T>(test: impl FnOnce(&std::path::Path) -> Result<T>) ->
     with_isolated_profile(true, test)
 }
 
+struct DirectGuard {
+    direct: bool,
+    defer: bool,
+}
+impl DirectGuard {
+    fn enter() -> Self {
+        Self {
+            direct: crate::engine::DIRECT_MODE.swap(true, std::sync::atomic::Ordering::Relaxed),
+            defer: crate::output_state::DEFER_PROFILE_OUTPUT.replace(true),
+        }
+    }
+}
+impl Drop for DirectGuard {
+    fn drop(&mut self) {
+        crate::engine::DIRECT_MODE.store(self.direct, std::sync::atomic::Ordering::Relaxed);
+        crate::output_state::DEFER_PROFILE_OUTPUT.set(self.defer);
+    }
+}
+
+fn command(args: &[&str], exit: i32) -> Result<crate::output::ResultEnvelope> {
+    let mut input = vec!["--json".to_owned()];
+    input.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let result = capture_run(input);
+    anyhow::ensure!(
+        result.exit == exit,
+        "{args:?}: expected {exit}, got {}: {:?}",
+        result.exit,
+        result.envelope
+    );
+    Ok(result.envelope)
+}
+
 fn capture_run(args: Vec<String>) -> Captured {
     let parsed =
         Cli::try_parse_from(std::iter::once("rsrs".to_owned()).chain(args.iter().cloned()));

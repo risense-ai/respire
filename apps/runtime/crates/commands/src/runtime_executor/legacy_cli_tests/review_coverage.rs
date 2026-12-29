@@ -1,27 +1,9 @@
-use super::capture_run;
-use super::with_isolated_session;
-use crate::output::ResultEnvelope;
+use super::{command, with_isolated_session};
 use anyhow::{Context, Result};
 use serde_json::json;
 
-fn command(args: &[&str], exit: i32) -> Result<ResultEnvelope> {
-    let result = capture_run(
-        std::iter::once("--json".to_owned())
-            .chain(args.iter().map(|arg| (*arg).to_owned()))
-            .collect(),
-    );
-    anyhow::ensure!(
-        result.exit == exit,
-        "{args:?}: expected {exit}, got {}: {:?}",
-        result.exit,
-        result.envelope
-    );
-    Ok(result.envelope)
-}
-
 struct DirectGuard {
-    direct: bool,
-    defer: bool,
+    _direct: super::DirectGuard,
     user: Option<std::ffi::OsString>,
 }
 impl DirectGuard {
@@ -29,16 +11,13 @@ impl DirectGuard {
         let user = std::env::var_os("RSRS_USER");
         std::env::set_var("RSRS_USER", "test");
         Self {
-            direct: crate::engine::DIRECT_MODE.swap(true, std::sync::atomic::Ordering::Relaxed),
-            defer: crate::output_state::DEFER_PROFILE_OUTPUT.replace(true),
+            _direct: super::DirectGuard::enter(),
             user,
         }
     }
 }
 impl Drop for DirectGuard {
     fn drop(&mut self) {
-        crate::engine::DIRECT_MODE.store(self.direct, std::sync::atomic::Ordering::Relaxed);
-        crate::output_state::DEFER_PROFILE_OUTPUT.set(self.defer);
         match &self.user {
             Some(value) => std::env::set_var("RSRS_USER", value),
             None => std::env::remove_var("RSRS_USER"),
