@@ -128,7 +128,7 @@ fn bench_runs_on_pending_resident_snapshot_without_writing_index() -> anyhow::Re
         assert_eq!(report.n_entries, 1);
         let current = store.all(false)?;
         assert_eq!(current.len(), 1);
-        assert_eq!(serde_json::to_value(store.entry("pending-bench")?.expect("bench source"))?,
+        assert_eq!(serde_json::to_value(store.entry("pending-bench")?.context("bench source")?)?,
             serde_json::to_value(Some((&entry, 1)))?);
         assert!(current[0].local_artifact.is_empty());
         respire_app::resident::clear()?;

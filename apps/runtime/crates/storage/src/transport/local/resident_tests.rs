@@ -62,7 +62,7 @@ fn stale_preparation_cannot_replace_a_concurrent_write() -> anyhow::Result<()> {
     let error = first.put_entry(&stale, "owner", &stale.updated_at, false, Some(version), &[]).err()
         .ok_or_else(|| anyhow::anyhow!("stale write unexpectedly succeeded"))?;
     assert!(error.downcast_ref::<MemorySourceChanged>().is_some());
-    assert_eq!(first.entry_record("one")?.unwrap().entry.content, latest.content);
+    assert_eq!(first.entry_record("one")?.ok_or_else(|| anyhow::anyhow!("local source missing"))?.entry.content, latest.content);
     first.put_entry(&local_entry("two")?, "owner", &original.updated_at, false, None, &[])?;
     Ok(())
 }
@@ -124,8 +124,8 @@ fn diary_conflict_rolls_back_without_deleting_duplicates() -> anyhow::Result<()>
     let duplicate = local_entry("duplicate")?;
     store.put_entry(&original, "owner", &original.updated_at, false, None, &[])?;
     store.put_entry(&duplicate, "owner", &duplicate.updated_at, false, None, &[])?;
-    let captured = store.entry_record(&original.id)?.unwrap();
-    let duplicate = store.entry_record(&duplicate.id)?.unwrap();
+    let captured = store.entry_record(&original.id)?.ok_or_else(|| anyhow::anyhow!("diary source missing"))?;
+    let duplicate = store.entry_record(&duplicate.id)?.ok_or_else(|| anyhow::anyhow!("diary duplicate missing"))?;
     let mut newer = original.clone();
     newer.content = "concurrent-diary".to_owned();
     newer.updated_at = store.edit_stamp(&original.id)?;

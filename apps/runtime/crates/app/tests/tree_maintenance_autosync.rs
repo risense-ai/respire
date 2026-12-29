@@ -127,7 +127,7 @@ fn tree_edits_return_after_local_commit_and_only_hint_the_existing_worker() -> R
     let mut unsupported = partial;
     unsupported.items[0].kind = "hypothesis".into();
     let error = service::split_exec(&provider, &store, &root.id, &unsupported)
-        .err().expect("contract-less hypothesis child was accepted");
+        .err().ok_or_else(|| anyhow::anyhow!("contract-less hypothesis child was accepted"))?;
     assert!(matches!(error.downcast_ref::<respire_app::metadata_gate::WriteError>(),
         Some(respire_app::metadata_gate::WriteError::InvalidMetadata("new kind requires memory contract 1"))));
     assert_eq!(pending_ids(&path)?, retained);

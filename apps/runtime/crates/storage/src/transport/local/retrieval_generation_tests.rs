@@ -178,7 +178,7 @@ fn candidate_checkpoint_cannot_publish_over_replaced_source() -> Result<()> {
         Some(1)
     );
     assert!(generation_records(&store, &target_key)?.is_empty());
-    assert_eq!(store.entry_record("source")?.unwrap().entry.content, changed.content);
+    assert_eq!(store.entry_record("source")?.context("source missing")?.entry.content, changed.content);
     assert_eq!(
         store.build_candidate_index_with_progress(&embedder, &target, |_, _| Ok(()))?,
         1

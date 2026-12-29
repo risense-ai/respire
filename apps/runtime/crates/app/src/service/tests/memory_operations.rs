@@ -179,7 +179,7 @@
         let wrong = App { keys: crate::memory::SessionKeys::from_urk([9; 32])?, store: app.store, embedder: app.embedder };
         let previous = wrong.store.entry_record(&child.id)?.context("local child")?;
         assert_eq!(serde_json::to_value(wrong.restore(&child.id)?)?, serde_json::to_value(&child)?);
-        assert_eq!(wrong.store.entry_record(&child.id)?.unwrap().version, previous.version);
+        assert_eq!(wrong.store.entry_record(&child.id)?.context("local child")?.version, previous.version);
         // Authentic old ciphertext and sync still reject the wrong cloud key.
         let wire = MemoryEngine::seal_for_indexing(&app.keys, &child, &previous.memory.user)?;
         let legacy = LocalStore::open(&dir.path().join("legacy-wire.db"))?;
@@ -191,7 +191,7 @@
         let revision = wrong.store.memory_revision()?;
         assert!(wrong.store.apply_legacy(&wrong.keys, vec![wire], 42).is_err());
         assert_eq!(wrong.store.memory_revision()?, revision);
-        assert_eq!(wrong.store.entry_record(&child.id)?.unwrap().version, previous.version);
+        assert_eq!(wrong.store.entry_record(&child.id)?.context("local child")?.version, previous.version);
         Ok(())
     }
 
