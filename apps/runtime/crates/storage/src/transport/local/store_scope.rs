@@ -4,7 +4,7 @@
 //! Trusted caller, app/local_scope and login/publication fences remain separate.
 use super::{structured_record, LocalStore};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -62,12 +62,7 @@ impl LocalStore {
     }
 
     fn receipt(&self) -> Result<Option<Receipt>> {
-        let raw: Option<String> = self
-            .connection
-            .prepare_cached("SELECT value FROM meta WHERE key=?1")?
-            .query_row([KEY], |r| r.get(0))
-            .optional()?;
-        let Some(raw) = raw else { return Ok(None) };
+        let Some(raw) = self.meta_get(KEY)? else { return Ok(None) };
         let receipt: Receipt = serde_json::from_str(&raw)?;
         ensure!(
             receipt.library == self.library_id()?
