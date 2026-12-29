@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Capture fixtures exercise explicit writes, not binding admission or sealing.
 use super::*;
 use super::super::{read, tests::store};

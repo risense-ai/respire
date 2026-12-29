@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Assert captured wire shapes from independently specified authoritative JSON.
 use super::*;
 use super::super::super::{read, tests::fixture};
