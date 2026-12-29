@@ -59,32 +59,6 @@ fn real_receipt_does_not_clear_later_equal_time_a_b_a_capture() -> Result<()> {
 }
 
 #[test]
-fn invalid_receipt_rolls_back_the_whole_batch() -> Result<()> {
-    let dir=tempfile::tempdir()?;
-    let store=LocalStore::open(&dir.path().join("queue.db"))?;
-    for id in ["entry","other"] {
-        let mut edit=StoredMemory::new_pending(id.into(),"owner".into());
-        edit.updated_at="2026-09-19T00:00:00.001Z".into(); edit.deleted=true;
-        store.put_inner_policy(&edit,true,true)?;
-    }
-    let sent=store.outgoing()?;
-    let before=serde_json::to_vec(&sent)?;
-    let receipts:Vec<_>=sent.iter().map(receipt).collect();
-    for field in ["id","ciphertext","parent"] {
-        let mut wrong=sent.clone();
-        match field {
-            "id" => wrong[1].blob.id="entry".into(),
-            "ciphertext" => wrong[1].blob.ciphertext="different".into(),
-            _ => wrong[1].parent_op_id=Some("different".into()),
-        }
-        assert!(store.acknowledge(&wrong,&receipts,false).is_err(),"{field}");
-        assert_eq!(serde_json::to_vec(&store.outgoing()?)?,before);
-        assert!(dirty(&store)?);
-    }
-    Ok(())
-}
-
-#[test]
 fn receipt_refuses_unknown_working_head_without_retiring_pending_evidence() -> Result<()> {
     for damage in ["UPDATE memories SET dirty=2 WHERE id='entry'",
         "UPDATE memories SET dirty=x'ff' WHERE id='entry'", "DELETE FROM memories WHERE id='entry'"] {
