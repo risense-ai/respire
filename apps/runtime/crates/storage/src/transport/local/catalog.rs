@@ -12,6 +12,21 @@ pub(super) const MEMORY_SELECT: &str = "SELECT id, user, ciphertext, nonce, embe
     memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
     FROM memories";
 
+/// One complete field mapping for local reads and immutable queued snapshots.
+pub(super) fn entry_json(row: &str) -> String {
+    let fields = ["id", "title", "content", "computer", "project", "created_at", "emotion",
+        "parent_id", "importance", "device", "modified_by", "supersedes", "superseded_by",
+        "memory_contract", "summary", "valid_until", "review_at"]
+        .iter().map(|name| format!("'{name}',{row}.{name}"))
+        .chain([("user", "payload_user"), ("updated_at", "payload_updated_at")]
+            .into_iter().map(|(name, column)| format!("'{name}',{row}.{column}")))
+        .chain(["tags", "see_also", "source_refs", "artifact", "verification"]
+            .iter().map(|name| format!("'{name}',json({row}.{name})")))
+        .collect::<Vec<_>>().join(",");
+    format!("json_object({fields},'kind',CASE {row}.kind WHEN 'self' THEN 'Self'
+        ELSE upper(substr({row}.kind,1,1))||substr({row}.kind,2) END)")
+}
+
 struct CheckedText;
 
 impl FromSql for CheckedText {

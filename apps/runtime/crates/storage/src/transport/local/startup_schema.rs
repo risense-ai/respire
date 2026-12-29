@@ -46,7 +46,7 @@ fn catalog(db: &Connection) -> Result<Shape> {
     })
 }
 
-fn all_steps(db: &Connection) -> Result<()> {
+pub(super) fn all_steps(db: &Connection) -> Result<()> {
     schema::apply_schema_steps(db)?;
     db.execute_batch(include_str!("sync_schema.sql"))?;
     db.execute_batch(include_str!("resident_schema.sql"))?;
@@ -56,7 +56,7 @@ fn all_steps(db: &Connection) -> Result<()> {
 
 /// Derive expected shape from the actual initialization DDL; historical
 /// extra columns, tables and indexes are permitted and left untouched.
-fn requires_repair(db: &Connection) -> Result<bool> {
+pub(super) fn requires_repair(db: &Connection) -> Result<bool> {
     static SHAPE: OnceLock<Shape> = OnceLock::new();
     if SHAPE.get().is_none() {
         let reference = Connection::open_in_memory()?;
@@ -88,7 +88,8 @@ fn requires_repair(db: &Connection) -> Result<bool> {
             "trigger".to_owned(),
             format!("memory_revision_{column}_update"),
         );
-        if current.columns[0].contains(column) && !current.objects.contains(&trigger) {
+        if schema_version::require_supported(db)? != schema_version::PLAINTEXT
+            && current.columns[0].contains(column) && !current.objects.contains(&trigger) {
             return Ok(true);
         }
     }
@@ -99,6 +100,14 @@ pub(super) fn open(
     path: &Path,
     initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
 ) -> Result<Connection> {
+    open_format(path, initial_model, false)
+}
+
+pub(super) fn open_format(
+    path: &Path,
+    initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
+    create_plaintext: bool,
+) -> Result<Connection> {
     let mut db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -107,6 +116,7 @@ pub(super) fn open(
     )
     .with_context(|| format!("failed to open local memory db: {}", path.display()))?;
     schema_version::require_supported(&db)?;
+    if !create_plaintext { schema_version::require_legacy_writer(&db)?; }
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
     witness::register_witness_functions(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -114,6 +124,14 @@ pub(super) fn open(
     let existing = tx
         .prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?
         .exists([])?;
+    ensure!(!create_plaintext || !existing || old == schema_version::PLAINTEXT,
+        "legacy library requires verified plaintext conversion; original database unchanged");
+    if old == schema_version::PLAINTEXT {
+        super::entries::validate_plaintext_schema(&tx)?;
+        tx.commit()?;
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
+        return Ok(db);
+    }
     schema::validate_existing_memory_schema(&tx)?;
     if old < schema_version::CURRENT || !existing || requires_repair(&tx)? {
         if existing {
@@ -140,12 +158,17 @@ pub(super) fn open(
             anyhow::bail!("no private backup support on this platform");
         }
         all_steps(&tx)?;
+        if create_plaintext {
+            super::entries::install_plaintext_schema(&tx)?;
+        }
         let outcome: String = tx.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         ensure!(
             outcome == "ok",
             "migrated local memory database failed SQLite quick_check"
         );
-        tx.pragma_update(None, "user_version", schema_version::CURRENT)?;
+        tx.pragma_update(None, "user_version", if create_plaintext {
+            schema_version::PLAINTEXT
+        } else { schema_version::CURRENT })?;
         if !existing {
             if let Some(selection) = initial_model()? {
                 super::retrieval::write_active_selection(&tx, &selection, &serde_json::to_string(&selection)?)?;
@@ -168,7 +191,9 @@ pub(super) fn validate_detached(mut db: Connection) -> Result<()> {
     witness::register_witness_functions(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     schema::validate_existing_memory_schema(&tx)?;
-    if requires_repair(&tx)? {
+    if approved == schema_version::PLAINTEXT {
+        super::entries::validate_plaintext_schema(&tx)?;
+    } else if requires_repair(&tx)? {
         ensure!(approved == 0, "versioned detached database requires verified restore");
         all_steps(&tx)?;
     }

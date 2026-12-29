@@ -28,6 +28,22 @@ opens an immediate transaction, validates existing tables, publishes a pre-DDL
 backup where required, applies the schema work, runs `quick_check`, advances the
 version, and commits. WAL setup follows the successful transaction.
 
+`LocalStore::open_plaintext` explicitly creates or reopens a version 2 local
+library. `put_entry` reuses the row transaction with a local-version compare
+and captures the complete immutable entry, extension values and parent operation
+in `sync_outbox`. `catalog::entry_json` supplies the shared field mapping for
+local reads and queued snapshots. Stored owner and sync timestamp remain distinct
+from payload author and timestamp. The 500-character head is derived from the
+complete body. Unchanged saves preserve the version and clean state.
+
+This staged storage entry point does not convert legacy libraries. Ordinary
+product writers reject v2 until encrypted sync is adapted; read-only inspection
+is supported. V2 reopen validates the schema and capture/version/witness trigger
+definitions before admitting writes. Missing or stale triggers require verified
+restore, with no automatic repair. `plaintext_tests` covers long Unicode data,
+snapshot chains, rollback, stale writers, staged admission and historical WAL
+preservation before conversion. Integrated upgrade belongs to the migration stage.
+
 Unlocking resolves the selected credential backend, validates the original
 factor against the Vault, and hands private material over the host control path.
 Transaction recovery uses its original receipt and exact custody slots; ordinary
