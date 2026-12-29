@@ -520,3 +520,8 @@ mod lww_tie_tests;
 #[cfg(test)]
 #[path = "local/skill_run_tests.rs"]
 mod skill_run_tests;
+
+#[cfg(test)]
+mod store_scope;
+#[cfg(test)]
+mod structured_lifecycle;

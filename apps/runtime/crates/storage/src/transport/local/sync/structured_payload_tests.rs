@@ -15,7 +15,7 @@ fn capture_preserves_raw_nested_shapes_and_extension_values() -> Result<()> {
         id: "raw".into(), user: "route".into(), updated_at: "outer".into(),
         deleted: false, payload: serde_json::from_value(fixture())?,
     };
-    store.put_bound_record(&record)?;
+    store.put_record(&record)?;
     let artifact = r#" {"path":"fixture", "purpose":null,"future":{"key":null}} "#;
     let refs = r#"[ {"id":"ref","revision":"rev","required":false,"future":[null,2]} ]"#;
     let verification = r#"{"record_revision":"rev","claim":"claim","method":"method","confirmed_at":"then","scope":{"project":null,"extra":false},"evidence":[{"kind":"memory","id":"ref","revision":"rev","extra":[1,"1"]}],"confirmed_by":{"kind":"human","id":"actor","event_id":"event","extra":{}},"extra":null}"#;
@@ -29,7 +29,7 @@ fn capture_preserves_raw_nested_shapes_and_extension_values() -> Result<()> {
     record.payload.title = "edited title".into();
     record.payload.parent_id = "parent".into();
     record.payload.content = "escaped \"quoted\" \\ line\nλ".repeat(100);
-    store.put_bound_record(&record)?;
+    store.put_record(&record)?;
     let bytes: Vec<u8> = store.connection.query_row(
         "SELECT local_payload FROM sync_outbox ORDER BY seq DESC LIMIT 1", [], |row| row.get(0),
     )?;
@@ -65,7 +65,8 @@ fn capture_preserves_raw_nested_shapes_and_extension_values() -> Result<()> {
 
 #[test]
 fn capture_obeys_codec_omissions_and_canonical_bytes() -> Result<()> {
-    let store = super::super::tests::fixture(Connection::open_in_memory()?)?;
+    let dir = tempfile::tempdir()?;
+    let store = super::super::tests::fixture(Connection::open(dir.path().join("canonical.db"))?)?;
     let mut record = LocalRecord {
         id: "minimal".into(), user: "route".into(), updated_at: "outer".into(),
         deleted: false, payload: serde_json::from_value(fixture())?,
@@ -77,7 +78,7 @@ fn capture_obeys_codec_omissions_and_canonical_bytes() -> Result<()> {
         if let Some(value) = extension {
             record.payload.unknown_fields.insert("opaque".into(), value);
         }
-        store.put_bound_record(&record)?;
+        store.put_record(&record)?;
         store.connection.execute(
             "UPDATE memories SET see_also='[ ]',source_refs='[ ]',extensions=?1 WHERE id='minimal'",
             [if record.payload.unknown_fields.is_empty() { "{ }" } else { "{ \"opaque\" : true }" }],

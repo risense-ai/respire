@@ -4,6 +4,7 @@
 use super::*;
 use super::super::{read, tests::store};
 use rusqlite::Connection;
+use anyhow::Context;
 use serde_json::{json, Value};
 
 
@@ -14,7 +15,18 @@ pub(super) fn fixture(db: Connection) -> Result<LocalStore> {
     store.connection.execute_batch(include_str!("../resident_schema.sql"))?;
     store.install_structured_source()?;
     store.install_structured_capture()?;
+    install_bound_scope(&store)?;
     Ok(store)
+}
+
+pub(super) fn install_bound_scope(store: &LocalStore) -> Result<()> {
+    let database = store.database_path().context("file-backed scope fixture required")?.canonicalize()?;
+    let root = database.parent().context("fixture parent required")?.to_path_buf();
+    let scope = crate::transport::local::store_scope::StoreScope {
+        installation: root.clone(), profile: root, database,
+        generation: "capture-fixture".into(), space: "capture".into(), owner: "routing".into(),
+    };
+    store.install_store_scope(&scope, Some("https://fixture.invalid"))
 }
 
 fn record() -> Result<LocalRecord> {
@@ -58,17 +70,17 @@ fn offline_snapshots_keep_parent_base_body_and_rollback_across_reopen() -> Resul
     let store = fixture(Connection::open(&path)?)?;
     let mut edit = record()?;
     let first = serde_json::to_value(&edit.payload)?;
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     let first_revision = store.memory_revision()?;
     store.connection.execute("INSERT INTO sync_base VALUES('entry',41)", [])?;
     edit.payload.content.pop();
     edit.payload.content.push('B');
     let second = serde_json::to_value(&edit.payload)?;
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     assert_ne!(store.memory_revision()?, first_revision);
     store.connection.execute("UPDATE sync_base SET rev=42", [])?;
     edit.deleted = true;
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     store.connection.execute("UPDATE memories SET recall_count=1", [])?;
     let versions = snapshots(&store)?;
     assert_eq!(versions.len(), 3);
@@ -88,7 +100,7 @@ fn offline_snapshots_keep_parent_base_body_and_rollback_across_reopen() -> Resul
     )?;
     edit.deleted = false;
     edit.payload.content = "retry".into();
-    assert!(store.put_bound_record(&edit).unwrap_err().to_string().contains("injected capture failure"));
+    assert!(store.put_record(&edit).unwrap_err().to_string().contains("injected capture failure"));
     assert_eq!(store.memory_revision()?, revision);
     assert_eq!(store.witness_verify()?.count, witness.count);
     assert_eq!(store.witness_verify()?.head, witness.head);
@@ -104,7 +116,7 @@ fn offline_snapshots_keep_parent_base_body_and_rollback_across_reopen() -> Resul
     let head = read(&store.connection, "entry")?.unwrap();
     assert!(head.deleted);
     assert_eq!(serde_json::to_value(head.payload)?, second);
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     let retry = snapshots(&store)?;
     assert_eq!(retry.len(), 4);
     assert_eq!(retry[3][2], ids[2]);
@@ -114,9 +126,10 @@ fn offline_snapshots_keep_parent_base_body_and_rollback_across_reopen() -> Resul
 
 #[test]
 fn capture_guards_reject_legacy_writes_mutation_and_discard() -> Result<()> {
-    let store = fixture(Connection::open_in_memory()?)?;
+    let dir = tempfile::tempdir()?;
+    let store = fixture(Connection::open(dir.path().join("capture.db"))?)?;
     let edit = record()?;
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     let original = snapshots(&store)?;
     for sql in [
         "UPDATE sync_outbox SET op_id='replacement'",
@@ -165,7 +178,8 @@ fn missing_structured_columns_block_capture_installation_before_ddl() -> Result<
 
 #[test]
 fn legacy_backfill_skips_structured_heads_and_maintenance_retains_unsealed_parent() -> Result<()> {
-    let store = store(Connection::open_in_memory()?)?;
+    let dir = tempfile::tempdir()?;
+    let store = store(Connection::open(dir.path().join("legacy.db"))?)?;
     store.connection.execute(
         "INSERT INTO memories(id,user,updated_at,ciphertext,nonce) VALUES('entry','routing','outer','old','iv')", [],
     )?;
@@ -173,7 +187,8 @@ fn legacy_backfill_skips_structured_heads_and_maintenance_retains_unsealed_paren
     let edit = record()?;
     store.write_transaction(|| super::super::write(&store.connection, &edit, None))?;
     store.install_structured_capture()?;
-    store.put_bound_record(&edit)?;
+    install_bound_scope(&store)?;
+    store.put_record(&edit)?;
     store.connection.execute("UPDATE sync_outbox SET state='applied' WHERE op_id=?1", [&original.op_id])?;
     store.connection.execute_batch(
         "INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,updated_at,deleted,state)
