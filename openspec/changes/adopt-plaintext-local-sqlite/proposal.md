@@ -4,7 +4,7 @@ Users need to read, back up and move their own library without cloud credentials
 
 ## Authorization and audit
 
-Planning scope covers this OpenSpec change and the seven milestones, 52 issues and organization Project. Plan approval leaves implementation in Todo. Implementation, product qualification and deployment are separate decisions. The [task graph](tasks.md) records only necessary inputs and gives every step a measurable check and an independent audit. [Evidence rules](acceptance.md) apply across all phases.
+V2 authorizes small, independently reviewed Preview changes. The [task graph](tasks.md) joins cleanup and baseline verification before local integration. [Evidence rules](acceptance.md) govern acceptance. Rollout remains separate.
 
 ## What Changes
 
@@ -30,5 +30,3 @@ Existing behavior is documented in docs/subsystems at this baseline. Apply these
 Runtime protocol, crypto, storage, app, commands and startup own the change. CLI and Client2 consume capabilities via the Runtime contract and regenerated SDKs. Core continues to accept buffers and callbacks. Preserve existing profiles and credential formats. Exclude direct external SQL writes, new cloud endpoints, credential resets and new export formats.
 
 [Design](design.md) · [Migration](migration.md) · [Acceptance](acceptance.md) · [Work breakdown](tasks.md) · [Project](https://github.com/orgs/risense-ai/projects/5)
-
-This is a proposed transition. The checked-in behavior remains authoritative for shipped versions until the corresponding gates pass.
