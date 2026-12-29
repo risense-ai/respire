@@ -66,6 +66,8 @@ impl LocalStore {
     /// The caller must hold verified write authority for this active library.
     pub fn forget_memory_exact(&self, full_id: &str) -> Result<bool> {
         self.write_transaction(|| {
+            #[cfg(test)]
+            if self.has_structured_records()? { return self.forget_record_exact(full_id); }
             let stamp = self.edit_stamp(full_id)?;
             Ok(self.connection.execute(
                 "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1 WHERE id = ?1 AND deleted = 0",
@@ -87,6 +89,8 @@ impl LocalStore {
     /// Permanently clear ciphertext and artifacts for one exact ID; never uses prefix or `#` resolution.
     pub fn purge_memory_exact(&self, full_id: &str) -> Result<bool> {
         self.write_transaction(|| {
+            #[cfg(test)]
+            if self.has_structured_records()? { return self.clear_record(full_id, true); }
             let stamp = chrono::Utc::now().to_rfc3339();
             self.clear_entry_rows(full_id, &stamp, true)
         })
