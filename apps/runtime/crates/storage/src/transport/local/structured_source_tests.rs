@@ -40,7 +40,7 @@ fn tail_only_then_counter_and_receipt_across_verified_prefix() -> Result<()> {
     db.execute_batch(PROBE)?;
     let head = "\u{754c}".repeat(500);
     db.execute(
-        "INSERT INTO memories(id,content_head,content) VALUES('a',?1,?2)",
+        "INSERT INTO memories(id,content_head,content,ciphertext,nonce) VALUES('a',?1,?2,'source','nonce')",
         rusqlite::params![head, format!("{head}A")],
     )?;
     assert_eq!(counts(&store)?, (1, 2, 2));
