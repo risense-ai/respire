@@ -165,6 +165,17 @@ impl MemoryEngine {
         artifact: impl FnOnce() -> Result<Vec<u8>>,
     ) -> Result<StoredMemory> {
         validate_metadata(entry.kind.as_str(), &entry.metadata, &entry.unknown_fields)?;
+        Self::seal_payload(keys, entry, user, artifact)
+    }
+
+    /// Seal a captured local version, preserving extension values already held
+    /// by the authoritative store. Ordinary input validation stays on seal_with.
+    pub fn seal_sync_snapshot(keys: &SessionKeys, entry: &MemoryEntry, user: &str) -> Result<StoredMemory> {
+        Self::seal_payload(keys, entry, user, || Ok(Vec::new()))
+    }
+
+    fn seal_payload(keys: &SessionKeys, entry: &MemoryEntry, user: &str,
+        artifact: impl FnOnce() -> Result<Vec<u8>>) -> Result<StoredMemory> {
         // v2 payload: metadata and content encrypted as a whole (including parent_id — the causal parent travels with ciphertext so the tree restores across devices)
         let payload = PayloadV2 {
             supersedes: entry.supersedes.clone(),
@@ -340,6 +351,10 @@ impl MemoryEngine {
         let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let payload: PayloadV2 =
             serde_json::from_str(&payload_json).context("payload parse failed")?;
+        Self::entry_from_payload(stored, payload)
+    }
+
+    fn entry_from_payload(stored: &StoredMemory, payload: PayloadV2) -> Result<MemoryEntry> {
         Ok(MemoryEntry {
             supersedes: payload.supersedes,
             superseded_by: payload.superseded_by,
@@ -428,23 +443,33 @@ fn payload_kind(value: &str, memory_contract: u8) -> Result<Kind> {
 }
 
 pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()> {
+    hydrate_payload(keys, stored).map(|_| ())
+}
+
+/// Materialize the compatibility projection and complete entry with one decode.
+pub fn hydrate_entry(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<MemoryEntry> {
+    let payload = hydrate_payload(keys, stored)?;
+    MemoryEngine::entry_from_payload(stored, payload)
+}
+
+fn hydrate_payload(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<PayloadV2> {
     let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
     let payload: PayloadV2 = serde_json::from_str(&payload_json).context("payload parse failed")?;
     payload_kind(&payload.kind, payload.metadata.memory_contract)?;
-    stored.local_kind = payload.kind;
-    stored.local_tags = payload.tags;
-    stored.local_title = payload.title;
-    stored.local_project = payload.project;
-    stored.local_computer = payload.computer;
-    stored.local_parent_id = payload.parent_id;
-    stored.local_created_at = payload.created_at;
+    stored.local_kind = payload.kind.clone();
+    stored.local_tags = payload.tags.clone();
+    stored.local_title = payload.title.clone();
+    stored.local_project = payload.project.clone();
+    stored.local_computer = payload.computer.clone();
+    stored.local_parent_id = payload.parent_id.clone();
+    stored.local_created_at = payload.created_at.clone();
     stored.local_content_head = payload.content.chars().take(500).collect();
     // True importance lives in the payload — previously missed on hydrate, a cross-library pull wiped the index column to empty (956 rows)
-    stored.local_importance = payload.importance;
-    stored.local_device = payload.device;
-    stored.local_modified_by = payload.modified_by;
-    stored.local_meta = payload.metadata;
-    Ok(())
+    stored.local_importance = payload.importance.clone();
+    stored.local_device = payload.device.clone();
+    stored.local_modified_by = payload.modified_by.clone();
+    stored.local_meta = payload.metadata.clone();
+    Ok(payload)
 }
 
 pub fn snapshots(keys: &SessionKeys, stored: &[StoredMemory]) -> Result<Vec<respire_core_sdk::Snapshot>> {

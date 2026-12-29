@@ -177,7 +177,8 @@ pub fn witness_checkpoint_file(path: &std::path::Path) -> Result<Option<WitnessR
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(std::time::Duration::from_secs(2))?;
-    let store = LocalStore { connection };
+    // This temporary reader only verifies the format-independent witness chain.
+    let store = LocalStore { connection, plaintext: false };
     let transaction = store.connection.unchecked_transaction()?;
     let present: bool = store.connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='witness_log')",

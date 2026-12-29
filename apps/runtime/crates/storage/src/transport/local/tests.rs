@@ -357,7 +357,7 @@
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         assert_eq!(metadata, (0, "[]".to_owned(), None));
-        let store = LocalStore { connection };
+        let store = LocalStore { connection, plaintext: false };
         assert!(!store.has_memory_metadata()?);
         assert!(!store.memory_metadata_v1_enabled()?);
         for assignment in [

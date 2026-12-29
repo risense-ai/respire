@@ -1,7 +1,8 @@
 //! Durable outgoing versions and atomic incoming pages.
 use super::LocalStore;
 use crate::transport::protocol::*;
-use crate::{hydrate_local, SessionKeys, StoredMemory};
+use crate::{MemoryEntry, MemoryEngine, SessionKeys, StoredMemory};
+use crate::memory::engine::hydrate_entry;
 use anyhow::{bail, Result};
 use rusqlite::{params, Transaction, TransactionBehavior};
 
@@ -24,9 +25,22 @@ impl LocalStore {
     /// A transport conflict receipt is not permission to discard a confirmed
     /// diary working copy. Keep distinct live diary branches visible until an
     /// explicit resolution; the canonical head and conflict bytes remain intact.
-    pub(super) fn protects_diary_working_copy(&self, incoming: &StoredMemory) -> Result<bool> {
+    pub(super) fn protects_diary_working_copy(&self, incoming: &StoredMemory, entry: Option<&MemoryEntry>) -> Result<bool> {
         if incoming.deleted || incoming.local_importance != "trivial" {
             return Ok(false);
+        }
+        if self.plaintext {
+            let protected: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memories m JOIN sync_outbox o ON o.id=m.id
+                 AND o.local_version=m.local_version WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
+                 AND o.state='conflict_saved' AND NOT EXISTS(SELECT 1 FROM sync_inbox i
+                 JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
+                 WHERE i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch') AND i.op_id=o.op_id))",
+                [&incoming.id], |r| r.get(0))?;
+            if !protected { return Ok(false); }
+            let (current, _) = self.entry(&incoming.id)?
+                .ok_or_else(|| anyhow::anyhow!("protected diary entry is missing"))?;
+            return Ok(entry.map(serde_json::to_value).transpose()? != Some(serde_json::to_value(current)?));
         }
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
@@ -46,7 +60,7 @@ impl LocalStore {
 
     /// Read a bounded immutable batch; the same op_id always carries the same bytes.
     pub fn outgoing(&self) -> Result<Vec<Operation>> {
-        self.outgoing_through(i64::MAX)
+        self.outgoing_through(i64::MAX, None)
     }
 
     /// Move the current remote state out of the transport history before reclaiming it.
@@ -96,20 +110,27 @@ impl LocalStore {
     /// Reclaim completed payloads, keeping immutable unconfirmed operations and their dependencies.
     fn prune_sync_history(&self) -> Result<usize> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let retained_diary = if self.plaintext {
+            " AND NOT EXISTS(SELECT 1 FROM memories m WHERE m.id=o.id AND m.deleted=0
+                AND m.importance='trivial' AND m.local_version=o.local_version
+                AND NOT EXISTS(SELECT 1 FROM sync_inbox i JOIN sync_resolutions r
+                    ON r.epoch=i.epoch AND r.conflict_rev=i.rev WHERE i.op_id=o.op_id))"
+        } else { "" };
+        let same_version = if self.plaintext { "m.local_version=o.local_version" }
+            else { "m.ciphertext=o.ciphertext AND m.nonce=o.nonce AND m.updated_at=o.updated_at AND m.deleted=o.deleted" };
         let outgoing = self.connection.execute(
-            "DELETE FROM sync_outbox WHERE seq IN (
+            &format!("DELETE FROM sync_outbox WHERE seq IN (
                 SELECT o.seq FROM sync_outbox o WHERE
                 (o.state='applied' OR o.state LIKE 'rebased:%'
                     OR (o.state='conflict_saved' AND EXISTS(
-                        SELECT 1 FROM sync_inbox i WHERE i.op_id=o.op_id))
+                        SELECT 1 FROM sync_inbox i WHERE i.op_id=o.op_id){retained_diary})
                     OR (o.state='legacy' AND EXISTS(
-                        SELECT 1 FROM memories m WHERE m.id=o.id AND m.ciphertext=o.ciphertext
-                        AND m.nonce=o.nonce AND m.updated_at=o.updated_at AND m.deleted=o.deleted)))
+                        SELECT 1 FROM memories m WHERE m.id=o.id AND {same_version})))
                 AND NOT EXISTS(SELECT 1 FROM sync_outbox c
                     WHERE c.state='pending' AND c.parent_op_id=o.op_id)
                 AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox r WHERE r.restore_op_id=o.op_id)
                 LIMIT 1000
-            )",
+            )"),
             [],
         )?;
         let incoming = self.connection.execute(
@@ -192,10 +213,14 @@ impl LocalStore {
         )?)
     }
 
-    pub fn outgoing_through(&self, boundary: i64) -> Result<Vec<Operation>> {
-        let mut stmt=self.connection.prepare("SELECT op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted FROM sync_outbox WHERE state='pending' AND seq<=?2 ORDER BY seq LIMIT ?1")?;
+    pub fn outgoing_through(&self, boundary: i64, keys: Option<&SessionKeys>) -> Result<Vec<Operation>> {
+        let tx = self.plaintext.then(|| Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)).transpose()?;
+        let snapshot = if self.plaintext {
+            ",CASE WHEN ciphertext='' AND nonce='' THEN entry END,CASE WHEN ciphertext='' AND nonce='' THEN extras END"
+        } else { ",NULL,NULL" };
+        let mut stmt=self.connection.prepare(&format!("SELECT op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted{snapshot} FROM sync_outbox WHERE state='pending' AND seq<=?2 ORDER BY seq LIMIT ?1"))?;
         let rows = stmt.query_map([PUSH_ITEMS as i64, boundary], |r| {
-            Ok(Operation {
+            Ok((Operation {
                 op_id: r.get(0)?,
                 base_rev: r.get(2)?,
                 parent_op_id: r.get(3)?,
@@ -209,12 +234,26 @@ impl LocalStore {
                     deleted: r.get::<_, i64>(9)? != 0,
                     ..StoredMemory::new_pending(String::new(), String::new())
                 },
-            })
+            }, r.get::<_,Option<String>>(10)?, r.get::<_,Option<String>>(11)?))
         })?;
         let mut batch = Vec::new();
         let mut bytes = 256;
         for row in rows {
-            let op = row?;
+            let (mut op, snapshot, extras) = row?;
+            if self.plaintext && !op.blob.deleted && op.blob.ciphertext.is_empty() && snapshot.is_none() {
+                bail!("queued version has neither sealed ciphertext nor a complete entry: {}", op.blob.id);
+            }
+            if let Some(snapshot) = snapshot {
+                let keys = keys.ok_or_else(|| anyhow::anyhow!("cloud keys are required to seal queued versions"))?;
+                let entry = super::entries::decode_entry(&snapshot,
+                    extras.as_deref().ok_or_else(|| anyhow::anyhow!("queued extension values missing"))?)?;
+                let mut sealed = MemoryEngine::seal_sync_snapshot(keys, &entry, &op.blob.user)?;
+                sealed.updated_at = op.blob.updated_at.clone();
+                sealed.deleted = op.blob.deleted;
+                self.connection.execute("UPDATE sync_outbox SET ciphertext=?2,nonce=?3 WHERE op_id=?1 AND ciphertext='' AND nonce=''",
+                    params![op.op_id,sealed.ciphertext,sealed.nonce])?;
+                op.blob = sealed;
+            }
             let size = serde_json::to_vec(&op)?.len() + 1;
             if !batch.is_empty() && bytes + size > BATCH_BYTES {
                 break;
@@ -228,6 +267,7 @@ impl LocalStore {
             bytes += size;
             batch.push(op);
         }
+        if let Some(tx) = tx { tx.commit()?; }
         Ok(batch)
     }
 
@@ -279,18 +319,50 @@ impl LocalStore {
             {
                 bail!("sync ack does not match operations");
             }
-            self.connection.execute(
-                "UPDATE sync_outbox SET state=?2 WHERE op_id=?1 AND state='pending'",
-                params![op.op_id, if legacy { "legacy" } else { r.status.as_str() }],
+            let changed = self.connection.execute(
+                "UPDATE sync_outbox SET state=?2 WHERE op_id=?1 AND state='pending'
+                 AND id=?3 AND user=?4 AND ciphertext=?5 AND nonce=?6 AND updated_at=?7 AND deleted=?8",
+                params![op.op_id, if legacy { "legacy" } else { r.status.as_str() },op.blob.id,
+                    op.blob.user,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,op.blob.deleted],
             )?;
-            self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1 AND ciphertext=?2 AND nonce=?3 AND updated_at=?4 AND deleted=?5",
-                params![op.blob.id,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,i64::from(op.blob.deleted)])?;
+            if changed == 0 { continue; }
+            if self.plaintext {
+                self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1
+                    AND local_version=(SELECT local_version FROM sync_outbox WHERE op_id=?2)", params![op.blob.id,op.op_id])?;
+            } else {
+                self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1 AND ciphertext=?2 AND nonce=?3 AND updated_at=?4 AND deleted=?5",
+                    params![op.blob.id,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,i64::from(op.blob.deleted)])?;
+            }
             if r.status == "applied" {
                 applied += 1;
             }
         }
         tx.commit()?;
         Ok(applied)
+    }
+
+    /// Decode once for both the compatibility projection and complete local row.
+    pub(super) fn decode_wire(&self, keys: &SessionKeys, memory: &mut StoredMemory) -> Result<Option<MemoryEntry>> {
+        if self.plaintext {
+            return Self::decode_wire_entry(keys, memory).map(Some);
+        }
+        if !(memory.deleted && memory.ciphertext.is_empty()) {
+            crate::hydrate_local(keys, memory)?;
+        }
+        Ok(None)
+    }
+
+    pub(super) fn decode_wire_entry(keys: &SessionKeys, memory: &mut StoredMemory) -> Result<MemoryEntry> {
+        if memory.deleted && memory.ciphertext.is_empty() {
+            memory.local_kind = "context".into();
+            memory.local_tags = "[]".into();
+            return Ok(serde_json::from_value(serde_json::json!({"id":memory.id,"kind":"Context",
+                    "tags":[],"title":"","content":"","user":"","computer":"","project":"",
+                    "created_at":"","updated_at":"","emotion":-1.0,"parent_id":""}))?);
+        }
+        let entry = hydrate_entry(keys, memory)?;
+        memory.local_tags = serde_json::to_string(&entry.tags)?;
+        Ok(entry)
     }
 
     /// Raw ciphertext and cursor commit together, even if local keys cannot decode it.
@@ -321,13 +393,13 @@ impl LocalStore {
             let mut b = change.blob.clone();
             // Vectors are device-local derived state, not a legacy encrypted cache.
             b.embedding_enc.clear();
-            let error = if b.deleted && b.ciphertext.is_empty() {
-                String::new()
-            } else {
-                hydrate_local(keys, &mut b)
-                    .err()
-                    .map(|e| e.to_string())
-                    .unwrap_or_default()
+            let decoded = self.decode_wire(keys, &mut b).and_then(|entry| {
+                b.local_meta.validate()?;
+                Ok(entry)
+            });
+            let (entry, error) = match decoded {
+                Ok(entry) => (entry, String::new()),
+                Err(error) => (None, error.to_string()),
             };
             self.connection.execute("INSERT INTO sync_inbox(epoch,rev,id,status,op_id,wire,decode_error) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(epoch,rev) DO UPDATE SET decode_error=excluded.decode_error",
                 params![page.epoch,change.rev,b.id,change.status,change.op_id,wire,error])?;
@@ -338,8 +410,8 @@ impl LocalStore {
                     [&b.id],
                     |r| r.get(0),
                 )?;
-                if !pending && error.is_empty() && !self.protects_diary_working_copy(&b)? {
-                    self.put_inner_policy(&b, false, true)?;
+                if !pending && error.is_empty() && !self.protects_diary_working_copy(&b, entry.as_ref())? {
+                    self.put_record_policy(&b, false, true, entry.as_ref())?;
                     self.connection.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![b.id,change.rev])?;
                 }
             }
@@ -400,17 +472,15 @@ impl LocalStore {
                 continue;
             }
             let mut b: StoredMemory = serde_json::from_str(&wire)?;
-            let unchanged:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND ciphertext=?2 AND updated_at=?3 AND deleted=?4)",
+            let unchanged:bool= !self.plaintext && self.connection.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND ciphertext=?2 AND updated_at=?3 AND deleted=?4)",
                 params![b.id,b.ciphertext,b.updated_at,i64::from(b.deleted)],|r|r.get(0))?;
             if !unchanged {
                 b.embedding_enc.clear();
-                if !(b.deleted && b.ciphertext.is_empty()) {
-                    hydrate_local(keys, &mut b)?;
-                }
-                if self.protects_diary_working_copy(&b)? {
+                let entry = self.decode_wire(keys, &mut b)?;
+                if self.protects_diary_working_copy(&b, entry.as_ref())? {
                     continue;
                 }
-                self.put_inner_policy(&b, false, true)?;
+                self.put_record_policy(&b, false, true, entry.as_ref())?;
             }
             self.connection.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![b.id,rev])?;
         }
@@ -479,15 +549,20 @@ impl LocalStore {
             "UPDATE sync_outbox SET state=?1 WHERE state='pending'",
             [&archived],
         )?;
-        self.connection.execute("INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,embedding_enc,updated_at,deleted)
-            SELECT lower(hex(randomblob(16))),id,user,ciphertext,nonce,embedding_enc,updated_at,deleted
-            FROM sync_outbox WHERE state=?1 ORDER BY seq",[&archived])?;
+        let captured = if self.plaintext { ",local_version,entry,extras" } else { "" };
+        self.connection.execute(&format!("INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,embedding_enc,updated_at,deleted{captured})
+            SELECT lower(hex(randomblob(16))),id,user,ciphertext,nonce,embedding_enc,updated_at,deleted{captured}
+            FROM sync_outbox WHERE state=?1 ORDER BY seq"),[&archived])?;
         self.connection.execute("UPDATE sync_outbox AS c SET parent_op_id=(SELECT p.op_id FROM sync_outbox p WHERE p.state='pending' AND p.id=c.id AND p.seq<c.seq ORDER BY p.seq DESC LIMIT 1) WHERE c.state='pending'",[])?;
         Ok(())
     }
 }
 
 mod history;
+
+#[cfg(test)]
+#[path = "sync/plaintext_tests.rs"]
+mod plaintext_tests;
 
 #[cfg(test)]
 #[path = "sync/tests.rs"]

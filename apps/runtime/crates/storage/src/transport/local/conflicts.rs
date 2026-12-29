@@ -318,8 +318,8 @@ impl LocalStore {
             }
             let mut inspected = current.clone();
             let preserved_diary = if !recovery && !current.deleted {
-                crate::hydrate_local(keys, &mut inspected)?;
-                self.protects_diary_working_copy(&inspected)?
+                let entry = self.decode_wire(keys, &mut inspected)?;
+                self.protects_diary_working_copy(&inspected, entry.as_ref())?
             } else {
                 false
             };
@@ -341,16 +341,24 @@ impl LocalStore {
                 candidate
             };
             let deleted = selected.deleted && action == "take_incoming";
-            if selected.ciphertext.is_empty() {
-                if !deleted {
-                    bail!("this version has no mergeable content");
-                }
+            if selected.ciphertext.is_empty() && !deleted {
+                bail!("this version has no mergeable content");
+            }
+            let entry = if self.plaintext {
+                let mut entry = Self::decode_wire_entry(keys, &mut selected)?;
+                if let Some(content) = content { entry.content = content.to_owned(); }
+                entry.updated_at = stamp.clone();
+                selected = Self::entry_projection(&entry, &selected.user, &stamp, deleted)?;
+                Some(entry)
+            } else if selected.ciphertext.is_empty() {
                 selected.updated_at = stamp;
+                None
             } else {
                 MemoryEngine::prepare_resolution(keys, &mut selected, &stamp, content)?;
-            }
+                None
+            };
             selected.deleted = deleted;
-            if !self.put_inner(&selected, true)? {
+            if !self.put_record_policy(&selected, true, false, entry.as_ref())? {
                 bail!("resolution version was not written");
             }
             self.track_restoration(epoch, rev, &selected.id, action)?;
