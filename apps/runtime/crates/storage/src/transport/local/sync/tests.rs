@@ -1,3 +1,6 @@
+#[path = "edit_identity.rs"]
+mod edit_identity;
+
     use super::*;
     use crate::transport::MemoryTransport;
 

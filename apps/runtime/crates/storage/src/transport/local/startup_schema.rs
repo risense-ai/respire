@@ -46,7 +46,7 @@ fn catalog(db: &Connection) -> Result<Shape> {
     })
 }
 
-fn all_steps(db: &Connection) -> Result<()> {
+pub(super) fn all_steps(db: &Connection) -> Result<()> {
     schema::apply_schema_steps(db)?;
     db.execute_batch(include_str!("sync_schema.sql"))?;
     db.execute_batch(include_str!("resident_schema.sql"))?;

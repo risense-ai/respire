@@ -9,7 +9,6 @@ const OLD: &str = "2020-01-01T00:00:00.000Z";
 fn setup(store: &LocalStore) -> Result<()> {
     store.install_memory_receipt_index()?;
     let tx = store.connection.unchecked_transaction()?;
-    super::super::schema::add_memory_entries_view(&tx)?;
     // Candidate due index only; no production DDL or unrelated link/title indexes.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS memory_expiry ON memories(julianday(updated_at)) WHERE deleted=1 AND content IS NOT NULL AND dirty=0;")?;
     tx.commit()?;

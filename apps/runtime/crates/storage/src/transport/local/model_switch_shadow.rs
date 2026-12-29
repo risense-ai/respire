@@ -1,9 +1,10 @@
 use super::catalog::MEMORY_SELECT;
+use super::diagnostics::read_meta;
 use super::retrieval::write_active_selection;
 use super::{LocalStore, StoredMemory};
 use anyhow::{ensure, Context, Result};
 use respire_core_sdk::profiles::Selection;
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 pub struct ModelSwitchArtifact<'a> {
     pub id: &'a str,
@@ -23,14 +24,8 @@ fn validate_inline_artifact(opaque: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn meta(connection: &Connection, key: &str) -> Result<Option<String>> {
-    Ok(connection
-        .query_row("SELECT value FROM meta WHERE key=?1", [key], |row| row.get(0))
-        .optional()?)
-}
-
 fn pending_task_id(connection: &Connection) -> Result<String> {
-    let raw = meta(connection, "embedding_pending_task_v1")?
+    let raw = read_meta(connection, "embedding_pending_task_v1")?
         .context("model build admission is unavailable")?;
     let task: serde_json::Value = serde_json::from_str(&raw)?;
     let raw = task["id"]
@@ -40,7 +35,7 @@ fn pending_task_id(connection: &Connection) -> Result<String> {
 }
 
 fn pending_target(connection: &Connection) -> Result<String> {
-    let wire = meta(connection, "embedding_pending_selection_v1")?
+    let wire = read_meta(connection, "embedding_pending_selection_v1")?
         .context("model build target is unavailable")?;
     let target: Selection = serde_json::from_str(&wire)?;
     ensure!(

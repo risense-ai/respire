@@ -2,7 +2,7 @@
 //! or an external trust anchor. SQLite triggers share the source transaction.
 use super::LocalStore;
 use anyhow::Result;
-use rusqlite::{functions::FunctionFlags, Connection, OptionalExtension};
+use rusqlite::{functions::FunctionFlags, Connection};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
@@ -105,16 +105,8 @@ impl LocalStore {
             .is_autocommit()
             .then(|| self.connection.unchecked_transaction())
             .transpose()?;
-        let library: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT value FROM meta WHERE key='witness_library_id_v1'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let library =
-            library.ok_or_else(|| anyhow::anyhow!("witness schema is not initialized"))?;
+        let library = self.meta_get("witness_library_id_v1")?
+            .ok_or_else(|| anyhow::anyhow!("witness schema is not initialized"))?;
         let mut statement=self.connection.prepare("SELECT schema_version,library_id,seq,ts,action,entry_id,previous_entry_id,before_digest,after_digest,prev,hash FROM witness_log ORDER BY seq")?;
         let mut rows = statement.query([])?;
         let mut report = WitnessReport {

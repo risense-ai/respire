@@ -1,5 +1,15 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "meta_tests.rs"]
+mod meta_tests;
+
+pub(super) fn read_meta(db: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(db.prepare_cached("SELECT value FROM meta WHERE key=?1")?
+        .query_row([key], |row| row.get(0))
+        .optional()?)
+}
+
 impl LocalStore {
     /// Query log: each recall writes one candidate row (including empty — empty is a search negative, DPO material).
     /// Note: this records the candidate set, not hits — a hit is a model mark --good, see mark_verdict.
@@ -325,13 +335,12 @@ impl LocalStore {
         anyhow::ensure!(value=="ok","runtime library integrity check failed");Ok(())
     }
     pub fn snapshot_quarantine_id(&self)->Result<Option<String>> {
-        let value:Option<String>=self.connection.query_row("SELECT value FROM meta WHERE key='snapshot_sync_quarantine_v1'",[],|row|row.get(0)).optional()?;
+        let value = self.meta_get("snapshot_sync_quarantine_v1")?;
         value.map(|value|{let parsed:serde_json::Value=serde_json::from_str(&value)?;
             parsed["snapshot"].as_str().map(str::to_owned).ok_or_else(||anyhow::anyhow!("invalid snapshot quarantine identity"))}).transpose()
     }
 
-    /// Unlike legacy best-effort meta lookups, this safety gate propagates every
-    /// SQLite error; unavailable quarantine metadata must never enable sync.
+    /// The presence of a quarantine row blocks sync even if its identity is malformed.
     pub fn ensure_snapshot_sync_allowed(&self) -> Result<()> {
         let quarantined: bool = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM meta WHERE key='snapshot_sync_quarantine_v1')",
@@ -345,11 +354,7 @@ impl LocalStore {
     /// Missing is disabled; malformed values and database failures are errors.
     /// Enabling requires the external writer-upgrade and backup gates.
     pub fn memory_metadata_v1_enabled(&self) -> Result<bool> {
-        let value: Option<String> = self.connection.query_row(
-            "SELECT value FROM meta WHERE key = 'memory_metadata_v1_enabled'",
-            [],
-            |row| row.get(0),
-        ).optional()?;
+        let value = self.meta_get("memory_metadata_v1_enabled")?;
         match value.as_deref() {
             None | Some("0") => Ok(false),
             Some("1") => Ok(true),
@@ -362,16 +367,9 @@ impl LocalStore {
         has_memory_metadata(&self.connection)
     }
 
-    /// meta read/write (sync cursor etc.).
+    /// Only an absent key returns None. An unreadable value must never enable a default.
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
-            .ok())
+        read_meta(&self.connection, key)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
