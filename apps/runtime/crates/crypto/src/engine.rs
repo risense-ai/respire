@@ -171,11 +171,24 @@ impl MemoryEngine {
 
     /// Seal the raw business fields before handing a version to transport.
     pub fn seal_record(keys: &SessionKeys, record: LocalRecord) -> Result<StoredMemory> {
+        let json = serde_json::to_string(&record.payload).context("payload serialize failed")?;
+        Self::seal_record_json(keys, record, &json)
+    }
+
+    /// Seal an immutable captured payload without normalizing nested JSON. The
+    /// routing remains outside the ciphertext. Business fields undergo exactly
+    /// the same outbound validation as new writes, before one encryption pass.
+    pub fn seal_captured(keys: &SessionKeys, id: String, user: String,
+        updated_at: String, deleted: bool, json: &str) -> Result<StoredMemory> {
+        let payload = serde_json::from_str(json).map_err(|_| anyhow::anyhow!("payload parse failed"))?;
+        Self::seal_record_json(keys, LocalRecord { id, user, updated_at, deleted, payload }, json)
+    }
+
+    fn seal_record_json(keys: &SessionKeys, record: LocalRecord, json: &str) -> Result<StoredMemory> {
         let payload = record.payload;
         validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
-        let json = serde_json::to_string(&payload).context("payload serialize failed")?;
         let mut stored = StoredMemory::new_pending(record.id, record.user);
-        (stored.nonce, stored.ciphertext) = keys.encrypt_content(&json)?;
+        (stored.nonce, stored.ciphertext) = keys.encrypt_content(json)?;
         stored.updated_at = record.updated_at;
         stored.deleted = record.deleted;
         project_payload(&mut stored, payload);

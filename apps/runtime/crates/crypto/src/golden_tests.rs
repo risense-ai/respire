@@ -132,3 +132,37 @@ fn golden_vaults_domains_auth_and_ciphertexts() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn captured_json_keeps_raw_bytes_and_existing_wire_fields() -> Result<()> {
+    let raw=r#"{ "kind":" Context ", "title":"raw", "tags":"a, b", "content":"body\u03bb",
+        "user":"author", "computer":"host", "project":"project", "created_at":"created",
+        "updated_at":"inner", "see_also":[ "z", "a", "z" ] }"#;
+    for (keys,marked) in [(SessionKeys::from_legacy_urk([31;32])?,false),(SessionKeys::from_urk([31;32])?,true)] {
+        let stored=crate::MemoryEngine::seal_captured(&keys,"id".into(),"route".into(),"outer".into(),true,raw)?;
+        assert_eq!(stored.ciphertext.starts_with(RSRS_PREFIX),marked);
+        assert_eq!(keys.decrypt_content(&stored.ciphertext,&stored.nonce)?.as_bytes(),raw.as_bytes());
+        assert_eq!(serde_json::to_value(&stored)?,serde_json::json!({
+            "id":"id","user":"route","updated_at":"outer","deleted":true,
+            "ciphertext":stored.ciphertext,"nonce":stored.nonce,"embedding_enc":""
+        }));
+        let opened=crate::MemoryEngine::open(&keys,&stored)?;
+        assert_eq!(opened.user,"author");assert_eq!(opened.updated_at,"inner");
+        assert_eq!(opened.see_also,vec!["z","a","z"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn captured_json_validation_and_parse_errors_do_not_publish_a_version() -> Result<()> {
+    let keys=SessionKeys::from_urk([37;32])?;
+    let seal=|json:&str|crate::MemoryEngine::seal_captured(&keys,"id".into(),"route".into(),"outer".into(),false,json);
+    let malformed="private-body-never-in-error";
+    let error=seal(malformed).unwrap_err();
+    assert_eq!(format!("{error:#}"),"payload parse failed");
+    assert!(!format!("{error:#}").contains(malformed));
+    let invalid=r#"{"kind":"unknown","title":"raw","tags":"","content":"body","user":"author",
+        "computer":"host","project":"project","created_at":"created","updated_at":"inner"}"#;
+    assert!(seal(invalid).unwrap_err().to_string().contains("unsupported_metadata"));
+    Ok(())
+}
