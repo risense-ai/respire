@@ -44,3 +44,22 @@ same plaintext in an actual historical memory record under the matching
 synthetic key/domain, because the vector ciphertext by itself is a raw string.
 This is an ID-based read, not vector-ranked recall or native OS credential
 store coverage. It does not exercise other platforms.
+
+## Published old client and plaintext-store sync (Windows)
+
+Set `RSRS_TEST_OLD_RUNTIME` to the authentic published `v1.0.21-dev.17`
+Windows executable and `CARGO_TARGET_DIR` to the task's shared target directory.
+Run `cargo test --locked --manifest-path apps/runtime/Cargo.toml -p respire_app
+--lib released_old_client_roundtrips_production_plaintext_sync -- --ignored --nocapture`.
+The Node fixture pins executable SHA-256
+`ce42f64781e736759bcb23860979a3e8bcec997514c24e2907d3ddc206f13c8a`.
+It copies the frozen empty old database into a disposable profile and uses only
+public synthetic Vault v4 factors. Production `sync_all` supplies the new-client
+payload. The real old Runtime executes `sync`, `show`, `promote`, and `sync`;
+the new client receives the old client's resealed relationship edit. All four
+V1/V2 and marked/unmarked combinations check plaintext absence on captured cloud
+requests and preserve body, title, tags, project, and author. Contract-1 metadata
+uses the separate controlled-writer tests; old-client tests retain contract 0.
+The loopback server only delivers scripted wire records and records requests.
+This is not service conflict arbitration, model-dependent body editing, recall,
+native credential storage, or cross-platform qualification.

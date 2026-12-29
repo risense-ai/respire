@@ -51,7 +51,7 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Restore retained ciphertext as a new edit without loading the embedding model.
+    /// Restore a retained version as a new edit without loading the embedding model.
     pub fn restore_sync_version(
         &self,
         keys: &SessionKeys,
@@ -60,6 +60,11 @@ impl LocalStore {
         epoch: Option<&str>,
     ) -> Result<String> {
         use rusqlite::OptionalExtension;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let captured: Option<(String, String)> = if self.plaintext {
+            self.connection.query_row("SELECT entry,extras FROM sync_outbox WHERE op_id=?1 AND entry IS NOT NULL",
+                [op_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+        } else { None };
         let wire = if let Some(op) = op_id {
             let tuple=self.connection.query_row("SELECT id,user,ciphertext,nonce,updated_at,deleted FROM sync_outbox WHERE op_id=?1
                 UNION ALL SELECT id,json_extract(wire,'$.user'),json_extract(wire,'$.ciphertext'),json_extract(wire,'$.nonce'),
@@ -98,13 +103,24 @@ impl LocalStore {
             bail!("--op-id or --rev required");
         };
         let mut b: StoredMemory = serde_json::from_str(&wire)?;
-        if b.ciphertext.is_empty() {
+        if b.ciphertext.is_empty() && captured.is_none() {
             bail!("this version has no restorable content");
         }
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let stamp = self.edit_stamp(&b.id)?;
-        crate::MemoryEngine::restore_version(keys, &mut b, &stamp)?;
-        if !self.put_inner(&b, true)? {
+        let wrote = if self.plaintext {
+            let mut entry = if let Some((known, extras)) = captured {
+                super::super::entries::decode_entry(&known, &extras)?
+            } else {
+                Self::decode_wire_entry(keys, &mut b)?
+            };
+            entry.updated_at = stamp.clone();
+            b = Self::entry_projection(&entry, &b.user, &stamp, false)?;
+            self.put_record_policy(&b, true, true, Some(&entry))?
+        } else {
+            crate::MemoryEngine::restore_version(keys, &mut b, &stamp)?;
+            self.put_inner(&b, true)?
+        };
+        if !wrote {
             bail!("restored version was not written");
         }
         if let (Some(epoch), Some(rev)) = (epoch, rev) {
@@ -131,10 +147,8 @@ impl LocalStore {
         let mut changed = 0;
         for mut b in blobs {
             b.embedding_enc.clear();
-            if !(b.deleted && b.ciphertext.is_empty()) {
-                hydrate_local(keys, &mut b)?;
-            }
-            if self.put_synced(&b)? {
+            let entry = self.decode_wire(keys, &mut b)?;
+            if self.put_record_policy(&b, false, false, entry.as_ref())? {
                 changed += 1;
             }
         }

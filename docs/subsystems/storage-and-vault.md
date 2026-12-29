@@ -37,12 +37,20 @@ from payload author and timestamp. The 500-character head is derived from the
 complete body. Unchanged saves preserve the version and clean state.
 
 This staged storage entry point does not convert legacy libraries. Ordinary
-product writers reject v2 until encrypted sync is adapted; read-only inspection
+product writers reject v2 until business callers use local entries; read-only inspection
 is supported. V2 reopen validates the schema and capture/version/witness trigger
 definitions before admitting writes. Missing or stale triggers require verified
 restore, with no automatic repair. `plaintext_tests` covers long Unicode data,
 snapshot chains, rollback, stale writers, staged admission and historical WAL
 preservation before conversion. Integrated upgrade belongs to the migration stage.
+
+For explicit v2 stores, outgoing selection seals each captured entry with the
+existing wire payload and persists its first ciphertext/nonce before sending.
+Retries reuse those bytes. Receipts match the sent operation and clear only its
+local version. Incoming V1/V2 payloads decode once into the shared row writer;
+V2 retains original wire and decode errors with the cursor. Restore, reset and
+conflict edits preserve snapshots without a second business writer. The store
+caches its admitted format rather than inspecting the schema per operation.
 
 Unlocking resolves the selected credential backend, validates the original
 factor against the Vault, and hands private material over the host control path.

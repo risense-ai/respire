@@ -106,6 +106,7 @@ pub struct SkillRunStats {
 
 pub struct LocalStore {
     connection: Connection,
+    plaintext: bool,
 }
 
 /// A local safety gate only; projections and history do not authenticate ciphertext.
@@ -154,6 +155,7 @@ impl LocalStore {
         }
         let mut store = Self {
             connection: startup_schema::open_format(path, || Ok(None), true)?,
+            plaintext: true,
         };
         status_snapshot::observe(&mut store.connection);
         invalidate_status_snapshot();
@@ -169,7 +171,7 @@ impl LocalStore {
                 .with_context(|| format!("failed to create data dir: {}", parent.display()))?;
             respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
         }
-        let mut store = Self { connection: startup_schema::open(path, initial_model)? };
+        let mut store = Self { connection: startup_schema::open(path, initial_model)?, plaintext: false };
         status_snapshot::observe(&mut store.connection);
         invalidate_status_snapshot();
         store.maintain_sync_storage()?;
@@ -209,7 +211,7 @@ impl LocalStore {
             .prepare("SELECT seq, op_id, state FROM sync_outbox LIMIT 0")
             .context("runtime library schema is not initialized")?;
         status_snapshot::observe(&mut connection);
-        Ok(Self { connection })
+        Ok(Self { connection, plaintext: false })
     }
 
     /// Benchmark an initialized library without migrations or database writes.
@@ -226,9 +228,9 @@ impl LocalStore {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ).with_context(|| format!("failed to open read-only memory db: {}", path.display()))?;
         connection.busy_timeout(timeout)?;
-        schema_version::require_supported(&connection)?;
+        let plaintext = schema_version::require_supported(&connection)? == schema_version::PLAINTEXT;
         witness::register_witness_functions(&connection)?;
-        Ok(Self { connection })
+        Ok(Self { connection, plaintext })
     }
 
     pub fn database_path(&self) -> Option<std::path::PathBuf> {

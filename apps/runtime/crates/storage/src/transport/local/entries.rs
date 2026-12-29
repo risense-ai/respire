@@ -15,6 +15,16 @@ impl LocalStore {
         let current: Option<i64> = self.connection.query_row(
             "SELECT local_version FROM memories WHERE id=?1", [&entry.id], |row| row.get(0)).optional()?;
         if current != expected_version { return Err(MemorySourceChanged.into()); }
+        let memory = Self::entry_projection(entry, owner, sync_stamp, deleted)?;
+        self.put_record_policy(&memory, true, true, Some(entry))?;
+        let version = self.connection.query_row("SELECT local_version FROM memories WHERE id=?1",
+            [&entry.id], |row| row.get(0))?;
+        tx.commit()?;
+        Ok(version)
+    }
+
+    pub(super) fn entry_projection(entry: &MemoryEntry, owner: &str, sync_stamp: &str,
+        deleted: bool) -> Result<StoredMemory> {
         let mut memory = StoredMemory::new_pending(entry.id.clone(), owner.to_owned());
         memory.updated_at = sync_stamp.to_owned();
         memory.deleted = deleted;
@@ -30,11 +40,7 @@ impl LocalStore {
         memory.local_device = entry.device.clone();
         memory.local_modified_by = entry.modified_by.clone();
         memory.local_meta = entry.metadata.clone();
-        self.put_record_policy(&memory, true, true, Some(entry))?;
-        let version = self.connection.query_row("SELECT local_version FROM memories WHERE id=?1",
-            [&entry.id], |row| row.get(0))?;
-        tx.commit()?;
-        Ok(version)
+        Ok(memory)
     }
 
     pub fn entry(&self, id: &str) -> Result<Option<(MemoryEntry, i64)>> {
@@ -43,11 +49,15 @@ impl LocalStore {
         let raw: Option<(String, String, i64)> = self.connection.query_row(&sql, [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
         raw.map(|(known, extras, version)| {
-            let mut entry: MemoryEntry = serde_json::from_str(&known)?;
-            entry.unknown_fields = serde_json::from_str(&extras)?;
-            Ok((entry, version))
+            Ok((decode_entry(&known, &extras)?, version))
         }).transpose()
     }
+}
+
+pub(super) fn decode_entry(known: &str, extras: &str) -> Result<MemoryEntry> {
+    let mut entry: MemoryEntry = serde_json::from_str(known)?;
+    entry.unknown_fields = serde_json::from_str(extras)?;
+    Ok(entry)
 }
 
 pub(super) fn validate_plaintext_schema(db: &Connection) -> Result<()> {

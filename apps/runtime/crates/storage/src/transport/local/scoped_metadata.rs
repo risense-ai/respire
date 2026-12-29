@@ -230,7 +230,7 @@ mod tests {
              INSERT INTO memories VALUES ('gone',1,'important'), ('diary',0,'trivial'),
                 ('regular',0,'normal'), ('removed',1,'normal');",
         )?;
-        let store = LocalStore { connection };
+        let store = LocalStore { connection, plaintext: false };
         assert!(!store.has_active_important_memory()?);
         assert_eq!(store.active_nontrivial_ids()?, ["regular"]);
         store.connection.execute("INSERT INTO memories VALUES ('live',0,'important')", [])?;
@@ -252,7 +252,7 @@ mod tests {
              INSERT INTO query_log VALUES (2,'second','[\"candidate\"]',
                  '[\"adopted\"]','[\"good\"]','[]');",
         )?;
-        let store = LocalStore { connection };
+        let store = LocalStore { connection, plaintext: false };
         let (page, totals) = store.scoped_query_log(1)?;
         assert_eq!(page.len(), 1);
         assert_eq!(
@@ -324,7 +324,7 @@ mod tests {
              INSERT INTO review_history VALUES (1,'entry','a','approve','first'),
                 (2,'other','b','approve','second'), (3,'entry','c','approve','third');",
         )?;
-        let store = LocalStore { connection };
+        let store = LocalStore { connection, plaintext: false };
         let page = store.scoped_review_history("entry", 1)?;
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].sequence, 3);

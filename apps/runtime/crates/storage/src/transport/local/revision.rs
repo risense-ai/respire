@@ -73,7 +73,7 @@ mod tests {
     fn initialized(connection: Connection) -> Result<LocalStore> {
         migrate(&connection)?;
         connection.execute_batch(include_str!("sync_schema.sql"))?;
-        let store = LocalStore { connection };
+        let store = LocalStore { connection, plaintext: false };
         store.initialize_sync_storage()?;
         Ok(store)
     }

@@ -15,6 +15,10 @@ use respire_app::transport::remote::RemoteTransport;
 use respire_app::SessionKeys;
 
 use crate::progress;
+
+#[cfg(test)]
+#[path = "sync_flow_tests.rs"]
+mod tests;
 // The worker face keeps its `rpc::` call spelling from the extraction source.
 use crate::rpc_worker as rpc;
 
