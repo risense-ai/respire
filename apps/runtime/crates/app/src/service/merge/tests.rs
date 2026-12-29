@@ -323,12 +323,14 @@
         assert_eq!(merged.see_also, ["missing-inherited-target"]);
         assert_eq!(app.store.all(false)?.len(), 2);
         assert_tree(&app.store)?;
-        seed(&app.store, &[("甲乙丙丁戊己庚辛-a", ""), ("甲乙丙丁戊己庚辛-b", "")])?;
-        let error = app.update("甲乙丙丁戊己庚辛", Some("ambiguous".into()), None, None, None)
+        let prefix = "\u{7532}\u{4e59}\u{4e19}\u{4e01}\u{620a}\u{5df1}\u{5e9a}\u{8f9b}";
+        let exact = format!("{prefix}-a");
+        seed(&app.store, &[(exact.as_str(), ""), (&format!("{prefix}-b"), "")])?;
+        let error = app.update(prefix, Some("ambiguous".into()), None, None, None)
             .err().context("ambiguous prefix was accepted")?;
         assert!(error.to_string().contains("prefix is not unique (2 hits)"));
-        let renamed = app.update("#甲乙丙丁戊己庚辛-a", Some("unique outline title".into()), None, None, None)?;
-        assert_eq!(renamed.id, "甲乙丙丁戊己庚辛-a");
+        let renamed = app.update(&format!("#{exact}"), Some("unique outline title".into()), None, None, None)?;
+        assert_eq!(renamed.id, exact);
         assert_eq!(app.update("unique outline title", None, Some("resolved by title".into()), None, None)?.id,
             renamed.id);
         let _defer = crate::core_sdk::defer_indexing();
