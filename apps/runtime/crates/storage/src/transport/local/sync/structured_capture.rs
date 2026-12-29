@@ -20,16 +20,6 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Explicit capture fixture driver, including a reversible delete. The mutable head and
-    /// witness hashes cannot supply a prior payload. Store it once per operation.
-    #[cfg(test)]
-    pub fn put_bound_record(&self, record: &LocalRecord) -> Result<()> {
-        self.write_transaction(|| {
-            super::write(&self.connection, record, Some(true))?;
-            self.capture_head(record, false)
-        })
-    }
-
     /// The admitted caller owns the writer transaction and head change.
     pub(in crate::transport::local) fn capture_head(
         &self,

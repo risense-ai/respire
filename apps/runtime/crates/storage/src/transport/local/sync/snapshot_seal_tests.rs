@@ -28,11 +28,11 @@ fn competing_seals_keep_one_durable_winner_and_exact_snapshot_bytes() -> Result<
         let store=fixture(Connection::open(&path)?)?;
         let mut edit=record(" Context ")?;
         edit.payload.see_also=vec!["b".into(),"a".into(),"b".into()];
-        store.put_bound_record(&edit)?;
+        store.put_record(&edit)?;
         store.connection.execute("UPDATE memories SET see_also=?1 WHERE id='entry'", [r#"[ "b", "a", "b" ]"#])?;
         edit.deleted=true;
         edit.payload.content="reversible deletion".into();
-        store.put_bound_record(&edit)?;
+        store.put_record(&edit)?;
         let raw:Vec<Vec<u8>>={
             let mut q=store.connection.prepare("SELECT local_payload FROM sync_outbox ORDER BY seq")?;
             let rows=q.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -67,19 +67,20 @@ fn competing_seals_keep_one_durable_winner_and_exact_snapshot_bytes() -> Result<
 
 #[test]
 fn invalid_metadata_retains_unsealed_bytes_and_independent_commit_is_required() -> Result<()> {
-    let store=fixture(Connection::open_in_memory()?)?;
+    let dir=tempfile::tempdir()?;
+    let store=fixture(Connection::open(dir.path().join("invalid.db"))?)?;
     let keys=SessionKeys::from_urk([19;32])?;
     let mut edit=record("future")?;
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     let bytes:Vec<u8>=store.connection.query_row("SELECT local_payload FROM sync_outbox",[],|r|r.get(0))?;
     assert!(store.prepare_outbox_seal(&keys,1).is_err());
     assert_eq!(store.connection.query_row("SELECT local_payload FROM sync_outbox WHERE state='unsealed'",[],|r|r.get::<_,Vec<u8>>(0))?,bytes);
     edit.id="valid".into();edit.payload.kind="context".into();
-    store.put_bound_record(&edit)?;
+    store.put_record(&edit)?;
     // The invalid first operation must remain the prefix; it cannot be silently skipped.
     assert!(store.prepare_outbox_seal(&keys,2).is_err());
-    let separate=fixture(Connection::open_in_memory()?)?;
-    separate.put_bound_record(&edit)?;
+    let separate=fixture(Connection::open(dir.path().join("separate.db"))?)?;
+    separate.put_record(&edit)?;
     let candidate=separate.prepare_outbox_seal(&keys,1)?.unwrap();
     let tx=separate.connection.unchecked_transaction()?;
     assert!(separate.commit_outbox_seal(candidate).is_err());
