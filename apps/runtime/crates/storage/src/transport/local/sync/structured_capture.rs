@@ -64,3 +64,6 @@ impl LocalStore {
 
 #[path = "structured_payload.rs"]
 mod structured_payload;
+
+#[path = "seal_outbox.rs"]
+mod seal_outbox;
