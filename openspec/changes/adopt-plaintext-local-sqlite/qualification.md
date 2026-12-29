@@ -1,18 +1,55 @@
 # Preview qualification ledger
 
-Updated 2026-12-28 UTC. Original GOAL deadline is 2026-12-29 03:38:05 UTC.
-This ledger records draft observations. Issue acceptance follows acceptance.md.
+Updated 2026-12-29 UTC. The original deadline, 2026-12-29 03:38:05 UTC,
+has passed. This ledger records observations, not release or issue acceptance.
+[acceptance.md](acceptance.md) and the task prerequisites remain authoritative.
 
-## Branch and execution boundary
+## Cloud integration snapshot
 
-- Main source is 67d1dac, including merged #359 at 410c3cc.
-- Remote Preview currently contains baseline and planning evidence at aff115b.
-- Private combined work is in task/candidate. Per-issue work and independent
-  review use separate worktrees. No product candidate has been released.
-- All observed Runtime and database operations use disposable synthetic profiles
-  and owned loopback services. Production equivalence remains an external input.
-- Main thread and new workers use GPT-6.1 Sol with Medium effort after the user
-  requested a model change. Existing completed receipts retain their authorship.
+This snapshot is pinned to Preview
+`0f3adf866a0a74652e5b07dd3840a9e443f00085`, not to the moving branch tip.
+Builds and tests now run in isolated cloud worktrees and disposable profiles.
+Only #361, #362 and #365 have formal acceptance. #363 and #407 remain HOLD:
+the deployed configuration and support roster, earliest real-service replay
+and original six recovery cases still lack the required evidence.
+
+Draft [#414](https://github.com/risense-ai/respire/pull/414), frozen at
+`320a4b461e74fc502f4aad0aa90db3fdd7f8b794`, is historical source only.
+Its combined tests do not qualify the assembled Preview branch. Each small
+Preview PR needs independent source review, an exact-head bot verdict and its
+applicable checks. Integration does not enable production conversion or accept
+a milestone. No production, main, Develop or release work is authorized here.
+
+| PR | Reviewed head | Preview merge | Integration evidence |
+| --- | --- | --- | --- |
+| [#426](https://github.com/risense-ai/respire/pull/426) | `6f348a8b18593c76a5dc0a48e733f81869f82c52` | `46828aa4deade4fb2d2b0ed45e706ad65125aaf5` | Dormant structured SQL write/read; independent review, exact-head bot and applicable CI passed. |
+| [#428](https://github.com/risense-ai/respire/pull/428) | `ad9a9f9f1a40cc5dfe08a9c2129ca58b337deaba` | `7d3c262f454d2a06438b3c2d40d8cd9bcc13c141` | Existing crypto boundary reused; ten cloud Crypto tests and applicable CI passed, including native Linux, Windows and macOS ARM. |
+| [#427](https://github.com/risense-ai/respire/pull/427) | `0025cc88cd60b4470b3bd17372cf1a68784ae5be` | `0f3adf866a0a74652e5b07dd3840a9e443f00085` | Dormant source-trigger fixtures; source review, exact-head bot and other applicable checks passed. Native macOS ARM remains deferred below. |
+
+## Pending native macOS ARM verification
+
+[#427 run 52454529962](https://github.com/risense-ai/respire/actions/runs/52454529962),
+job `162294808446`, was cancelled without acquiring a hosted runner. GitHub's
+annotations identify macOS ARM capacity constraints; the build and tests did
+not execute. This optional check was deferred for Preview integration only.
+It is UNTESTED, not a platform PASS. Required checks and real build or test
+failures remain blocking.
+
+Track every affected PR, exact head and capacity-only run. Run native macOS ARM
+verification on the assembled Preview and retain its exact commit and results
+before marking that platform complete. Do not repeatedly restart active queues,
+substitute another platform or count fixture tests as native acceptance.
+
+## Historical candidate observations
+
+The following milestone and recovery observations were recorded on 2026-12-28.
+The source baseline was `67d1dac`, including #359 at `410c3cc`; the planning
+Preview snapshot was `aff115b`. Private combined work used `task/candidate`.
+These earlier candidate receipts retain their original heads, paths and limits;
+they are not cloud replays or acceptance of the current integration snapshot.
+The earlier ledger recorded the user-requested switch of the main thread and
+new workers to GPT-6.1 Sol with Medium effort. Existing completed receipts
+retain their original author and reviewer identities.
 
 ## Milestone evidence
 
