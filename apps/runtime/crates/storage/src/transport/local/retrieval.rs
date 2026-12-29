@@ -1,6 +1,12 @@
 //! Resumable, source-checked local retrieval index generations.
 
 use super::LocalStore;
+
+#[cfg(test)]
+#[path = "retrieval_record.rs"]
+mod retrieval_record;
+#[cfg(test)]
+pub(super) use retrieval_record::record_source;
 use crate::transport::MemoryTransport;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};

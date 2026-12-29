@@ -1,4 +1,8 @@
 use super::LocalStore;
+
+#[cfg(test)]
+#[path = "resident_structured.rs"]
+mod resident_structured;
 use crate::{StoredMemory, transport::MemoryTransport};
 use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension};
@@ -61,6 +65,12 @@ impl LocalStore {
 
     /// The revision, source rows and artifacts come from one WAL read snapshot.
     pub fn retrieval_delta(&self, since: Option<i64>) -> Result<(i64, Vec<StoredMemory>, Vec<String>)> {
+        #[cfg(test)]
+        if self.has_structured_records()? {
+            let (revision, rows, removed) = self.resident_delta(since, &self.active_generation_key()?)?;
+            return Ok((revision, rows.into_iter().map(|(memory, _)| memory).collect(), removed));
+        }
+
         let tx = self.connection.unchecked_transaction()?;
         let revision = self.retrieval_revision()?;
         let Some(since) = since else {
