@@ -29,6 +29,7 @@ export function validateBuildMetadata(info, manifest, target, source, binary, ru
         || !positive(info.producer.run_id) || !positive(info.producer.run_attempt)
         || (source.run_id !== undefined && String(info.producer.run_id) !== String(source.run_id))
         || (source.run_attempt !== undefined && Number(info.producer.run_attempt) !== Number(source.run_attempt))
+        || (source.max_run_attempt !== undefined && (!positive(source.max_run_attempt) || BigInt(info.producer.run_attempt) > BigInt(source.max_run_attempt)))
         || runtime !== undefined) fail();
   } else if (info.schema_version !== 1 || info.artifact_layout !== undefined
       || info.runtime_file !== names[2] || runtime?.file !== names[2]
