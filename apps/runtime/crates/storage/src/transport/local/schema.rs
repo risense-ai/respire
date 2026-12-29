@@ -1,5 +1,57 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "structured_schema_tests.rs"]
+mod structured_schema_tests;
+
+/// Preview #368, isolated fixtures only until the guarded migration owns this step.
+/// #362 inventory/wire.md: Memory retains these through soft deletion and clears
+/// them on purge or expiry. NULL required text means no decoded body, distinct
+/// from an empty string. Optional fields use PayloadV2's missing-field defaults.
+/// Review keeps its seven columns, including extensions inside nested objects.
+#[cfg(test)]
+pub(super) fn add_structured_columns(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let mut shape = tx.prepare(
+        "SELECT type, [notnull], dflt_value FROM pragma_table_info('memories') WHERE name=?1",
+    )?;
+    for (name, kind, default) in [
+        // A 500-character head loses tails. Routing owner and wire time can diverge.
+        ("content", "TEXT", None),
+        ("payload_user", "TEXT", None),
+        ("payload_updated_at", "TEXT", None),
+        // Importance cannot encode intensity. Neither link implies its inverse.
+        ("emotion", "REAL", Some("-1")),
+        ("supersedes", "TEXT", Some("''")),
+        ("superseded_by", "TEXT", Some("''")),
+        // Preserve link order and duplicates. Only unknown top-level keys go
+        // in extensions, where absent members differ from explicit JSON null.
+        ("see_also", "TEXT", Some("'[]'")),
+        ("extensions", "TEXT", Some("'{}'")),
+    ] {
+        let existing = shape.query_row([name], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?))
+        }).optional()?;
+        if let Some((ty, required, value)) = existing {
+            // Historical nullable superseded_by requires payload agreement at conversion.
+            let historical = name == "superseded_by" && !required && value.is_none();
+            anyhow::ensure!(
+                ty == kind && (historical || (required == default.is_some() && value.as_deref() == default)),
+                "unexpected declaration for memories.{name}"
+            );
+            continue;
+        }
+        let constraint = default.map(|v| format!(" NOT NULL DEFAULT {v}")).unwrap_or_default();
+        tx.execute_batch(&format!(
+            "ALTER TABLE memories ADD COLUMN {name} {kind}{constraint}"
+        ))?;
+        if name == "superseded_by" {
+            // The v1 reopen guard requires the historical revision trigger.
+            create_revision_trigger(tx, name)?;
+        }
+    }
+    Ok(())
+}
+
 const METADATA_INSERT_TRIGGER: &str = "CREATE TRIGGER memory_metadata_gate_insert BEFORE INSERT ON memories
         WHEN COALESCE((SELECT value FROM meta WHERE key='memory_metadata_v1_enabled'),'0') <> '1'
           AND (
@@ -397,14 +449,7 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
             )?.exists([&name])? {
                 continue;
             }
-            connection.execute_batch(&format!(
-                "CREATE TRIGGER {name}
-                 AFTER UPDATE OF {column} ON memories
-                 WHEN OLD.{column} IS NOT NEW.{column}
-                 BEGIN
-                     UPDATE meta SET value=lower(hex(randomblob(16))) WHERE key='memory_revision_v1';
-                 END;"
-            ))?;
+            create_revision_trigger(connection, column)?;
             installed_legacy_revision_trigger = true;
         }
     }
@@ -419,5 +464,17 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
         );
     }
     witness::install(connection)?;
+    Ok(())
+}
+
+fn create_revision_trigger(connection: &Connection, column: &str) -> Result<()> {
+    connection.execute_batch(&format!(
+        "CREATE TRIGGER memory_revision_{column}_update
+                 AFTER UPDATE OF {column} ON memories
+                 WHEN OLD.{column} IS NOT NEW.{column}
+                 BEGIN
+                     UPDATE meta SET value=lower(hex(randomblob(16))) WHERE key='memory_revision_v1';
+                 END;"
+    ))?;
     Ok(())
 }
