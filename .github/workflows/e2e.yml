@@ -2,7 +2,7 @@ name: Compiled acceptance and Client2 preview
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [main, Preview]
     types: [opened, reopened, synchronize, ready_for_review, labeled]
     paths:
       - 'apps/**'
