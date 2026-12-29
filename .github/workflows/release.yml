@@ -299,7 +299,7 @@ jobs:
     timeout-minutes: 15
     env:
       CLI_PRODUCER_RUN_ID: ${{ github.run_id }}
-      CLI_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+      CLI_PRODUCER_MAX_ATTEMPT: ${{ github.run_attempt }}
       COMPONENT_TAG: ${{ needs.tag-plan.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -308,12 +308,23 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: {node-version: '22'}
-      - name: Download only this run and attempt's CLI binary pairs
+      - name: Download this run's CLI binary pairs across attempts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: cli-*-native-payload-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cli-native
-          merge-multiple: true
+          pattern: cli-*-native-payload-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/cli-native-raw
+          merge-multiple: false
+      - name: Select latest verified attempt per CLI target
+        run: >-
+          node scripts/select-run-artifacts.mjs
+          --root "$RUNNER_TEMP/cli-native-raw"
+          --prefix "cli-"
+          --suffix "-native-payload"
+          --targets "x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-msvc,aarch64-pc-windows-msvc"
+          --run-id "$GITHUB_RUN_ID"
+          --max-attempt "$GITHUB_RUN_ATTEMPT"
+          --dest "$RUNNER_TEMP/cli-native"
+          --layout flat
       - name: Produce nine real npm tarballs without publishing
         working-directory: apps/cli
         run: |
@@ -509,13 +520,27 @@ jobs:
             [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.(0|[1-9][0-9]*))?$ ]]
             echo "CANDIDATE_VERSION=$version" >> "$GITHUB_ENV"
           fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: {node-version: '22'}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with: {python-version: '3.12'}
-      - name: Download only this run and attempt's six Client2 payloads
+      - name: Download this run's six Client2 payloads across attempts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: client2-*-native-payload-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/client2-native
+          pattern: client2-*-native-payload-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/client2-native-raw
+          merge-multiple: false
+      - name: Select latest verified attempt per Client2 target
+        run: >-
+          node scripts/select-run-artifacts.mjs
+          --root "$RUNNER_TEMP/client2-native-raw"
+          --prefix "client2-"
+          --suffix "-native-payload"
+          --targets "windows-amd64,windows-arm64,darwin-amd64,darwin-arm64,linux-amd64,linux-arm64"
+          --run-id "$GITHUB_RUN_ID"
+          --max-attempt "$GITHUB_RUN_ATTEMPT"
+          --dest "$RUNNER_TEMP/client2-native"
+          --layout per-target
       - name: Assemble exact package set without publishing
         working-directory: apps/client2
         run: |
@@ -526,7 +551,7 @@ jobs:
           mkdir "$candidate"
           test "$(find "$native" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 6
           for target in windows-amd64 windows-arm64 darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
-            input="$native/client2-$target-native-payload-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            input="$native/$target"
             case "$target" in
               windows-*) names=("respire-$target.exe" "respire-$target-setup.exe");;
               darwin-amd64) names=("respire-$target.zip");;
@@ -611,16 +636,25 @@ jobs:
           apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30)
           sudo timeout --kill-after=10s 150s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
           sudo timeout --kill-after=10s 210s apt-get "${apt_options[@]}" install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev fontconfig
-      - name: Download source-bound candidate from this run and attempt
+      - name: Download source-bound candidate from this run across attempts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: client2-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/client2-candidate
+          pattern: client2-candidate-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/client2-candidates
+          merge-multiple: false
       - name: Check native products before recording receipt
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SOURCE"
+          node scripts/select-run-artifacts.mjs \
+            --root "$RUNNER_TEMP/client2-candidates" \
+            --prefix "client2-candidate" \
+            --run-id "$GITHUB_RUN_ID" \
+            --max-attempt "$GITHUB_RUN_ATTEMPT" \
+            --dest "$RUNNER_TEMP/client2-candidate" \
+            --write-attempt-file "$RUNNER_TEMP/candidate-attempt.txt"
+          export INPUT_ATTEMPT="$(cat "$RUNNER_TEMP/candidate-attempt.txt")"
           candidate="$RUNNER_TEMP/client2-candidate"
           node apps/client2/scripts/check-native-desktop-package.mjs "$candidate" "$CLIENT2_TARGET" "$CANDIDATE_VERSION"
           python apps/client2/scripts/desktop-candidate.py receipt --root "$candidate" \
@@ -663,17 +697,35 @@ jobs:
         with: {node-version: '22'}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: client2-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/client2-candidate
+          pattern: client2-candidate-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/client2-candidates
+          merge-multiple: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: client2-*-native-receipt-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/client2-checks
-          merge-multiple: true
+          pattern: client2-*-native-receipt-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/client2-checks-raw
+          merge-multiple: false
       - name: Seal six native checks and verify exact deployable bytes locally
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SOURCE"
+          node scripts/select-run-artifacts.mjs \
+            --root "$RUNNER_TEMP/client2-candidates" \
+            --prefix "client2-candidate" \
+            --run-id "$GITHUB_RUN_ID" \
+            --max-attempt "$GITHUB_RUN_ATTEMPT" \
+            --dest "$RUNNER_TEMP/client2-candidate" \
+            --write-attempt-file "$RUNNER_TEMP/candidate-attempt.txt"
+          node scripts/select-run-artifacts.mjs \
+            --root "$RUNNER_TEMP/client2-checks-raw" \
+            --prefix "client2-" \
+            --suffix "-native-receipt" \
+            --targets "windows-amd64,windows-arm64,darwin-amd64,darwin-arm64,linux-amd64,linux-arm64" \
+            --run-id "$GITHUB_RUN_ID" \
+            --max-attempt "$GITHUB_RUN_ATTEMPT" \
+            --dest "$RUNNER_TEMP/client2-checks" \
+            --layout flat
+          export INPUT_ATTEMPT="$(cat "$RUNNER_TEMP/candidate-attempt.txt")"
           candidate="$RUNNER_TEMP/client2-candidate"
           payload="$RUNNER_TEMP/client2-payload"
           python apps/client2/scripts/desktop-candidate.py seal --root "$candidate" --receipts "$RUNNER_TEMP/client2-checks"
@@ -730,8 +782,17 @@ jobs:
         with: {node-version: '22'}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-assets
+          pattern: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/release-assets-raw
+          merge-multiple: false
+      - name: Select latest verified release assets
+        run: >-
+          node scripts/select-run-artifacts.mjs
+          --root "$RUNNER_TEMP/release-assets-raw"
+          --prefix "${{ needs.tag-plan.outputs.component }}-release-assets"
+          --run-id "$GITHUB_RUN_ID"
+          --max-attempt "$GITHUB_RUN_ATTEMPT"
+          --dest "$RUNNER_TEMP/release-assets"
       - name: Publish the verified component assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -775,8 +836,17 @@ jobs:
           echo "npm $installed"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-assets
+          pattern: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/release-assets-raw
+          merge-multiple: false
+      - name: Select latest verified release assets
+        run: >-
+          node scripts/select-run-artifacts.mjs
+          --root "$RUNNER_TEMP/release-assets-raw"
+          --prefix "${{ needs.tag-plan.outputs.component }}-release-assets"
+          --run-id "$GITHUB_RUN_ID"
+          --max-attempt "$GITHUB_RUN_ATTEMPT"
+          --dest "$RUNNER_TEMP/release-assets"
       - name: Publish the verified component assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -871,12 +941,29 @@ jobs:
         with: {node-version: '22'}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-assets
+          pattern: ${{ needs.tag-plan.outputs.component }}-release-assets-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/release-assets-raw
+          merge-multiple: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: bootstrap-installer-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bootstrap-assets
+          pattern: bootstrap-installer-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/bootstrap-assets-raw
+          merge-multiple: false
+      - name: Select latest verified release assets and bootstrap installer
+        run: |
+          set -euo pipefail
+          node scripts/select-run-artifacts.mjs \
+            --root "$RUNNER_TEMP/release-assets-raw" \
+            --prefix "${{ needs.tag-plan.outputs.component }}-release-assets" \
+            --run-id "$GITHUB_RUN_ID" \
+            --max-attempt "$GITHUB_RUN_ATTEMPT" \
+            --dest "$RUNNER_TEMP/release-assets"
+          node scripts/select-run-artifacts.mjs \
+            --root "$RUNNER_TEMP/bootstrap-assets-raw" \
+            --prefix "bootstrap-installer" \
+            --run-id "$GITHUB_RUN_ID" \
+            --max-attempt "$GITHUB_RUN_ATTEMPT" \
+            --dest "$RUNNER_TEMP/bootstrap-assets"
       - name: Publish the verified component assets
         env:
           GH_TOKEN: ${{ github.token }}

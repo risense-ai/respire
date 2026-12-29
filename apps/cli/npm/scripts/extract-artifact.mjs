@@ -433,7 +433,14 @@ function extractBuildArtifact() {
   const hash = file => createHash('sha256').update(readFileSync(join(source, file))).digest('hex');
   const frontend = frontendLayout(manifest);
   validateBuildMetadata(metadata, manifest, target, {sha, version,
-    ...(process.env.CLI_PRODUCER_RUN_ID ? {run_id:process.env.CLI_PRODUCER_RUN_ID,run_attempt:process.env.CLI_PRODUCER_ATTEMPT} : {})},
+    ...(process.env.CLI_PRODUCER_RUN_ID ? {
+      run_id: process.env.CLI_PRODUCER_RUN_ID,
+      ...(process.env.CLI_PRODUCER_ATTEMPT
+        ? {run_attempt: process.env.CLI_PRODUCER_ATTEMPT}
+        : process.env.CLI_PRODUCER_MAX_ATTEMPT
+          ? {max_run_attempt: process.env.CLI_PRODUCER_MAX_ATTEMPT}
+          : {}),
+    } : {})},
     {file:binary, size:statSync(join(source, binary)).size, sha256:hash(binary)},
     frontend ? undefined : {file:runtime, sha256:hash(runtime)});
   if (frontend && (existsSync(join(source, runtime)) || existsSync(join(destination, 'core-runtime.json'))
