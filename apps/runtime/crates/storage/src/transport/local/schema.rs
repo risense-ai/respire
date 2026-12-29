@@ -52,6 +52,28 @@ pub(super) fn add_structured_columns(tx: &rusqlite::Transaction<'_>) -> Result<(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "reader_view_tests.rs"]
+mod reader_view_tests;
+
+/// Preview #370 fixture preparation; production migration remains gated.
+#[cfg(test)]
+pub(super) fn add_memory_entries_view(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    const VIEW: &str = "CREATE VIEW memory_entries AS
+        SELECT id, title, content, kind, tags, project, importance, parent_id, created_at, updated_at
+        FROM memories WHERE deleted = 0 AND content IS NOT NULL";
+    let existing = tx.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type='view' AND name='memory_entries'",
+        [], |row| row.get::<_, String>(0),
+    ).optional()?;
+    if let Some(sql) = existing {
+        anyhow::ensure!(sql == VIEW, "incompatible memory_entries view");
+    } else {
+        tx.execute_batch(VIEW)?;
+    }
+    Ok(())
+}
+
 const METADATA_INSERT_TRIGGER: &str = "CREATE TRIGGER memory_metadata_gate_insert BEFORE INSERT ON memories
         WHEN COALESCE((SELECT value FROM meta WHERE key='memory_metadata_v1_enabled'),'0') <> '1'
           AND (
