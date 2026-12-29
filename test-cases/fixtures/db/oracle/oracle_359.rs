@@ -22,7 +22,9 @@ fn capture(store: &LocalStore, keys: &SessionKeys, mut entry: MemoryEntry) -> Re
 
     let mut evidence = json!({});
     for id in ["parent", "child", "extension", "split"] {
-        let row = store.active_memory_exact(id)?.unwrap();
+        let row = store
+            .active_memory_exact(id)?
+            .ok_or_else(|| anyhow::anyhow!("missing fixture head {id}"))?;
         evidence[id] = json!({
             "wire": row,
             "raw": raw(&row)?,
