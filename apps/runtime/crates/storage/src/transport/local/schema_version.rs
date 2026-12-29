@@ -2,12 +2,19 @@ use anyhow::{ensure, Result};
 use rusqlite::Connection;
 
 pub(super) const CURRENT: i64 = 1;
+pub(super) const PLAINTEXT: i64 = 2;
+
+pub(super) fn require_legacy_writer(connection: &Connection) -> Result<()> {
+    ensure!(require_supported(connection)? <= CURRENT,
+        "plaintext library requires its explicit local writer; product sync is not enabled");
+    Ok(())
+}
 
 pub(super) fn require_supported(connection: &Connection) -> Result<i64> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
-        (0..=CURRENT).contains(&version),
-        "Unsupported local memory database version {version}; this Runtime supports version {CURRENT}. Use a compatible Runtime or restore a verified backup."
+        (0..=PLAINTEXT).contains(&version),
+        "Unsupported local memory database version {version}; this Runtime supports through version {PLAINTEXT}. Use a compatible Runtime or restore a verified backup."
     );
     Ok(version)
 }
