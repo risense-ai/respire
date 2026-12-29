@@ -106,7 +106,7 @@ impl LocalStore {
                         SELECT 1 FROM memories m WHERE m.id=o.id AND m.ciphertext=o.ciphertext
                         AND m.nonce=o.nonce AND m.updated_at=o.updated_at AND m.deleted=o.deleted)))
                 AND NOT EXISTS(SELECT 1 FROM sync_outbox c
-                    WHERE c.state='pending' AND c.parent_op_id=o.op_id)
+                    WHERE c.state IN ('pending','unsealed') AND c.parent_op_id=o.op_id)
                 AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox r WHERE r.restore_op_id=o.op_id)
                 LIMIT 1000
             )",

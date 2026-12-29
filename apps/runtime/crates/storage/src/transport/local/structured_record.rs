@@ -206,3 +206,6 @@ pub(super) fn decode(row: &Row<'_>) -> Result<Option<LocalRecord>> {
         payload,
     }))
 }
+
+#[path = "sync/structured_capture.rs"]
+mod structured_capture;
