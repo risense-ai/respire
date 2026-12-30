@@ -57,7 +57,9 @@ Versioned v1 databases currently fail the old == 0 upgrade guard. Backup schema 
 
 **Production estimate** — +300–500 / −50–150 lines.
 
-- [ ] 5.1 Run real product startup on populated v0 and v1 copies including committed WAL and pending edits. Identify v0 by columns and triggers. Verify pre-DDL backup, transactional quick_check, safe publication and idempotent v2 restart. Refuse newer formats.
+- [ ] 5.1 Run real product startup on populated v0 and v1 copies including committed WAL and pending edits. Identify v0 by columns and triggers. Verify pre-DDL backup, transactional quick_check, safe publication and idempotent local v3 restart. Refuse newer formats.
+
+- [ ] Compare empty, soft-deleted and purged records on upgrade from Preview v2. Check original sealed bytes, ambiguous history, DDL rollback and local v3 restart independently of wire V1/V2.
 - [ ] 5.2 Compare all IDs and fields, nested unknown values, relations in order, clocks, author versus owner, device data, deleted and recoverable bodies, purged tombstones, diary, grants, review, audit and other authoritative tables. Reopen spaces and verify recall.
 - [ ] 5.3 Compare pending IDs, order, parents, base revisions, original ciphertext and nonce, history, conflicts and cursors. No synthetic edits, duplicate operations, business clock changes or spurious audit entries. Verify first sync and restart.
 - [ ] 5.4 Inject missing keys, unreadable active data, disk exhaustion, interruption during conversion and at publication. Verify a complete recoverable database at each boundary. Preserve anomalous history verbatim and report it. Never silently discard a row.
@@ -73,6 +75,12 @@ Local edits, review checks and recall currently depend on ciphertext or keys. Sw
 
 **Cutover gate · #461** — After #463, activate the converter under existing ownership and credentials for root, existing device databases, new spaces, snapshot and archive restore. Keep legacy claim/state discovery usable until #462. Reuse one locked backup, validation and publication path. Test each reader and writer on the resulting format before rollout.
 
+**Scope reset after independent review of d7e57977 and the local delta**
+
+- Restore catalog-first selection for bounded chains and deduplication. Reuse the same eligibility and readiness checks across App, CLI and sharing. HTTP keeps cursor validation, source revisions and the original snapshot order. Exercise excluded malformed bodies, selected failures, ties and stale cursors.
+- Remove duplicated association checks and redundant materialization. Preserve reverse edges, owner, index artifacts, exact IDs, transaction rollback and error semantics. Keep the shared merge implementation. Reject ranking, identity, model, server and protocol changes here.
+- Review storage safety separately from caller cleanup. Keep verified activation, version checks, receipt/history replay and immutable queued state together where required for correctness. No combined push of the unaudited working tree. Require a fresh base/head diff, targeted tests and a deletion ledger before each focused submission. Original budgets and merge gates still apply.
+
 - [ ] Start from the original App list/search snapshot flow. Replace only the encrypted input with typed records. Keep resident indexing at existing callers. Compare old and new ordered IDs at k=1 and k=10 with ties, real models, incremental edits, cold restart and unchanged heat. Reject ranking changes, post-sort patches and per-edit full rebuilds. Check latency, rows visited and artifact reuse on reparenting.
 - [ ] Execute 5.1–5.5 at actual startup and restore, including old child spaces, first accepted write, rollback and restart. Reproduce interrupted_restore_has_recoverable_original_image and scoped_archive_over_loopback. Verify legacy tags, access checks and pending wire bytes. Prove ordinary business operations use zero body crypto.
 
@@ -85,6 +93,8 @@ Local edits, review checks and recall currently depend on ciphertext or keys. Sw
 **Independent audit** — Trace all ciphertext comparisons including diary CAS, model selection, review availability, witnesses and cache identity. Preserve remote revision semantics. Measure rows visited for one edit. Delete obsolete key arguments, wrappers and projections in this PR. Reject fake keys, parallel CRUD paths and Core algorithm changes.
 
 ## 4. [Decouple local spaces from cloud sign-in](https://github.com/risense-ai/respire/issues/455)
+
+**Ownership boundary** — Start from the accepted #461 tree. Reuse its reader, writer and upgrade path. Remove remaining local session requirements only here. Verify existing owners, bound restart and logout without introducing alternate identities, another converter or retrieval changes.
 
 A plaintext database can still be inaccessible if space discovery or App::open requires a vault. Make local identity stable across restarts and account changes.
 
@@ -105,6 +115,8 @@ A plaintext database can still be inaccessible if space discovery or App::open r
 **Independent audit** — Trace desktopSpaceCreate and /v1/spaces separately through Runtime. Check profile, owner, generation and vault epoch fences on sync. Remove obsolete offline key setup. Reject dummy accounts, duplicate managers and broadened API access.
 
 ## 6. [Qualify real clients and document local access](https://github.com/risense-ai/respire/issues/457)
+
+**Qualification boundary** — Record released-client builds, database origins and actual bidirectional encrypted requests. Report local Preview fixtures separately. Return any failure to its owning stage without adding production compatibility code here.
 
 Verify the complete user journey on the combined Preview tree. Limit changes to remaining interaction, help, documentation, proven dead code and necessary integration tests.
 
