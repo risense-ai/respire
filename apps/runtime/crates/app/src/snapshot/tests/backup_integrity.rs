@@ -1,9 +1,13 @@
-    fn encrypted_fixture(id: &str, content: &str) -> Result<crate::StoredMemory> {
-        let entry: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+    fn backup_entry(id: &str, content: &str) -> Result<crate::MemoryEntry> {
+        Ok(serde_json::from_value(serde_json::json!({
             "id":id,"kind":"Context","tags":[],"title":"Legacy backup fixture","content":content,
             "user":"account","computer":"fixture","project":"","emotion":-1,"parent_id":"",
             "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"
-        }))?;
+        }))?)
+    }
+
+    fn encrypted_fixture(id: &str, content: &str) -> Result<crate::StoredMemory> {
+        let entry = backup_entry(id, content)?;
         crate::MemoryEngine::seal_sync_snapshot(&crate::SessionKeys::from_urk([7; 32])?, &entry, "account")
     }
 
