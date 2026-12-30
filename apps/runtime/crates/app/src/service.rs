@@ -26,6 +26,16 @@ pub fn prepare_local_artifact(embedder: &dyn Embedder, entry: &MemoryEntry) -> R
     Ok(embedder.prepare(entry)?.artifact)
 }
 
+/// Recreate only a captured tombstone; retain its version and advance only the edit clock.
+pub fn prepare_local_creation(entry: &mut MemoryEntry,
+    previous: Option<crate::transport::local::LocalRecord>) -> Result<Option<crate::transport::local::LocalRecord>> {
+    if let Some(row) = previous.as_ref() {
+        ensure!(row.memory.deleted && row.entry.id == entry.id, crate::transport::local::MemorySourceChanged);
+        entry.updated_at = crate::transport::timestamp_after(Some(&row.memory.updated_at))?;
+    }
+    Ok(previous)
+}
+
 mod host_config_transaction;
 pub use host_config_transaction::{recover_host_config, HostConfigTransaction};
 mod deepen;

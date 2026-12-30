@@ -51,7 +51,7 @@ impl RuntimeLibrary<'_> {
     pub fn create_memory(&self, store: &crate::transport::local::LocalStore, entry: &crate::MemoryEntry)
         -> Result<()>
     {
-        self.create_memory_with_admission(store, entry, || true)
+        self.create_memory_with_admission(store, entry, None, || true)
     }
 
     pub fn update_memory_exact(
@@ -77,9 +77,12 @@ impl RuntimeLibrary<'_> {
 
     pub fn create_memory_with_admission(
         &self, store: &crate::transport::local::LocalStore, entry: &crate::MemoryEntry,
+        tombstone: Option<&crate::transport::local::LocalRecord>,
         admit: impl FnOnce() -> bool,
     ) -> Result<()> {
-        self.commit_memory_if(store, entry, &entry.user, None, &[], admit)
+        anyhow::ensure!(tombstone.is_none_or(|row| row.memory.deleted && row.entry.id == entry.id),
+            crate::transport::local::MemorySourceChanged);
+        self.commit_memory_if(store, entry, &entry.user, tombstone.map(|row| row.version), &[], admit)
     }
 
     pub(super) fn commit_memory_if(&self, store: &crate::transport::local::LocalStore,

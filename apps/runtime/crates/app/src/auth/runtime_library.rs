@@ -146,7 +146,7 @@ mod tests {
                 result
             });
             let mut blocked = false;
-            library.create_memory_with_admission(&store, &entry, || {
+            library.create_memory_with_admission(&store, &entry, None, || {
                 start.send(()).unwrap();
                 blocked = matches!(finished.recv_timeout(std::time::Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
                 true

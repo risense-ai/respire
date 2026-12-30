@@ -75,8 +75,8 @@ pub(super) fn prepare_create_diary(
         entry.id = track_id;
         entry.title = track_title;
         entry.content = format!("{marker}\n{line}");
-        let tombstone = store.entry_record(&entry.id)?.filter(|row| row.memory.deleted);
-        if tombstone.is_some() { entry.updated_at = store.edit_stamp(&entry.id)?; }
+        let tombstone = store.entry_record(&entry.id)?;
+        let tombstone = respire_app::service::prepare_local_creation(entry, tombstone)?;
         return Ok(DiaryPlan {
             previous: tombstone.map(|row| row.version),
             duplicates: Vec::new(),

@@ -29,6 +29,7 @@
                 anyhow::ensure!(store.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
             }
             let stamp = now_stamp();
+            let mut daily_creation = false;
             let mut id = Uuid::new_v4().to_string();
             // Auto-fill device tag: explicit --computer first, else hostname/platform - so recall across devices can tell whose paths they are
             let computer = if computer.trim().is_empty() {
@@ -115,6 +116,7 @@
                     }
                     // No track for today: create with a deterministic id (same id across devices that day; sync converges), then the generic create path
                     id = track_id;
+                    daily_creation = true;
                     content = format!("{marker}\n{line}");
                     title = track_title;
                 } else {
@@ -382,6 +384,10 @@
                 device: respire_app::service::device_tag(),
                 modified_by: respire_app::service::device_tag(),
             };
+            let previous = if daily_creation {
+                let captured = store.entry_record(&entry.id)?;
+                respire_app::service::prepare_local_creation(&mut entry, captured)?.map(|row| row.version)
+            } else { None };
             metadata.apply(&mut entry);
             let metadata_receipt = metadata::prepare(&store, &entry)?;
             let skill_missing = if entry.kind == Kind::Skill && entry.importance == "important" {
@@ -403,7 +409,7 @@
                 let artifact = respire_app::service::prepare_local_artifact(embedder!(), &entry)?;
                 commit_prepared_write(short_write, write_generation, || store.write_transaction(|| {
                     respire_app::metadata_gate::ensure_sources(&store, &entry)?;
-                    store.put_entry(&entry, &entry.user, &entry.updated_at, false, None, &artifact)
+                    store.put_entry(&entry, &entry.user, &entry.updated_at, false, previous, &artifact)
                 }))?;
                 !artifact.is_empty()
             };

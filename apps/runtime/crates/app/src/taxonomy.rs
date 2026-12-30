@@ -117,7 +117,7 @@ pub fn ensure_category_root<E: Embedder>(
         return Ok(rid);
     }
     let mut entry = category_entry(c);
-    if previous.is_some() { entry.updated_at = store.edit_stamp(&rid)?; }
+    let previous = crate::service::prepare_local_creation(&mut entry, previous)?;
     let artifact = crate::service::prepare_local_artifact(embedder, &entry)?;
     store.put_entry(&entry, &entry.user, &entry.updated_at, false,
         previous.map(|row| row.version), &artifact)?;

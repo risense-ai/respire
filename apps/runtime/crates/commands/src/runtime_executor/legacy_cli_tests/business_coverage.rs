@@ -355,6 +355,30 @@ fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Re
         assert_eq!(forgotten.envelope.summary["host_plugin_events"][0]["event"], "post-forget");
         assert_eq!(forgotten.envelope.summary["host_plugin_events"][0]["data"]["id"], id);
         assert!(!marker.exists(), "Runtime executed a post hook");
+        let create = |body: &str| super::super::capture_run(
+            vec!["--json".into(), "remember".into(), body.into(), "--importance".into(), "trivial".into()]
+        );
+        let first = create("retained old body");
+        assert_eq!(first.exit,0,"{:?}",first.envelope);
+        let diary_id = first.envelope.summary["id"].as_str().context("deterministic ID")?;
+        let forgotten = super::super::capture_run(vec!["--json".into(),"forget".into(),diary_id.into()]);
+        assert_eq!(forgotten.exit,0,"{:?}",forgotten.envelope);
+        let tombstone = store.entry_record(diary_id)?.context("retained daily tombstone")?;
+        assert!(tombstone.memory.deleted && tombstone.entry.content.contains("retained old body"));
+        let mut future = tombstone.entry;
+        future.updated_at = "2099-01-01T00:00:00.000Z".into();
+        store.put_entry(&future,&tombstone.memory.user,&future.updated_at,true,
+            Some(tombstone.version),&tombstone.memory.local_artifact)?;
+        let recreated = create("new segment");
+        assert_eq!(recreated.exit,0,"{:?}",recreated.envelope);
+        assert_eq!(recreated.envelope.summary["id"],diary_id);
+        let current = store.entry_record(diary_id)?.context("recreated daily track")?;
+        assert!(!current.memory.deleted && current.entry.content.contains("new segment"));
+        assert!(!current.entry.content.contains("retained old body"));
+        assert!(respire_app::transport::compare_timestamps(&current.entry.updated_at,&future.updated_at)?.is_gt());
+        assert!(respire_app::transport::compare_timestamps(&current.entry.created_at,&future.updated_at)?.is_lt());
+        assert_eq!(current.version,tombstone.version+2);
+        assert!(!indexing_deferred());
         Ok(())
     })
 }

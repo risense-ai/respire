@@ -3,6 +3,13 @@ use anyhow::Result;
 use rusqlite::params;
 
 impl LocalStore {
+    pub fn has_active_title(&self, title: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE deleted=0 AND title=?1)",
+            [title], |row| row.get(0),
+        )?)
+    }
+
     pub fn has_active_important_memory(&self) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM memories WHERE deleted = 0 AND importance = 'important')",

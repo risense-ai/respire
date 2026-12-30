@@ -124,5 +124,22 @@ pub(super) async fn check_resource_routes(app: &Router) -> Result<()> {
         json_response(listing, StatusCode::OK).await?["entries"],
         json!([second])
     );
+    let id = first["id"].as_str().context("daily resource ID")?;
+    assert_eq!(request(app,"DELETE",&format!("/v1/memories/{id}"),Some(TOKEN)).await?.status(),StatusCode::NO_CONTENT);
+    let store = respire_app::service::open_store()?;
+    let tombstone = store.entry_record(id)?.context("retained diary resource")?;
+    assert!(tombstone.memory.deleted && tombstone.entry.content.contains("first"));
+    let mut future = tombstone.entry;
+    future.updated_at = "2099-01-01T00:00:00.000Z".into();
+    store.put_entry(&future,&tombstone.memory.user,&future.updated_at,true,
+        Some(tombstone.version),&tombstone.memory.local_artifact)?;
+    let recreated = json_response(add_diary("new segment").await?,StatusCode::OK).await?;
+    assert_eq!(recreated["id"],id);
+    assert_eq!(recreated["content"],"new segment");
+    let current = store.entry_record(id)?.context("recreated diary resource")?;
+    assert!(respire_app::transport::compare_timestamps(&current.entry.updated_at,&future.updated_at)?.is_gt());
+    assert_eq!(current.version,tombstone.version+2);
+    let appended = json_response(add_diary("continued").await?,StatusCode::OK).await?;
+    assert_eq!(appended["content"],"new segment\ncontinued");
     Ok(())
 }

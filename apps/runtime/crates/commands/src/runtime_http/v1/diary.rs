@@ -102,7 +102,9 @@ fn append(
         entry.id = id;
         entry.created_at = created;
         entry.importance = "trivial".to_owned();
-        ctx.library.create_memory_with_admission(store, &entry, admit)?;
+        let tombstone = store.entry_record(&entry.id)?;
+        let tombstone = respire_app::service::prepare_local_creation(&mut entry, tombstone)?;
+        ctx.library.create_memory_with_admission(store, &entry, tombstone.as_ref(), admit)?;
         return Ok(entry);
     };
     let mut entry = primary.entry.clone();

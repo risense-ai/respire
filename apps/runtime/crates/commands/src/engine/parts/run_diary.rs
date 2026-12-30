@@ -300,17 +300,13 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         return Ok(());
     }
     let app = respire_app::service::App::open()?;
-    let clash = app
-        .store
-        .all(false)?
-        .into_iter()
-        .any(|m| m.local_title == title);
+    let clash = app.store.has_active_title(title)?;
     if clash {
         anyhow::bail!("an entry titled \"{title}\" already exists - rename, or hang under it (rsrs show for the id)");
     }
     let rid = respire_app::taxonomy::root_id(title);
     let now = now_stamp();
-    let entry = respire_app::MemoryEntry {
+    let mut entry = respire_app::MemoryEntry {
         metadata: Default::default(),
         unknown_fields: Default::default(),
         supersedes: String::new(),
@@ -332,7 +328,8 @@ pub fn run_root_create(title: &str, content: Option<&str>, yes: bool) -> Result<
         parent_id: String::new(),
         importance: "important".to_owned(),
     };
-    let previous = app.store.entry_record(&entry.id)?.map(|row| row.version);
+    let previous = app.store.entry_record(&entry.id)?;
+    let previous = respire_app::service::prepare_local_creation(&mut entry, previous)?.map(|row| row.version);
     let artifact = respire_app::service::prepare_local_artifact(&*app.embedder, &entry)?;
     app.store.put_entry(&entry, &entry.user, &entry.updated_at, false, previous, &artifact)?;
     schedule_autosync();
