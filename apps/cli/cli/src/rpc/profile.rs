@@ -55,7 +55,7 @@ pub(crate) fn restart_runtime_locked(
     }
     ensure_daemon_locked()?;
     let health = crate::net_rpc::health()?;
-    if !respire_client_host::settings::off_mode()? && health.credential_state != "required" {
+    if !respire_client_host::settings::off_mode()? && health.store_ready {
         verify_open_store(&respire_client_host::config::control_roots()?.1)?;
     }
     if let Some(mut maintenance) = maintenance {

@@ -147,12 +147,14 @@
         use sha2::{Digest, Sha256};
         let _iso = crate::test_lock::Isolate::new()?;
         let result = (|| -> Result<()> {
+            assert!(runtime_credentials_ready()?);
             let salt = crypto::random_hex(16);
             let kek = crypto::derive_super_kek("synthetic-super", &salt)?;
             let expected = [17; 32];
             let (nonce, wrapped) = crypto::wrap_key(&expected, &kek)?;
             write_session_json(&serde_json::json!({"user":"provider-fixture", "vault_version":2,
                 "kdf_salt":salt,"wrapped_urk":wrapped,"urk_nonce":nonce}))?;
+            assert!(!runtime_credentials_ready()?);
             let digest = format!("{:x}", Sha256::digest(std::fs::read(session_file()?)?));
             let input = |password: &str, digest: &str, provider_update| -> Result<RuntimeUnlockV2> {
                 Ok(RuntimeUnlockV2 { schema_version:RUNTIME_UNLOCK_SCHEMA_V2,
@@ -163,6 +165,7 @@
             };
             supply_runtime_session_v2(input("synthetic-super", &digest,
                 ProviderCredentialUpdate::Unavailable { code:ProviderUnavailableCode::AccessDenied })?)?;
+            assert!(runtime_credentials_ready()?);
             {
                 let supplied = RUNTIME_SESSION.lock().map_err(|_| anyhow!("fixture session lock poisoned"))?;
                 let supplied = supplied.as_ref().and_then(|session| session.vault.as_ref()).context("authenticated session was not installed")?;
@@ -188,6 +191,7 @@
             }
             assert_eq!(with_runtime_session_owner(&profile, |_, epoch| epoch)?, Some(initial_epoch));
             clear_runtime_session()?;
+            assert!(!runtime_credentials_ready()?);
             assert!(with_runtime_session_owner(&profile, |_, _| ())?.is_none());
             supply_runtime_session_v2(input("synthetic-super", &digest,
                 ProviderCredentialUpdate::Replace { credentials:Vec::new() })?)?;

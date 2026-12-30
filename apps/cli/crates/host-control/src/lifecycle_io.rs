@@ -19,18 +19,13 @@ impl AccountRuntimeExpectation {
     /// Call only after verifying the Runtime owner, image and launch instance.
     pub fn confirm_credentials(self, health: &Health) -> Result<()> {
         match self {
-            Self::Startup => {
-                let (_, profile) = respire_client_host::config::control_roots()?;
-                // Local readiness is independent of an optional cloud session.
-                if matches!(crate::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent) {
-                    Self::LockedAfterFullLogout.confirm_credentials(health)
-                } else {
-                    Self::Unlock.confirm_credentials(health)
-                }?;
+            Self::Startup if health.store_ready => {
+                unlock_if_needed(health)?;
             }
+            Self::Startup => Self::Unlock.confirm_credentials(health)?,
             // Startup coordinators already hold takeover ownership and migrated before spawn.
-            Self::Unlock if !health.store_ready => { supply_verified_runtime_credentials(health)?; }
-            Self::Unlock => {}
+            Self::Unlock if !health.store_ready || health.credential_state == "required" => { supply_verified_runtime_credentials(health)?; }
+            Self::Unlock => anyhow::ensure!(health.credential_state == "available", "Runtime credential state is unknown"),
             Self::LockedAfterFullLogout => {
                 let (root, profile) = respire_client_host::config::control_roots()?;
                 anyhow::ensure!(Path::new(&health.installation_root).canonicalize()? == root.canonicalize()?
@@ -174,11 +169,19 @@ fn verify_migration_owner(original: Option<&Health>) -> Result<()> {
 
 /// Deliver keys only to the verified local profile owner. Never start a process here.
 pub fn unlock_if_needed(health: &Health) -> Result<bool> {
-    if health.store_ready {
+    if health.store_ready && health.credential_state == "available" {
         let (_, profile) = respire_client_host::config::control_roots()?;
         if respire_client_host::settings::off_mode()? || !legacy_session_pending(&profile)? { return Ok(true); }
     }
-    Ok(supply_runtime_credentials(health)?.is_some())
+    match supply_runtime_credentials(health) {
+        Err(error) if health.store_ready
+            && matches!(error.downcast_ref::<respire_protocol::credentials::CredentialError>(),
+                Some(respire_protocol::credentials::CredentialError::NoEntry)) => {
+            eprintln!("Local Runtime is ready; cloud credential delivery failed: {error:#}");
+            Ok(true)
+        }
+        result => result.map(|receipt| receipt.is_some()),
+    }
 }
 
 /// Refresh an existing owner after settings are saved; never start or restart it.
@@ -220,6 +223,7 @@ pub fn supply_runtime_credentials_under_takeover(health: &Health,
 
 fn supply_verified_runtime_credentials(health: &Health)
     -> Result<Option<respire_protocol::credentials::RuntimeUnlockReceipt>> {
+    anyhow::ensure!(matches!(health.credential_state.as_str(), "available" | "required"), "Runtime credential state is unknown");
     if (!health.store_ready && health.credential_state != "required")
         || respire_client_host::settings::off_mode()? {
         return Ok(None);

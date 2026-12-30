@@ -472,12 +472,15 @@ func (m *Manager) verifyLogoutRuntime(ctx context.Context, active HealthInfo, in
 		return err
 	}
 	if r.Intent.Full {
-		if active.StoreReady || active.CredentialState != "required" {
+		if !active.StoreReady || active.CredentialState != "available" {
+			return errors.New(i18n.Message34e9b26ed6f8111f)
+		}
+		if identity, err := logoutSourceIdentity(r.Profile); err != nil || identity.Kind != "absent" {
 			return errors.New(i18n.Message34e9b26ed6f8111f)
 		}
 		return nil
 	}
-	if !r.StoreReady || active.StoreReady {
+	if !r.StoreReady || active.StoreReady && active.CredentialState == "available" {
 		return nil
 	}
 	unlock, cancel := context.WithTimeout(ctx, 30*time.Second)

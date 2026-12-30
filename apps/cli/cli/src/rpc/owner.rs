@@ -62,7 +62,7 @@ pub(crate) fn ensure_daemon() -> Result<()> {
     }
     if let Some(health) = probe_runtime()? {
         if reusable_business_runtime(&health)? {
-            if !health.store_ready {
+            if !health.store_ready || health.credential_state != "available" {
                 let (_, profile) = respire_client_host::config::control_roots()?;
                 if profile.join("session.json").try_exists()? {
                     respire_host_control::lifecycle_io::unlock_if_needed(&health)?;

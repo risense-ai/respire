@@ -124,8 +124,8 @@ func TestRealRuntimeUnlockV2(t *testing.T) {
 	if err := m.verifyScopedRuntimeOwner(ctx, locked, info, profile, account); err != nil {
 		t.Fatal(err)
 	}
-	if locked.StoreReady || locked.CredentialState != "required" {
-		t.Fatal("synthetic Runtime must start locked")
+	if !locked.StoreReady || locked.CredentialState != "required" {
+		t.Fatal("bound local library must be ready while its cloud Vault still requires credentials")
 	}
 	token, err := m.runtimeUnlockToken()
 	if err != nil {
@@ -146,6 +146,12 @@ func TestRealRuntimeUnlockV2(t *testing.T) {
 		ready.InstanceID != locked.InstanceID || ready.AccountID != locked.AccountID || ready.PID != locked.PID {
 		t.Fatalf("the same native process did not report an unlocked library: %v", err)
 	}
+	cleanupRealRuntime(t, m, info)
+	restarted, err := m.startDetached(ctx, info)
+	if err != nil || !restarted.StoreReady || restarted.CredentialState != "required" || restarted.AccountID != ready.AccountID {
+		t.Fatalf("restart must preserve local identity while requiring fresh cloud credentials: %v", err)
+	}
+	realUnlockV2(t, ctx, m, restarted, profile, digest, token, secret, http.StatusOK)
 }
 
 func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
@@ -157,8 +163,8 @@ func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if locked.StoreReady {
-		t.Fatal("isolated Runtime unexpectedly started unlocked")
+	if !locked.StoreReady || locked.CredentialState != "required" {
+		t.Fatal("bound local library must be ready without a supplied cloud Vault")
 	}
 	reads := 0
 	provided := "A3-00" + factor[5:]
@@ -180,8 +186,15 @@ func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
 	}
 	mismatched := locked
 	mismatched.AccountID = controlDigest([]byte("different-disposable-account"))
-	if err := m.unlockNativeRuntime(ctx, mismatched, store); err == nil || reads != 0 {
+	if err := m.unlockIfNeededUsing(ctx, mismatched, func(ctx context.Context, h HealthInfo) error {
+		return m.unlockNativeRuntime(ctx, h, store)
+	}); err == nil || reads != 0 {
 		t.Fatal("mismatched serving account reached its credential store")
+	}
+	if err := m.unlockIfNeededUsing(ctx, locked, func(context.Context, HealthInfo) error {
+		return errRuntimeKeyMissing
+	}); err != nil {
+		t.Fatalf("a missing cloud key denied the ready local library: %v", err)
 	}
 	if err := m.unlockNativeRuntime(ctx, locked, store); err == nil || reads != 1 {
 		t.Fatal("wrong synthetic factor did not fail closed")
@@ -191,12 +204,20 @@ func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
 		t.Fatalf("failed host unlock changed the serving identity or readiness: %v", err)
 	}
 	provided = factor
-	if err := m.unlockNativeRuntime(ctx, locked, store); err != nil {
+	if err := m.unlockIfNeededUsing(ctx, locked, func(ctx context.Context, h HealthInfo) error {
+		return m.unlockNativeRuntime(ctx, h, store)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	ready, _, err := m.Health(ctx)
 	if err != nil || reads != 2 || !ready.StoreReady || ready.InstanceID != locked.InstanceID {
 		t.Fatalf("production Manager unlock did not open the same Runtime, reads=%d, error=%v", reads, err)
+	}
+	if err := m.unlockIfNeededUsing(ctx, ready, func(context.Context, HealthInfo) error {
+		t.Fatal("an available Vault must not be supplied again")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	next, err := m.acquireStartup(ctx, info)
 	if err != nil {

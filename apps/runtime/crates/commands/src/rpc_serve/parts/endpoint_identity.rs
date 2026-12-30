@@ -196,7 +196,11 @@ pub fn health_body() -> Value {
         "generation": crate::rpc_worker::wire_generation(),
         "protocol_range": {"minimum": PROTOCOL_V, "maximum": PROTOCOL_V},
         "capabilities": ["business_executor", "mcp_server"],
-        "credential_state": if STORE_READY.load(Ordering::Acquire) { "available" } else { "required" },
+        "credential_state": match respire_app::auth::runtime_credentials_ready() {
+            Ok(true) if STORE_READY.load(Ordering::Acquire) => "available",
+            Ok(_) => "required",
+            Err(_) => "unknown",
+        },
         "snapshot_restore_id": SNAPSHOT_BOOT_ID.lock().ok().and_then(|slot|slot.clone()),
         "recall_statistics": recall_stats_status(),
         "retrieval_index": index_status(),

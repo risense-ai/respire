@@ -440,7 +440,7 @@ impl Call {
                 respire_app::login_transaction::owned_members(
                     &ctx.scope.canonical_profile,
                     ctx.ownership,
-                    &ctx.scope.account,
+                    ctx.library.cloud_account().map_err(|_| unavailable())?,
                 )
                 .map_err(|_| unavailable())
             }

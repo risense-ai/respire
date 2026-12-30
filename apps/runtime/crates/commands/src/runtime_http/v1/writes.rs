@@ -555,7 +555,7 @@ async fn invite(
         }
         super::reads::check_space(ctx, Some(id))?;
         respire_app::login_transaction::pending_invite(&ctx.scope.canonical_profile, ctx.ownership,
-            &ctx.scope.account, input, || ctx.may_commit() && admission.admit())
+            ctx.library.cloud_account().map_err(|_| transport::unavailable())?, input, || ctx.may_commit() && admission.admit())
             .map_err(|err| if err.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
                 Problem::new(StatusCode::FORBIDDEN, "space_owner_required", "Space owner required")
             } else { transport::unavailable() })?.ok_or_else(|| Problem::new(StatusCode::CONFLICT,
@@ -573,7 +573,7 @@ async fn login(State(bound): State<SocketAddr>, ConnectInfo(crate::network::Peer
     if parts.uri.query().is_some() { return Err(transport::invalid()); }
     let intent = transport::json(body, 1024).await?;
     let result = rest_dispatch::submit_publication(scope, move |ctx, admission| {
-        request_login(&ctx.scope.canonical_profile, &ctx.scope.account, ctx.ownership, intent,
+        request_login(&ctx.scope.canonical_profile, ctx.library.cloud_account().map_err(|_| transport::unavailable())?, ctx.ownership, intent,
             || ctx.may_commit() && admission.admit())
             .map_err(|_| transport::unavailable())
     }, || Problem::new(StatusCode::CONFLICT, "login_request_unconfirmed", "Check the current host account state"), true).await?;

@@ -16,9 +16,9 @@ pub fn unlock_runtime(
     let (super_password, login_password) = read_session_credentials(&session)?;
     let legacy_secret_material = read_session_legacy_secret(&session)?;
     let version = session["vault_version"].as_u64().unwrap_or(1);
-    anyhow::ensure!(!((version < 2 && login_password.is_none())
-        || (version >= 2 && super_password.is_none())),
-        "Runtime session key is unavailable; library remains locked");
+    if (version < 2 && login_password.is_none()) || (version >= 2 && super_password.is_none()) {
+        return Err(anyhow::Error::new(CredentialError::NoEntry).context("Runtime session key is unavailable"));
+    }
     let token_path = installation.join("runtime/token");
     let token = match crate::env::var("RSRS_RPC_TOKEN").ok().filter(|value| !value.trim().is_empty()) {
         Some(value) => value.trim().to_owned(),

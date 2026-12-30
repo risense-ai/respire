@@ -133,6 +133,14 @@ pub fn runtime_session_epoch() -> Option<uuid::Uuid> {
     RUNTIME_SESSION.lock().ok()?.as_ref().filter(|s| s.local_identity.is_some()).map(|s| s.authority_epoch)
 }
 
+/// Local readiness does not attest a bound profile's separately supplied Vault.
+pub fn runtime_credentials_ready() -> Result<bool> {
+    let profile = crate::service::data_dir().canonicalize()?;
+    if !profile.join("session.json").try_exists()? { return Ok(true); }
+    read_session_json()?;
+    Ok(runtime_library::verified_vault(&profile)?.is_some())
+}
+
 fn session_digest(data: &serde_json::Value) -> Result<String> {
     use sha2::{Digest, Sha256};
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(data)?)))

@@ -214,7 +214,8 @@ fn control_write(operation: HostIdentityWriteOperation) -> Result<HostIdentityWr
             maintenance.start_account_runtime_with_expectation(restoration_expectation(&receipt)?)?;
             let restored = verified_owner()?;
             if matches!(original.operation, HostIdentityWriteOperation::Logout { full: true }) {
-                anyhow::ensure!(!restored.store_ready, "full logout reopened the store without a session");
+                respire_host_control::lifecycle_io::AccountRuntimeExpectation::LockedAfterFullLogout
+                    .confirm_credentials(&restored)?;
             } else {
                 anyhow::ensure!(!original.store_ready || restored.store_ready, "identity owner store readiness was not restored");
             }

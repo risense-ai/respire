@@ -111,8 +111,11 @@ func (m *Manager) unlockIfNeeded(health HealthInfo) error {
 }
 
 func (m *Manager) unlockIfNeededUsing(ctx context.Context, health HealthInfo, unlock func(context.Context, HealthInfo) error) error {
-	if health.StoreReady || health.CredentialState != "required" {
-		return nil
+	if health.CredentialState != "required" {
+		if health.CredentialState == "available" {
+			return nil
+		}
+		return errors.New("Runtime credential state is unknown")
 	}
 	if samePath(health.InstallationRoot, m.DataRoot) && filepath.IsAbs(health.DataDir) {
 		// Runtime may publish a DOS path for an installation that Client2
@@ -129,7 +132,12 @@ func (m *Manager) unlockIfNeededUsing(ctx context.Context, health HealthInfo, un
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return unlock(ctx, health)
+	err := unlock(ctx, health)
+	if errors.Is(err, errRuntimeKeyMissing) && health.StoreReady {
+		log.Printf("Local Runtime is ready; cloud credential delivery failed: %v", err)
+		return nil
+	}
+	return err
 }
 
 func (m *Manager) Stop(ownedOnly bool) error {

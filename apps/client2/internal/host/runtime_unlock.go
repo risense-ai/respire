@@ -67,6 +67,8 @@ type runtimeSession struct {
 	SecretKey     *string `json:"secret_key"`
 }
 
+var errRuntimeKeyMissing = errors.New("Original session key is missing; cloud credentials remain unavailable")
+
 type runtimeProviderCredential struct {
 	Service string `json:"service"`
 	Account string `json:"account"`
@@ -374,7 +376,7 @@ func (s runtimeSession) hostFactors(store hostCredentialStore) (super, pass, leg
 		}
 	}
 	if err == nil && (version < 2 && pass == nil || version >= 2 && (super == nil || *super == "")) {
-		err = errors.New("Original session key is missing; Runtime remains locked")
+		err = errRuntimeKeyMissing
 	}
 	return
 }

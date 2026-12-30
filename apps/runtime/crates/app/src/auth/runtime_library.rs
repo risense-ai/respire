@@ -11,6 +11,10 @@ impl RuntimeLibrary<'_> {
     pub(super) fn vault(&self) -> Result<(&SessionKeys, &str)> {
         self.0.as_ref().copied().map_err(|error| anyhow::anyhow!("{error:#}"))
     }
+
+    pub fn cloud_account(&self) -> Result<&str> {
+        self.vault().map(|(_, owner)| owner)
+    }
 }
 
 /// Persist the library's local identity under its existing Runtime ownership.
