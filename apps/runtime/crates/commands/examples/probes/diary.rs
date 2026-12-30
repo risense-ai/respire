@@ -10,8 +10,7 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
     eprintln!("diary probe: real-model source and semantic retrieval");
     let root = tempfile::tempdir()?;
     std::env::set_var("RSRS_DATA_DIR", root.path());
-    let keys = SessionKeys::from_urk([29; 32])?;
-    let store = respire::transport::local::LocalStore::open(&root.path().join("rsrs.db"))?;
+    let store = respire::transport::local::LocalStore::open_plaintext(&root.path().join("rsrs.db"))?;
     let embedder = respire::memory::bge::BgeEmbedder::load_model("m3")?;
     anyhow::ensure!(embedder.dims() == 1024, "real model dimensions");
     let body = "Today I repaired a bicycle wheel and replaced its damaged tyre. \u{4e2d}\u{6587}\u{9a91}\u{8f66}\u{65e5}\u{8bb0} 🧠";
@@ -37,15 +36,8 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
         superseded_by: String::new(),
         see_also: vec![],
     };
-    anyhow::ensure!(
-        store.put(&MemoryEngine::seal(
-            &keys,
-            &embedder,
-            &diary,
-            "synthetic-diary"
-        )?)?,
-        "seed diary"
-    );
+    store.put_entry(&diary, "synthetic-diary", &diary.updated_at, false, None,
+        &respire::service::prepare_local_artifact(&embedder, &diary)?)?;
     let before = store.meta_get("memory_revision_v1")?;
     let fallback = respire::diary::search(&store, "bicycle", 5, 4000, true)?;
     anyhow::ensure!(
@@ -186,20 +178,14 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
     );
     let _ = cli.run(&["--json", "agent-config", "--set", "workspace_mode=normal"])?;
     let _ = cli.run(&["--json", "runtime", "stop"])?;
-    let store = respire::transport::local::LocalStore::open(&root.path().join("rsrs.db"))?;
+    let store = respire::transport::local::LocalStore::open_plaintext(&root.path().join("rsrs.db"))?;
     diary.content.push_str(" Later I cleaned the chain.");
     diary.updated_at = "2026-10-27T11:00:00Z".into();
     let embedder = respire::memory::bge::BgeEmbedder::load_model("m3")?;
     anyhow::ensure!(embedder.dims() == 1024, "real model dimensions");
-    anyhow::ensure!(
-        store.put(&MemoryEngine::seal(
-            &keys,
-            &embedder,
-            &diary,
-            "synthetic-diary"
-        )?)?,
-        "append fixture"
-    );
+    let previous = store.entry_record(&diary.id)?.context("original diary absent")?;
+    store.put_entry(&diary, &previous.memory.user, &diary.updated_at, false, Some(previous.version),
+        &respire::service::prepare_local_artifact(&embedder, &diary)?)?;
     anyhow::ensure!(
         respire::diary::read_fragment(&store, &diary.id, &old_locator, 0, 4000).is_err(),
         "stale locator accepted"
@@ -217,15 +203,9 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
     // Prepare the ordinary memory artifact synchronously. The runtime rebuilds
     // that index before diary fragments; including it in the observation window
     // makes this diary cancellation probe depend on unrelated full-body work.
-    anyhow::ensure!(
-        store.put(&MemoryEngine::seal(
-            &keys,
-            &embedder,
-            &diary,
-            "synthetic-diary"
-        )?)?,
-        "pending long diary"
-    );
+    let previous = store.entry_record(&diary.id)?.context("appended diary absent")?;
+    store.put_entry(&diary, &previous.memory.user, &diary.updated_at, false, Some(previous.version),
+        &respire::service::prepare_local_artifact(&embedder, &diary)?)?;
     anyhow::ensure!(
         !store.index_missing("m3")?,
         "ordinary index fixture not ready"
@@ -306,22 +286,14 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
     eprintln!("diary probe: different-key account profile round trip");
     let alternate = root.path().join("accounts/diary-other");
     std::fs::create_dir_all(&alternate)?;
-    let other_keys = SessionKeys::from_urk([71; 32])?;
-    let other_store = respire::transport::local::LocalStore::open(&alternate.join("rsrs.db"))?;
+    let other_store = respire::transport::local::LocalStore::open_plaintext(&alternate.join("rsrs.db"))?;
     let mut other_entry = diary.clone();
     other_entry.content = "On the weekend I baked bread with flour and yeast.".into();
     other_entry.updated_at = "2026-10-27T13:00:00Z".into();
     {
         let _deferred = respire::core_sdk::defer_indexing();
-        anyhow::ensure!(
-            other_store.put(&MemoryEngine::seal(
-                &other_keys,
-                &embedder,
-                &other_entry,
-                "synthetic-other"
-            )?)?,
-            "other-key source"
-        );
+        other_store.put_entry(&other_entry, "synthetic-other", &other_entry.updated_at, false, None,
+            &respire::service::prepare_local_artifact(&embedder, &other_entry)?)?;
     }
     drop(other_store);
     let (other_nonce, other_wrapped) = respire::memory::crypto::wrap_key(&[71; 32], &kek)?;
@@ -384,7 +356,7 @@ pub fn run(exe: &std::path::Path) -> Result<Value> {
         "main account was not restored"
     );
     let _ = cli.run(&["--json", "runtime", "stop"])?;
-    let store = respire::transport::local::LocalStore::open(&root.path().join("rsrs.db"))?;
+    let store = respire::transport::local::LocalStore::open_plaintext(&root.path().join("rsrs.db"))?;
     anyhow::ensure!(store.forget(&diary.id)?, "delete fixture");
     anyhow::ensure!(
         respire::diary::clear_if_empty(&store, |action| action())?,

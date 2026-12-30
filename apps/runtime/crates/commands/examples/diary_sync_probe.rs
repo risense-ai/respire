@@ -37,13 +37,16 @@ impl Embedder for PausedRealProvider {
         Ok(result)
     }
 }
-fn read(store: &LocalStore, keys: &SessionKeys, id: &str) -> Result<MemoryEntry> {
+fn read_legacy(store: &LocalStore, keys: &SessionKeys, id: &str) -> Result<MemoryEntry> {
     let stored = store
         .all(false)?
         .into_iter()
         .find(|m| m.id == id)
         .context("synthetic diary absent")?;
     MemoryEngine::open(keys, &stored)
+}
+fn read(store: &LocalStore, id: &str) -> Result<MemoryEntry> {
+    Ok(store.entry_record(id)?.context("synthetic diary absent")?.entry)
 }
 fn main() -> Result<()> {
     anyhow::ensure!(
@@ -92,7 +95,7 @@ fn main() -> Result<()> {
     anyhow::ensure!(provider.dims() == 1024, "real M3 dimensions");
     let mut a = LocalStore::open(&root.path().join("a.db"))?;
     let b_path = b_root.join("rsrs.db");
-    let mut b = LocalStore::open(&b_path)?;
+    let mut b = LocalStore::open_plaintext(&b_path)?;
     let mut entry: MemoryEntry = serde_json::from_value(json!({
         "id":uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL,format!("activity-track/{user}/2026-10-27").as_bytes()).to_string(),
         "kind":"Context","tags":[],"title":"\u{6d3b}\u{52a8}\u{8f68}\u{8ff9} 2026-10-27","content":"\u{3010}09:00\u{3011}synthetic common event",
@@ -107,8 +110,7 @@ fn main() -> Result<()> {
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let index_path = b_path.clone();
     let index_thread = std::thread::spawn(move || -> Result<()> {
-        let store = LocalStore::open(&index_path)?;
-        let keys = SessionKeys::from_urk([81; 32])?;
+        let store = LocalStore::open_plaintext(&index_path)?;
         let provider = PausedRealProvider {
             real: BgeEmbedder::load_model("m3")?,
             prepared: prepared_tx,
@@ -123,8 +125,10 @@ fn main() -> Result<()> {
         .push_str("\n\u{3010}09:16\u{3011}synthetic-confirmed-local-append");
     entry.updated_at = "2026-10-27T09:16:00.000Z".into();
     entry.modified_by = "synthetic-device-b".into();
-    b.put(&MemoryEngine::seal(&keys, &provider, &entry, &user)?)?;
-    let confirmed = read(&b, &keys, &entry.id)?;
+    let captured = b.entry_record(&entry.id)?.context("synced diary absent")?;
+    b.put_entry(&entry, &captured.memory.user, &entry.updated_at, false,
+        Some(captured.version), &provider.prepare(&entry)?.artifact)?;
+    let confirmed = read(&b, &entry.id)?;
     let mut earlier = entry.clone();
     earlier.content =
         "\u{3010}09:00\u{3011}synthetic common event\n\u{3010}09:09\u{3011}synthetic-remote-append"
@@ -150,9 +154,9 @@ fn main() -> Result<()> {
     );
     for _ in 0..4 {
         b.maintain_sync_storage()?;
-        b = LocalStore::open(&b_path)?;
+        b = LocalStore::open_plaintext(&b_path)?;
         respire::sync::sync_all(&keys, &b, &remote)?;
-        let actual = read(&b, &keys, &entry.id)?;
+        let actual = read(&b, &entry.id)?;
         anyhow::ensure!(
             actual.content == confirmed.content
                 && actual.updated_at == confirmed.updated_at
@@ -201,12 +205,12 @@ fn main() -> Result<()> {
     respire::sync::sync_all(&keys, &a, &remote)?;
     for _ in 0..2 {
         a = LocalStore::open(&root.path().join("a.db"))?;
-        b = LocalStore::open(&b_path)?;
+        b = LocalStore::open_plaintext(&b_path)?;
         respire::sync::sync_all(&keys, &a, &remote)?;
         respire::sync::sync_all(&keys, &b, &remote)?;
         anyhow::ensure!(
-            read(&a, &keys, &entry.id)?.content == merged
-                && read(&b, &keys, &entry.id)?.content == merged,
+            read_legacy(&a, &keys, &entry.id)?.content == merged
+                && read(&b, &entry.id)?.content == merged,
             "explicit merge did not converge"
         );
         anyhow::ensure!(

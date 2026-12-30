@@ -12,8 +12,7 @@ pub fn export_subtree_payload_from_store(
     store: &LocalStore,
     root_prefix: &str,
 ) -> Result<(crate::share::SharePayload, String)> {
-    let records = store.entry_records(false)?;
-    let all: Vec<_> = records.iter().map(|row| row.memory.clone()).collect();
+    let all = store.all(false)?;
     let root_id = resolve_prefix(&all, root_prefix)?;
     let members = subtree_members(&all, &root_id);
     // Adjacency list + preorder walk (parent before child)
@@ -27,15 +26,23 @@ pub fn export_subtree_payload_from_store(
         }
     }
     let order = subtree_preorder(&root_id, &members, &children_of);
-    let by_id: HashMap<_, _> = records.iter().map(|row| (row.entry.id.as_str(), &row.entry)).collect();
-    let lookup = |id: &str| -> Option<MemoryEntry> { by_id.get(id).map(|entry| (*entry).clone()) };
-    let root_title = by_id
-        .get(root_id.as_str())
+    let mut by_id = HashMap::with_capacity(order.len());
+    store.visit_active_entry_records(order.iter().map(String::as_str), |record| {
+        match record {
+            Ok(row) => { by_id.insert(row.entry.id.clone(), row.entry); }
+            Err(rusqlite::Error::FromSqlConversionFailure(..)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    })?;
+    let lookup = |id: &str| -> Option<MemoryEntry> { by_id.get(id).cloned() };
+    let root_title = all.iter()
+        .find(|row| row.id == root_id)
         .map(|m| {
-            if m.title.is_empty() {
+            if m.local_title.is_empty() {
                 short_id(&m.id)
             } else {
-                m.title.clone()
+                m.local_title.clone()
             }
         })
         .unwrap_or_else(|| short_id(&root_id));
@@ -91,7 +98,7 @@ pub fn share_candidates_from_store(
     payload: &crate::share::SharePayload,
     model: &str,
 ) -> Result<serde_json::Value> {
-    let eligible: Vec<_> = store.entry_records(false)?.into_iter().filter(|row| row.entry.importance != "trivial").collect();
+    let eligible = store.candidate_entry_records(eligible_dedup_candidates)?;
     let query = crate::share::mount_query(payload);
     let mut out: Vec<serde_json::Value> = Vec::new();
     if !eligible.is_empty() {
@@ -185,7 +192,7 @@ pub fn import_share_payload_into_store<E: crate::memory::search::Embedder>(
     // Block only when attach is not explicit: `--parent` means "I know where"; same-topic is then expected
     // (e.g. hanging the shared subtree under a same-topic local entry as a supplement) — same as attach skipping store-judge.
     if !force && parent.is_empty() {
-        let eligible: Vec<_> = store.entry_records(false)?.into_iter().filter(|row| row.entry.importance != "trivial").collect();
+        let eligible = store.candidate_entry_records(eligible_dedup_candidates)?;
         let mut conflicts: Vec<serde_json::Value> = Vec::new();
         if !eligible.is_empty() {
             let catalog: Vec<_> = eligible.iter().map(|row| row.memory.clone()).collect();

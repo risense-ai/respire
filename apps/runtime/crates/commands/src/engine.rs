@@ -168,7 +168,7 @@ pub fn scoped_candidates(store: &LocalStore) -> Result<Vec<respire_app::StoredMe
 }
 
 pub fn dedup_candidates_ready(store: &LocalStore) -> Result<Vec<respire_app::transport::local::LocalRecord>> {
-    let eligible: Vec<_> = store.entry_records(false)?.into_iter().filter(|row| row.entry.importance != "trivial").collect();
+    let eligible = store.candidate_entry_records(respire_app::service::eligible_dedup_candidates)?;
     if !eligible.is_empty() {
         let catalog: Vec<_> = eligible.iter().map(|row| row.memory.clone()).collect();
         respire_app::service::require_candidates_ready(store, &catalog)?;
@@ -502,7 +502,18 @@ mod dedup_candidates_ready_tests {
         let mut trivial = imp_entry.clone();
         trivial.id = "triv-1".into(); trivial.importance = "trivial".into();
         store.put_entry(&trivial, "tester", &trivial.updated_at, false, None, &[])?;
+        let db = rusqlite::Connection::open(dir.path().join("test.db"))?;
+        respire_app::transport::local::register_witness_functions(&db)?;
+        db.execute("UPDATE memories SET extras='{' WHERE id=?1", [&trivial.id])?;
         assert!(dedup_candidates_ready(&store)?.is_empty());
+        let mut tombstone = trivial.clone();
+        tombstone.id = "deleted-invalid-catalog".into();
+        store.put_entry(&tombstone, "tester", &tombstone.updated_at, true, None, &[])?;
+        db.execute("UPDATE memories SET recall_count='invalid' WHERE id=?1", [&tombstone.id])?;
+        assert!(dedup_candidates_ready(&store)?.is_empty());
+        db.execute("UPDATE memories SET recall_count='invalid' WHERE id=?1", [&trivial.id])?;
+        assert!(dedup_candidates_ready(&store).is_err());
+        db.execute("UPDATE memories SET recall_count=0 WHERE id=?1", [&trivial.id])?;
 
         let prepared = embedder.prepare(&imp_entry)?;
         store.put_entry(&imp_entry, "tester", &imp_entry.updated_at, false, None, &prepared.artifact)?;
@@ -514,6 +525,14 @@ mod dedup_candidates_ready_tests {
         pending_imp.id = "imp-pending".into();
         store.put_entry(&pending_imp, "tester", &pending_imp.updated_at, false, None, &[])?;
         assert!(dedup_candidates_ready(&store).is_err());
+        pending_imp.id = "a-later".into();
+        store.put_entry(&pending_imp, "tester", &pending_imp.updated_at, false, None, &[])?;
+        let expected: Vec<_> = respire_app::service::eligible_dedup_candidates(&store.all(false)?)
+            .into_iter().map(|memory| memory.id).collect();
+        let actual: Vec<_> = store.candidate_entry_records(respire_app::service::eligible_dedup_candidates)?
+            .into_iter().map(|record| record.entry.id).collect();
+        assert_ne!(expected[0], "a-later", "fixture must distinguish catalog and ID order");
+        assert_eq!(actual, expected);
         Ok(())
     }
 }

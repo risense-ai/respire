@@ -324,6 +324,27 @@ mod tests {
 
         let err = share_error(anyhow::Error::new(ShareImportConflict("dup".into())));
         assert_eq!(err.into_response().status(), StatusCode::CONFLICT);
+        let before = service::export_subtree_payload_from_store(&store, &existing.id)?.0;
+        let mut unrelated = existing.clone();
+        unrelated.id = "unrelated-invalid-body".into();
+        store.put_entry(&unrelated, "owner", &unrelated.updated_at, false, None, &artifact)?;
+        let db = rusqlite::Connection::open(dir.path().join("share.db"))?;
+        respire_app::transport::local::register_witness_functions(&db)?;
+        db.execute("UPDATE memories SET extras='{' WHERE id=?1", [&unrelated.id])?;
+        assert!(store.active_entry_records([unrelated.id.as_str()]).is_err());
+        assert!(service::export_json_from_store(&store).is_err());
+        let isolated = service::export_subtree_payload_from_store(&store, &existing.id)?.0;
+        assert_eq!(serde_json::to_value(&isolated.items)?, serde_json::to_value(&before.items)?);
+        assert_eq!(isolated.items[0].id, existing.id);
+        let selected = &isolated.items[1].id;
+        db.execute("UPDATE memories SET extras='{' WHERE id=?1", [selected])?;
+        let readable = service::export_subtree_payload_from_store(&store, &existing.id)?.0;
+        assert!(readable.items.iter().all(|item| &item.id != selected));
+        assert_eq!(readable.items.len() + 1, isolated.items.len());
+        db.execute("UPDATE memories SET extras='{' WHERE id=?1", [&existing.id])?;
+        let bad_root = service::export_subtree_payload_from_store(&store, &existing.id)?.0;
+        assert_eq!(bad_root.root_title, before.root_title);
+        assert_eq!(bad_root.items.len() + 1, readable.items.len());
         Ok(())
     }
 }

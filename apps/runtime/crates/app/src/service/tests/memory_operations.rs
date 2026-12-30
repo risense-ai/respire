@@ -229,6 +229,22 @@
     }
 
     #[test]
+    fn restore_preserves_a_legally_emptied_entry() -> anyhow::Result<()> {
+        let _guard = crate::test_lock::guard();
+        let dir = tempfile::tempdir()?;
+        let app = test_app(dir.path())?;
+        let original = app.create(&important("empty later", "body before update"))?;
+        let _defer = crate::core_sdk::defer_indexing();
+        let empty = app.update(&original.id, Some(String::new()), Some(String::new()), None, None)?;
+        assert!(empty.title.is_empty() && empty.content.is_empty());
+        assert!(app.delete(&original.id)?);
+        let restored = app.restore(&original.id)?;
+        assert_eq!(restored.id, original.id);
+        assert!(restored.title.is_empty() && restored.content.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn rejected_associations_restore_and_attach_are_input_errors_without_writes() -> anyhow::Result<()> {
         let _guard = crate::test_lock::guard();
         let dir = tempfile::tempdir()?;

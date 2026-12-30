@@ -160,15 +160,14 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
         existing.sort_by(|left, right| left.entry.id.cmp(&right.entry.id));
         let mut canonical = HashMap::new();
         for stored in existing {
-            let entry = stored.entry.clone();
-            contents.entry(entry.content.clone()).or_insert(entry.id.clone());
-            canonical.insert(entry.id.clone(), (stored, entry));
+            contents.entry(stored.entry.content.clone()).or_insert(stored.entry.id.clone());
+            canonical.insert(stored.entry.id.clone(), stored);
         }
         let incoming: HashMap<_, _> = entries.iter().map(|entry| (entry.id.clone(), entry.clone())).collect();
         let mut retained = Vec::new();
         for (index, entry) in entries.iter_mut().enumerate() {
             if let Some(id) = contents.get(&entry.content) {
-                let existing = canonical.get(id).map(|(_, old)| old)
+                let existing = canonical.get(id).map(|row| &row.entry)
                     .or_else(|| incoming.get(id)).context("missing content duplicate")?;
                 if entry.metadata.memory_contract != 0 || existing.metadata.memory_contract != 0 {
                     let mut previous = existing.metadata.clone();
@@ -216,22 +215,22 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
         }
         let mut linked = HashSet::new();
         for entry in &fresh {
-            if let Some((_, previous)) = canonical.get_mut(&entry.supersedes) {
-                ensure!(previous.superseded_by.is_empty(), "deduplicated target already has a replacement; import was rolled back");
-                previous.superseded_by = entry.id.clone();
-                linked.insert(previous.id.clone());
+            if let Some(previous) = canonical.get_mut(&entry.supersedes) {
+                ensure!(previous.entry.superseded_by.is_empty(), "deduplicated target already has a replacement; import was rolled back");
+                previous.entry.superseded_by = entry.id.clone();
+                linked.insert(previous.entry.id.clone());
             }
             for target in &entry.see_also {
-                if let Some((_, other)) = canonical.get_mut(target) {
-                    if !other.see_also.contains(&entry.id) {
-                        other.see_also.push(entry.id.clone());
-                        linked.insert(other.id.clone());
+                if let Some(other) = canonical.get_mut(target) {
+                    if !other.entry.see_also.contains(&entry.id) {
+                        other.entry.see_also.push(entry.id.clone());
+                        linked.insert(other.entry.id.clone());
                     }
                 }
             }
         }
         for id in &linked {
-            let (_, entry) = canonical.get(id).context("missing deduplicated association target")?;
+            let entry = &canonical.get(id).context("missing deduplicated association target")?.entry;
             crate::metadata_gate::ensure_write(&app.store, entry)?;
         }
         for entry in &fresh {
@@ -239,8 +238,8 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
             crate::metadata_gate::ensure_sources(&app.store, entry)?;
         }
         for id in linked {
-            let (row, entry) = canonical.get(&id).context("missing deduplicated association target")?;
-            let mut updated = entry.clone();
+            let row = canonical.get(&id).context("missing deduplicated association target")?;
+            let mut updated = row.entry.clone();
             updated.updated_at = app.store.edit_stamp(&id)?;
             updated.modified_by = device_tag();
             app.store.put_entry(&updated, &row.memory.user, &updated.updated_at, false,

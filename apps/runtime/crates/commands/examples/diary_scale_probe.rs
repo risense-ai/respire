@@ -1,9 +1,6 @@
 //! Synthetic source-size probe, not a semantic-quality benchmark.
 use anyhow::{Context, Result};
-use respire_app::{
-    core_sdk::search::HashingEmbedder, diary, transport::local::LocalStore, Kind, MemoryEngine,
-    MemoryEntry, MemoryTransport, SessionKeys,
-};
+use respire_app::{diary, transport::local::LocalStore, Kind, MemoryEntry};
 use serde_json::json;
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -17,9 +14,7 @@ fn main() -> Result<()> {
     );
     let root = tempfile::tempdir()?;
     std::env::set_var("RSRS_DATA_DIR", root.path());
-    let store = LocalStore::open(&root.path().join("rsrs.db"))?;
-    let keys = SessionKeys::from_urk([39; 32])?;
-    let provider = HashingEmbedder::new(8);
+    let store = LocalStore::open_plaintext(&root.path().join("rsrs.db"))?;
     for day in 0..days {
         let entry = MemoryEntry {
             metadata: Default::default(),
@@ -43,10 +38,7 @@ fn main() -> Result<()> {
             superseded_by: String::new(),
             see_also: vec![],
         };
-        anyhow::ensure!(
-            store.put(&MemoryEngine::seal(&keys, &provider, &entry, "synthetic")?)?,
-            "seed"
-        );
+        store.put_entry(&entry, "synthetic", &entry.updated_at, false, None, &[])?;
     }
     let started = std::time::Instant::now();
     let mut counts = Vec::new();

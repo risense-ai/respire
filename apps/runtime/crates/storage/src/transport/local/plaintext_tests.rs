@@ -113,6 +113,11 @@ fn complete_plaintext_roundtrip_is_readable_with_stock_sqlite() -> Result<()> {
     assert_eq!(serde_json::to_value(&record.entry)?, serde_json::to_value(&entry)?);
     let selected = store.active_entry_records([entry.id.as_str(), entry.id.as_str(), "missing"])?;
     assert_eq!(selected.len(), 1);
+    let mut visits = 0;
+    store.visit_active_entry_records([entry.id.as_str(), entry.id.as_str(), "missing"], |record| {
+        record?; visits += 1; Ok(())
+    })?;
+    assert_eq!(visits, 1);
     assert_eq!(serde_json::to_value(&selected[0].entry)?, serde_json::to_value(&entry)?);
     assert!(store.active_entry_records(std::iter::empty::<&str>())?.is_empty());
     assert_eq!(store.entry_records(false)?.len(), 1);

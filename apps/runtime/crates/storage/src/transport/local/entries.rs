@@ -64,11 +64,19 @@ impl LocalStore {
 
     /// Read only the selected live bodies, using the existing primary-key index.
     pub fn active_entry_records<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<Vec<LocalRecord>> {
+        let mut records = Vec::new();
+        self.visit_active_entry_records(ids, |record| { records.push(record?); Ok(()) })?;
+        Ok(records)
+    }
+
+    /// Share export handles body conversion failures; strict readers retain every error.
+    pub fn visit_active_entry_records<'a>(&self, ids: impl IntoIterator<Item = &'a str>,
+        mut visit: impl FnMut(rusqlite::Result<LocalRecord>) -> Result<()>) -> Result<()> {
         let ids = serde_json::to_string(&ids.into_iter().collect::<Vec<_>>())?;
         let mut statement = self.connection.prepare(&format!(
             "{} WHERE deleted=0 AND id IN (SELECT value FROM json_each(?1))", record_select()))?;
-        let records = statement.query_map([ids], read_record)?.collect::<rusqlite::Result<_>>()?;
-        Ok(records)
+        for record in statement.query_map([ids], read_record)? { visit(record)?; }
+        Ok(())
     }
 
     pub fn entry_record_at(&self, id: &str, version: i64) -> Result<Option<LocalRecord>> {
@@ -94,6 +102,23 @@ impl LocalStore {
                 records[*index].memory.local_artifact = artifact.to_vec();
             }
         })?;
+        if let Some(transaction) = transaction { transaction.commit()?; }
+        Ok(records)
+    }
+
+    /// Preserve catalog validation, source-matched artifacts and input order;
+    /// decode only the bodies selected by the existing business policy.
+    pub fn candidate_entry_records(&self,
+        select: fn(&[StoredMemory]) -> Vec<StoredMemory>) -> Result<Vec<LocalRecord>> {
+        let transaction = self.connection.is_autocommit().then(|| self.connection.unchecked_transaction()).transpose()?;
+        let selected = select(&self.all(false)?);
+        let mut bodies: HashMap<_, _> = self.active_entry_records(selected.iter().map(|row| row.id.as_str()))?
+            .into_iter().map(|record| (record.entry.id.clone(), record)).collect();
+        let records = selected.into_iter().map(|memory| -> Result<LocalRecord> {
+            let mut record = bodies.remove(&memory.id).context("selected candidate disappeared")?;
+            record.memory.local_artifact = memory.local_artifact;
+            Ok(record)
+        }).collect::<Result<Vec<_>>>()?;
         if let Some(transaction) = transaction { transaction.commit()?; }
         Ok(records)
     }

@@ -3,6 +3,13 @@ use super::*;
 
 pub(super) async fn check(app: &Router, id: &str) -> Result<()> {
     let path = format!("/v1/memories/{id}");
+    let store = crate::engine::build_local()?;
+    let captured = store.entry_record(id)?.context("lifecycle tombstone")?;
+    let mut historical = captured.entry;
+    historical.user = "historical-payload-author".into();
+    historical.updated_at = store.edit_stamp(id)?;
+    store.put_entry(&historical, &captured.memory.user, &historical.updated_at, true,
+        Some(captured.version), &[])?;
 
     // Restore soft-deleted entry, verify GET succeeds, and verify active-entry restore is idempotent.
     let restored = json_response(
@@ -11,6 +18,9 @@ pub(super) async fn check(app: &Router, id: &str) -> Result<()> {
     )
     .await?;
     assert_eq!(restored, json!({"id": id, "restored": true}));
+    let current = store.entry_record(id)?.context("restored lifecycle entry")?;
+    assert_eq!(current.memory.user, captured.memory.user);
+    assert_eq!(current.entry.user, historical.user);
     assert_eq!(
         request(app, "GET", &path, Some(TOKEN)).await?.status(),
         StatusCode::OK

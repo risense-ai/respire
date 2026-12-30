@@ -53,7 +53,7 @@ pub fn store_related<E: Embedder>(
                 let Some(row) = all.iter().find(|r| r.entry.id == cursor) else {
                     break;
                 };
-                cursor = row.entry.clone().supersedes;
+                cursor = row.entry.supersedes.clone();
             }
             entry.supersedes = old.clone();
             previous.superseded_by = entry.id.clone();
