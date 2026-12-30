@@ -292,7 +292,7 @@ fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() 
         assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |row| row.get(0))?, 1);
         if edit_before_ack {
             entry.content = "A".into();
-            store.put_entry(&entry, "storage-owner", &entry.updated_at, false, Some(version))?;
+            store.put_entry(&entry, "storage-owner", &entry.updated_at, false, Some(version), &[])?;
         }
         store.acknowledge(&sent[1..], &[receipt(1, "applied")], false)?;
         assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |row| row.get(0))?, i64::from(edit_before_ack));

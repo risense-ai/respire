@@ -23,8 +23,9 @@
             }
             if mode == "write" {
                 let store = crate::service::open_store()?;
-                let pending = backup_entry("new-after-commit", "accepted post-commit content")?;
-                store.put_entry(&pending, "account", &pending.updated_at, false, None)?;
+                let mut pending = backup_entry("new-after-commit", "accepted post-commit content")?;
+                pending.importance = "trivial".into();
+                store.put_entry(&pending, "account", &pending.updated_at, false, None, &[])?;
                 return Ok(());
             }
             let id = std::env::var("RSRS_SNAPSHOT_FAULT_ID")?;
