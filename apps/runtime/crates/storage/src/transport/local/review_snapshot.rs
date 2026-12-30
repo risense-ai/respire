@@ -1,6 +1,6 @@
 //! One local read view for review candidates, their sources and the commit CAS.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::{LocalStore, LocalRecord};
 
@@ -16,7 +16,7 @@ impl LocalStore {
     pub fn review_snapshot(&self) -> Result<ReviewSnapshot> {
         let transaction = self.connection.unchecked_transaction()?;
         let memory_revision = self.memory_revision()?;
-        let memories = self.entry_records(true)?;
+        let memories = self.entry_records(true).context("decode review snapshot")?;
         let unavailable_ids = {
             let legacy = "SELECT h.id FROM sync_remote_heads h LEFT JOIN sync_base b ON b.id=h.id
                  WHERE h.decode_error<>'' OR (

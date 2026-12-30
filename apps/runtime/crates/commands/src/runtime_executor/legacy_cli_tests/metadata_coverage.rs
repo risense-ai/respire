@@ -41,7 +41,6 @@ fn metadata_lifecycle_preserves_revisions_and_merge_invariants() -> Result<()> {
     with_isolated_session(|root| {
         let _direct = DirectGuard::enter();
         let store = crate::engine::build_local()?;
-        let keys = crate::engine::build_session()?;
         let status = command(&["metadata", "status"], 0)?;
         assert_eq!(status.summary["enabled"], false);
         assert_eq!(status.summary["sdk_supported"], true);
@@ -131,13 +130,9 @@ fn metadata_lifecycle_preserves_revisions_and_merge_invariants() -> Result<()> {
             0,
         )?;
         let legacy_id = legacy.summary["id"].as_str().context("legacy id")?;
-        let row = store
-            .all(false)?
-            .into_iter()
-            .find(|row| row.id == legacy_id)
-            .context("legacy row")?;
+        let row = store.entry_record(legacy_id)?.context("legacy row")?;
         assert_eq!(
-            respire_app::MemoryEngine::open(&keys, &row)?
+            row.entry
                 .metadata
                 .memory_contract,
             0

@@ -93,12 +93,7 @@ fn review_due_prepare_and_date_history_use_real_store() -> Result<()> {
         assert!(matches!(draft.status, crate::output::Status::Pending));
         assert_eq!(draft.details["entry"]["content"], "task-only review fact");
         assert_eq!(draft.details["entry"]["summary"], "review summary");
-        let row = store
-            .all(false)?
-            .into_iter()
-            .find(|row| row.id == id)
-            .context("prepared row")?;
-        let entry = respire_app::MemoryEngine::open(&crate::engine::build_session()?, &row)?;
+        let entry = store.entry_record(id)?.context("prepared row")?.entry;
         assert_eq!(draft.details["entry"], serde_json::to_value(entry)?);
         assert_eq!(
             draft.details["confirm_input"]["expected_memory_revision"],
@@ -213,13 +208,9 @@ fn review_due_prepare_and_date_history_use_real_store() -> Result<()> {
                 serde_json::to_value(store.review_history(id, 200)?)?,
                 saved_history
             );
-            let row = store
-                .all(false)?
-                .into_iter()
-                .find(|row| row.id == id)
-                .context("review row")?;
+            let row = store.entry_record(id)?.context("review row")?;
             assert_eq!(
-                respire_app::MemoryEngine::open(&crate::engine::build_session()?, &row)?
+                row.entry
                     .metadata
                     .review_at
                     .as_deref(),
@@ -383,7 +374,6 @@ fn review_invalid_arguments_and_inputs_never_write() -> Result<()> {
 #[test]
 fn review_due_decode_failure_is_not_an_empty_success() -> Result<()> {
     with_isolated_session(|root| {
-        use respire_app::MemoryTransport;
         let _direct = DirectGuard::enter();
         let store = crate::engine::build_local()?;
         crate::rpc_worker::set_worker_active(false);
@@ -406,14 +396,12 @@ fn review_due_decode_failure_is_not_an_empty_success() -> Result<()> {
         let id = created.summary["id"]
             .as_str()
             .context("decode fixture id")?;
-        let mut row = store
-            .all(false)?
-            .into_iter()
-            .find(|row| row.id == id)
-            .context("decode fixture row")?;
-        row.updated_at = "2099-01-01T00:00:00.000Z".to_owned();
-        row.ciphertext = "invalid-fixture-ciphertext".to_owned();
-        assert!(store.put(&row)?);
+        let db = rusqlite::Connection::open_with_flags(
+            store.database_path().context("decode fixture database")?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        respire_app::transport::local::register_witness_functions(&db)?;
+        assert_eq!(db.execute("UPDATE memories SET extras='{',updated_at=?1 WHERE id=?2",
+            rusqlite::params!["2099-01-01T00:00:00.000Z", id])?, 1);
         let before = store.memory_revision()?;
         let failed = command(&["review", "--due"], 1)?;
         assert_eq!(failed.details["code"], "review_failed");
