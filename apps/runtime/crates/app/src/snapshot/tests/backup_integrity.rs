@@ -154,7 +154,9 @@
         }
         let live = Connection::open(root.join("rsrs.db"))?;
         crate::transport::local::register_witness_functions(&live)?;
-        live.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('after-o2','','')", [])?;
+        let accepted = backup_entry("after-o2", "accepted after second restore")?;
+        crate::transport::local::LocalStore::open_plaintext(&root.join("rsrs.db"))?
+            .put_entry(&accepted, "account", &accepted.updated_at, false, None, &[])?;
         let before_retry = fs::read(root.join(RECOVERY_FILE))?;
         let snapshot_count = list(root)?.len();
         let (operation, first_receipt) = &completed[0];
@@ -192,7 +194,7 @@
                 "SELECT value FROM meta WHERE key='memory_revision_v1'", [], |row| row.get(0),
             )?;
             drop(saved);
-            let expected_schema = schema_digest(&live)?;
+            let expected_schema = crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?;
             db.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('later','','')", [])?;
             drop(db);
             let ownership = crate::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
@@ -203,7 +205,7 @@
             assert_eq!(list(root)?.len(), 1);
             let receipt = restore_locked(root, "account", &keys, &snapshot.id, &ownership)?;
             assert!(receipt.sync_quarantined);
-            assert_eq!(schema_digest(&live)?, expected_schema);
+            assert_eq!(crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?, expected_schema);
             assert_eq!(fs::read(&snapshot_db)?, original_db);
             assert_eq!(fs::read(&snapshot_json)?, original_json);
             verify_backup(root, &snapshot.id, &keys)?;
@@ -291,7 +293,7 @@
         Ok(())
     }
     #[test]
-    fn repaired_v1_snapshot_staging_preserves_version_and_aborts_before_publish() -> Result<()> {
+    fn repaired_v1_snapshot_authenticates_original_before_plaintext_publication() -> Result<()> {
         let directory = tempfile::tempdir()?;
         #[cfg(windows)]
         let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(directory.path())?;
@@ -302,9 +304,9 @@
         drop(crate::transport::local::LocalStore::open(&live)?);
         let sql = Connection::open(&live)?;
         crate::transport::local::register_witness_functions(&sql)?;
-        let (nonce, ciphertext) = keys.encrypt_content("synthetic migrated snapshot content")?;
+        let wire = encrypted_fixture("synthetic", "synthetic migrated snapshot content")?;
         sql.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('synthetic',?1,?2)",
-            rusqlite::params![ciphertext, nonce])?;
+            rusqlite::params![wire.ciphertext, wire.nonce])?;
         sql.execute_batch("DROP INDEX idx_memories_updated; PRAGMA user_version=0; PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(sql);
         // The fixture models an unversioned schema; repair must back it up and stamp v1.
@@ -337,7 +339,7 @@
         assert!(ensure_no_incomplete_restore(&root).is_ok());
         let receipt = restore_locked(&root, "account", &keys, &bundle.id, &ownership)?;
         complete_restore(&root, &receipt)?;
-        assert_eq!(marker(&live)?, 1);
+        assert_eq!(marker(&live)?, 2);
         assert_eq!(marker(&portable)?, 1);
         assert_eq!(fs::read(&portable)?, original_bundle);
         let head = crate::transport::local::witness_checkpoint_file(&live)?
@@ -345,7 +347,8 @@
         assert_eq!(head.head, bundle_head);
         let db = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let (encrypted, nonce): (String, String) = db.query_row("SELECT ciphertext,nonce FROM memories WHERE id='synthetic'",[],|row| Ok((row.get(0)?,row.get(1)?)))?;
-        assert_eq!(keys.decrypt_content(&encrypted, &nonce)?, "synthetic migrated snapshot content");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&keys.decrypt_content(&encrypted, &nonce)?)?["content"],
+            "synthetic migrated snapshot content");
         assert!(!db.prepare("SELECT 1 FROM memories WHERE id='later'")?.exists([])?);
         Ok(())
     }
