@@ -21,7 +21,8 @@ impl LocalStore {
         let mut out=stmt.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?)))?
             .map(|row| {let (epoch,rev,status,op_id,wire)=row?;Ok(serde_json::json!({"epoch":epoch,"rev":rev,"status":status,"op_id":op_id,"blob":serde_json::from_str::<serde_json::Value>(&wire)?}))})
             .collect::<Result<Vec<_>>>()?;
-        let mut stmt=self.connection.prepare("SELECT op_id,id,user,ciphertext,nonce,updated_at,deleted,state FROM sync_outbox WHERE (?1 IS NULL OR id=?1) ORDER BY seq DESC LIMIT 200")?;
+        let captured = if self.plaintext { ",CASE WHEN ciphertext='' AND nonce='' THEN entry END,extras" } else { ",NULL,NULL" };
+        let mut stmt=self.connection.prepare(&format!("SELECT op_id,id,user,ciphertext,nonce,updated_at,deleted,state{captured} FROM sync_outbox WHERE (?1 IS NULL OR id=?1) ORDER BY seq DESC LIMIT 200"))?;
         for row in stmt.query_map([id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -32,10 +33,19 @@ impl LocalStore {
                 r.get::<_, String>(5)?,
                 r.get::<_, bool>(6)?,
                 r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
             ))
         })? {
-            let (op_id, id, user, ciphertext, nonce, updated_at, deleted, status) = row?;
-            out.push(serde_json::json!({"op_id":op_id,"status":status,"blob":{"id":id,"user":user,"ciphertext":ciphertext,"nonce":nonce,"updated_at":updated_at,"deleted":deleted,"embedding_enc":""}}));
+            let (op_id, id, user, ciphertext, nonce, updated_at, deleted, status, entry, extras) = row?;
+            let mut value = serde_json::json!({"op_id":op_id,"status":status,"blob":{"id":id,"user":user,"ciphertext":ciphertext,"nonce":nonce,"updated_at":updated_at,"deleted":deleted,"embedding_enc":""}});
+            if let Some(entry) = entry {
+                match super::super::entries::decode_entry(&entry, extras.as_deref().unwrap_or("")) {
+                    Ok(entry) => value["entry"] = serde_json::to_value(entry)?,
+                    Err(error) => value["decode_error"] = error.to_string().into(),
+                }
+            }
+            out.push(value);
         }
         Ok(out)
     }
