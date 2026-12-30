@@ -109,7 +109,8 @@ pub(super) fn add_plaintext_columns(db: &Connection) -> Result<()> {
     }
     db.execute_batch("ALTER TABLE sync_outbox ADD COLUMN local_version INTEGER;
         ALTER TABLE sync_outbox ADD COLUMN entry TEXT;
-        ALTER TABLE sync_outbox ADD COLUMN extras TEXT;")?;
+        ALTER TABLE sync_outbox ADD COLUMN extras TEXT;
+        CREATE INDEX IF NOT EXISTS plaintext_sync_inbox_object ON sync_inbox(epoch,id);")?;
     Ok(())
 }
 

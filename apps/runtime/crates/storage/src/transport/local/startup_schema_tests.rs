@@ -271,6 +271,57 @@ fn detached_plaintext_conversion_preserves_legacy_wire_queue_and_rejects_wrong_k
 }
 
 #[test]
+fn converted_diary_conflict_lookup_does_not_scan_unrelated_inbox_history() -> Result<()> {
+    use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+    static SQL: Mutex<Option<String>> = Mutex::new(None);
+    fn capture(sql: &str) { *SQL.lock().expect("test trace lock") = Some(sql.to_owned()); }
+    let keys = respire_crypto::SessionKeys::from_legacy_urk([42; 32])?;
+    let mut costs = Vec::new();
+    let mut plans = Vec::new();
+    for prefix in [500, 5000] {
+        let directory = tempfile::tempdir()?;
+        let path = root(&directory)?.join("golden.db");
+        std::fs::write(&path, golden_db()?)?;
+        let legacy = LocalStore::open(&path)?;
+        let wire = legacy.all(true)?.remove(0);
+        let mut entry = crate::MemoryEngine::open(&keys, &wire)?;
+        entry.importance = "trivial".into();
+        entry.updated_at = "2026-12-31T00:00:00Z".into();
+        legacy.put(&crate::MemoryEngine::seal_sync_snapshot(&keys, &entry, &wire.user)?)?;
+        legacy.meta_set("sync_v2_epoch", "e")?;
+        legacy.connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1)
+            INSERT INTO sync_inbox(epoch,rev,id,status,wire)
+            SELECT 'e',x,'unrelated-'||x,'conflict_saved','{}' FROM n", [prefix])?;
+        drop(legacy);
+        LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;
+        let mut converted = LocalStore::open_plaintext(&path)?;
+        let state: (bool, String, String, i64) = converted.connection.query_row(
+            "SELECT deleted,importance,(SELECT value FROM meta WHERE key='sync_v2_epoch'),
+             (SELECT COUNT(*) FROM sync_inbox WHERE epoch='e') FROM memories WHERE id=?1",
+            [&entry.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        assert_eq!(state, (false, "trivial".to_owned(), "e".to_owned(), prefix));
+        let steps = Arc::new(AtomicUsize::new(0));
+        let observed = steps.clone();
+        converted.connection.trace(Some(capture));
+        converted.connection.progress_handler(1, Some(move || { observed.fetch_add(1, Ordering::Relaxed); false }));
+        for _ in 0..100 {
+            assert!(!LocalStore::legacy_diary_protected(&converted.connection, &entry.id, None)?);
+        }
+        converted.connection.progress_handler(0, None::<fn() -> bool>);
+        converted.connection.trace(None);
+        costs.push(steps.load(Ordering::Relaxed));
+        let sql = SQL.lock().expect("test trace lock").take().context("production query was not traced")?;
+        let plan = converted.connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+            .query_map([], |row| row.get::<_, String>(3))?.collect::<rusqlite::Result<Vec<_>>>()?.join("; ");
+        eprintln!("conversion diary helper history={prefix}: VM steps={}, plan={plan}", costs.last().context("missing cost")?);
+        plans.push(plan);
+    }
+    assert!(costs[1] <= 2 * costs[0], "unrelated inbox history multiplied per-entry query cost: {costs:?}");
+    assert!(plans.iter().all(|plan| plan.contains("SEARCH i USING INDEX plaintext_sync_inbox_object (epoch=? AND id=?)")), "{plans:?}");
+    Ok(())
+}
+
+#[test]
 fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() -> Result<()> {
     use crate::{MemoryEngine, MemoryEntry};
     use crate::transport::protocol::Receipt;
