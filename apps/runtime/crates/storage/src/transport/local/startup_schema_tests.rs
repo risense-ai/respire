@@ -244,7 +244,10 @@ fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() 
     use crate::{MemoryEngine, MemoryEntry};
     use crate::transport::protocol::Receipt;
     let keys = respire_crypto::SessionKeys::from_legacy_urk([42; 32])?;
-    for (edit_before_ack, saved_conflict) in [(false, false), (true, false), (false, true)] {
+    for (edit_before_ack, saved_conflict, later_history) in [
+        (false, false, None), (true, false, None), (false, true, None),
+        (false, false, Some(false)), (false, false, Some(true)),
+    ] {
         let directory = tempfile::tempdir()?;
         let root = root(&directory)?;
         let path = root.join("golden.db");
@@ -271,6 +274,24 @@ fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() 
         let sent = legacy.outgoing_through(i64::MAX, Some(&keys))?;
         assert_eq!(sent.len(), 2);
         let receipt = |index: usize, status: &str| Receipt { op_id:sent[index].op_id.clone(), status:status.into(), stored_rev:index as i64+1, head_rev:index as i64+1 };
+        if let Some(different_wire) = later_history {
+            legacy.connection.execute("INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,updated_at,deleted,state)
+                SELECT 'later-applied',id,user,ciphertext||?1,nonce,updated_at,deleted,'applied'
+                FROM sync_outbox ORDER BY seq DESC LIMIT 1", [if different_wire { "historical suffix" } else { "" }])?;
+            let proof_path = root.join("legacy-ack.db");
+            let mut proof = Connection::open(&proof_path)?;
+            crate::transport::local::migration_backup::copy_and_check(&legacy.connection, &mut proof)?;
+            drop(proof);
+            let proof = LocalStore::open(&proof_path)?;
+            proof.acknowledge(&sent[1..], &[receipt(1, "applied")], false)?;
+            assert_eq!(proof.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |row| row.get(0))?, 0);
+            drop(legacy);
+            let before = std::fs::read(&path)?;
+            let error = LocalStore::upgrade_plaintext_snapshot(&path, &keys).err().context("unrepresentable ACK version was accepted")?;
+            assert!(format!("{error:#}").contains("legacy dirty head is not retained"));
+            assert_eq!(std::fs::read(&path)?, before);
+            continue;
+        }
         let mut incoming_entry = entry.clone();
         incoming_entry.content = "Incoming different diary branch".into();
         let incoming = MemoryEngine::seal_sync_snapshot(&keys, &incoming_entry, "storage-owner")?;
@@ -439,6 +460,13 @@ fn conversion_recovers_payload_parent_without_a_column_and_keeps_historical_repl
     db.execute("INSERT INTO memories(id,user,ciphertext,nonce,created_at,updated_at,superseded_by) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         rusqlite::params![wire.id,wire.user,wire.ciphertext,wire.nonce,entry.created_at,wire.updated_at,entry.superseded_by])?;
     drop(db);
+    let untracked = path.with_file_name("untracked.db");
+    std::fs::copy(&path, &untracked)?;
+    Connection::open(&untracked)?.execute_batch("ALTER TABLE memories DROP COLUMN dirty;")?;
+    let before = std::fs::read(&untracked)?;
+    let error = LocalStore::upgrade_plaintext_snapshot(&untracked, &keys).err().context("untracked legacy edits were accepted")?;
+    assert!(format!("{error:#}").contains("no original dirty state or queue"));
+    assert_eq!(std::fs::read(&untracked)?, before);
     LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;
     let store = LocalStore::open_plaintext(&path)?;
     let (converted, _) = store.entry(&entry.id)?.context("historical entry missing")?;

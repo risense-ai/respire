@@ -94,7 +94,7 @@ impl LocalStore {
             AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.user=m.user
                 AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce AND o.updated_at=m.updated_at
                 AND o.deleted=m.deleted AND o.state='pending'
-                AND o.seq=(SELECT MAX(p.seq) FROM sync_outbox p WHERE p.id=m.id AND p.state='pending')))", [], |row| row.get(0))?;
+                AND o.seq=(SELECT MAX(p.seq) FROM sync_outbox p WHERE p.id=m.id)))", [], |row| row.get(0))?;
         ensure!(!missing_head, "legacy dirty head is not retained in its queue; resolve it with the original client before conversion");
         entries::add_plaintext_columns(&tx)?;
         // Backfill is representation conversion, not a business UPDATE. Restore
