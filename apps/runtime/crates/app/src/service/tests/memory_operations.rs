@@ -157,12 +157,21 @@
             Some("decision".to_owned()),
         )?;
         assert_eq!(updated.title, "child-renamed");
+        let generation = app.store.active_generation_key()?;
+        let artifact = app.store.active_indexed_memory_exact(&child.id, &generation)?.context("indexed child")?.memory.local_artifact;
+        assert!(!artifact.is_empty());
+        let stale = app.store.entry_record(&child.id)?.context("child version")?;
         let (cid, pid) = app.attach(&child.id, &parent.id)?;
         assert_eq!(cid, child.id);
         assert_eq!(pid, parent.id);
+        assert_eq!(app.store.active_indexed_memory_exact(&child.id, &generation)?.context("attached child")?.memory.local_artifact, artifact);
+        let version = app.store.entry_record(&child.id)?.context("attached version")?.version;
+        assert!(reparent_exact(&app.store, &stale, "").err().is_some_and(|error| error.downcast_ref::<crate::transport::local::MemorySourceChanged>().is_some()));
+        assert_eq!(app.store.entry_record(&child.id)?.context("stale caller changed child")?.version, version);
         let (promoted, gp) = app.promote(&child.id)?;
         assert_eq!(promoted, child.id);
         assert!(gp.is_empty());
+        assert_eq!(app.store.active_indexed_memory_exact(&child.id, &generation)?.context("promoted child")?.memory.local_artifact, artifact);
         assert!(app.delete(&child.id)?);
         let restored = app.restore(&child.id)?;
         assert_eq!(restored.id, child.id);

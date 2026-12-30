@@ -1,6 +1,5 @@
 use super::LocalStore;
 use anyhow::{Context, Result};
-use rusqlite::{params, OptionalExtension};
 
 pub(super) const CHANGE_INDEX: &str = "CREATE INDEX IF NOT EXISTS retrieval_changes_revision ON retrieval_changes(revision,memory_id)";
 
@@ -42,10 +41,7 @@ impl LocalStore {
         let mut changed = Vec::new();
         let mut removed = Vec::new();
         for id in ids {
-            if let Some(mut record) = self.entry_record(&id)?.filter(|record| !record.memory.deleted) {
-                record.memory.local_artifact = self.connection.query_row(
-                    "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
-                    params![id,generation,record.version.to_string()], |row| row.get(0)).optional()?.unwrap_or_default();
+            if let Some(record) = self.active_indexed_memory_exact(&id, &generation)? {
                 changed.push(record);
             } else { removed.push(id); }
         }

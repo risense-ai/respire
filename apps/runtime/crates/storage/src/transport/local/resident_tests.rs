@@ -1,5 +1,6 @@
 use super::*;
 use crate::transport::MemoryTransport;
+use rusqlite::params;
 
 fn local_entry(id: &str) -> anyhow::Result<crate::MemoryEntry> {
     Ok(serde_json::from_value(serde_json::json!({"id":id,"kind":"Context","tags":[],

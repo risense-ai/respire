@@ -263,13 +263,10 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                 }
             }
             let store = build_local()?;
-            let all = store.all(true)?;
-            let full = respire_app::service::resolve_prefix(&all, &id)?;
-            let stored = all
-                .iter()
-                .find(|m| m.id == full && !m.deleted)
-                .ok_or_else(|| anyhow!("not found #{id}"))?;
-            let captured = store.entry_record(&stored.id)?.ok_or_else(|| anyhow!("memory missing"))?;
+            let id = respire_app::service::resolve_local_record(&store, &id)?.entry.id;
+            let captured = store.active_indexed_memory_exact(&id, &store.active_generation_key()?)?
+                .ok_or_else(|| anyhow!("memory missing"))?;
+            let stored = &captured.memory;
             let mut entry = captured.entry.clone();
             let original_entry = entry.clone();
             if let Some(t) = title {

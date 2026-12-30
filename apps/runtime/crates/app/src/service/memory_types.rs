@@ -184,12 +184,15 @@ pub fn reparent_exact(
         for ancestor in store.ancestor_chain(new_parent)? {
             anyhow::ensure!(ancestor != stored.entry.id, "cycle: new parent is a descendant of this entry");
         }
-        let mut entry = stored.entry.clone();
+        let current = store.active_indexed_memory_exact(&stored.entry.id, &store.active_generation_key()?)?
+            .context("memory missing")?;
+        anyhow::ensure!(current.version == stored.version, crate::transport::local::MemorySourceChanged);
+        let mut entry = current.entry.clone();
         entry.parent_id = new_parent.to_owned();
         entry.updated_at = store.edit_stamp(&entry.id)?;
         crate::metadata_gate::ensure_write(store, &entry)?;
-        store.put_entry(&entry, &stored.memory.user, &entry.updated_at, false,
-            Some(stored.version), &stored.memory.local_artifact)?;
+        store.put_entry(&entry, &current.memory.user, &entry.updated_at, false,
+            Some(current.version), &current.memory.local_artifact)?;
         Ok((entry.id, new_parent.to_owned()))
     })
 }

@@ -133,7 +133,7 @@ impl LocalStore {
         memory.updated_at = sync_stamp.to_owned();
         memory.deleted = deleted;
         memory.local_kind = entry.kind.as_str().to_owned();
-        memory.local_tags = serde_json::to_string(&entry.tags)?;
+        memory.local_tags = entry.tags.join(",");
         memory.local_title = entry.title.clone();
         memory.local_project = entry.project.clone();
         memory.local_computer = entry.computer.clone();
@@ -315,7 +315,7 @@ impl MemoryTransport for LocalStore {
     fn all(&self, include_deleted: bool) -> Result<Vec<StoredMemory>> {
         let tx = self.connection.is_autocommit().then(|| self.connection.unchecked_transaction()).transpose()?;
         let mut statement = self.catalog_statement(include_deleted)?;
-        let rows = statement.query_map([], Self::row_to_memory)?;
+        let rows = statement.query_map([], |row| Self::row_to_memory(row, self.plaintext))?;
         let mut out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         self.attach_retrieval_index(&mut out)?;
         if let Some(tx) = tx { tx.commit()?; }

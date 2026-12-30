@@ -356,6 +356,7 @@ impl LocalStore {
                 valid_until=excluded.valid_until, review_at=excluded.review_at,
                 artifact=excluded.artifact, verification=excluded.verification,
                 recall_count=COALESCE((SELECT recall_count FROM memories WHERE id=excluded.id), excluded.recall_count){updates}{changed}");
+        let tags = entry.map(|entry| serde_json::to_string(&entry.tags)).transpose()?;
         let values = params![
                 memory.id,
                 memory.user,
@@ -365,7 +366,7 @@ impl LocalStore {
                 memory.updated_at,
                 memory.deleted as i64,
                 memory.local_kind,
-                memory.local_tags,
+                tags.as_deref().unwrap_or(&memory.local_tags),
                 memory.local_title,
                 memory.local_project,
                 memory.local_computer,
@@ -465,7 +466,7 @@ impl LocalStore {
                  memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
              FROM memories WHERE dirty = 1",
         )?;
-        let rows = statement.query_map([], Self::row_to_memory)?;
+        let rows = statement.query_map([], |row| Self::row_to_memory(row, self.plaintext))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
@@ -479,7 +480,7 @@ impl LocalStore {
                  memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
              FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source={} AND a.model=?1)", self.index_source("memories")),
         )?;
-        let rows = statement.query_map([self.active_generation_key()?], Self::row_to_memory)?;
+        let rows = statement.query_map([self.active_generation_key()?], |row| Self::row_to_memory(row, self.plaintext))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
@@ -502,7 +503,7 @@ impl LocalStore {
                  memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
              FROM memories WHERE parent_id = ?1 AND deleted = 0 ORDER BY recall_count DESC, updated_at",
         )?;
-        let rows = statement.query_map(params![parent_id], Self::row_to_memory)?;
+        let rows = statement.query_map(params![parent_id], |row| Self::row_to_memory(row, self.plaintext))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
@@ -515,7 +516,7 @@ impl LocalStore {
                  memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
              FROM memories WHERE parent_id = '' AND deleted = 0 ORDER BY recall_count DESC, updated_at",
         )?;
-        let rows = statement.query_map([], Self::row_to_memory)?;
+        let rows = statement.query_map([], |row| Self::row_to_memory(row, self.plaintext))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }

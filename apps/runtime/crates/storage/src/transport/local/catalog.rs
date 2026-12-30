@@ -155,8 +155,10 @@ pub struct ActiveTreeCatalog {
 }
 
 impl LocalStore {
-    pub(super) fn row_to_memory(row: &Row<'_>) -> rusqlite::Result<StoredMemory> {
-        MemoryColumns::<String>::read(row).map(Into::into)
+    pub(super) fn row_to_memory(row: &Row<'_>, plaintext: bool) -> rusqlite::Result<StoredMemory> {
+        let mut memory: StoredMemory = MemoryColumns::<String>::read(row)?.into();
+        if plaintext { memory.local_tags = json_column::<Vec<String>>(row, 8)?.join(","); }
+        Ok(memory)
     }
 
     /// Lightweight status does not materialize or decode memory payloads.
@@ -205,6 +207,7 @@ impl LocalStore {
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let deleted = MemoryColumns::<CheckedText>::read(row)?.deleted;
+            if self.plaintext { let _: Vec<String> = json_column(row, 8)?; }
             visit(row, deleted)?;
         }
         // Catalog decoding has always taken precedence over locator errors.

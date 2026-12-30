@@ -80,6 +80,7 @@ fn plaintext_permanent_clear_includes_rows_without_ciphertext() -> Result<()> {
         let mut memory = StoredMemory::new_pending(id.into(), "owner".into());
         memory.ciphertext = ciphertext.into();
         memory.local_title = "legacy projection".into();
+        memory.local_tags = "[\"taxonomy\"]".into();
         memory.updated_at = "2000-01-01T00:00:00Z".into();
         memory.deleted = true;
         legacy.put(&memory)?;
@@ -89,6 +90,7 @@ fn plaintext_permanent_clear_includes_rows_without_ciphertext() -> Result<()> {
     let rows = legacy.all(true)?;
     assert!(rows.iter().find(|row| row.id == "legacy-body").unwrap().local_title.is_empty());
     assert_eq!(rows.iter().find(|row| row.id == "legacy-empty").unwrap().local_title, "legacy projection");
+    assert_eq!(rows.iter().find(|row| row.id == "legacy-empty").unwrap().local_tags, "[\"taxonomy\"]");
     Ok(())
 }
 
@@ -104,6 +106,10 @@ fn complete_plaintext_roundtrip_is_readable_with_stock_sqlite() -> Result<()> {
     assert_eq!(record.version, 1);
     assert_eq!(record.memory.user, "storage-owner");
     assert_eq!(record.memory.updated_at, "2026-12-03T00:00:00Z");
+    assert_eq!(record.memory.local_tags, entry.tags.join(","));
+    assert_eq!(store.all(false)?[0].local_tags, entry.tags.join(","));
+    assert_eq!(serde_json::from_str::<Vec<String>>(&store.connection.query_row::<String,_,_>(
+        "SELECT tags FROM memories", [], |row| row.get(0))?)?, entry.tags);
     assert_eq!(serde_json::to_value(&record.entry)?, serde_json::to_value(&entry)?);
     let selected = store.active_entry_records([entry.id.as_str(), entry.id.as_str(), "missing"])?;
     assert_eq!(selected.len(), 1);

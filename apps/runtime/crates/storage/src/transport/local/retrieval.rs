@@ -283,7 +283,7 @@ impl LocalStore {
                 .map(|row| row.map(|record| (record.memory, Some(record.entry), Some(record.version.to_string()))))
                 .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
-            statement.query_map(parameters, Self::row_to_memory)?.map(|row| {
+            statement.query_map(parameters, |row| Self::row_to_memory(row, self.plaintext))?.map(|row| {
                 let memory = row?;
                 Ok((memory, None, None))
             }).collect::<Result<Vec<_>>>()?
