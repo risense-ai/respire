@@ -1,25 +1,12 @@
-    fn backup_entry(id: &str, content: &str) -> Result<crate::MemoryEntry> {
-        Ok(serde_json::from_value(serde_json::json!({
-            "id":id,"kind":"Context","tags":[],"title":"Legacy backup fixture","content":content,
-            "user":"account","computer":"fixture","project":"","emotion":-1,"parent_id":"",
-            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"
-        }))?)
-    }
-
-    fn encrypted_fixture(id: &str, content: &str) -> Result<crate::StoredMemory> {
-        let entry = backup_entry(id, content)?;
-        crate::MemoryEngine::seal_sync_snapshot(&crate::SessionKeys::from_urk([7; 32])?, &entry, "account")
-    }
-
     fn fixture() -> Result<(tempfile::TempDir, Connection)> {
         let directory = tempfile::tempdir()?;
         let db = Connection::open(directory.path().join("rsrs.db"))?;
-        // A clean pre-queue v0 library, retaining its historical raw schema.
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE memories(id TEXT PRIMARY KEY,ciphertext TEXT,nonce TEXT,user TEXT NOT NULL DEFAULT 'account',created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',dirty INTEGER NOT NULL DEFAULT 0); CREATE TABLE access_grants(id TEXT PRIMARY KEY,label TEXT,root_id TEXT,token_hash TEXT,created_at TEXT,revoked INTEGER DEFAULT 0); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES('memory_revision_v1','0123456789abcdef0123456789abcdef'); INSERT INTO access_grants(id,label,root_id,token_hash,created_at) VALUES('synthetic-grant','fixture','synthetic','synthetic-private-grant-marker','2026-01-01');")?;
-        let wire = encrypted_fixture("synthetic", "encrypted-fixture")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE memories(id TEXT PRIMARY KEY,ciphertext TEXT,nonce TEXT,user TEXT NOT NULL DEFAULT 'account',created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z'); CREATE TABLE access_grants(id TEXT PRIMARY KEY,label TEXT,root_id TEXT,token_hash TEXT,created_at TEXT,revoked INTEGER DEFAULT 0); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES('memory_revision_v1','0123456789abcdef0123456789abcdef'); INSERT INTO access_grants(id,label,root_id,token_hash,created_at) VALUES('synthetic-grant','fixture','synthetic','synthetic-private-grant-marker','2026-01-01');")?;
+        let (nonce, ciphertext) =
+            crate::SessionKeys::from_urk([7; 32])?.encrypt_content("encrypted-fixture")?;
         db.execute(
             "INSERT INTO memories(id,ciphertext,nonce) VALUES('synthetic',?1,?2)",
-            rusqlite::params![wire.ciphertext, wire.nonce],
+            rusqlite::params![ciphertext, nonce],
         )?;
         Ok((directory, db))
     }
@@ -74,7 +61,7 @@
             db.query_row("SELECT ciphertext FROM memories", [], |r| r.get(0))?;
         let nonce: String = db.query_row("SELECT nonce FROM memories", [], |r| r.get(0))?;
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&crate::SessionKeys::from_urk([7; 32])?.decrypt_content(&ciphertext, &nonce)?)?["content"],
+            crate::SessionKeys::from_urk([7; 32])?.decrypt_content(&ciphertext, &nonce)?,
             "encrypted-fixture"
         );
         #[cfg(unix)]
@@ -89,10 +76,11 @@
                 0o600
             );
         }
-        let wire = encrypted_fixture("second", "second")?;
+        let (nonce, ciphertext) =
+            crate::SessionKeys::from_urk([7; 32])?.encrypt_content("second")?;
         db.execute(
             "INSERT INTO memories(id,ciphertext,nonce) VALUES('second',?1,?2)",
-            rusqlite::params![wire.ciphertext, wire.nonce],
+            rusqlite::params![ciphertext, nonce],
         )?;
         let second = create(
             directory.path(),
@@ -154,9 +142,7 @@
         }
         let live = Connection::open(root.join("rsrs.db"))?;
         crate::transport::local::register_witness_functions(&live)?;
-        let accepted = backup_entry("after-o2", "accepted after second restore")?;
-        crate::transport::local::LocalStore::open_plaintext(&root.join("rsrs.db"))?
-            .put_entry(&accepted, "account", &accepted.updated_at, false, None, &[])?;
+        live.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('after-o2','','')", [])?;
         let before_retry = fs::read(root.join(RECOVERY_FILE))?;
         let snapshot_count = list(root)?.len();
         let (operation, first_receipt) = &completed[0];
@@ -194,7 +180,7 @@
                 "SELECT value FROM meta WHERE key='memory_revision_v1'", [], |row| row.get(0),
             )?;
             drop(saved);
-            let expected_schema = crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?;
+            let expected_schema = schema_digest(&live)?;
             db.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('later','','')", [])?;
             drop(db);
             let ownership = crate::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
@@ -205,7 +191,7 @@
             assert_eq!(list(root)?.len(), 1);
             let receipt = restore_locked(root, "account", &keys, &snapshot.id, &ownership)?;
             assert!(receipt.sync_quarantined);
-            assert_eq!(crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?, expected_schema);
+            assert_eq!(schema_digest(&live)?, expected_schema);
             assert_eq!(fs::read(&snapshot_db)?, original_db);
             assert_eq!(fs::read(&snapshot_json)?, original_json);
             verify_backup(root, &snapshot.id, &keys)?;
@@ -293,7 +279,7 @@
         Ok(())
     }
     #[test]
-    fn repaired_v1_snapshot_authenticates_original_before_plaintext_publication() -> Result<()> {
+    fn repaired_v1_snapshot_staging_preserves_version_and_aborts_before_publish() -> Result<()> {
         let directory = tempfile::tempdir()?;
         #[cfg(windows)]
         let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(directory.path())?;
@@ -304,9 +290,9 @@
         drop(crate::transport::local::LocalStore::open(&live)?);
         let sql = Connection::open(&live)?;
         crate::transport::local::register_witness_functions(&sql)?;
-        let wire = encrypted_fixture("synthetic", "synthetic migrated snapshot content")?;
+        let (nonce, ciphertext) = keys.encrypt_content("synthetic migrated snapshot content")?;
         sql.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('synthetic',?1,?2)",
-            rusqlite::params![wire.ciphertext, wire.nonce])?;
+            rusqlite::params![ciphertext, nonce])?;
         sql.execute_batch("DROP INDEX idx_memories_updated; PRAGMA user_version=0; PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(sql);
         // The fixture models an unversioned schema; repair must back it up and stamp v1.
@@ -339,7 +325,7 @@
         assert!(ensure_no_incomplete_restore(&root).is_ok());
         let receipt = restore_locked(&root, "account", &keys, &bundle.id, &ownership)?;
         complete_restore(&root, &receipt)?;
-        assert_eq!(marker(&live)?, 2);
+        assert_eq!(marker(&live)?, 1);
         assert_eq!(marker(&portable)?, 1);
         assert_eq!(fs::read(&portable)?, original_bundle);
         let head = crate::transport::local::witness_checkpoint_file(&live)?
@@ -347,8 +333,7 @@
         assert_eq!(head.head, bundle_head);
         let db = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let (encrypted, nonce): (String, String) = db.query_row("SELECT ciphertext,nonce FROM memories WHERE id='synthetic'",[],|row| Ok((row.get(0)?,row.get(1)?)))?;
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&keys.decrypt_content(&encrypted, &nonce)?)?["content"],
-            "synthetic migrated snapshot content");
+        assert_eq!(keys.decrypt_content(&encrypted, &nonce)?, "synthetic migrated snapshot content");
         assert!(!db.prepare("SELECT 1 FROM memories WHERE id='later'")?.exists([])?);
         Ok(())
     }

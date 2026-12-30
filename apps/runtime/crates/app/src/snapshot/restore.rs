@@ -102,11 +102,15 @@ fn restore_operation_with_hook(
     crate::metadata_gate::ensure_restore_allowed(&live, &source)?;
     verify_key(&source, &selected, keys)?;
     let mut temporary = prepare_restore_copy(root, &source, &selected, keys, &legacy_columns)?;
-    anyhow::ensure!(
-        crate::transport::local::LocalStore::plaintext_restore_schema_digest(&temporary.path)?
-            == crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?,
-        "snapshot schema differs from the initialized library; explicit migration is required"
-    );
+    // Historical portable v0 snapshots may predate the known additive
+    // fields. Restore only if that exact detached normalization reaches
+    // the existing live shape; arbitrary changes still fail before backups.
+    if !schemas_match {
+        anyhow::ensure!(
+            schema_digest(&temporary.path)? == live_schema,
+            "snapshot schema differs from the initialized library; explicit migration is required"
+        );
+    }
     let before = create(root, account, &format!("before restore {id}"), keys)?;
     let rollback_file = format!(".snapshot-rollback-{}.db", uuid::Uuid::new_v4().simple());
     let rollback = root.join(&rollback_file);
@@ -249,11 +253,16 @@ fn prepare_restore_copy(
     drop(target);
     drop(input);
     let path = &owned.path;
-    verify_restore_copy(path, selected, keys)?;
+    anyhow::ensure!(
+        digest_file(path)? == selected.database_sha256,
+        "snapshot changed during restore preparation"
+    );
+    verify_key(path, selected, keys)?;
+    verify_witness(path, selected)?;
     if !legacy_columns.is_empty() {
         install_legacy_revision_triggers(path, legacy_columns)?;
     }
-    crate::transport::local::LocalStore::upgrade_plaintext_snapshot(path, keys)?;
+    crate::transport::local::validate_migration_snapshot(path)?;
     verify_key(path, selected, keys)?;
     if selected.witness_head.is_some() {
         verify_witness(path, selected)?;
@@ -267,8 +276,8 @@ fn prepare_restore_copy(
     }
     let (entries, version) = inventory(path)?;
     anyhow::ensure!(
-        entries == selected.entries && version == 2,
-        "snapshot inventory mismatch after verified plaintext conversion"
+        entries == selected.entries && version == selected.sqlite_user_version,
+        "snapshot inventory mismatch after detached schema initialization"
     );
     Ok(owned)
 }

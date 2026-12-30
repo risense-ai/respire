@@ -108,18 +108,6 @@ pub fn recover_locked(
     }
 }
 
-pub(crate) fn verify_restore_copy(path: &Path, manifest: &Manifest, keys: &crate::SessionKeys) -> Result<()> {
-    anyhow::ensure!(fs::metadata(path)?.len() == manifest.bytes
-        && digest_file(path)? == manifest.database_sha256, "staged backup digest mismatch");
-    anyhow::ensure!(schema_digest(path)? == manifest.database_schema_sha256,
-        "staged backup original schema digest mismatch");
-    let (entries, version) = inventory(path)?;
-    anyhow::ensure!(entries == manifest.entries && version == manifest.sqlite_user_version,
-        "staged backup original inventory mismatch");
-    verify_key(path, manifest, keys)?;
-    verify_witness(path, manifest)
-}
-
 pub(crate) fn verify_key(path: &Path, manifest: &Manifest, keys: &crate::SessionKeys) -> Result<()> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let (nonce, ciphertext): (String, String) = db.query_row(

@@ -1,4 +1,4 @@
-//! One transactional converter for authenticated private startup/restore copies.
+//! One transactional converter for authenticated detached library copies.
 use super::{catalog, entries, schema, schema_version, startup_schema, witness, LocalStore};
 use crate::{MemoryEngine, MemoryEntry, SessionKeys, StoredMemory};
 use anyhow::{ensure, Context, Result};
@@ -6,67 +6,6 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use std::path::Path;
 
 impl LocalStore {
-    /// Inspect before requesting credentials; future, corrupt and unsupported
-    /// files are errors, rather than an apparently locked legacy library.
-    pub fn plaintext_upgrade_required(path: &Path) -> Result<bool> {
-        match std::fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            metadata => {
-                let metadata = metadata?;
-                ensure!(metadata.is_file() && !metadata.file_type().is_symlink(), "unsafe legacy database path");
-            }
-        }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        let version = schema_version::require_supported(&db)?;
-        if version == schema_version::PLAINTEXT {
-            entries::validate_plaintext_schema(&db)?;
-            return Ok(false);
-        }
-        schema::validate_existing_memory_schema(&db)?;
-        let exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'")?.exists([])?;
-        let check: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-        ensure!(check == "ok", "legacy library failed SQLite quick_check");
-        Ok(exists)
-    }
-
-    /// Upgrade an unopened library while its caller holds the profile LibraryLock.
-    /// Preserve the authenticated pre-DDL image and publish through the same
-    /// SQLite page transaction as restore; no business writer is admitted here.
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    pub fn upgrade_plaintext_library(path: &Path, keys: &SessionKeys)
-        -> Result<Option<super::migration_backup::RestoreOutcome>> {
-        use super::migration_backup;
-        use respire_spawn::owner_credential::MigrationCopy;
-        let mut source = Connection::open_with_flags(path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        if schema_version::require_supported(&source)? == schema_version::PLAINTEXT {
-            entries::validate_plaintext_schema(&source)?;
-            return Ok(None);
-        }
-        let fence = source.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        schema::validate_existing_memory_schema(&fence)?;
-        let suffix = format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S"), uuid::Uuid::new_v4().simple());
-        let backup = migration_backup::publish_before_ddl(path, schema_version::PLAINTEXT, &suffix)?;
-        let parent = path.parent().context("upgrade requires a database parent")?.canonicalize()?;
-        let stage = MigrationCopy::create(&parent, &format!(".plaintext-upgrade-{suffix}.pending"))?;
-        {
-            let original = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-            let mut copy = Connection::open_with_flags(stage.path(), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-            copy.execute_batch("PRAGMA journal_mode=MEMORY;")?;
-            migration_backup::copy_and_check(&original, &mut copy)?;
-            copy.execute_batch("PRAGMA journal_mode=DELETE;")?;
-            copy.close().map_err(|(_, error)| error)?;
-        }
-        Self::upgrade_plaintext_snapshot(stage.path(), keys)?;
-        std::fs::OpenOptions::new().read(true).write(true).open(stage.path())?.sync_all()?;
-        // SQLite Backup owns its destination transaction. LibraryLock remains
-        // held by the caller across this handoff and the subsequent reopen.
-        fence.rollback()?;
-        let outcome = migration_backup::restore_pages_with(&source, path, stage.path(), || Ok(()))?;
-        drop(source);
-        Ok(Some(outcome))
-    }
-
     /// The caller owns the detached copy and authenticates its original image.
     /// This never opens or creates a live library, reseals history, or publishes files.
     pub fn upgrade_plaintext_snapshot(path: &Path, keys: &SessionKeys) -> Result<()> {
@@ -112,7 +51,7 @@ impl LocalStore {
         loop {
             let filter = if after.is_some() { " WHERE id>?1" } else { "" };
             let sql = format!("{}{filter} ORDER BY id LIMIT 256", catalog::MEMORY_SELECT);
-            let batch = tx.prepare(&sql)?.query_map(rusqlite::params_from_iter(after.iter()), |row| Self::row_to_memory(row, false))?
+            let batch = tx.prepare(&sql)?.query_map(rusqlite::params_from_iter(after.iter()), Self::row_to_memory)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if batch.is_empty() { break; }
             for stored in &batch {

@@ -22,10 +22,11 @@
                 return Ok(());
             }
             if mode == "write" {
+                use crate::transport::MemoryTransport;
                 let store = crate::service::open_store()?;
-                let mut pending = backup_entry("new-after-commit", "accepted post-commit content")?;
-                pending.importance = "trivial".into();
-                store.put_entry(&pending, "account", &pending.updated_at, false, None, &[])?;
+                let pending =
+                    crate::StoredMemory::new_pending("new-after-commit".into(), "account".into());
+                anyhow::ensure!(store.put(&pending)?, "post-commit write was not accepted");
                 return Ok(());
             }
             let id = std::env::var("RSRS_SNAPSHOT_FAULT_ID")?;
@@ -138,8 +139,6 @@
                     1,
                     "recovery discarded accepted post-commit write"
                 );
-                assert_eq!(current.query_row("SELECT content FROM memories WHERE id='new-after-commit'",
-                    [], |row| row.get::<_, String>(0))?, "accepted post-commit content");
             }
             assert!(ensure_no_incomplete_restore(root).is_ok());
         }

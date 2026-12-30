@@ -67,27 +67,19 @@ impl super::LocalStore {
         staged: &std::path::Path,
         post_check: impl FnOnce() -> Result<()>,
     ) -> Result<RestoreOutcome> {
-        restore_pages_with(&self.connection, &self.backup_target()?, staged, post_check)
-    }
-}
-
-pub(super) fn restore_pages_with(
-    connection: &Connection,
-    live: &std::path::Path,
-    staged: &std::path::Path,
-    post_check: impl FnOnce() -> Result<()>,
-) -> Result<RestoreOutcome> {
         use rusqlite::OpenFlags;
         // Phase 1 (pre-commit): fail before Backup reaches StepResult::Done so SQLite rolls back.
-        let mode: String = connection
+        let live = self.backup_target()?;
+        let mode: String = self
+            .connection
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let source = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_ONLY | flags)?;
         let source_check: String = source.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         ensure!(source_check == "ok", "staged backup failed SQLite quick_check");
         let mut destination =
-            Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_WRITE | flags)?;
+            Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_WRITE | flags)?;
         destination.busy_timeout(std::time::Duration::from_secs(5))?;
         copy_pages_atomic(&source, &mut destination)?;
         crate::transport::local::invalidate_status_snapshot();
@@ -101,8 +93,9 @@ pub(super) fn restore_pages_with(
             }
             destination.close().map_err(|(_, error)| error)?;
             drop(source);
-            connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-            let check: String = connection
+            self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            let check: String = self
+                .connection
                 .query_row("PRAGMA quick_check", [], |row| row.get(0))?;
             ensure!(check == "ok", "restored live library failed SQLite quick_check");
             post_check()?;
@@ -112,6 +105,7 @@ pub(super) fn restore_pages_with(
             post_commit_warning: post_commit.err().map(|error| format!("{error:#}")),
         })
     }
+}
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(super) fn publish_before_ddl(
