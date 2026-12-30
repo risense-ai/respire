@@ -187,12 +187,12 @@ pub(super) fn entry_changed(old: &str, new: &str) -> String {
 }
 
 pub(super) fn install_plaintext_schema(db: &Connection) -> Result<()> {
-    db.execute_batch(super::resident::CHANGE_INDEX)?;
     add_plaintext_columns(db)?;
     install_plaintext_triggers(db)
 }
 
 pub(super) fn add_plaintext_columns(db: &Connection) -> Result<()> {
+    db.execute_batch(super::resident::CHANGE_INDEX)?;
     let columns = db.prepare("SELECT name FROM pragma_table_info('memories')")?
         .query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (column, kind) in [

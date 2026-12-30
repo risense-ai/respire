@@ -329,8 +329,9 @@ fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() 
     use crate::{MemoryEngine, MemoryEntry};
     use crate::transport::protocol::Receipt;
     let keys = respire_crypto::SessionKeys::from_legacy_urk([42; 32])?;
-    for (saved_conflict, later_history) in [
-        (false, None), (true, None), (false, Some(false)), (false, Some(true)),
+    for (edit_before_ack, saved_conflict, later_history) in [
+        (false, false, None), (true, false, None), (false, true, None),
+        (false, false, Some(false)), (false, false, Some(true)),
     ] {
         let directory = tempfile::tempdir()?;
         let root = root(&directory)?;
@@ -396,7 +397,7 @@ fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() 
         assert_eq!(rows(&store.connection, "SELECT * FROM conversion_queue_events")?, queue_events);
         assert_eq!(rows(&store.connection, "SELECT * FROM witness_log ORDER BY seq")?, witness);
         assert_eq!(rows(&store.connection, "SELECT * FROM entry_audit ORDER BY rowid")?, audit);
-        let (converted, _) = store.entry(&entry.id)?.context("pending entry missing")?;
+        let (converted, version) = store.entry(&entry.id)?.context("pending entry missing")?;
         assert_eq!(serde_json::to_value(&converted)?, serde_json::to_value(&entry)?);
         assert_eq!(store.connection.query_row::<String,_,_>("SELECT user FROM memories", [], |row| row.get(0))?, "storage-owner");
         if saved_conflict {
@@ -405,8 +406,17 @@ fn converted_pending_heads_keep_ack_identity_and_do_not_emit_migration_events() 
         }
         store.acknowledge(&sent[..1], &[receipt(0, "applied")], false)?;
         assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |row| row.get(0))?, 1);
+        if edit_before_ack {
+            entry.content = "A".into();
+            store.put_entry(&entry, "storage-owner", &entry.updated_at, false, Some(version), &[])?;
+        }
         store.acknowledge(&sent[1..], &[receipt(1, "applied")], false)?;
-        assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |row| row.get(0))?, 0);
+        assert_eq!(store.connection.query_row::<i64,_,_>("SELECT dirty FROM memories", [], |row| row.get(0))?, i64::from(edit_before_ack));
+        if edit_before_ack {
+            assert_eq!(rows(&store.connection, "SELECT * FROM conversion_events")?.len(), events.len()+1);
+            assert_eq!(rows(&store.connection, "SELECT * FROM witness_log ORDER BY seq")?.len(), witness.len()+1);
+            assert!(store.witness_verify()?.intact);
+        }
     }
     Ok(())
 }
@@ -583,6 +593,91 @@ fn conversion_refuses_unrepresented_dirty_heads_and_unrecoverable_text_without_w
 }
 
 #[test]
+fn detached_conversion_preserves_historical_receipts_even_without_a_current_row() -> Result<()> {
+    let keys = respire_crypto::SessionKeys::from_legacy_urk([42; 32])?;
+    let entry: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+        "id":"receipt-history", "kind":"Context", "tags":["old"], "title":"Original",
+        "content":"historical body", "user":"original-author", "computer":"original-device",
+        "project":"", "created_at":"2026-01-01T00:00:00Z", "updated_at":"2026-01-02T00:00:00Z",
+        "emotion":-1, "parent_id":"original-parent", "extension":{"nested":[1,{"keep":true}]}
+    }))?;
+    let receipt_key = format!("v1_memory_receipt_{:x}", Sha256::digest(b"original-operation"));
+    let mapping_key = format!("v1_memory_key_{:x}", Sha256::digest(b"original-key"));
+    let wire = crate::MemoryEngine::seal_sync_snapshot(&keys, &entry, "storage-owner")?;
+    let original = serde_json::json!({"operation_id":"original-operation", "idempotency_key":"original-key",
+        "fingerprint":"original-fingerprint", "outcome":"committed", "memory_id":entry.id,
+        "record_revision":"original-revision", "committed_at":"2026-01-03T00:00:00Z",
+        "parent_id":entry.parent_id, "snapshot":wire});
+    let mut expected = original.clone();
+    expected["snapshot"] = serde_json::to_value(&entry)?;
+    expected.as_object_mut().context("receipt object missing")?.remove("parent_id");
+    for already_plaintext in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let path = root(&directory)?.join("receipts.db");
+        let store = if already_plaintext { LocalStore::open_plaintext(&path)? } else {
+            std::fs::write(&path, golden_db()?)?;
+            LocalStore::open(&path)?
+        };
+        store.meta_set(&receipt_key, &serde_json::to_string(&original)?)?;
+        store.meta_set(&mapping_key, "original-operation")?;
+        let before_rows = rows(&store.connection, "SELECT * FROM memories ORDER BY id")?;
+        let before_queue = rows(&store.connection, "SELECT * FROM sync_outbox ORDER BY seq")?;
+        drop(store);
+        let before = std::fs::read(&path)?;
+        assert!(LocalStore::upgrade_plaintext_snapshot(&path,
+            &respire_crypto::SessionKeys::from_legacy_urk([9;32])?).is_err());
+        assert_eq!(std::fs::read(&path)?, before);
+        // A later malformed receipt must roll back conversion of the earlier one too.
+        let db = Connection::open(&path)?;
+        db.execute("INSERT INTO meta(key,value) VALUES('v1_memory_receipt_zzz','{\"parent_id\":\"\",\"snapshot\":{}}')", [])?;
+        drop(db);
+        let invalid_before = std::fs::read(&path)?;
+        assert!(LocalStore::upgrade_plaintext_snapshot(&path, &keys).is_err());
+        assert_eq!(std::fs::read(&path)?, invalid_before);
+        let db = Connection::open(&path)?;
+        db.execute("DELETE FROM meta WHERE key='v1_memory_receipt_zzz'", [])?;
+        drop(db);
+        LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;
+        let store = LocalStore::open_plaintext(&path)?;
+        let actual: serde_json::Value = serde_json::from_str(&store.meta_get(&receipt_key)?
+            .context("historical receipt missing")?)?;
+        assert_eq!(actual, expected);
+        assert_eq!(store.meta_get(&mapping_key)?.as_deref(), Some("original-operation"));
+        assert!(store.entry("receipt-history")?.is_none());
+        if already_plaintext {
+            assert_eq!(rows(&store.connection, "SELECT * FROM memories ORDER BY id")?, before_rows);
+            assert_eq!(rows(&store.connection, "SELECT * FROM sync_outbox ORDER BY seq")?, before_queue);
+        }
+        let converted = store.meta_get(&receipt_key)?;
+        drop(store);
+        LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;
+        assert_eq!(LocalStore::open_plaintext(&path)?.meta_get(&receipt_key)?, converted);
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_schema_normalization_keeps_unknown_objects_with_the_probe_table_name() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let first = directory.path().join("first.db");
+    let second = directory.path().join("second.db");
+    drop(LocalStore::open_plaintext(&first)?);
+    drop(LocalStore::open_plaintext(&second)?);
+    let db = Connection::open(&second)?;
+    db.execute_batch("CREATE TABLE snapshot_key_check(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        nonce TEXT NOT NULL,ciphertext TEXT NOT NULL);")?;
+    let reference = LocalStore::plaintext_restore_schema_digest(&first)?;
+    assert_eq!(LocalStore::plaintext_restore_schema_digest(&second)?, reference);
+    db.execute_batch("CREATE TRIGGER snapshot_key_check AFTER INSERT ON memories BEGIN SELECT 1; END;")?;
+    assert_eq!(rows(&db, "SELECT type,name FROM sqlite_schema WHERE name='snapshot_key_check' ORDER BY type")?,
+        vec![vec![Value::Text("table".into()), Value::Text("snapshot_key_check".into())],
+             vec![Value::Text("trigger".into()), Value::Text("snapshot_key_check".into())]]);
+    assert_ne!(LocalStore::plaintext_restore_schema_digest(&second)?, reference,
+        "an unknown same-name trigger must remain part of the restore schema");
+    Ok(())
+}
+
+#[test]
 fn pending_cleanup_is_task_scoped_and_status_uses_sql_aggregates() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let store = LocalStore::open(&directory.path().join("fresh.db"))?;
@@ -630,5 +725,42 @@ fn failed_legacy_ddl_keeps_original_schema_and_version() -> Result<()> {
     );
     assert_eq!(schema_version::require_supported(&db)?, 0);
     assert_eq!(backups(&root)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn live_upgrade_keeps_committed_wal_backup_and_reopens_without_another_transition() -> Result<()> {
+    let keys = respire_crypto::SessionKeys::from_legacy_urk([42; 32])?;
+    let directory = tempfile::tempdir()?;
+    let root = root(&directory)?;
+    let path = root.join("source.db");
+    std::fs::write(&path, golden_db()?)?;
+    let legacy = LocalStore::open(&path)?;
+    legacy.connection.execute_batch("PRAGMA wal_autocheckpoint=0;")?;
+    let stored = legacy.all(true)?.remove(0);
+    let mut entry = crate::MemoryEngine::open(&keys, &stored)?;
+    entry.content = format!("{}\ncommitted WAL \u{5c3e}\u{90e8}", "Unicode \u{6587}\u{5b57}\n".repeat(90));
+    entry.updated_at = "2026-12-28T00:00:00Z".into();
+    legacy.put(&crate::MemoryEngine::seal_sync_snapshot(&keys, &entry, &stored.user)?)?;
+    let original_queue = rows(&legacy.connection, "SELECT * FROM sync_outbox ORDER BY seq")?;
+    let original_wires = rows(&legacy.connection, "SELECT id,user,ciphertext,nonce,updated_at,dirty FROM memories")?;
+    assert!(std::fs::metadata(root.join("source.db-wal"))?.len() > 0);
+    let outcome = LocalStore::upgrade_plaintext_library(&path, &keys, || Ok(()))?.context("no legacy upgrade")?;
+    assert!(outcome.post_commit_warning.is_none());
+    let backups = std::fs::read_dir(&root)?.map(|row| row.map(|row| row.path()))
+        .collect::<std::io::Result<Vec<_>>>()?.into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("source.db.bak-pre-v2-")))
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1);
+    let backup = Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    assert_eq!(schema_version::require_supported(&backup)?, 1);
+    assert_eq!(rows(&backup, "SELECT * FROM sync_outbox ORDER BY seq")?, original_queue);
+    assert_eq!(rows(&backup, "SELECT id,user,ciphertext,nonce,updated_at,dirty FROM memories")?, original_wires);
+    assert_eq!(crate::MemoryEngine::open(&keys, &stored)?.content, "Frozen synthetic historical format sample.");
+    let store = LocalStore::open_plaintext(&path)?;
+    assert_eq!(serde_json::to_value(store.entry(&entry.id)?.context("converted live head missing")?.0)?, serde_json::to_value(entry)?);
+    drop(store);
+    assert!(LocalStore::upgrade_plaintext_library(&path, &keys, || Ok(()))?.is_none());
+    assert!(!std::fs::read_dir(&root)?.any(|row| row.is_ok_and(|row| row.file_name().to_string_lossy().starts_with(".plaintext-upgrade-"))));
     Ok(())
 }

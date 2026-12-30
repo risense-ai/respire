@@ -9,9 +9,9 @@
             "after_installed",
         ].into_iter().map(move |stage| (legacy, stage))) {
             let (directory, db, snapshot) = if legacy {
-                legacy_fixture(&["when_to_use", "superseded_by"], None)?
+                legacy_fixture_with(business_fixture, &["when_to_use", "superseded_by"], None)?
             } else {
-                let (directory, db) = fixture()?;
+                let (directory, db) = business_fixture()?;
                 let snapshot = create(directory.path(), "account", "baseline", &keys)?;
                 (directory, db, snapshot)
             };
@@ -118,7 +118,7 @@
 
     #[test]
     fn runtime_startup_rollback_uses_private_original_not_portable_backup() -> Result<()> {
-        let (directory, db) = fixture()?;
+        let (directory, db) = business_fixture()?;
         let root = directory.path();
         let keys = crate::SessionKeys::from_urk([7; 32])?;
         let selected = create(root, "account", "baseline", &keys)?;
@@ -146,7 +146,7 @@
 
     #[test]
     fn damaged_unrelated_snapshot_does_not_block_healthy_recovery() -> Result<()> {
-        let (directory, db) = fixture()?;
+        let (directory, db) = business_fixture()?;
         let root = directory.path();
         let keys = crate::SessionKeys::from_urk([7; 32])?;
         let healthy = create(root, "account", "healthy", &keys)?;
@@ -221,7 +221,7 @@
 
     #[test]
     fn corrupt_staged_database_cannot_be_marked_ready_and_original_is_recoverable() -> Result<()> {
-        let (directory, db) = fixture()?;
+        let (directory, db) = business_fixture()?;
         let root = directory.path();
         let keys = crate::SessionKeys::from_urk([7; 32])?;
         let snapshot = create(root, "account", "baseline", &keys)?;
@@ -247,7 +247,7 @@
     #[test]
     fn verified_write_failure_keeps_all_normal_entries_closed_until_rollback() -> Result<()> {
         for failure in ["before_verified_write", "after_verified_write"] {
-            let (directory, db) = fixture()?;
+            let (directory, db) = business_fixture()?;
             let root = directory.path();
             let keys = crate::SessionKeys::from_urk([7; 32])?;
             let snapshot = create(root, "account", "baseline", &keys)?;

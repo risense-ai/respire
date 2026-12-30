@@ -11,11 +11,44 @@
         Ok((directory, db))
     }
 
+    fn business_entry(id: &str, content: &str) -> Result<crate::MemoryEntry> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "id":id,"kind":"Context","tags":[],"title":"Legacy business entry","content":content,
+            "user":"account","computer":"fixture","project":"","emotion":-1,"parent_id":"",
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"
+        }))?)
+    }
+
+    // Positive restore cases use the actual legacy writer and its pending queue.
+    // The original generic fixture above remains unchanged for negative coverage.
+    fn business_fixture() -> Result<(tempfile::TempDir, Connection)> {
+        use crate::MemoryTransport;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("rsrs.db");
+        let store = crate::transport::local::LocalStore::open(&path)?;
+        store.put(&crate::MemoryEngine::seal_sync_snapshot(&crate::SessionKeys::from_urk([7;32])?,
+            &business_entry("synthetic", "encrypted-fixture")?, "account")?)?;
+        store.meta_set("memory_revision_v1", "0123456789abcdef0123456789abcdef")?;
+        drop(store);
+        let db = Connection::open(path)?;
+        crate::transport::local::register_witness_functions(&db)?;
+        db.execute("INSERT INTO access_grants(id,label,root_id,token_hash,created_at)
+            VALUES('synthetic-grant','fixture','synthetic','synthetic-private-grant-marker','2026-01-01')", [])?;
+        Ok((directory, db))
+    }
+
     fn legacy_fixture(
         columns: &[&str],
         preinstalled: Option<&str>,
     ) -> Result<(tempfile::TempDir, Connection, Manifest)> {
-        let (directory, db) = fixture()?;
+        legacy_fixture_with(fixture, columns, preinstalled)
+    }
+
+    fn legacy_fixture_with(
+        create_fixture: fn() -> Result<(tempfile::TempDir, Connection)>,
+        columns: &[&str], preinstalled: Option<&str>,
+    ) -> Result<(tempfile::TempDir, Connection, Manifest)> {
+        let (directory, db) = create_fixture()?;
         drop(db);
         let path = directory.path().join("rsrs.db");
         crate::transport::local::validate_migration_snapshot(&path)?;
@@ -30,8 +63,53 @@
         }
         let keys = crate::SessionKeys::from_urk([7; 32])?;
         let snapshot = create(directory.path(), "account", "legacy", &keys)?;
-        crate::transport::local::validate_migration_snapshot(&path)?;
+        let db = if db.pragma_query_value::<i64, _>(None, "user_version", |row| row.get(0))? == 0 {
+            crate::transport::local::validate_migration_snapshot(&path)?;
+            db
+        } else {
+            drop(db);
+            let missing = columns.iter().copied().filter(|column| Some(*column) != preinstalled).collect::<Vec<_>>();
+            if !missing.is_empty() { install_legacy_revision_triggers(&path, &missing)?; }
+            let db = Connection::open(&path)?;
+            crate::transport::local::register_witness_functions(&db)?;
+            db
+        };
         Ok((directory, db, snapshot))
+    }
+
+    #[test]
+    fn unsupported_original_backup_rejects_before_publication_without_changing_evidence() -> Result<()> {
+        let keys = crate::SessionKeys::from_urk([7;32])?;
+        for invalid_body in [false, true] {
+            let (directory, db) = if invalid_body { business_fixture()? } else { fixture()? };
+            let root = directory.path();
+            if invalid_body {
+                // Keep a genuine queue head, but make its authenticated plaintext
+                // a non-entry: the missing-state guard cannot mask this error.
+                let (nonce, ciphertext) = keys.encrypt_content("encrypted-fixture")?;
+                db.execute("UPDATE memories SET ciphertext=?1,nonce=?2 WHERE id='synthetic'",
+                    rusqlite::params![ciphertext,nonce])?;
+            }
+            let snapshot = create(root, "account", "unsupported original", &keys)?;
+            drop(db);
+            let live = root.join("rsrs.db");
+            let portable = root.join("snapshots").join(format!("{}.db", snapshot.id));
+            let original_live = fs::read(&live)?;
+            let original_portable = fs::read(&portable)?;
+            let ownership = crate::lock::LibraryLock::try_acquire(root)?;
+            let error = restore_locked(root, "account", &keys, &snapshot.id, &ownership)
+                .err().context("unsupported original backup was published")?;
+            let message = format!("{error:#}");
+            assert!(message.contains(if invalid_body { "cannot be converted" }
+                else { "no original dirty state or queue" }), "{message}");
+            assert_eq!(fs::read(&live)?, original_live);
+            assert_eq!(fs::read(&portable)?, original_portable);
+            verify_backup(root, &snapshot.id, &keys)?;
+            assert_eq!(list(root)?.len(), 1);
+            assert!(!root.join(RECOVERY_FILE).exists());
+            assert!(ensure_no_incomplete_restore(root).is_ok());
+        }
+        Ok(())
     }
     #[test]
     fn snapshot_captures_committed_wal_excludes_grants_and_preserves_source() -> Result<()> {
@@ -95,7 +173,7 @@
     }
     #[test]
     fn restore_checks_keys_accounts_schema_and_quarantines_sync() -> Result<()> {
-        let (directory, db) = fixture()?;
+        let (directory, db) = business_fixture()?;
         let root = directory.path();
         let keys = crate::SessionKeys::from_urk([7; 32])?;
         let manifest = create(root, "account", "baseline", &keys)?;
@@ -142,7 +220,9 @@
         }
         let live = Connection::open(root.join("rsrs.db"))?;
         crate::transport::local::register_witness_functions(&live)?;
-        live.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('after-o2','','')", [])?;
+        let accepted = business_entry("after-o2", "accepted after second restore")?;
+        crate::transport::local::LocalStore::open_plaintext(&root.join("rsrs.db"))?
+            .put_entry(&accepted, "account", &accepted.updated_at, false, None, &[])?;
         let before_retry = fs::read(root.join(RECOVERY_FILE))?;
         let snapshot_count = list(root)?.len();
         let (operation, first_receipt) = &completed[0];
@@ -168,7 +248,7 @@
             (&["when_to_use", "superseded_by"][..], Some("when_to_use")),
             (&["when_to_use", "superseded_by"][..], Some("superseded_by")),
         ] {
-            let (directory, db, snapshot) = legacy_fixture(columns, preinstalled)?;
+            let (directory, db, snapshot) = legacy_fixture_with(business_fixture, columns, preinstalled)?;
             let root = directory.path();
             let live = root.join("rsrs.db");
             let snapshot_db = root.join("snapshots").join(format!("{}.db", snapshot.id));
@@ -180,7 +260,7 @@
                 "SELECT value FROM meta WHERE key='memory_revision_v1'", [], |row| row.get(0),
             )?;
             drop(saved);
-            let expected_schema = schema_digest(&live)?;
+            let expected_schema = crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?;
             db.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('later','','')", [])?;
             drop(db);
             let ownership = crate::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
@@ -191,7 +271,7 @@
             assert_eq!(list(root)?.len(), 1);
             let receipt = restore_locked(root, "account", &keys, &snapshot.id, &ownership)?;
             assert!(receipt.sync_quarantined);
-            assert_eq!(schema_digest(&live)?, expected_schema);
+            assert_eq!(crate::transport::local::LocalStore::plaintext_restore_schema_digest(&live)?, expected_schema);
             assert_eq!(fs::read(&snapshot_db)?, original_db);
             assert_eq!(fs::read(&snapshot_json)?, original_json);
             verify_backup(root, &snapshot.id, &keys)?;
@@ -287,12 +367,15 @@
         let root = directory.path().canonicalize()?;
         let live = root.join("rsrs.db");
         let keys = crate::SessionKeys::from_urk([7; 32])?;
-        drop(crate::transport::local::LocalStore::open(&live)?);
+        let entry = business_entry("synthetic", "synthetic migrated snapshot content")?;
+        let wire = crate::MemoryEngine::seal_sync_snapshot(&keys, &entry, "account")?;
+        {
+            use crate::MemoryTransport;
+            let store = crate::transport::local::LocalStore::open(&live)?;
+            store.put(&wire)?;
+        }
         let sql = Connection::open(&live)?;
         crate::transport::local::register_witness_functions(&sql)?;
-        let (nonce, ciphertext) = keys.encrypt_content("synthetic migrated snapshot content")?;
-        sql.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('synthetic',?1,?2)",
-            rusqlite::params![ciphertext, nonce])?;
         sql.execute_batch("DROP INDEX idx_memories_updated; PRAGMA user_version=0; PRAGMA wal_checkpoint(TRUNCATE);")?;
         drop(sql);
         // The fixture models an unversioned schema; repair must back it up and stamp v1.
@@ -325,7 +408,7 @@
         assert!(ensure_no_incomplete_restore(&root).is_ok());
         let receipt = restore_locked(&root, "account", &keys, &bundle.id, &ownership)?;
         complete_restore(&root, &receipt)?;
-        assert_eq!(marker(&live)?, 1);
+        assert_eq!(marker(&live)?, 2);
         assert_eq!(marker(&portable)?, 1);
         assert_eq!(fs::read(&portable)?, original_bundle);
         let head = crate::transport::local::witness_checkpoint_file(&live)?
@@ -333,7 +416,11 @@
         assert_eq!(head.head, bundle_head);
         let db = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let (encrypted, nonce): (String, String) = db.query_row("SELECT ciphertext,nonce FROM memories WHERE id='synthetic'",[],|row| Ok((row.get(0)?,row.get(1)?)))?;
-        assert_eq!(keys.decrypt_content(&encrypted, &nonce)?, "synthetic migrated snapshot content");
+        assert_eq!((&encrypted, &nonce), (&wire.ciphertext, &wire.nonce));
+        assert_eq!(serde_json::to_value(crate::MemoryEngine::open(&keys, &wire)?)?, serde_json::to_value(&entry)?);
+        let converted = crate::transport::local::LocalStore::open_plaintext(&live)?
+            .entry("synthetic")?.context("restored business entry missing")?.0;
+        assert_eq!(serde_json::to_value(converted)?, serde_json::to_value(entry)?);
         assert!(!db.prepare("SELECT 1 FROM memories WHERE id='later'")?.exists([])?);
         Ok(())
     }

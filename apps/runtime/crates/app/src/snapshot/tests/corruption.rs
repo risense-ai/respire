@@ -36,7 +36,7 @@
         assert_eq!(live.query_row("SELECT count(*) FROM memories", [], |row| row.get::<_, u64>(0))?, 1);
         assert!(!directory.path().join(RECOVERY_FILE).exists());
 
-        let (directory, db, snapshot) = legacy_fixture(&["when_to_use"], None)?;
+        let (directory, db, snapshot) = legacy_fixture_with(business_fixture, &["when_to_use"], None)?;
         let root = directory.path();
         let snapshot_db = root.join("snapshots").join(format!("{}.db", snapshot.id));
         db.execute("INSERT INTO memories(id,ciphertext,nonce) VALUES('later','','')", [])?;

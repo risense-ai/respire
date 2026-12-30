@@ -64,6 +64,22 @@ pub(super) fn verified_session(profile: &std::path::Path) -> Result<Option<super
 pub struct ModelSwitchVault(SessionKeys);
 
 impl RuntimeLibrary<'_> {
+    pub(crate) fn upgrade_local_library(profile: &std::path::Path, path: &std::path::Path,
+        ownership: &crate::lock::LibraryLock) -> Result<Option<crate::transport::local::RestoreOutcome>> {
+        anyhow::ensure!(ownership.protects(profile)? && path == crate::service::database_path(profile)?,
+            "runtime conversion requires matching root library ownership");
+        let session = verified_session(profile)?.ok_or_else(||
+            anyhow::Error::new(super::SessionCredentialRequired(
+                "legacy library awaits its original key for verified plaintext conversion")))?;
+        LocalStore::upgrade_plaintext_library(path, &session.keys, || {
+            anyhow::ensure!(ownership.protects(profile)?, "runtime library ownership changed");
+            anyhow::ensure!(verified_session(profile)?.is_some_and(|live|
+                live.authority_epoch == session.authority_epoch && live.session == session.session),
+                "runtime library authority changed before conversion publication");
+            Ok(())
+        })
+    }
+
     pub fn model_switch_vault(&self) -> ModelSwitchVault {
         ModelSwitchVault(self.0.clone())
     }
@@ -76,7 +92,7 @@ impl ModelSwitchVault {
         current: impl Fn() -> bool, run: impl FnOnce(&LocalStore) -> T,
     ) -> Result<Option<T>> {
         device_spaces::with_device_space_reader(&self.0, account, profile, installation, raw,
-            current, run, LocalStore::open_read_only, false)
+            current, run, true, false)
     }
 
     pub fn with_library<T>(&self, owner: &str, profile: &std::path::Path,
@@ -194,45 +210,78 @@ mod tests {
 
     #[test]
     fn offline_session_can_open_model_switch_rows_until_cleared() -> Result<()> {
-        let _isolate = crate::test_lock::Isolate::new()?;
-        let (super_password, _, kdf_salt, wrapped_urk, urk_nonce) = new_vault_v4()?;
-        let path = write_session_json(&json!({
-            "vault_version": 4,
-            "kdf_salt": kdf_salt,
-            "wrapped_urk": wrapped_urk,
-            "urk_nonce": urk_nonce,
-        }))?;
-        let profile = crate::service::data_dir().canonicalize()?;
-        let entry: crate::MemoryEntry = serde_json::from_value(json!({
-            "id": "offline-row", "kind": "Context", "tags": [], "title": "Offline title",
-            "content": "Offline content", "user": "local", "computer": "fixture", "project": "",
-            "created_at": "2026-10-27T09:00:00Z", "updated_at": "2026-10-27T09:00:00Z",
-            "emotion": 0, "parent_id": "", "importance": "trivial",
-        }))?;
-        let store = LocalStore::open_plaintext(&profile.join("rsrs.db"))?;
-        store.put_entry(&entry, "local", &entry.updated_at, false, None, &[])?;
-        let stored = store.entry_record(&entry.id)?.ok_or_else(|| anyhow::anyhow!("offline row missing"))?;
-        supply_runtime_session(RuntimeUnlock {
-            schema_version: CREDENTIAL_SCHEMA_V,
-            profile: profile.clone(),
-            session_sha256: format!("{:x}", Sha256::digest(std::fs::read(path)?)),
-            instance_id: uuid::Uuid::new_v4().to_string(),
-            generation: 1,
-            super_password: Some(super_password),
-            login_password: None,
-            legacy_secret: None,
-            provider_credentials: Vec::new(),
-        })?;
+        for legacy in [false, true] {
+            let _isolate = crate::test_lock::Isolate::new()?;
+            clear_runtime_session()?;
+            #[cfg(windows)]
+            if legacy {
+                let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(_isolate.path())?;
+                std::env::set_var("RSRS_DATA_DIR", root);
+            }
+            let (super_password, urk, kdf_salt, wrapped_urk, urk_nonce) = new_vault_v4()?;
+            let path = write_session_json(&json!({
+                "vault_version": 4,
+                "kdf_salt": kdf_salt,
+                "wrapped_urk": wrapped_urk,
+                "urk_nonce": urk_nonce,
+            }))?;
+            let profile = crate::service::data_dir().canonicalize()?;
+            let entry: crate::MemoryEntry = serde_json::from_value(json!({
+                "id": "offline-row", "kind": "Context", "tags": [], "title": "Offline title",
+                "content": "Offline content", "user": "local", "computer": "fixture", "project": "",
+                "created_at": "2026-10-27T09:00:00Z", "updated_at": "2026-10-27T09:00:00Z",
+                "emotion": 0, "parent_id": "", "importance": "trivial",
+            }))?;
+            let database = profile.join("rsrs.db");
+            let ownership = crate::lock::LibraryLock::try_acquire(&profile)?;
+            if legacy {
+                use crate::MemoryTransport;
+                let store = LocalStore::open(&database)?;
+                store.put(&crate::MemoryEngine::seal_sync_snapshot(&SessionKeys::from_urk(urk)?, &entry, "local")?)?;
+                drop(store);
+                let before = std::fs::read(&database)?;
+                let error = RuntimeLibrary::upgrade_local_library(&profile, &database, &ownership)
+                    .err().ok_or_else(|| anyhow::anyhow!("locked legacy library was converted"))?;
+                assert!(error.downcast_ref::<super::super::SessionCredentialRequired>().is_some());
+                assert_eq!(std::fs::read(&database)?, before);
+            } else {
+                LocalStore::open_plaintext(&database)?.put_entry(&entry, "local", &entry.updated_at, false, None, &[])?;
+            }
+            supply_runtime_session(RuntimeUnlock {
+                schema_version: CREDENTIAL_SCHEMA_V,
+                profile: profile.clone(),
+                session_sha256: format!("{:x}", Sha256::digest(std::fs::read(path)?)),
+                instance_id: uuid::Uuid::new_v4().to_string(),
+                generation: 1,
+                super_password: Some(super_password),
+                login_password: None,
+                legacy_secret: None,
+                provider_credentials: Vec::new(),
+            })?;
 
-        let owner_library = with_runtime_library(&profile, |_, _, _| ());
-        let opened = open_runtime_model_switch_row(&profile, &stored);
-        clear_runtime_session()?;
+            if legacy {
+                let other = tempfile::tempdir()?;
+                let wrong = crate::lock::LibraryLock::try_acquire(other.path())?;
+                let before = std::fs::read(&database)?;
+                assert!(RuntimeLibrary::upgrade_local_library(&profile, &database, &wrong).is_err());
+                assert_eq!(std::fs::read(&database)?, before);
+                let outcome = RuntimeLibrary::upgrade_local_library(&profile, &database, &ownership)?
+                    .ok_or_else(|| anyhow::anyhow!("ownerless library was not upgraded"))?;
+                assert!(outcome.post_commit_warning.is_none());
+                assert!(RuntimeLibrary::upgrade_local_library(&profile, &database, &ownership)?.is_none());
+            }
+            let store = LocalStore::open_plaintext(&database)?;
+            let stored = store.entry_record(&entry.id)?.ok_or_else(|| anyhow::anyhow!("offline row missing"))?;
+            let owner_library = with_runtime_library(&profile, |_, _, _| ());
+            let opened = open_runtime_model_switch_row(&profile, &stored);
+            clear_runtime_session()?;
 
-        assert!(owner_library?.is_none());
-        let opened = opened?.ok_or_else(|| anyhow::anyhow!("offline model switch row unavailable"))?;
-        assert_eq!(opened.title, entry.title);
-        assert_eq!(opened.content, entry.content);
-        assert!(open_runtime_model_switch_row(&profile, &stored)?.is_none());
+            assert!(owner_library?.is_none());
+            let opened = opened?.ok_or_else(|| anyhow::anyhow!("offline model switch row unavailable"))?;
+            assert_eq!(opened.title, entry.title);
+            assert_eq!(opened.content, entry.content);
+            assert!(open_runtime_model_switch_row(&profile, &stored)?.is_none());
+        }
         Ok(())
     }
 }

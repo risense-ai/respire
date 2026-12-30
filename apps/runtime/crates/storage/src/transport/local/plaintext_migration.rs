@@ -1,4 +1,4 @@
-//! One transactional converter for authenticated detached library copies.
+//! One transactional converter for authenticated private startup/restore copies.
 use super::{catalog, entries, schema, schema_version, startup_schema, witness, LocalStore};
 use crate::{MemoryEngine, MemoryEntry, SessionKeys, StoredMemory};
 use anyhow::{ensure, Context, Result};
@@ -6,18 +6,81 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use std::path::Path;
 
 impl LocalStore {
+    /// Inspect only the format before requesting the selected library's key.
+    pub fn plaintext_upgrade_required(path: &Path) -> Result<bool> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            metadata => {
+                let metadata = metadata?;
+                ensure!(metadata.is_file() && !metadata.file_type().is_symlink(), "unsafe legacy database path");
+            }
+        }
+        let db = Connection::open_with_flags(path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        if schema_version::require_supported(&db)? == schema_version::PLAINTEXT {
+            entries::validate_plaintext_schema(&db)?;
+            return Ok(db.prepare("SELECT 1 FROM meta WHERE key GLOB 'v1_memory_receipt_*'
+                AND json_type(value,'$.parent_id') IS NOT NULL LIMIT 1")?.exists([])?);
+        }
+        schema::validate_existing_memory_schema(&db)?;
+        let exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'")?.exists([])?;
+        Ok(exists)
+    }
+
+    /// Caller holds exclusive library ownership until the converted connection
+    /// is reopened; no admitted business writer can enter the publication handoff.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub fn upgrade_plaintext_library(path: &Path, keys: &SessionKeys, admit: impl FnOnce() -> Result<()>)
+        -> Result<Option<super::migration_backup::RestoreOutcome>> {
+        use super::migration_backup;
+        use respire_spawn::owner_credential::MigrationCopy;
+        // A child-space format probe may precede acquiring its exclusive lease.
+        // Another owner can finish the upgrade before that lease is obtained.
+        if !Self::plaintext_upgrade_required(path)? { return Ok(None); }
+        let mut source = Connection::open_with_flags(path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        let fence = source.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schema_version::require_supported(&fence)?;
+        schema::validate_existing_memory_schema(&fence)?;
+        let suffix = format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S"), uuid::Uuid::new_v4().simple());
+        let backup = migration_backup::publish_before_ddl(path, schema_version::PLAINTEXT, &suffix)?;
+        let parent = path.parent().context("upgrade requires a database parent")?.canonicalize()?;
+        let stage = MigrationCopy::create(&parent, &format!(".plaintext-upgrade-{suffix}.pending"))?;
+        {
+            let original = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+            let mut copy = Connection::open_with_flags(stage.path(), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+            copy.execute_batch("PRAGMA journal_mode=MEMORY;")?;
+            migration_backup::copy_and_check(&original, &mut copy)?;
+            copy.execute_batch("PRAGMA journal_mode=DELETE;")?;
+            copy.close().map_err(|(_, error)| error)?;
+        }
+        Self::upgrade_plaintext_snapshot(stage.path(), keys)?;
+        std::fs::OpenOptions::new().read(true).write(true).open(stage.path())?.sync_all()?;
+        admit()?;
+        // SQLite Backup owns the destination transaction; the caller's exclusive
+        // LibraryLock, not this transaction, fences business writers until reopen.
+        fence.rollback()?;
+        let outcome = migration_backup::restore_pages_with(&source, path, stage.path(), || Ok(()))?;
+        Ok(Some(outcome))
+    }
+
     /// The caller owns the detached copy and authenticates its original image.
     /// This never opens or creates a live library, reseals history, or publishes files.
     pub fn upgrade_plaintext_snapshot(path: &Path, keys: &SessionKeys) -> Result<()> {
         let mut db = Connection::open_with_flags(path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         let version = schema_version::require_supported(&db)?;
-        if version == schema_version::PLAINTEXT {
-            return entries::validate_plaintext_schema(&db);
-        }
         witness::register_witness_functions(&db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if version == schema_version::PLAINTEXT {
+            entries::validate_plaintext_schema(&tx)?;
+            convert_receipts(&tx, keys)?;
+            let check: String = tx.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+            ensure!(check == "ok", "converted library failed SQLite quick_check");
+            tx.commit()?;
+            return Ok(());
+        }
         schema::validate_existing_memory_schema(&tx)?;
         startup_schema::validate_legacy_replacements(&tx)?;
         ensure!(tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'")?.exists([])?,
@@ -89,6 +152,7 @@ impl LocalStore {
             after = batch.last().map(|row| row.id.clone());
         }
         drop(backfill);
+        convert_receipts(&tx, keys)?;
         for (_, sql) in triggers { tx.execute_batch(&sql)?; }
         entries::install_plaintext_triggers(&tx)?;
         tx.pragma_update(None, "user_version", schema_version::PLAINTEXT)?;
@@ -97,6 +161,32 @@ impl LocalStore {
         ensure!(check == "ok", "converted library failed SQLite quick_check");
         tx.commit()?;
         Ok(())
+    }
+}
+
+fn convert_receipts(db: &Connection, keys: &SessionKeys) -> Result<()> {
+    let mut after = String::new();
+    loop {
+        let batch = db.prepare("SELECT key,value FROM meta WHERE key GLOB 'v1_memory_receipt_*'
+            AND key>?1 ORDER BY key LIMIT 256")?.query_map([&after], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if batch.is_empty() { return Ok(()); }
+        for (key, raw) in &batch {
+            let mut receipt: serde_json::Value = serde_json::from_str(raw)
+                .with_context(|| format!("invalid historical receipt {key}"))?;
+            let Some(parent) = receipt.get("parent_id") else { continue };
+            let parent = parent.as_str().context("invalid historical receipt parent")?.to_owned();
+            let snapshot = receipt.get_mut("snapshot").context("historical receipt snapshot missing")?.take();
+            let mut stored: StoredMemory = serde_json::from_value(snapshot)?;
+            stored.local_parent_id = parent;
+            let entry = MemoryEngine::open(keys, &stored)
+                .with_context(|| format!("historical receipt {key} cannot be decrypted"))?;
+            receipt["snapshot"] = serde_json::to_value(entry)?;
+            receipt.as_object_mut().context("receipt must be an object")?.remove("parent_id");
+            db.execute("UPDATE meta SET value=?2 WHERE key=?1", params![key, serde_json::to_string(&receipt)?])?;
+        }
+        after = batch.last().context("receipt batch is empty")?.0.clone();
     }
 }
 

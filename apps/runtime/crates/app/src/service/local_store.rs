@@ -31,7 +31,17 @@ pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalSto
     anyhow::ensure!(ownership.protects(&root)?,"runtime bootstrap requires matching library ownership");
     let expected=crate::snapshot::runtime_bootstrap_target(&root)?;
     respire_core_sdk::set_index_root(&root)?;
-    let store=open_or_initialize_models(&database_path(&root)?)?;
+    let path=database_path(&root)?;
+    if LocalStore::plaintext_upgrade_required(&path)? {
+        let canonical=root.canonicalize()?;
+        let outcome=crate::auth::RuntimeLibrary::upgrade_local_library(
+            &canonical, &path.canonicalize()?, ownership)?;
+        if let Some(outcome)=outcome {
+            anyhow::ensure!(outcome.post_commit_warning.is_none(),
+                "plaintext upgrade committed; reopen requires inspection: {}",outcome.post_commit_warning.unwrap_or_default());
+        }
+    }
+    let store=open_or_initialize_models(&path)?;
     store.clear_pending_selection(None)?;
     if let Some(id)=expected.as_ref() {
         store.verify_sqlite_integrity()?;

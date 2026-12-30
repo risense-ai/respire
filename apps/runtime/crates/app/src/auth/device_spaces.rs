@@ -255,13 +255,13 @@ pub(super) fn with_device_space_store_in<T>(
     exclusive: bool,
 ) -> Result<Option<T>> {
     with_device_space_reader(keys, account, profile, installation_dir, raw, current, run,
-        LocalStore::open_existing_device_space, exclusive)
+        false, exclusive)
 }
 
 pub(super) fn with_device_space_reader<T>(
     keys: &SessionKeys, account: &str, profile: &Path, installation_dir: &Path, raw: &str,
     current: impl Fn() -> bool, run: impl FnOnce(&LocalStore) -> T,
-    open: fn(&Path) -> Result<LocalStore>, exclusive: bool,
+    read_only: bool, exclusive: bool,
 ) -> Result<Option<T>> {
     let Some(id) = id_from_path(raw) else { return Ok(None) };
     let Some(area) = LocalSpaceNamespace::open_existing(installation_dir)? else { return Ok(None) };
@@ -276,9 +276,27 @@ pub(super) fn with_device_space_reader<T>(
                 return Err(DeviceSpaceAuthorityChanged.into());
             }
             ensure!(path.canonicalize()? == path, "device local library path changed");
-            let _lease = lease::acquire(path, exclusive)?;
+            let database = path.join("onememory.db");
+            let upgrade = !read_only && LocalStore::plaintext_upgrade_required(&database)?;
+            let _lease = lease::acquire(path, exclusive || upgrade)?;
+            if !read_only && !upgrade {
+                ensure!(!LocalStore::plaintext_upgrade_required(&database)?,
+                    "device library format changed before shared lease admission");
+            }
             respire_core_sdk::with_index_root(Some(path), || {
-                let store = open(&path.join("onememory.db"))?;
+                if upgrade {
+                    if !current() { return Err(DeviceSpaceAuthorityChanged.into()); }
+                    if let Some(outcome) = LocalStore::upgrade_plaintext_library(&database, keys, || {
+                        if !current() { return Err(DeviceSpaceAuthorityChanged.into()); }
+                        Ok(())
+                    })? {
+                        ensure!(outcome.post_commit_warning.is_none(),
+                            "device library upgrade committed; reopen requires inspection: {}",
+                            outcome.post_commit_warning.unwrap_or_default());
+                    }
+                }
+                let store = if read_only { LocalStore::open_read_only(&database)? }
+                    else { LocalStore::open_existing_device_space(&database)? };
                 if !current() {
                     return Err(DeviceSpaceAuthorityChanged.into());
                 }
