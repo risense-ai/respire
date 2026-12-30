@@ -277,9 +277,9 @@ pub(super) fn with_device_space_reader<T>(
             }
             ensure!(path.canonicalize()? == path, "device local library path changed");
             let database = path.join("onememory.db");
-            let upgrade = !read_only && LocalStore::plaintext_upgrade_required(&database)?;
+            let upgrade = LocalStore::plaintext_upgrade_required(&database)?;
             let _lease = lease::acquire(path, exclusive || upgrade)?;
-            if !read_only && !upgrade {
+            if !upgrade {
                 ensure!(!LocalStore::plaintext_upgrade_required(&database)?,
                     "device library format changed before shared lease admission");
             }

@@ -209,6 +209,77 @@ mod tests {
     }
 
     #[test]
+    fn first_read_only_device_recall_upgrades_with_original_authority() -> Result<()> {
+        use crate::transport::MemoryTransport;
+        use respire_spawn::owner_credential::LocalSpaceNamespace;
+        let isolate = crate::test_lock::Isolate::new()?;
+        #[cfg(windows)]
+        let installation = LocalSpaceNamespace::make_fixture_installation(isolate.path())?;
+        #[cfg(not(windows))]
+        let installation = isolate.path().canonicalize()?;
+        let installation = installation.canonicalize()?;
+        std::env::set_var("RSRS_DATA_DIR", &installation);
+        let profile = crate::service::data_dir().canonicalize()?;
+        let ownership = crate::lock::LibraryLock::try_acquire(&profile)?;
+        let keys = SessionKeys::from_urk([71; 32])?;
+        let vault = ModelSwitchVault::from_session(keys.clone());
+        let child = serde_json::to_value(vault.with_library("child-owner", &profile, |library|
+            library.create_device_space(&ownership, "Legacy child".into(), || true, || true))?)?;
+        let id = child["id"].as_str().ok_or_else(|| anyhow::anyhow!("device ID missing"))?;
+        let area = LocalSpaceNamespace::open_existing(&installation)?
+            .ok_or_else(|| anyhow::anyhow!("device namespace missing"))?;
+        let candidate = uuid::Uuid::parse_str(id.strip_prefix("local-")
+            .ok_or_else(|| anyhow::anyhow!("device ID prefix missing"))?)?.simple().to_string();
+        let database = area.with_library_receipt(&candidate, |_| true,
+            |path| path.join("onememory.db"))?
+            .ok_or_else(|| anyhow::anyhow!("device library missing"))?;
+        // Keep the production-created receipt, but supply an actual encrypted
+        // library through the unchanged legacy writer, not a v2-shaped fixture.
+        std::fs::remove_file(&database)?;
+        let entry: crate::MemoryEntry = serde_json::from_value(json!({
+            "id":"legacy-child-entry", "kind":"Context", "tags":["old,tag"],
+            "title":"Legacy child", "content":"Original encrypted child body",
+            "user":"payload-author", "computer":"fixture", "project":"",
+            "created_at":"2026-10-27T09:00:00Z", "updated_at":"2026-10-27T09:00:00Z",
+            "emotion":0, "parent_id":"", "importance":"trivial"
+        }))?;
+        let legacy = LocalStore::open(&database)?;
+        let sealed = crate::MemoryEngine::seal_sync_snapshot(&keys, &entry, "child-owner")?;
+        let payload: serde_json::Value = serde_json::from_str(
+            &keys.decrypt_content(&sealed.ciphertext, &sealed.nonce)?)?;
+        assert_eq!(entry.tags, ["old,tag"]);
+        assert_eq!(payload["tags"], "old,tag");
+        let expected = crate::MemoryEngine::open(&keys, &sealed)?;
+        assert_eq!(expected.tags, ["old", "tag"], "the historical decoder splits CSV tags");
+        legacy.put(&sealed)?;
+        drop(legacy);
+        let original = std::fs::read(&database)?;
+        let recalls = std::cell::Cell::new(0);
+        let rejected = vault.with_device_space_read_only("child-owner", &profile,
+            &installation, id, || {
+                recalls.set(recalls.get() + 1);
+                recalls.get() < 3
+            }, |store| store.entry_records(true)).and_then(Option::transpose);
+        let error = rejected.err().ok_or_else(|| anyhow::anyhow!("withdrawn conversion admitted"))?;
+        assert!(error.downcast_ref::<DeviceSpaceAuthorityChanged>().is_some(), "{error:#}");
+        assert_eq!(recalls.get(), 3, "withdraw authority at final publication admission");
+        assert_eq!(std::fs::read(&database)?, original);
+        let source = vault.with_device_space_read_only("child-owner", &profile,
+            &installation, id, || true, |store| -> Result<_> {
+                assert!(store.meta_set("readonly_probe", "forbidden").is_err());
+                crate::review::ReviewService::new(store, "child-owner")?.recall_source()
+            })?.ok_or_else(|| anyhow::anyhow!("device recall missing"))??;
+        let converted = rusqlite::Connection::open_with_flags(&database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tags: String = converted.query_row("SELECT tags FROM memories WHERE id=?1",
+            [&entry.id], |row| row.get(0))?;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&tags)?, json!(expected.tags));
+        assert_eq!(serde_json::to_value(source.entries().collect::<Vec<_>>())?, json!([expected]));
+        assert!(!LocalStore::plaintext_upgrade_required(&database)?);
+        Ok(())
+    }
+
+    #[test]
     fn offline_session_can_open_model_switch_rows_until_cleared() -> Result<()> {
         for legacy in [false, true] {
             let _isolate = crate::test_lock::Isolate::new()?;
