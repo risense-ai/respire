@@ -94,6 +94,8 @@ pub fn execute(
     backend: Option<&Backend>,
     options: Value,
 ) -> Result<BusinessResult> {
+    let mut snapshots = respire_app::core_sdk::metadata_snapshots(memories);
+    for snapshot in &mut snapshots { snapshot.features = None; }
     let provider = backend.map(|backend| {
         json!({
             "name": backend.name,
@@ -107,7 +109,7 @@ pub fn execute(
     respire_app::core_sdk::execute_with_transport(
         "classify_business",
         json!({
-            "snapshots": respire_app::core_sdk::metadata_snapshots(memories),
+            "snapshots": snapshots,
             "backend": provider,
             "options": options,
         }),
@@ -154,6 +156,24 @@ pub fn ds_endpoint(base: &str) -> String {
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[test]
+    fn metadata_preview_does_not_resolve_unused_artifact_locations() -> Result<()> {
+        let _guard = crate::TEST_ENV_LOCK.lock()
+            .map_err(|_| anyhow::anyhow!("fixture environment lock poisoned"))?;
+        let mut memory = respire_app::StoredMemory::new_pending("metadata-preview".into(),"owner".into());
+        memory.local_title = "Indexed metadata preview".into();
+        memory.local_importance = "important".into();
+        memory.local_artifact = format!("rsi1:{}","0".repeat(64)).into_bytes();
+        let result = respire_app::core_sdk::with_index_root(None, || execute(&[memory],None,json!({
+            "mode":"preview","limit":50,"all":false,"root":null,"max_chars":600,
+            "min_confidence":0.5,"dry_run":false,"samples":5,"batch":12,"tree_depth":2,
+            "min_kids":3,"segments":0,"rounds":5
+        })))?;
+        assert_eq!(result.summary["total"],1);
+        assert_eq!(result.summary["dry_run"],true);
+        Ok(())
+    }
 
     #[test]
     fn classification_uses_host_http_without_sending_credentials_to_core() -> Result<()> {
