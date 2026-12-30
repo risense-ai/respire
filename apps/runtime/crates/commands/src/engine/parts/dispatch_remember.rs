@@ -137,7 +137,7 @@
                 !see_also.is_empty(),
                 &importance,
             ) {
-                let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&store, &store.retrieval_model()?, false)?;
+                let (candidates_all, pending, lease) = respire_app::resident::recall_catalog(&store, &store.retrieval_model()?)?;
                 let _resident = lease.enter();
                 if pending > 0 { rpc::kick_index(); }
                 let q = MemoryQuery::new(&content).limit(respire_app::service::DEFAULT_CANDIDATE_LIMIT);

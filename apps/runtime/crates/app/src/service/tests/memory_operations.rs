@@ -70,10 +70,54 @@
     }
 
     #[test]
+    fn app_search_keeps_equal_score_top_k_order_after_metadata_only_change() -> anyhow::Result<()> {
+        let _guard = crate::test_lock::guard();
+        let mut comparisons = Vec::new();
+        for limit in [10, 1] {
+            crate::resident::clear()?;
+            let directory = tempfile::tempdir()?;
+            let app = test_app(directory.path())?;
+            for _ in 0..2 { app.create(&important("Identical", "rust memory identical content"))?; }
+            for row in app.store.entry_records(false)? {
+                let mut entry = row.entry;
+                entry.created_at = "2030-01-01T00:00:00Z".into();
+                entry.updated_at = entry.created_at.clone();
+                app.store.put_entry(&entry, &row.memory.user, &entry.updated_at,
+                    false, Some(row.version), &row.memory.local_artifact)?;
+            }
+            let baseline = app.search("rust memory", 10, None)?;
+            assert_eq!(baseline.len(), 2);
+            assert_eq!(baseline[0].score, baseline[1].score, "fixture must produce an actual tie");
+            let first = &baseline[0].entry.id;
+            let row = app.store.active_indexed_memory_exact(first, &app.store.active_generation_key()?)?
+                .context("tied indexed source missing")?;
+            assert!(!row.memory.local_artifact.is_empty());
+            let heat = |app: &App| -> anyhow::Result<HashMap<String, i64>> {
+                Ok(app.store.all(false)?.into_iter().map(|row| (row.id, row.local_recall_count)).collect())
+            };
+            let before = heat(&app)?;
+            let mut entry = row.entry;
+            entry.unknown_fields.insert("ordering_fixture".into(), serde_json::json!(true));
+            app.store.put_entry(&entry, &row.memory.user, &entry.updated_at,
+                false, Some(row.version), &row.memory.local_artifact)?;
+            assert_eq!(heat(&app)?, before, "metadata edit changed heat");
+            let expected: Vec<_> = baseline.into_iter().take(limit).map(|hit| hit.entry.id).collect();
+            let actual: Vec<_> = app.search("rust memory", limit, None)?.into_iter().map(|hit| hit.entry.id).collect();
+            eprintln!("App metadata-only tied top-k={limit}: actual={actual:?}, expected={expected:?}");
+            comparisons.push((limit, actual, expected));
+            crate::resident::clear()?;
+        }
+        for (limit, actual, expected) in comparisons {
+            assert_eq!(actual, expected, "metadata-only update changed tied App top-k={limit}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn recall_keeps_indexed_memories_available_during_sync() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let app = test_app(dir.path())?;
-        let (empty, pending) = recall_candidates(&app.store)?;
+        let (empty, _, pending) = recall_candidates(&app.store)?;
         assert!(empty.is_empty());
         assert_eq!(pending, 0);
         let indexed = app.create(&important("indexed", "rust memory"))?;
@@ -81,7 +125,7 @@
         incoming.updated_at = "2099-01-01T00:00:00Z".into();
         incoming.content = "synchronized rust memory".into();
         receive_unindexed(&app, &incoming)?;
-        let (ready, pending) = recall_candidates(&app.store)?;
+        let (ready, _, pending) = recall_candidates(&app.store)?;
         assert_eq!(pending, 1);
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].id, indexed.id);
@@ -91,11 +135,11 @@
         assert_eq!(app.store.rebuild_index_with_progress(
             &crate::memory::search::HashingEmbedder::default(), "m3", |_, _| Ok(())
         )?, 1);
-        let (ready, pending) = recall_candidates(&app.store)?;
+        let (ready, _, pending) = recall_candidates(&app.store)?;
         assert_eq!(ready.len(), 2);
         assert_eq!(pending, 0);
-        let (_, _, retained) = crate::resident::recall_catalog(&app.store, app.embedder.model_name(), true)?;
-        assert!(crate::resident::recall_catalog(&app.store, "test-hash:8", true).is_err(),
+        let (_, _, retained) = crate::resident::recall_catalog(&app.store, app.embedder.model_name())?;
+        assert!(crate::resident::recall_catalog(&app.store, "test-hash:8").is_err(),
             "a model change reused the old same-revision lease");
         let previous = app.store.entry_record(&incoming.id)?.context("indexed incoming row")?;
         incoming.content = "new source awaiting indexing".into();

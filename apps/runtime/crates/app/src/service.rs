@@ -130,12 +130,15 @@ pub fn require_candidates_ready(store: &LocalStore, candidates: &[crate::StoredM
 
 /// Recall stays available while synchronized sources await background indexing.
 /// Only current, source-checked artifacts may participate in semantic retrieval.
-pub fn recall_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>, usize)> {
-    let candidates = store.all(false)?;
-    let (ready, pending): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .partition(|memory| !memory.local_artifact.is_empty());
-    let pending_count = pending.len();
+pub fn recall_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>, Vec<crate::core_sdk::Snapshot>, usize)> {
+    let mut ready = Vec::new();
+    let mut snapshots = Vec::new();
+    let mut pending_count = 0;
+    for row in store.entry_records(false)? {
+        if row.memory.local_artifact.is_empty() { pending_count += 1; continue; }
+        snapshots.push(crate::core_sdk::Snapshot::new(&row.memory, Some(row.entry)));
+        ready.push(row.memory);
+    }
     if pending_count > 0 {
         notify_index();
         if ready.is_empty() {
@@ -143,7 +146,7 @@ pub fn recall_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>
         }
     }
     require_candidates_ready(store, &ready)?;
-    Ok((ready, pending_count))
+    Ok((ready, snapshots, pending_count))
 }
 
 /// The resident runtime installs its single durable-outbox worker notifier.

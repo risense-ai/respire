@@ -51,7 +51,7 @@ impl LocalStore {
         loop {
             let filter = if after.is_some() { " WHERE id>?1" } else { "" };
             let sql = format!("{}{filter} ORDER BY id LIMIT 256", catalog::MEMORY_SELECT);
-            let batch = tx.prepare(&sql)?.query_map(rusqlite::params_from_iter(after.iter()), Self::row_to_memory)?
+            let batch = tx.prepare(&sql)?.query_map(rusqlite::params_from_iter(after.iter()), |row| Self::row_to_memory(row, false))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if batch.is_empty() { break; }
             for stored in &batch {

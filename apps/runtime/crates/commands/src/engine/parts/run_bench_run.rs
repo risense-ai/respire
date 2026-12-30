@@ -25,7 +25,7 @@ pub fn run_bench_run(
     };
 
     let store = build_local()?;
-    let (candidates, index_pending, resident) = respire_app::resident::recall_catalog(&store, &store.retrieval_model()?, false)?;
+    let (candidates, index_pending, resident) = respire_app::resident::recall_catalog(&store, &store.retrieval_model()?)?;
     let _resident_scope = resident.enter();
     let active_ids: std::collections::HashSet<String> =
         candidates.iter().map(|m| m.id.clone()).collect();

@@ -28,11 +28,13 @@ impl App {
 
     /// List using Core's combined-score order; CLI list uses metadata ordering.
     pub fn list(&self, limit: usize) -> Result<Vec<MemoryEntry>> {
-        let (candidates, _, lease) = crate::resident::recall_catalog(&self.store, self.embedder.model_name(), false)?;
+        let (candidates, snapshots): (Vec<_>, Vec<_>) = self.store.entry_records(false)?.into_iter().map(|row| {
+            let snapshot = crate::core_sdk::Snapshot::new(&row.memory, Some(row.entry));
+            (row.memory, snapshot)
+        }).unzip();
         require_candidates_ready(&self.store, &candidates)?;
         let q = MemoryQuery::default().limit(limit);
-        let _scope = lease.enter();
-        crate::core_sdk::execute("query", serde_json::json!({"model":self.embedder.model_name(),"snapshots":[],"query":q,"mode":"plain"}))
+        crate::core_sdk::execute("query", serde_json::json!({"model":self.embedder.model_name(),"snapshots":snapshots,"query":q,"mode":"plain"}))
     }
 
     /// Semantic search (with score; a hit bumps heat, same as CLI recall).
@@ -46,15 +48,9 @@ impl App {
         if let Some(k) = kind {
             q = q.of_kind(k);
         }
-        let (candidates, pending, lease) = crate::resident::recall_catalog(&self.store, self.embedder.model_name(), true)?;
-        if pending > 0 {
-            notify_index();
-            if candidates.is_empty() { return Err(IndexPending.into()); }
-        }
-        require_candidates_ready(&self.store, &candidates)?;
-        let _scope = lease.enter();
+        let (candidates, snapshots, _) = recall_candidates(&self.store)?;
         let ranked:Vec<(f32,MemoryEntry)>=crate::core_sdk::execute("query",serde_json::json!({
-            "model":self.embedder.model_name(),"snapshots":[],
+            "model":self.embedder.model_name(),"snapshots":snapshots,
             "query":q,"mode":"scored","query_settings":crate::feedback::query_settings(&self.store,&q,&candidates)?
         }))?;
         for (score, e) in &ranked {

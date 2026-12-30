@@ -22,7 +22,7 @@
                 let lease=respire_app::resident::recall_authorized_lease(&store,&owner,&source)?;
                 (Arc::new(rows),pending,Some(lease))
             } else {
-                let (rows,pending,lease)=respire_app::resident::recall_catalog(&store, &store.retrieval_model()?, false)?;
+                let (rows,pending,lease)=respire_app::resident::recall_catalog(&store, &store.retrieval_model()?)?;
                 (rows,pending,Some(lease))
             };
             let _resident_scope=resident.as_ref().map(|lease|lease.enter());

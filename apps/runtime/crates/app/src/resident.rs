@@ -71,13 +71,12 @@ pub fn recall_authorized_lease(store: &LocalStore, owner: &str,
     Ok(lease)
 }
 
-pub fn recall_catalog(store: &LocalStore, model: &str, indexed_only: bool)
+pub fn recall_catalog(store: &LocalStore, model: &str)
     -> Result<(Arc<Vec<StoredMemory>>, usize, Arc<respire_core_sdk::ResidentLease>)> {
     let mut hash = Sha256::new();
     hash.update(store.library_identity()?.as_bytes());
     hash.update(store.active_generation_key()?.as_bytes());
     hash.update(model.as_bytes());
-    hash.update([u8::from(indexed_only)]);
     let identity = hash.finalize().to_vec();
     let revision = store.retrieval_revision()?;
     let cached = CACHE.lock().map_err(|_| anyhow::anyhow!("resident catalog cache poisoned"))?.clone();
@@ -94,7 +93,7 @@ pub fn recall_catalog(store: &LocalStore, model: &str, indexed_only: bool)
         return Ok((Arc::clone(&cache.memories), cache.pending.len(), Arc::clone(&cache.lease)));
     }
     let matching = matching.filter(|cache| cache.revision <= revision);
-    let (revision, records, mut removed) = store.retrieval_delta(matching.map(|cache| cache.revision))?;
+    let (revision, records, removed) = store.retrieval_delta(matching.map(|cache| cache.revision))?;
     let changed: HashSet<_> = records.iter().map(|record| record.entry.id.clone()).collect();
     let mut pending = matching.map(|cache| cache.pending.clone()).unwrap_or_default();
     for id in &removed { pending.remove(id); }
@@ -103,11 +102,6 @@ pub fn recall_catalog(store: &LocalStore, model: &str, indexed_only: bool)
     for record in records {
         if record.memory.local_artifact.is_empty() {
             pending.insert(record.entry.id.clone());
-            if indexed_only {
-                // A ready source may become pending; retire its old base-view body too.
-                removed.push(record.entry.id);
-                continue;
-            }
         } else { pending.remove(&record.entry.id); }
         snapshots.push(respire_core_sdk::Snapshot::new(&record.memory, Some(record.entry)));
         delta.push(record.memory);

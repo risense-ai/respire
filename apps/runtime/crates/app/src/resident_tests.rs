@@ -44,13 +44,13 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
         rusqlite::params![provenance.ciphertext,provenance.nonce,provenance.embedding_enc,original.id])?;
     let persisted = store.all(true)?.into_iter().find(|row| row.id == "one").context("seed row missing")?;
     assert!(!persisted.embedding_enc.is_empty() && persisted.embedding_enc.capacity() > 0);
-    let (first, pending, old_lease) = recall_catalog(&store, &store.retrieval_model()?, false)?;
+    let (first, pending, old_lease) = recall_catalog(&store, &store.retrieval_model()?)?;
     assert_eq!(pending, 1);
     assert!(first[0].ciphertext.is_empty());
     assert_eq!(first[0].ciphertext.capacity(), 0);
     assert_eq!(first[0].nonce.capacity(), 0);
     assert_eq!(first[0].embedding_enc.capacity(), 0);
-    let (same, _, same_lease) = recall_catalog(&store, &store.retrieval_model()?, false)?;
+    let (same, _, same_lease) = recall_catalog(&store, &store.retrieval_model()?)?;
     assert!(Arc::ptr_eq(&first, &same));
     assert!(Arc::ptr_eq(&old_lease, &same_lease));
     let saved = store.all(true)?.into_iter().find(|row| row.id == "one").context("persisted row missing")?;
@@ -58,7 +58,7 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
         (&provenance.ciphertext, &provenance.nonce, &provenance.embedding_enc));
     let newer = pending_entry("one", "after", &store.edit_stamp("one")?)?;
     store.put_entry(&newer, "test", &newer.updated_at, false, Some(1), &[])?;
-    let (refreshed, _, new_lease) = recall_catalog(&store, &store.retrieval_model()?, false)?;
+    let (refreshed, _, new_lease) = recall_catalog(&store, &store.retrieval_model()?)?;
     assert_eq!(refreshed[0].ciphertext.capacity(), 0);
     assert_eq!(refreshed[0].nonce.capacity(), 0);
     assert_eq!(refreshed[0].embedding_enc.capacity(), 0);
@@ -79,7 +79,7 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
     assert_eq!(old_entry.content, original.content);
     assert_eq!(recall(&new_lease)?.first().context("updated pending snapshot was not recalled")?.title, "after");
     store.forget("one")?;
-    let (empty, pending, empty_lease) = recall_catalog(&store, &store.retrieval_model()?, false)?;
+    let (empty, pending, empty_lease) = recall_catalog(&store, &store.retrieval_model()?)?;
     assert!(empty.is_empty());
     assert_eq!(pending, 0);
     assert!(recall(&empty_lease)?.is_empty());
@@ -107,7 +107,7 @@ fn concurrent_reader_survives_refresh_and_clear_with_full_body() -> Result<()> {
         let reader_path = path.clone();
         let reader = scope.spawn(move || -> Result<()> {
             let reader_store = LocalStore::open_plaintext(&reader_path)?;
-            let (catalog, _, lease) = recall_catalog(&reader_store, &reader_store.retrieval_model()?, false)?;
+            let (catalog, _, lease) = recall_catalog(&reader_store, &reader_store.retrieval_model()?)?;
             ready_tx.send(())?;
             for _ in 0..2 {
                 phase_rx.recv_timeout(std::time::Duration::from_secs(5))?;
@@ -122,12 +122,12 @@ fn concurrent_reader_survives_refresh_and_clear_with_full_body() -> Result<()> {
         ready_rx.recv_timeout(std::time::Duration::from_secs(5))?;
         let newer = pending_entry("threaded", "after", &store.edit_stamp("threaded")?)?;
         store.put_entry(&newer, "test", &newer.updated_at, false, Some(1), &[])?;
-        let (_, _, fresh) = recall_catalog(&store, &store.retrieval_model()?, false)?;
+        let (_, _, fresh) = recall_catalog(&store, &store.retrieval_model()?)?;
         assert_eq!(recall(&fresh)?.first().context("fresh reader empty")?.title, "after");
         phase_tx.send(())?;
         ready_rx.recv_timeout(std::time::Duration::from_secs(5))?;
         clear()?;
-        let (_, _, rebuilt) = recall_catalog(&store, &store.retrieval_model()?, false)?;
+        let (_, _, rebuilt) = recall_catalog(&store, &store.retrieval_model()?)?;
         assert_eq!(recall(&rebuilt)?.first().context("rebuilt reader empty")?.title, "after");
         phase_tx.send(())?;
         ready_rx.recv_timeout(std::time::Duration::from_secs(5))?;
