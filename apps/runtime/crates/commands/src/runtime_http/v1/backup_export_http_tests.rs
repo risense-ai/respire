@@ -327,16 +327,23 @@ fn verify_http(bound: SocketAddr, root: &Path, urk: [u8; 32]) -> Result<()> {
     assert_eq!(pending_status["state"], "pending");
     assert_eq!(list_ids(space)?, BTreeSet::from([child.clone(), child_extra.clone()]));
     let child_proof_for_rejects = sign_confirm(child_uuid, child_digest, child_target)?;
-    for (req, expected_status) in [
+    for (case, (req, expected_status)) in [
         (agent.post(&format!("{base}/api/runtime/private-backup/confirm")).set("Authorization", &format!("Bearer {TOKEN}")), 401),
         (agent.post(&format!("{base}/api/runtime/private-backup/confirm")).set("x-respire-model-proof", &format!("rhm1_{}", "a".repeat(144))), 401),
         (agent.post(&format!("{base}/api/runtime/private-backup/confirm")).set("Origin", "http://untrusted.invalid").set("x-respire-backup-proof", &child_proof_for_rejects), 403),
         (agent.post(&format!("{base}/api/runtime/private-backup/confirm")).set("Cookie", "ambient=1").set("x-respire-backup-proof", &child_proof_for_rejects), 403),
-    ] {
-        ensure!(matches!(req.send_json(json!({
+    ].into_iter().enumerate() {
+        let observed = req.send_json(json!({
             "schema_version": 1, "operation_id": child_op,
             "archive_sha256": hex::encode(child_digest), "target_sha256": hex::encode(child_target),
-        })), Err(ureq::Error::Status(observed, _)) if observed == expected_status));
+        }));
+        let actual = match &observed {
+            Ok(response) => format!("HTTP {}", response.status()),
+            Err(ureq::Error::Status(status, _)) => format!("HTTP {status}"),
+            Err(ureq::Error::Transport(error)) => format!("transport {:?}", error.kind()),
+        };
+        ensure!(matches!(&observed, Err(ureq::Error::Status(status, _)) if *status == expected_status),
+            "backup confirmation rejection case {case}: expected HTTP {expected_status}, observed {actual}");
     }
     let mut wrong_digest = child_digest;
     wrong_digest[0] ^= 1;
