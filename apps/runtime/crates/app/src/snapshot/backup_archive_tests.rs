@@ -1,6 +1,59 @@
 use super::*;
 use std::io::Cursor;
 
+#[test]
+fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()> {
+    use crate::{MemoryEngine, MemoryEntry, MemoryTransport};
+    use crate::transport::local::LocalStore;
+    use crate::snapshot::{create, digest_file, inventory, schema_digest, verify_backup};
+    let directory = tempfile::tempdir()?;
+    #[cfg(windows)]
+    let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(directory.path())?;
+    #[cfg(not(windows))]
+    let root = directory.path().canonicalize()?;
+    let keys = crate::SessionKeys::from_legacy_urk([42; 32])?;
+    let source = root.join("rsrs.db");
+    let legacy = LocalStore::open(&source)?;
+    let entry: MemoryEntry = serde_json::from_value(serde_json::json!({
+        "id":"archive-entry","kind":"Context","tags":["second","first"],
+        "title":"Archived","content":format!("{}\u{5c3e}\u{90e8}", "Unicode \u{6587}\u{672c}\n".repeat(90)),
+        "user":"payload-author","computer":"fixture","project":"legacy",
+        "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z",
+        "emotion":0.25,"parent_id":"","importance":"trivial","future":{"nested":[null,{"number":7}]}
+    }))?;
+    legacy.put(&MemoryEngine::seal_sync_snapshot(&keys, &entry, "alice")?)?;
+    let queue = serde_json::to_value(legacy.outgoing_through(i64::MAX, Some(&keys))?)?;
+    let selected = create(&root, "alice", "detached conversion", &keys)?;
+    let original = root.join("snapshots").join(format!("{}.db", selected.id));
+    let metadata = original.with_extension("json");
+    let unchanged = [&source, &original, &metadata].map(std::fs::read);
+    let ownership = crate::lock::LibraryLock::acquire(&root, std::time::Duration::from_secs(1))?;
+    let mut wire = Vec::new();
+    seal_verified_snapshot(&root, &ownership, &keys, "alice", &selected.id, &mut wire, || Ok(()))?;
+    for (key, account) in [(&crate::SessionKeys::from_urk([8; 32])?, "alice"), (&keys, "bob")] {
+        let mut output = Vec::new();
+        assert!(open_to_stage(key, account, wire.as_slice(), &mut output, || Ok(())).is_err());
+        assert!(output.is_empty(), "authentication fails before any database bytes are written");
+    }
+    let detached = root.join("detached.db");
+    let manifest = open_to_stage(&keys, "alice", wire.as_slice(),
+        crate::snapshot::private_new(&detached)?, || Ok(()))?;
+    assert_eq!(serde_json::to_value(&manifest)?, serde_json::to_value(&selected)?);
+    assert_eq!(serde_json::to_value(verify_backup(&root, &selected.id, &keys)?)?, serde_json::to_value(&selected)?);
+    assert_eq!(digest_file(&detached)?, manifest.database_sha256);
+    assert_eq!(schema_digest(&detached)?, manifest.database_schema_sha256);
+    assert_eq!(inventory(&detached)?, (manifest.entries, manifest.sqlite_user_version));
+    LocalStore::upgrade_plaintext_snapshot(&detached, &keys)?;
+    let converted = LocalStore::open_plaintext(&detached)?;
+    assert_eq!(serde_json::to_value(converted.entry(&entry.id)?.context("converted entry missing")?.0)?, serde_json::to_value(&entry)?);
+    assert_eq!(converted.all(true)?.first().context("converted owner missing")?.user, "alice");
+    assert_eq!(serde_json::to_value(converted.outgoing_through(i64::MAX, Some(&keys))?)?, queue);
+    for (path, before) in [&source, &original, &metadata].into_iter().zip(unchanged) {
+        assert_eq!(std::fs::read(path)?, before?, "original image remains unchanged: {}", path.display());
+    }
+    Ok(())
+}
+
 fn manifest(account: &str, db: &[u8]) -> Manifest {
     Manifest {
         schema_version: 1,

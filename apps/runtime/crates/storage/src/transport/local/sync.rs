@@ -30,21 +30,30 @@ impl LocalStore {
             return Ok(false);
         }
         if self.plaintext {
-            let protected: bool = self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM memories m JOIN sync_outbox o ON o.id=m.id
-                 AND o.local_version=m.local_version WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
-                 AND o.state='conflict_saved' AND NOT EXISTS(SELECT 1 FROM sync_inbox i
-                 JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
-                 WHERE i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch') AND i.op_id=o.op_id))",
-                [&incoming.id], |r| r.get(0))?;
+            let protected = Self::plaintext_diary_protected(&self.connection, &incoming.id)?;
             if !protected { return Ok(false); }
             let (current, _) = self.entry(&incoming.id)?
                 .ok_or_else(|| anyhow::anyhow!("protected diary entry is missing"))?;
             return Ok(entry.map(serde_json::to_value).transpose()? != Some(serde_json::to_value(current)?));
         }
-        Ok(self.connection.query_row(
+        Self::legacy_diary_protected(&self.connection, &incoming.id, Some(incoming))
+    }
+
+    pub(super) fn plaintext_diary_protected(db: &rusqlite::Connection, id: &str) -> Result<bool> {
+        Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memories m JOIN sync_outbox o ON o.id=m.id
+                 AND o.local_version=m.local_version WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
+                 AND o.state='conflict_saved' AND NOT EXISTS(SELECT 1 FROM sync_inbox i
+                 JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
+                 WHERE i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch') AND i.op_id=o.op_id))",
+                [id], |r| r.get(0))?)
+    }
+
+    pub(super) fn legacy_diary_protected(db: &rusqlite::Connection, id: &str,
+        incoming: Option<&StoredMemory>) -> Result<bool> {
+        Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
-            AND (m.ciphertext<>?2 OR m.nonce<>?3 OR m.updated_at<>?4)
+            AND (?2 IS NULL OR m.ciphertext<>?2 OR m.nonce<>?3 OR m.updated_at<>?4)
             AND (EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.state='conflict_saved'
                 AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce AND o.updated_at=m.updated_at AND o.deleted=m.deleted
                 AND NOT EXISTS(SELECT 1 FROM sync_inbox i JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
@@ -54,7 +63,8 @@ impl LocalStore {
                 AND json_extract(i.wire,'$.ciphertext')=m.ciphertext AND json_extract(i.wire,'$.nonce')=m.nonce
                 AND json_extract(i.wire,'$.updated_at')=m.updated_at AND json_extract(i.wire,'$.deleted')=m.deleted
                 AND NOT EXISTS(SELECT 1 FROM sync_resolutions r WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev))))",
-            params![incoming.id, incoming.ciphertext, incoming.nonce, incoming.updated_at], |r| r.get(0),
+            params![id, incoming.map(|row| &row.ciphertext), incoming.map(|row| &row.nonce),
+                incoming.map(|row| &row.updated_at)], |r| r.get(0),
         )?)
     }
 
@@ -67,6 +77,7 @@ impl LocalStore {
     pub(super) fn initialize_sync_storage(&self) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         Self::initialize_sync_schema(&tx)?;
+        Self::backfill_sync_heads(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -88,7 +99,7 @@ impl LocalStore {
             }
         }
         connection.execute_batch(include_str!("sync_revision_schema.sql"))?;
-        Self::backfill_sync_heads(connection)
+        Ok(())
     }
 
     pub(super) fn backfill_sync_heads(connection: &rusqlite::Connection) -> Result<()> {

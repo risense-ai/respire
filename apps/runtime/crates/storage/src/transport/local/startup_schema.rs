@@ -9,6 +9,29 @@ mod startup_schema_tests;
 
 const COLUMN_REPAIR_TABLES: &[&str] = &["memories", "query_log", "sync_remote_heads"];
 
+pub(super) fn validate_legacy_replacements(db: &Connection) -> Result<()> {
+    let reference = Connection::open_in_memory()?;
+    witness::register_witness_functions(&reference)?;
+    all_steps(&reference)?;
+    for name in ["sync_capture_insert", "sync_capture_update", "memory_revision_update",
+        "memory_metadata_gate_insert", "plaintext_required", "local_version_update",
+        "witness_source_insert_v1", "witness_source_update_v1", "witness_source_delete_v1"] {
+        let read = |connection: &Connection| -> Result<Option<String>> {
+            use rusqlite::OptionalExtension;
+            Ok(connection.query_row("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+                [name], |row| row.get(0)).optional()?)
+        };
+        if let Some(original) = read(db)? {
+            // Windows release SQL retains CRLF; Rust string templates use LF.
+            // Match the shipped template, not arbitrary token normalization.
+            let expected = read(&reference)?.map(|sql| sql.replace("\r\n", "\n"));
+            ensure!(Some(original.replace("\r\n", "\n")) == expected,
+                "unrecognized legacy managed trigger {name}; original definition must be preserved");
+        }
+    }
+    Ok(())
+}
+
 struct Shape {
     objects: BTreeSet<(String, String)>,
     columns: Vec<BTreeSet<String>>,
@@ -47,6 +70,12 @@ fn catalog(db: &Connection) -> Result<Shape> {
 }
 
 pub(super) fn all_steps(db: &Connection) -> Result<()> {
+    schema_steps(db)?;
+    db.execute_batch(include_str!("sync_backfill.sql"))?;
+    LocalStore::backfill_sync_heads(db)
+}
+
+pub(super) fn schema_steps(db: &Connection) -> Result<()> {
     schema::apply_schema_steps(db)?;
     db.execute_batch(include_str!("sync_schema.sql"))?;
     db.execute_batch(include_str!("resident_schema.sql"))?;
