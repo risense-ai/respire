@@ -211,7 +211,6 @@ pub fn run_taxonomy(list: bool, ensure: Option<&str>) -> Result<()> {
                     anyhow::bail!("\"{name}\" is not a built-in catalog root - see rsrs taxonomy --list; a root outside the catalog uses root-create (needs the user to say yes)");
                 };
                 let rid = respire_app::taxonomy::ensure_category_root(
-                    &app.keys,
                     &app.embedder,
                     &app.store,
                     idx,

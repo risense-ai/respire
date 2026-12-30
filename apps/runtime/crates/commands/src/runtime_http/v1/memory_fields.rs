@@ -239,8 +239,9 @@ pub(in crate::runtime_http::v1) fn commit(
             respire_app::transport::local::MemorySourceChanged);
         respire_app::metadata_gate::ensure_write(store, entry)?;
         respire_app::metadata_gate::ensure_sources(store, entry)?;
-        relations::update(store, entry, current.as_ref().map(|row| &row.entry))?;
-        let owner = current.as_ref().map(|row| row.memory.user.as_str()).unwrap_or(&entry.user);
+        let active = current.as_ref().filter(|row| !row.memory.deleted);
+        relations::update(store, entry, active.map(|row| &row.entry))?;
+        let owner = active.map(|row| row.memory.user.as_str()).unwrap_or(&entry.user);
         anyhow::ensure!(admit(), "memory commit was not admitted");
         store.put_entry(entry, owner, &entry.updated_at, false, previous, &[])?;
         Ok(())

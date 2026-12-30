@@ -85,11 +85,6 @@ async fn handle(
     let mut query = transport::query(parts.uri.query())?;
     let space = query.remove("space_id");
     let path = parts.uri.path().to_owned();
-    let keys = if matches!(read, Read::Due) {
-        Some(transport::session_keys(scope.clone()).await?)
-    } else {
-        None
-    };
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| {
         let result = reads::with_memory_store(ctx, space, |store, _| {
             let value = match read {
@@ -125,7 +120,6 @@ async fn handle(
                     crate::engine::agent_config_read_result().map_err(writes::write_failure)?.summary
                 }
                 Read::Due => {
-                    let keys = keys.as_ref().ok_or_else(unavailable)?;
                     let scope = respire_app::memory::model::Scope { project: query.remove("project"), ..Default::default() };
                     let now = query.remove("at").map(|value| writes::memory_fields::utc_timestamp(&value))
                         .transpose()?.unwrap_or_else(respire_app::review::now);

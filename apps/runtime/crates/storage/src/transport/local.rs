@@ -261,20 +261,21 @@ impl LocalStore {
     /// Session refreshes must not replace pending local work, even with a newer
     /// source/import stamp. Keep the guard and write under the same write lock.
     /// Sync and ordinary user writes retain their existing LWW policy.
-    pub fn put_session_import(&self, entry: &respire_protocol::MemoryEntry,
+    pub fn put_session_import(&self, entry: &respire_protocol::MemoryEntry, owner: &str,
         expected_version: Option<i64>, artifact: &[u8]) -> Result<bool> {
         self.write_transaction(|| {
-            let current: Option<(i64, bool, String)> = self.connection.query_row(
-                "SELECT local_version,dirty=1 OR deleted=1,updated_at FROM memories WHERE id=?1",
-                [&entry.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            let current: Option<(i64, bool, String, String)> = self.connection.query_row(
+                "SELECT local_version,dirty=1 OR deleted=1,updated_at,user FROM memories WHERE id=?1",
+                [&entry.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             ).optional()?;
             if current.as_ref().map(|row| row.0) != expected_version { return Ok(false); }
-            if let Some((_, protected, stamp)) = current {
-                if protected || super::compare_timestamps(&stamp, &entry.updated_at)?.is_gt() {
+            if let Some((_, protected, stamp, _)) = &current {
+                if *protected || super::compare_timestamps(stamp, &entry.updated_at)?.is_gt() {
                     return Ok(false);
                 }
             }
-            self.put_entry(entry, &entry.user, &entry.updated_at, false, expected_version, artifact)?;
+            let owner = current.as_ref().map(|row| row.3.as_str()).unwrap_or(owner);
+            self.put_entry(entry, owner, &entry.updated_at, false, expected_version, artifact)?;
             Ok(true)
         })
     }

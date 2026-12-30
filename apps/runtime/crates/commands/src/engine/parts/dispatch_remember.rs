@@ -87,10 +87,9 @@
                             respire_app::metadata_gate::ensure_sources(&store, &e)?;
                             store.put_diary_entry(&e, main, &tracks[1..], &artifact)
                         }))?;
-                        let stored = store.entry_record(&e.id)?.ok_or_else(|| anyhow!("diary missing after commit"))?.memory;
                         crate::hooks::record(
                             crate::hooks::HookEvent::PostRemember,
-                            crate::hooks::remember_done_payload(&stored.id, &e.title, &e.importance),
+                            crate::hooks::remember_done_payload(&e.id, &e.title, &e.importance),
                         );
                         // Return the same decrypted public entry that show exposes,
                         // never the sealed StoredMemory persistence representation.
@@ -99,14 +98,14 @@
                             OutputStatus::Ok,
                             serde_json::json!({
                                 "action": "diary_appended",
-                                "index_state": if stored.local_artifact.is_empty() { "pending" } else { "ready" },
-                                "id": stored.id,
+                                "index_state": if artifact.is_empty() { "pending" } else { "ready" },
+                                "id": e.id,
                                 "title": e.title,
                             }),
                             vec![OutputItem::new(
                                 "write",
                                 OutputStatus::Ok,
-                                format!("id={}", stored.id),
+                                format!("id={}", e.id),
                             )],
                         );
                         metadata::add_receipt(&mut result, metadata_receipt);
@@ -398,19 +397,19 @@
             } else {
                 Vec::new()
             };
-            let stored = if supersedes.is_some() || !see_also.is_empty() {
-                respire_app::service::store_related(&store,embedder!(),&mut entry,supersedes.as_deref(),&see_also)?
+            let index_ready = if supersedes.is_some() || !see_also.is_empty() {
+                !respire_app::service::store_related(&store,embedder!(),&mut entry,supersedes.as_deref(),&see_also)?.local_artifact.is_empty()
             } else {
                 let artifact = respire_app::service::prepare_local_artifact(embedder!(), &entry)?;
                 commit_prepared_write(short_write, write_generation, || store.write_transaction(|| {
                     respire_app::metadata_gate::ensure_sources(&store, &entry)?;
                     store.put_entry(&entry, &entry.user, &entry.updated_at, false, None, &artifact)
                 }))?;
-                store.entry_record(&entry.id)?.ok_or_else(|| anyhow!("memory missing after commit"))?.memory
+                !artifact.is_empty()
             };
             crate::hooks::record(
                 crate::hooks::HookEvent::PostRemember,
-                crate::hooks::remember_done_payload(&stored.id, &entry.title, &entry.importance),
+                crate::hooks::remember_done_payload(&entry.id, &entry.title, &entry.importance),
             );
             // Adoption: explicit attach (--parent) adopts that cause node; --force with no hang is not adoption
             if !parent_id.is_empty() {
@@ -427,7 +426,7 @@
                 status,
                 serde_json::json!({
                     "action": "created",
-                    "index_state": if stored.local_artifact.is_empty() { "pending" } else { "ready" },
+                    "index_state": if index_ready { "ready" } else { "pending" },
                     "id": entry.id,
                     "parent": parent_id,
                     "maintenance_hint": hint,

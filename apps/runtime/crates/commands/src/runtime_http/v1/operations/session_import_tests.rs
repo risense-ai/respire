@@ -68,6 +68,9 @@ pub(super) async fn check(app: &Router) -> Result<()> {
 }
 
 pub(super) async fn check_apply(app: &Router) -> Result<()> {
+    let profile = respire_app::service::data_dir().canonicalize()?;
+    let database = respire_app::service::database_path(&profile)?;
+    let owner = respire_app::auth::read_session_json()?["user"].as_str().context("fixture owner")?.to_owned();
 
     assert_eq!(
         request(app, "POST", "/v1/sessions/import/apply", Some(TOKEN)).await?.status(),
@@ -178,6 +181,13 @@ pub(super) async fn check_apply(app: &Router) -> Result<()> {
     assert_eq!(applied["imported"], 1);
     assert_eq!(applied["no_installed_stores"], false);
     assert!(applied["by_platform"].is_array());
+    let store = respire_app::transport::local::LocalStore::open_read_only(&database)?;
+    let imported: Vec<_> = store.entry_records(false)?.into_iter()
+        .filter(|row|row.entry.tags.iter().any(|tag|tag == "session-import")).collect();
+    assert_eq!(imported.len(),1,"unique import in captured fixture database {}",database.display());
+    let imported = &imported[0];
+    assert_eq!(imported.memory.user,owner);
+    assert_eq!(imported.entry.user,respire_app::service::current_user());
 
     let repeated = json_response(
         send(

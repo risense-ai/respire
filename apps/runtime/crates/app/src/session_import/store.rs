@@ -12,6 +12,7 @@ use anyhow::Result;
 
 use crate::memory::model::MemoryEntry;
 use crate::memory::search::Embedder;
+#[cfg(test)]
 use crate::service::App;
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
@@ -59,9 +60,13 @@ where
             completed: Vec::new(),
         });
     }
-    let app = App::open()?;
-    import_entries_with_app(&app, entries, parent_spec, progress, on_commit, || {
-        app.auto_sync()
+    crate::auth::RuntimeLibrary::with_import_owner(|owner, profile, current| {
+        let (opened, store) = crate::service::open_store_with_profile()?;
+        anyhow::ensure!(opened.canonicalize()? == profile, "session import profile changed");
+        let embedder = crate::memory::bge::BgeEmbedder::load_model(&store.retrieval_model()?)?;
+        crate::service::notify_index();
+        import_entries_into_store(&store, owner, Some(&embedder), entries, parent_spec,
+            progress, on_commit, current, crate::service::notify_autosync)
     })
 }
 
@@ -69,18 +74,19 @@ where
 /// and a pre-write admission check.
 pub fn import_entries_into_store<F, G, A, H, E>(
     store: &LocalStore,
+    owner: &str,
     embedder: Option<&E>,
     entries: &mut [MemoryEntry],
     parent_spec: &str,
     mut progress: F,
     mut on_commit: G,
-    admit: A,
+    mut admit: A,
     on_any_commit: H,
 ) -> Result<ImportOutcome>
 where
     F: FnMut(usize, usize),
     G: FnMut(usize, &[bool]) -> Result<()>,
-    A: FnOnce() -> bool,
+    A: FnMut() -> Result<bool>,
     H: FnOnce(),
     E: Embedder,
 {
@@ -133,7 +139,7 @@ where
         prepared.push(Some((previous.map(|record| record.version), artifact)));
         progress(index + 1, total);
     }
-    if !admit() {
+    if !admit()? {
         anyhow::bail!("request cancelled");
     }
     // Phase 2: write in committed chunks, so the write lock is held only briefly
@@ -148,9 +154,10 @@ where
                 let mut flags = vec![false; end - start];
                 for (offset, plan) in prepared[start..end].iter().enumerate() {
                     if let Some((version, artifact)) = plan {
-                        flags[offset] = store.put_session_import(&entries[start + offset], *version, artifact)?;
+                        flags[offset] = store.put_session_import(&entries[start + offset], owner, *version, artifact)?;
                     }
                 }
+                anyhow::ensure!(admit()?, "request cancelled");
                 Ok(flags)
             })?;
             committed = true;
@@ -176,6 +183,7 @@ where
     result
 }
 
+#[cfg(test)]
 fn import_entries_with_app<F, G, H>(
     app: &App,
     entries: &mut [MemoryEntry],
@@ -191,12 +199,13 @@ where
 {
     import_entries_into_store(
         &app.store,
+        "fixture-library-owner",
         Some(&app.embedder),
         entries,
         parent_spec,
         progress,
         on_commit,
-        || true,
+        || Ok(true),
         auto_sync,
     )
 }
@@ -304,6 +313,7 @@ mod tests {
     #[test]
     fn successful_import_syncs_once_and_retry_creates_no_duplicates() -> Result<()> {
         let (_isolate, app, mut entries) = fixture(51)?;
+        entries[0].user = "foreign-payload-author".into();
         let syncs = Cell::new(0);
         let mut starts = Vec::new();
         let outcome = import_entries_with_app(
@@ -322,6 +332,9 @@ mod tests {
         assert_eq!(outcome.completed, vec![true; 51]);
         assert_eq!(starts, vec![0, 25, 50]);
         assert_eq!(syncs.get(), 1);
+        let imported = app.store.entry_record(&entries[0].id)?.ok_or_else(||anyhow::anyhow!("imported row"))?;
+        assert_eq!(imported.memory.user,"fixture-library-owner");
+        assert_eq!(imported.entry.user,"foreign-payload-author");
         let retry =
             import_entries_with_app(&app, &mut entries, "", |_, _| {}, |_, _| Ok(()), || {})?;
         assert_eq!(retry.imported, 0);
@@ -442,6 +455,9 @@ mod tests {
             let id = entries[0].id.clone();
             app.store.clear_dirty(&id)?;
             let edited_stamp = edit_fixture_body(&app, &id)?;
+            let existing = app.store.entry_record(&id)?.ok_or_else(||anyhow::anyhow!("edited row"))?;
+            app.store.put_entry(&existing.entry,"preserved-library-owner",&existing.memory.updated_at,
+                false,Some(existing.version),&existing.memory.local_artifact)?;
             let mut refresh = session_entry(
                 &Session {
                     platform: "hermes".into(),
@@ -483,10 +499,14 @@ mod tests {
             let mut retry = entries[0].clone();
             retry.updated_at = crate::transport::timestamp_after(Some(&edited_stamp))?;
             retry.content = "synthetic refreshed source body".into();
+            retry.user = "different-payload-author".into();
             let accepted =
                 import_entries_with_app(&app, &mut [retry], "", |_, _| {}, |_, _| Ok(()), || {})?;
             assert_eq!(accepted.imported, 1);
             assert_eq!(accepted.completed, vec![true]);
+            let refreshed = app.store.entry_record(&id)?.ok_or_else(||anyhow::anyhow!("refreshed row"))?;
+            assert_eq!(refreshed.memory.user,"preserved-library-owner");
+            assert_eq!(refreshed.entry.user,"different-payload-author");
             let stored = app.store.all(true)?;
             assert_eq!(
                 app.store.entry_record(&stored[0].id)?.unwrap().entry.content,
@@ -531,12 +551,13 @@ mod tests {
         let (_isolate, app, mut entries) = fixture(1)?;
         let denied = import_entries_into_store(
             &app.store,
+            "fixture-library-owner",
             None::<&crate::core_sdk::search::HashingEmbedder>,
             &mut entries,
             "",
             |_, _| {},
             |_, _| Ok(()),
-            || false,
+            || Ok(false),
             || {},
         );
         assert!(denied.is_err());
@@ -545,12 +566,13 @@ mod tests {
         let mut any_committed = false;
         let err = import_entries_into_store(
             &app.store,
+            "fixture-library-owner",
             None::<&crate::core_sdk::search::HashingEmbedder>,
             &mut entries,
             "",
             |_, _| {},
             |_, _| anyhow::bail!("cursor write failed"),
-            || true,
+            || Ok(true),
             || {
                 any_committed = true;
             },
@@ -562,8 +584,8 @@ mod tests {
         entries[0].kind = crate::Kind::Hypothesis;
         entries[0].metadata.memory_contract = 0;
         assert!(import_entries_into_store(
-            &app.store, None::<&crate::core_sdk::search::HashingEmbedder>, &mut entries, "",
-            |_, _| {}, |_, _| Ok(()), || true, || panic!("invalid entry committed"),
+            &app.store, "fixture-library-owner", None::<&crate::core_sdk::search::HashingEmbedder>, &mut entries, "",
+            |_, _| {}, |_, _| Ok(()), || Ok(true), || panic!("invalid entry committed"),
         ).is_err());
         assert_eq!(app.store.all(true)?.len(), 1);
         Ok(())

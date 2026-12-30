@@ -75,6 +75,12 @@ pub(super) fn prepare_create_diary(
         entry.id = track_id;
         entry.title = track_title;
         entry.content = format!("{marker}\n{line}");
+        let tombstone = store.entry_record(&entry.id)?.filter(|row| row.memory.deleted);
+        if tombstone.is_some() { entry.updated_at = store.edit_stamp(&entry.id)?; }
+        return Ok(DiaryPlan {
+            previous: tombstone.map(|row| row.version),
+            duplicates: Vec::new(),
+        });
     }
     Ok(DiaryPlan {
         previous: None,
@@ -169,6 +175,25 @@ mod tests {
             .expect_err("stale duplicate must fail");
         assert!(err.downcast_ref::<respire_app::transport::local::MemorySourceChanged>().is_some());
         conflict_entry.id = "noop".to_owned();
+        store.forget(&track_id)?;
+        let deleted = store.entry_record(&track_id)?.ok_or_else(||anyhow::anyhow!("retained diary tombstone"))?;
+        let mut future = deleted.entry;
+        future.updated_at = "2099-01-01T00:00:00.000Z".into();
+        store.put_entry(&future,&user,&future.updated_at,true,Some(deleted.version),&[])?;
+        let deleted = store.entry_record(&track_id)?.ok_or_else(||anyhow::anyhow!("future tombstone"))?;
+        assert!(deleted.memory.deleted && deleted.entry.content.contains("first note"));
+        let mut recreated = test_entry(&user,"","new isolated segment","trivial");
+        let recreation = prepare_create_diary(&store,&user,false,false,&mut recreated,day1)?;
+        assert_eq!(recreation.previous,Some(deleted.version));
+        assert!(respire_app::transport::compare_timestamps(&recreated.updated_at,&deleted.memory.updated_at)?.is_gt());
+        assert!(!recreated.content.contains("first note"));
+        let mut restored = deleted.entry.clone();
+        restored.content.push_str("\nconcurrent restore");
+        store.put_entry(&restored,&user,&store.edit_stamp(&track_id)?,false,Some(deleted.version),&[])?;
+        let error = memory_fields::commit_diary(&store,&recreated,recreation.previous,&[],||true)
+            .err().ok_or_else(||anyhow::anyhow!("stale recreation overwrote restore"))?;
+        assert!(error.downcast_ref::<respire_app::transport::local::MemorySourceChanged>().is_some());
+        assert_eq!(store.entry_record(&track_id)?.ok_or_else(||anyhow::anyhow!("concurrent restore retained"))?.entry.content,restored.content);
         Ok(())
     }
 }

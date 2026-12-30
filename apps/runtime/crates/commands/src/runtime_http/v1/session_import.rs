@@ -286,8 +286,10 @@ async fn post_apply(
                 return Err(transport::unavailable());
             }
             respire_app::core_sdk::profiles::scoped(current_selection, move || -> anyhow::Result<Value> {
+                let mut admission_granted = false;
                 let outcome = respire_app::session_import::import_entries_into_store(
                     store.store,
+                    &store.scope.account,
                     None::<&respire_app::core_sdk::search::HashingEmbedder>,
                     &mut entries,
                     "",
@@ -301,7 +303,10 @@ async fn post_apply(
                         cursor.save()?;
                         Ok(())
                     },
-                    || store.may_commit() && admitted.admit(),
+                    || Ok(store.may_commit() && (admission_granted || {
+                        admission_granted = admitted.admit();
+                        admission_granted
+                    })),
                     writes::notify,
                 )?;
                 let store_skipped = pending.len().saturating_sub(outcome.imported);

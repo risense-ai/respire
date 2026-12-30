@@ -109,7 +109,7 @@ fn prepare(ctx: &LibraryContext<'_>, input: &SplitRequest) -> V1Result<Prepared>
         if entry.user != ctx.scope.account {
             return Err(writes::missing_memory());
         }
-        if entry.importance == "trivial" || source.entry.importance == "trivial" {
+        if entry.importance == "trivial" {
             return Err(Problem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "split_ineligible",

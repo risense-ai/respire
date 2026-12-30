@@ -8,6 +8,34 @@ pub struct RuntimeMemoryPage {
 }
 
 impl RuntimeLibrary<'_> {
+    /// Keep importer ownership bound to the existing runtime or private session.
+    pub(crate) fn with_import_owner<T>(
+        run: impl FnOnce(&str, &std::path::Path, &dyn Fn() -> Result<bool>) -> Result<T>,
+    ) -> Result<T> {
+        let profile = crate::service::data_dir().canonicalize()?;
+        let snapshot = if crate::credential_io::is_private_control() || cfg!(any(test, feature = "test-support")) {
+            Some(super::read_session_json()?)
+        } else { None };
+        let (owner, epoch) = if let Some(snapshot) = &snapshot {
+            let (_, owner) = super::load_local_session_with_owner()?;
+            let owner = owner.ok_or_else(|| anyhow::anyhow!("session import requires a library owner"))?;
+            anyhow::ensure!(crate::service::data_dir().canonicalize()? == profile
+                && snapshot["user"].as_str() == Some(owner.as_str())
+                && super::read_session_json()? == *snapshot, "session import identity changed");
+            (owner, None)
+        } else {
+            super::with_runtime_session_owner(&profile, |owner, epoch| (owner.to_owned(), Some(epoch)))?
+                .ok_or_else(|| anyhow::anyhow!("session import requires a verified library owner"))?
+        };
+        let current = || match &snapshot {
+            Some(snapshot) => Ok(crate::service::data_dir().canonicalize()? == profile
+                && super::read_session_json()? == *snapshot),
+            None => Ok(super::with_runtime_session_owner(&profile, |live, token|
+                live == owner && Some(token) == epoch)? == Some(true)),
+        };
+        run(&owner, &profile, &current)
+    }
+
     pub fn sync_access<'a>(&'a self, store: &'a crate::transport::local::LocalStore)
         -> crate::sync::SyncLocal<'a>
     {
@@ -96,5 +124,63 @@ impl RuntimeLibrary<'_> {
         store.put_diary_entry(entry, previous, duplicates, &[])?;
         Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{auth, memory::crypto, transport::local::LocalStore, MemoryEntry};
+    use serde_json::json;
+
+    #[test]
+    fn import_owner_fence_keeps_committed_chunks_and_reader_errors() -> Result<()> {
+        for remove_source in [false, true] {
+            let isolated = crate::test_lock::Isolate::new()?;
+            let salt = crypto::random_hex(16);
+            let kek = crypto::derive_super_kek("synthetic-super", &salt)?;
+            let (nonce, wrapped) = crypto::wrap_key(&[11; 32], &kek)?;
+            let mut snapshot = json!({
+                "user":"snapshot-owner", "pass":"unused", "super":"synthetic-super",
+                "vault_version":2, "kdf_salt":salt, "wrapped_urk":wrapped, "urk_nonce":nonce
+            });
+            let session = auth::write_session_json(&snapshot)?;
+            let store = LocalStore::open_plaintext(&isolated.path().join("import.db"))?;
+            let mut entries: Vec<MemoryEntry> = (0..30).map(|index| serde_json::from_value(json!({
+                "id":format!("private-import-{index}"), "kind":"Context", "title":"Imported source",
+                "content":"Private import identity regression", "tags":[], "user":"payload-author",
+                "computer":"", "project":"", "parent_id":"", "emotion":-1, "importance":"important",
+                "created_at":"2026-12-01T00:00:00Z", "updated_at":"2026-12-01T00:00:00Z"
+            }))).collect::<std::result::Result<_, _>>()?;
+            let mut callbacks = 0;
+            let mut notified = false;
+            let result = RuntimeLibrary::with_import_owner(|owner, _, current| {
+                crate::session_import::import_entries_into_store(
+                    &store, owner, None::<&crate::memory::search::HashingEmbedder>,
+                    &mut entries, "", |_, _| {},
+                    |start, completed| {
+                        assert_eq!(start, 0);
+                        assert_eq!(completed.len(), 25);
+                        assert!(completed.iter().all(|done| *done));
+                        callbacks += 1;
+                        if remove_source { std::fs::remove_file(&session)?; }
+                        else {
+                            snapshot["user"] = json!("replacement-owner");
+                            auth::write_session_json(&snapshot)?;
+                        }
+                        Ok(())
+                    }, current, || notified = true,
+                )
+            });
+            let error = result.err().ok_or_else(|| anyhow::anyhow!("changed import source was accepted"))?;
+            let expected = if remove_source { "no local session" } else { "request cancelled" };
+            assert!(error.to_string().contains(expected), "{error:#}");
+            let rows = store.entry_records(false)?;
+            assert_eq!(rows.len(), 25);
+            assert!(rows.iter().all(|row| row.memory.user == "snapshot-owner" && row.entry.user == "payload-author"));
+            assert_eq!(callbacks, 1);
+            assert!(notified);
+        }
+        Ok(())
     }
 }

@@ -7,10 +7,8 @@
 use anyhow::Result;
 use chrono::Local;
 
-use crate::memory::engine::MemoryEngine;
 use crate::memory::model::{Kind, MemoryEntry};
 use crate::memory::search::Embedder;
-use crate::memory::SessionKeys;
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
 
@@ -108,18 +106,21 @@ fn category_entry(c: &Category) -> MemoryEntry {
 
 /// Create outline (idempotent): exists → take it; missing → store. Returns root id. Does not auto-sync (caller auto_sync).
 pub fn ensure_category_root<E: Embedder>(
-    session: &SessionKeys,
     embedder: &E,
     store: &LocalStore,
     idx: usize,
 ) -> Result<String> {
     let c = category(idx);
     let rid = root_id(c.title);
-    if store.all(false)?.iter().any(|m| m.id == rid && !m.deleted) {
+    let previous = store.entry_record(&rid)?;
+    if previous.as_ref().is_some_and(|row| !row.memory.deleted) {
         return Ok(rid);
     }
-    let stored = MemoryEngine::seal(session, embedder, &category_entry(c), &category_entry(c).user)?;
-    store.put(&stored)?;
+    let mut entry = category_entry(c);
+    if previous.is_some() { entry.updated_at = store.edit_stamp(&rid)?; }
+    let artifact = crate::service::prepare_local_artifact(embedder, &entry)?;
+    store.put_entry(&entry, &entry.user, &entry.updated_at, false,
+        previous.map(|row| row.version), &artifact)?;
     Ok(rid)
 }
 

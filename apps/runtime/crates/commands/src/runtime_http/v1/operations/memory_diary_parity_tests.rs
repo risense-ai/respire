@@ -77,6 +77,17 @@ pub(super) async fn check(app: &Router) -> Result<()> {
     .await?;
     assert_eq!(replay["content"], second["content"]);
 
+    assert_eq!(request(app, "DELETE", &format!("/v1/memories/{track_id}"), Some(TOKEN)).await?.status(), StatusCode::NO_CONTENT);
+    let replacement = json!({"content":"new diary after deletion", "space_id":"outline-fixture",
+        "importance":"trivial", "operation_id":"op-diary-after-delete"});
+    let renewed = json_response(send(app,"POST","/v1/memories",Some(TOKEN),Some(replacement.clone())).await?,StatusCode::CREATED).await?;
+    assert_eq!(renewed["id"], first["id"]);
+    let content = renewed["content"].as_str().context("renewed diary content")?;
+    assert!(content.contains("new diary after deletion"));
+    assert!(!content.contains("checked build logs") && !content.contains("updated release checklist"));
+    let renewed_replay = json_response(send(app,"POST","/v1/memories",Some(TOKEN),Some(replacement)).await?,StatusCode::CREATED).await?;
+    assert_eq!(renewed_replay["content"],renewed["content"]);
+
     // 3. Exemptions: explicit title, metadata_patch (summary), Hypothesis kind, and verbose diary_mode stay independent.
     let explicit = json_response(
         send(
