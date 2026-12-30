@@ -57,7 +57,10 @@ pub(super) fn validate_legacy_replacements(db: &Connection) -> Result<()> {
                 [name], |row| row.get(0)).optional()?)
         };
         if let Some(original) = read(db)? {
-            ensure!(Some(original) == read(&reference)?,
+            // Windows release SQL retains CRLF; Rust string templates use LF.
+            // Match the shipped template, not arbitrary token normalization.
+            let expected = read(&reference)?.map(|sql| sql.replace("\r\n", "\n"));
+            ensure!(Some(original.replace("\r\n", "\n")) == expected,
                 "unrecognized legacy managed trigger {name}; original definition must be preserved");
         }
     }

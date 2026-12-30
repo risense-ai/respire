@@ -173,6 +173,16 @@ fn detached_plaintext_conversion_preserves_legacy_wire_queue_and_rejects_wrong_k
         let path = root.join("golden.db");
         std::fs::write(&path, golden_db()?)?;
         if versioned { drop(LocalStore::open(&path)?); }
+        if versioned {
+            let db = Connection::open(&path)?;
+            let definitions = db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'")?
+                .query_map([], |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (name, sql) in definitions {
+                db.execute_batch(&format!("DROP TRIGGER \"{}\"",name.replace('"',"\"\"")))?;
+                db.execute_batch(&sql.replace("\r\n","\n").replace('\n',"\r\n"))?;
+            }
+        }
         let before = std::fs::read(&path)?;
         assert!(LocalStore::upgrade_plaintext_snapshot(&path,
             &respire_crypto::SessionKeys::from_legacy_urk([9; 32])?).is_err());
