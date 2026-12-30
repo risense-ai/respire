@@ -274,7 +274,9 @@ fn detached_plaintext_conversion_preserves_legacy_wire_queue_and_rejects_wrong_k
 fn converted_diary_conflict_lookup_does_not_scan_unrelated_inbox_history() -> Result<()> {
     use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
     static SQL: Mutex<Option<String>> = Mutex::new(None);
-    fn capture(sql: &str) { *SQL.lock().expect("test trace lock") = Some(sql.to_owned()); }
+    fn capture(sql: &str) {
+        if let Ok(mut captured) = SQL.lock() { *captured = Some(sql.to_owned()); }
+    }
     let keys = respire_crypto::SessionKeys::from_legacy_urk([42; 32])?;
     let mut costs = Vec::new();
     let mut plans = Vec::new();
@@ -310,7 +312,8 @@ fn converted_diary_conflict_lookup_does_not_scan_unrelated_inbox_history() -> Re
         converted.connection.progress_handler(0, None::<fn() -> bool>);
         converted.connection.trace(None);
         costs.push(steps.load(Ordering::Relaxed));
-        let sql = SQL.lock().expect("test trace lock").take().context("production query was not traced")?;
+        let sql = SQL.lock().map_err(|_| anyhow::anyhow!("test trace lock poisoned"))?
+            .take().context("production query was not traced")?;
         let plan = converted.connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
             .query_map([], |row| row.get::<_, String>(3))?.collect::<rusqlite::Result<Vec<_>>>()?.join("; ");
         eprintln!("conversion diary helper history={prefix}: VM steps={}, plan={plan}", costs.last().context("missing cost")?);
