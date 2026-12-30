@@ -343,14 +343,13 @@ pub(crate) struct PreparedProfile {
 }
 
 impl PreparedProfile {
-    /// Only a directory created by this operation can use metadata-only completion.
-    pub(crate) fn fresh_empty_target(&self) -> Result<bool> {
+    fn created_target(&self) -> Result<Option<&CreatedDirectory>> {
         let Some(created) = self
             .created
             .iter()
             .find(|entry| entry.directory == self.target)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         check_directory(&self.target)?;
         let metadata = check_plain(&created.marker)?;
@@ -360,6 +359,12 @@ impl PreparedProfile {
                 && fs::read(&created.marker)? == created.token.as_bytes(),
             "new profile ownership changed before completion"
         );
+        Ok(Some(created))
+    }
+
+    /// Verify the owned directory before Runtime is allowed to initialize it.
+    pub(crate) fn fresh_empty_target(&self) -> Result<bool> {
+        let Some(created) = self.created_target()? else { return Ok(false) };
         for entry in fs::read_dir(&self.target)? {
             let path = entry?.path();
             // Existing Runtime ownership may leave its lock file, never a business DB.
@@ -373,10 +378,21 @@ impl PreparedProfile {
         Ok(true)
     }
 
+    pub(crate) fn verify_initialized_target(&self) -> Result<bool> {
+        if self.created_target()?.is_none() { return Ok(false) }
+        if let Some(name) = &self.space_name {
+            let path = self.target.join("space_owner.json");
+            check_plain(&path)?;
+            anyhow::ensure!(fs::read(&path)? == serde_json::to_vec(&json!({"name": name}))?,
+                "new space owner changed before completion");
+        }
+        Ok(true)
+    }
+
     /// Keep the same takeover guard alive through this call.
     pub(crate) fn finish(self, mut result: Result<ResultEnvelope>) -> Result<ResultEnvelope> {
         if result.is_ok() && self.space_name.is_some() {
-            if let Err(error) = self.publish_space_owner() {
+            if let Err(error) = self.verify_initialized_target() {
                 if let Ok(envelope) = result.as_mut() {
                     // Selection already committed. Metadata cleanup cannot roll it back.
                     envelope.status = respire_commands::output::Status::Warn;
@@ -399,8 +415,8 @@ impl PreparedProfile {
         }
     }
 
-    fn publish_space_owner(&self) -> Result<()> {
-        let name = self.space_name.as_ref().context("new space name missing")?;
+    pub(crate) fn publish_space_owner(&self) -> Result<()> {
+        let Some(name) = self.space_name.as_ref() else { return Ok(()) };
         anyhow::ensure!(self.fresh_empty_target()?, "space directory creation ownership changed");
         let (root, profile) = config::control_roots()?;
         anyhow::ensure!(root.canonicalize()? == self.root.canonicalize()?

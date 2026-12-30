@@ -21,7 +21,7 @@ impl AccountRuntimeExpectation {
         match self {
             Self::Startup => {
                 let (_, profile) = respire_client_host::config::control_roots()?;
-                // Initial startup may remain locked; account restoration still requires Unlock.
+                // Local readiness is independent of an optional cloud session.
                 if matches!(crate::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent) {
                     Self::LockedAfterFullLogout.confirm_credentials(health)
                 } else {
@@ -36,8 +36,8 @@ impl AccountRuntimeExpectation {
                 anyhow::ensure!(Path::new(&health.installation_root).canonicalize()? == root.canonicalize()?
                     && Path::new(&health.data_dir).canonicalize()? == profile.canonicalize()?
                     && matches!(crate::identity(&profile)?, respire_protocol::HostAuthIdentity::Absent)
-                    && !health.store_ready && health.credential_state == "required",
-                    "full logout requires the selected session to remain absent and Runtime locked");
+                    && health.store_ready && health.credential_state == "available",
+                    "full logout requires the selected session to remain absent and local Runtime ready");
             }
         }
         Ok(())

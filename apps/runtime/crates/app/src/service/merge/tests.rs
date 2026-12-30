@@ -313,7 +313,6 @@
     fn app_create_uses_atomic_merge_and_keeps_requested_importance() -> Result<()> {
         let isolate = crate::test_lock::Isolate::new()?;
         let app = super::super::App {
-            keys: SessionKeys::from_urk([7; 32])?,
             store: LocalStore::open(&isolate.path().join("merge.db"))?,
             embedder: Box::new(HashingEmbedder::default()),
         };

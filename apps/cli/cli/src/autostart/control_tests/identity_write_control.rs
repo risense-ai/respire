@@ -279,22 +279,24 @@ fn full_logout_and_revoke_receipts_match_the_resulting_local_session() -> Result
         "installation_root":profile, "data_dir":profile,
         "store_ready":false, "credential_state":"required"
     }))?;
-    // Account restoration stays strict; ordinary startup may accept this verified locked profile.
-    expectation.confirm_credentials(&health)?;
+    // Local startup requires readiness while full logout separately requires no session.
+    assert!(expectation.confirm_credentials(&health).is_err());
     assert!(AccountRuntimeExpectation::Unlock.confirm_credentials(&health).is_err());
-    AccountRuntimeExpectation::Startup.confirm_credentials(&health)?;
+    assert!(AccountRuntimeExpectation::Startup.confirm_credentials(&health).is_err());
     std::fs::write(profile.join("session.json"), br#"{"user":"synthetic"}"#)?;
     assert!(AccountRuntimeExpectation::Startup.confirm_credentials(&health).is_err());
     std::fs::write(profile.join("session.json"), b"{")?;
     assert!(AccountRuntimeExpectation::Startup.confirm_credentials(&health).is_err());
     std::fs::remove_file(profile.join("session.json"))?;
     health.store_ready = true;
-    assert!(expectation.confirm_credentials(&health).is_err());
-    assert!(AccountRuntimeExpectation::Startup.confirm_credentials(&health).is_err());
+    health.credential_state = "available".into();
+    expectation.confirm_credentials(&health)?;
+    AccountRuntimeExpectation::Startup.confirm_credentials(&health)?;
     health.store_ready = false;
     health.credential_state = "unavailable".into();
     assert!(expectation.confirm_credentials(&health).is_err());
-    health.credential_state = "required".into();
+    health.store_ready = true;
+    health.credential_state = "available".into();
     let foreign = tempfile::tempdir()?;
     health.data_dir = foreign.path().to_string_lossy().into_owned();
     assert!(expectation.confirm_credentials(&health).is_err());

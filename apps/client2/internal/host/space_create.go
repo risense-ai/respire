@@ -3,6 +3,7 @@ package host
 import "respire-client2/internal/i18n"
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,6 +100,28 @@ func (s freshSpaceDirectory) publishOwner() error {
 		return err
 	}
 	return writeRuntimeAccountRecord(filepath.Join(s.path, "space_owner.json"), data, nil)
+}
+
+func (s freshSpaceDirectory) verifyOwner() error {
+	if err := s.verifyIdentity(); err != nil {
+		return err
+	}
+	path := filepath.Join(s.path, "space_owner.json")
+	if exists, err := profileFile(path); err != nil || !exists {
+		return errors.Join(errors.New(i18n.Message7126a491bea2d881), err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	expected, err := json.Marshal(map[string]string{"name": filepath.Base(s.path)})
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(data, expected) {
+		return errors.New(i18n.Message7126a491bea2d881)
+	}
+	return nil
 }
 
 func (s freshSpaceDirectory) result() (json.RawMessage, error) {

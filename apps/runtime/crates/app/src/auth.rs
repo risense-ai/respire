@@ -103,7 +103,7 @@ pub fn load_local_session() -> Result<SessionKeys> {
 /// This is local configuration identity, not proof of remote account authentication.
 pub fn load_local_session_with_owner() -> Result<(SessionKeys, Option<String>)> {
     if !crate::credential_io::is_private_control() && !cfg!(any(test, feature = "test-support")) {
-        let supplied = runtime_library::verified_session(&crate::service::data_dir().canonicalize()?)?
+        let supplied = runtime_library::verified_vault(&crate::service::data_dir().canonicalize()?)?
             .ok_or_else(|| anyhow::Error::new(
             SessionCredentialRequired("runtime_locked: supply private key material from the CLI or Client2")))?;
         return Ok((supplied.keys, supplied.owner));
@@ -115,16 +115,22 @@ pub fn load_local_session_with_owner() -> Result<(SessionKeys, Option<String>)> 
 #[derive(Clone)]
 struct RuntimeSession {
     profile: PathBuf,
+    local_identity: Option<String>,
+    authority_epoch: uuid::Uuid,
+    vault: Option<RuntimeVault>,
+}
+
+#[derive(Clone)]
+struct RuntimeVault {
     session: String,
     keys: SessionKeys,
     owner: Option<String>,
-    authority_epoch: uuid::Uuid,
 }
 
 static RUNTIME_SESSION: std::sync::Mutex<Option<RuntimeSession>> = std::sync::Mutex::new(None);
 
 pub fn runtime_session_epoch() -> Option<uuid::Uuid> {
-    RUNTIME_SESSION.lock().ok()?.as_ref().filter(|s| s.owner.is_some()).map(|s| s.authority_epoch)
+    RUNTIME_SESSION.lock().ok()?.as_ref().filter(|s| s.local_identity.is_some()).map(|s| s.authority_epoch)
 }
 
 fn session_digest(data: &serde_json::Value) -> Result<String> {
@@ -178,17 +184,19 @@ fn supply_runtime_session_inner(mut input: respire_protocol::credentials::Runtim
     let keys = unlock_session_keys(&material, input.login_password.as_deref().unwrap_or(""),
         input.super_password.as_deref(), user)?;
     anyhow::ensure!(std::fs::read(session_file()?)? == bytes, "session changed during unlock");
-    let session = RuntimeSession {
-        profile: input.profile.canonicalize()?, session: session_digest(&data)?, keys,
+    let vault = RuntimeVault {
+        session: session_digest(&data)?, keys,
         owner: (!user.trim().is_empty()).then(|| user.to_owned()),
-        authority_epoch: uuid::Uuid::new_v4(),
     };
     let mut current = RUNTIME_SESSION.lock().map_err(|_| anyhow!("runtime session lock poisoned"))?;
+    let profile = input.profile.canonicalize()?;
+    let local_identity = current.as_ref().filter(|live| live.profile == profile)
+        .and_then(|live| live.local_identity.clone());
     match update {
         Some(update) => crate::credential_io::apply_provider_update(update)?,
         None => crate::credential_io::supply_credentials(std::mem::take(&mut input.provider_credentials))?,
     }
-    *current = Some(session);
+    *current = Some(RuntimeSession { profile, local_identity, vault: Some(vault), authority_epoch: uuid::Uuid::new_v4() });
     Ok(())
 }
 
@@ -199,13 +207,18 @@ pub fn with_runtime_session_owner<T>(
     canonical_profile: &std::path::Path,
     action: impl FnOnce(&str, uuid::Uuid) -> T,
 ) -> Result<Option<T>> {
-    with_runtime_library(canonical_profile, |owner, epoch, _| action(owner, epoch))
+    let Some(session) = runtime_library::verified_session(canonical_profile)? else { return Ok(None) };
+    let Some(vault) = session.vault.as_ref() else { return Ok(None) };
+    if !current_runtime_vault(vault)? { return Ok(None) }
+    Ok(vault.owner.as_deref().map(|owner| action(owner, session.authority_epoch)))
 }
 
 fn current_runtime_session(session: &RuntimeSession, profile: &std::path::Path) -> Result<bool> {
-    Ok(session.profile == profile
-        && crate::service::data_dir().canonicalize()? == profile
-        && session.session == session_digest(&read_session_json()?)?)
+    Ok(session.profile == profile && crate::service::data_dir().canonicalize()? == profile)
+}
+
+fn current_runtime_vault(vault: &RuntimeVault) -> Result<bool> {
+    Ok(vault.session == session_digest(&read_session_json()?)?)
 }
 
 #[path = "auth/recall.rs"]
@@ -215,7 +228,7 @@ mod deepen;
 pub use deepen::PlannedOutline;
 #[path = "auth/runtime_library.rs"]
 mod runtime_library;
-pub use runtime_library::{initialize_local_identity, open_runtime_model_switch_row, with_runtime_library, ModelSwitchVault, RuntimeLibrary};
+pub use runtime_library::{activate_runtime_library, initialize_local_identity, open_runtime_model_switch_row, with_runtime_library, ModelSwitchVault, RuntimeLibrary};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use runtime_library::{valid_device_space_name, DeviceSpaceAuthorityChanged, DeviceSpacePatch, DeviceSpaceRetirement};
 
@@ -228,7 +241,10 @@ mod organize_split;
 pub fn clear_runtime_session() -> Result<()> {
     // Match unlock's session-then-provider lock order through both updates.
     let mut current = RUNTIME_SESSION.lock().map_err(|_| anyhow!("runtime session lock poisoned"))?;
-    *current = None;
+    if let Some(session) = current.as_mut() {
+        session.vault = None;
+        session.authority_epoch = uuid::Uuid::new_v4();
+    }
     crate::credential_io::supply_credentials(Vec::new())?;
     Ok(())
 }

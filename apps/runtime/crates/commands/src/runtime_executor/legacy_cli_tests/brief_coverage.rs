@@ -50,7 +50,6 @@ fn command(args: &[&str], exit: i32) -> Result<crate::output::ResultEnvelope> {
 
 fn seed(metadata: bool) -> Result<respire_app::MemoryEntry> {
     let app = respire_app::service::App {
-        keys: crate::engine::build_session()?,
         store: crate::engine::build_local()?,
         embedder: Box::new(NoPrepare),
     };

@@ -1,9 +1,9 @@
-//! Vault-sealed compound metadata and REST-only active selection.
+//! Owner-private local metadata and REST-only active selection.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-const STATE_CONTEXT: &[u8] = b"rsrs:device-local-space-state:1";
+const STATE_CONTEXT: &[u8] = b"rsrs:device-local-space-state:2";
 const STATE_LIMIT: usize = 100_000;
 
 #[derive(Default, Deserialize)]
@@ -42,36 +42,31 @@ impl ScopedState {
 impl RuntimeLibrary<'_> {
     pub(super) fn read_space_state(
         &self, area: &LocalSpaceNamespace, installation: [u8; 16],
-    ) -> Result<((String, [u8; 32]), ScopedState)> {
-        let key = crypto::derive_subkey(&self.0.urk, STATE_CONTEXT)?;
+    ) -> Result<(String, ScopedState)> {
         let installation = Uuid::from_bytes(installation).to_string();
         let mut scope = Sha256::new();
-        scope.update(key);
+        scope.update(STATE_CONTEXT);
         scope.update(serde_json::to_vec(&(&installation, self.1, self.2))?);
         let slot = hex::encode(&scope.finalize()[..16]);
         let state = match area.state_record(&slot)? {
             None => ScopedState {
-                version: 1, installation: installation.clone(), owner: self.1.to_owned(), profile: self.2.to_owned(),
+                version: 2, installation: installation.clone(), owner: self.1.to_owned(), profile: self.2.to_owned(),
                 active: None, names: BTreeMap::new(),
             },
             Some(record) => {
-                let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(&record)?;
-                ensure!(nonce.len() == 24 && sealed.len() <= 2 * (STATE_LIMIT + 16),
-                    "invalid private local space state shape");
-                let bytes = crypto::decrypt_bytes(&key, &sealed, &nonce)?;
-                ensure!(bytes.len() <= STATE_LIMIT, "local space state exceeded limits");
-                serde_json::from_slice::<ScopedState>(&bytes)?
+                ensure!(record.len() <= STATE_LIMIT, "local space state exceeded limits");
+                serde_json::from_slice::<ScopedState>(&record)?
             }
         };
         ensure!(
-            state.version == 1 && state.installation == installation
+            state.version == 2 && state.installation == installation
                 && state.owner == self.1 && state.profile == self.2
                 && state.names.len() <= CATALOG_LIMIT
                 && state.names.iter().all(|(id, name)| id_from_path(id).is_some() && valid_device_space_name(name))
                 && state.active.as_deref().is_none_or(|id| id_from_path(id).is_some()),
-            "private local space state was not authorized for the serving Vault",
+            "private local space state was not authorized for the serving library",
         );
-        Ok(((slot, key), state))
+        Ok((slot, state))
     }
 
     /// Missing state leaves legacy routing exactly unchanged; corrupted or
@@ -85,8 +80,7 @@ impl RuntimeLibrary<'_> {
             return Ok(None);
         };
         let id = id_from_path(&raw).context("invalid active device local space ID")?;
-        let claim_key = crypto::derive_subkey(&self.0.urk, DOMAIN)?;
-        ensure!(self.read_device_space(&area, installation, &claim_key, id)?.is_some(),
+        ensure!(self.read_device_space(&area, installation, id)?.is_some(),
             "active device local space receipt is missing");
         Ok(Some(raw))
     }
@@ -101,11 +95,10 @@ impl RuntimeLibrary<'_> {
             &self.device_space_installation(ownership)?,
         )? else { return Ok(None) };
         let Some(installation) = area.existing_installation()? else { return Ok(None) };
-        let claim_key = crypto::derive_subkey(&self.0.urk, DOMAIN)?;
-        let Some(mut space) = self.read_device_space(&area, installation, &claim_key, id)? else {
+        let Some(mut space) = self.read_device_space(&area, installation, id)? else {
             return Ok(None);
         };
-        let ((slot, key), mut state) = self.read_space_state(&area, installation)?;
+        let (slot, mut state) = self.read_space_state(&area, installation)?;
         if let Some(name) = patch.name {
             // Retirement has an independent atomic native boundary; discard
             // old display overrides without resurrecting absent directories.
@@ -120,7 +113,7 @@ impl RuntimeLibrary<'_> {
             _ => {}
         }
         state.project(&mut space);
-        Self::write_space_state(&area, &slot, &key, &state, admit)?;
+        Self::write_space_state(&area, &slot, &state, admit)?;
         Ok(Some(space))
     }
 
@@ -136,16 +129,15 @@ impl RuntimeLibrary<'_> {
         let Some(installation) = area.existing_installation()? else {
             return Ok(DeviceSpaceRetirement::Missing);
         };
-        let claim_key = crypto::derive_subkey(&self.0.urk, DOMAIN)?;
         let active = self.read_space_state(&area, installation)?.1.active;
         if active.as_deref() == Some(raw) {
-            ensure!(self.read_device_space(&area, installation, &claim_key, id)?.is_some(),
+            ensure!(self.read_device_space(&area, installation, id)?.is_some(),
                 "active local space receipt is missing");
             return Ok(DeviceSpaceRetirement::Active);
         }
         let retired = area.retire(
             &id.simple().to_string(),
-            |receipt| self.verify_device_space(receipt, installation, &claim_key, id).is_some(),
+            |receipt| self.verify_device_space(receipt, installation, id).is_some(),
             || {
                 if admit() {
                     Ok(())
@@ -170,20 +162,19 @@ impl RuntimeLibrary<'_> {
             &self.device_space_installation(ownership)?,
         )?.context("no device local catalog to restore from")?;
         let installation = area.existing_installation()?.context("missing space installation")?;
-        let ((slot, key), mut state) = self.read_space_state(&area, installation)?;
+        let (slot, mut state) = self.read_space_state(&area, installation)?;
         state.active = None;
-        Self::write_space_state(&area, &slot, &key, &state, admit)
+        Self::write_space_state(&area, &slot, &state, admit)
     }
 
     fn write_space_state(
-        area: &LocalSpaceNamespace, slot: &str, key: &[u8; 32], state: &ScopedState,
+        area: &LocalSpaceNamespace, slot: &str, state: &ScopedState,
         admit: impl FnOnce() -> bool,
     ) -> Result<()> {
         ensure!(state.names.len() <= CATALOG_LIMIT, "too many local space names");
         let bytes = serde_json::to_vec(state)?;
         ensure!(bytes.len() <= STATE_LIMIT, "local space state exceeded limits");
-        let (nonce, sealed) = crypto::encrypt_bytes(key, &bytes)?;
-        let published = area.replace_state_record(slot, &serde_json::to_vec(&[nonce, sealed])?, || {
+        let published = area.replace_state_record(slot, &bytes, || {
             if admit() {
                 Ok(())
             } else {

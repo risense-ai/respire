@@ -1,8 +1,6 @@
     fn test_app(dir: &std::path::Path) -> anyhow::Result<App> {
-        let keys = crate::memory::SessionKeys::from_urk([7u8; 32])?;
         let store = LocalStore::open(&dir.join("t.db"))?;
         Ok(App {
-            keys,
             store,
             embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
         })

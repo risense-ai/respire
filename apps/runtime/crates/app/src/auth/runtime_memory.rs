@@ -9,9 +9,10 @@ pub struct RuntimeMemoryPage {
 
 impl RuntimeLibrary<'_> {
     pub fn sync_access<'a>(&'a self, store: &'a crate::transport::local::LocalStore)
-        -> crate::sync::SyncLocal<'a>
+        -> Result<crate::sync::SyncLocal<'a>>
     {
-        crate::sync::SyncLocal::new(store, self.0)
+        let (keys, _) = self.vault()?;
+        Ok(crate::sync::SyncLocal::new(store, keys))
     }
 
     pub fn memory_exact(&self, store: &crate::transport::local::LocalStore, id: &str)

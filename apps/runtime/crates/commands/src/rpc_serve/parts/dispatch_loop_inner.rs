@@ -11,7 +11,7 @@ fn dispatch_loop_inner(
     respire_app::core_sdk::worker::enable();
     // Keep WAL open across requests: closing the last connection can briefly lock
     // a concurrent opener during checkpoint/cleanup, even for read-only status.
-    let mut _store = if respire_app::service::off_mode() || respire_app::auth::load_local_session().is_err() {
+    let mut _store = if respire_app::service::off_mode() {
         None
     } else {
         Some(match respire_app::service::open_runtime_store(&_lock) {
@@ -226,7 +226,6 @@ fn dispatch_loop_inner(
             break;
         }
         if _store.is_none() && !respire_app::service::off_mode()
-            && respire_app::auth::load_local_session().is_ok()
         {
             match respire_app::service::open_runtime_store(&_lock) {
                 Ok((store, snapshot_id)) => {

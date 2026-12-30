@@ -230,23 +230,12 @@ fn run_config_control_inner(
                     .map(|profile| profile.fresh_empty_target())
                     .transpose()?
                     .unwrap_or(false);
-            let metadata_only = match &validation.target_identity {
-                HostAuthIdentity::Unbound { .. } => true,
-                HostAuthIdentity::Absent => fresh_empty
-                    || (owner.is_none() && source == target && source_identity == HostAuthIdentity::Absent),
-                HostAuthIdentity::Bound { .. } => false,
-            };
-            let actual_workers = if metadata_only {
-                anyhow::ensure!(
-                    validation.target_identity == target_identity
-                        && validation.target_profile == target,
-                    "idle target lacks exact Runtime identity validation"
-                );
-                // Verified keygen-Unbound, new empty, and already idle Absent profiles stay idle.
-                // A control receipt is not a serving/store-ready proof.
-                maintenance.mark(super::lifecycle::Phase::Paused)?;
-                None
-            } else {
+            anyhow::ensure!(validation.target_identity == target_identity
+                && validation.target_profile == target, "target lacks exact Runtime identity validation");
+            if fresh_empty {
+                prepared.as_ref().context("new profile ownership missing")?.publish_space_owner()?;
+            }
+            let actual_workers = {
                 attempted_start = true;
                 maintenance.start_account_runtime()
                     .context("config stage=target_start")?;
@@ -296,21 +285,13 @@ fn run_config_control_inner(
                     prepared
                         .as_ref()
                         .context("new profile ownership missing")?
-                        .fresh_empty_target()?,
+                        .verify_initialized_target()?,
                     "new profile changed before config completion"
                 );
             }
             let confirmed = edit.assert_candidate()?;
             maintenance.finish()?;
             let mut envelope = confirmed.envelope(actual_workers, rpc_parallelism.is_some());
-            if matches!(
-                &validation.target_identity,
-                HostAuthIdentity::Unbound { .. }
-            ) {
-                envelope.actions.push("Verified unbound keygen profile selected; Runtime remains stopped. Run rsrs login or rsrs register for this profile.".into());
-            } else if fresh_empty {
-                envelope.actions.push("New empty profile selected; Runtime remains stopped. Run rsrs login or rsrs register for this profile.".into());
-            }
             Ok((envelope, Some(validation.target_identity)))
         })();
         match changed {

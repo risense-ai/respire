@@ -451,7 +451,8 @@
             HostAuthAccountOutcome::RolledBack);
 
         use crate::sync::SyncControl as _;
-        let sync_control = login::ImportSyncControl::default();
+        let current = || Ok(());
+        let sync_control = login::ImportSyncControl::new(&current);
         sync_control.progress("pull");
         assert!(sync_control.remote::<()>(|| Err(anyhow!("synthetic read failure"))).is_err());
         assert!(!sync_control.remote_effect_possible.get());
@@ -460,9 +461,16 @@
         sync_control.progress("pull");
         sync_control.remote(|| Ok(()))?;
         assert!(sync_control.remote_effect_possible.get(), "a later read erased a possible write");
-        let unclassified = login::ImportSyncControl::default();
+        let unclassified = login::ImportSyncControl::new(&current);
         unclassified.remote(|| Ok(()))?;
         assert!(unclassified.remote_effect_possible.get());
+        let changed = || Err(anyhow!("import target vault changed"));
+        let fenced = login::ImportSyncControl::new(&changed);
+        let called = std::cell::Cell::new(false);
+        assert!(fenced.local(|| { called.set(true); Ok(()) }).is_err());
+        assert!(fenced.remote(|| { called.set(true); Ok(()) }).is_err());
+        assert!(!called.get());
+        assert!(!fenced.remote_effect_possible.get());
 
         // Exercise the production compensation against a real candidate and the shared test keyring.
         let ownership = AuthOwnership::acquire(&root, &root)?;

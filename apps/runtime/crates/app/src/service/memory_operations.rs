@@ -1,13 +1,10 @@
 impl App {
-    /// Unlock the local session → open the store → load BGE. Missing model is an error (no fallback).
+    /// Open the local store and load BGE. Missing model is an error (no fallback).
     pub fn open() -> Result<Self> {
-        let keys = auth::load_local_session()
-            .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
         let store = open_store()?;
         let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
         notify_index();
         Ok(Self {
-            keys,
             store,
             embedder: Box::new(embedder),
         })
@@ -423,24 +420,6 @@ impl App {
     }
 
     // ── sync ──
-
-    /// Manual two-way sync.
-    pub fn sync(&self) -> Result<SyncOutcome> {
-        let remote = crate::sync::build_remote_from_env()?;
-        let stats = sync_all(&self.keys, &self.store, &remote)?;
-        let blobs = self.store.all(true)?;
-        let local_total = blobs.len();
-        let local_alive = blobs.iter().filter(|m| !m.deleted).count();
-        Ok(SyncOutcome {
-            pulled: stats.pulled,
-            pushed: stats.pushed,
-            remote_total: stats.remote_total,
-            remote_alive: stats.remote_alive,
-            local_total,
-            local_alive,
-            converged: local_alive == stats.remote_alive && local_total == stats.remote_total,
-        })
-    }
 
     /// Notify the owning runtime after a local commit; never wait for networking.
     pub fn auto_sync(&self) {

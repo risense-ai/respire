@@ -27,6 +27,9 @@ pub(super) async fn enqueue(
         // Device-local content never reaches the profile's remote transport.
         reads::check_space(ctx, request.and_then(|request| request.space_id))?;
         check_mode()?;
+        ctx.library.sync_access(ctx.store).map_err(|_| Problem::new(
+            StatusCode::CONFLICT, "sync_credentials_required", "Cloud credentials are required for sync",
+        ))?;
         let remote = crate::engine::build_remote().map_err(|_| {
             Problem::new(
                 StatusCode::CONFLICT,
@@ -141,7 +144,7 @@ impl SyncAccess for DispatchSync<'_> {
             if entry.cancelled()? {
                 return Ok(Err(Cancelled.into()));
             }
-            Ok(action(ctx.library.sync_access(ctx.store)))
+            Ok(ctx.library.sync_access(ctx.store).and_then(action))
         })
         .map_err(|_| anyhow::anyhow!("active library scope or write admission unavailable"))?
     }

@@ -283,13 +283,19 @@ fn import_key(keys: &crate::memory::SessionKeys, record: &AuthRecord, target: &P
         &("login-import-v1", &record.operation_id, &record.root, &record.profile, target))?)
 }
 
-#[derive(Default)]
-pub(super) struct ImportSyncControl {
+pub(super) struct ImportSyncControl<'a> {
     phase: std::cell::Cell<Option<&'static str>>,
     pub(super) remote_effect_possible: std::cell::Cell<bool>,
+    current: &'a dyn Fn() -> Result<()>,
 }
 
-impl crate::sync::SyncControl for ImportSyncControl {
+impl<'a> ImportSyncControl<'a> {
+    pub(super) fn new(current: &'a dyn Fn() -> Result<()>) -> Self {
+        Self { phase: std::cell::Cell::new(None), remote_effect_possible: std::cell::Cell::new(false), current }
+    }
+}
+
+impl crate::sync::SyncControl for ImportSyncControl<'_> {
     fn progress(&self, phase: &str) {
         self.phase.set(match phase {
             "capabilities" => Some("capabilities"),
@@ -298,9 +304,13 @@ impl crate::sync::SyncControl for ImportSyncControl {
         });
     }
 
-    fn local<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> { action() }
+    fn local<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        (self.current)()?;
+        action()
+    }
 
     fn remote<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        (self.current)()?;
         // Unknown phases, pushes and resolutions must never authorize compensation.
         if self.phase.get().is_none() { self.remote_effect_possible.set(true); }
         action()
@@ -333,10 +343,28 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     ensure!(crate::service::data_dir().canonicalize()? == target_identity, "import selection changed");
     let _target_lock = if target_identity == ownership.root || target_identity == ownership.profile { None }
         else { Some(crate::lock::LibraryLock::acquire(&target, std::time::Duration::from_secs(1))?) };
-    account_material_keys(record, true, candidate)?;
-    install_candidate_runtime(record, candidate.context("explicit import candidate required")?)?;
-    if login.import.is_none() {
     let keys = account_material_keys(record, true, candidate)?;
+    let session = account_candidate_session(record, true)?;
+    let remote = crate::transport::remote::RemoteTransport::new(crate::transport::remote::RemoteConfig {
+        address: session["addr"].as_str().context("import remote address missing")?.to_owned(),
+        token: session["token"].as_str().filter(|token| !token.is_empty()).context("import remote token missing")?.to_owned(),
+    });
+    install_candidate_runtime(record, candidate.context("explicit import candidate required")?)?;
+    let authority = crate::auth::with_runtime_session_owner(&target_identity, |owner, epoch| (owner.to_owned(), epoch))?
+        .context("import target vault unavailable")?;
+    let candidate_bytes = record.candidate.clone().context("import candidate missing")?;
+    ensure!(session["user"].as_str() == Some(authority.0.as_str())
+        && read_original(&target_identity)?.as_deref() == Some(candidate_bytes.as_slice()),
+        "import candidate authority changed");
+    let current = || -> Result<()> {
+        ensure!(crate::auth::with_runtime_session_owner(&target_identity,
+            |owner, epoch| owner == authority.0 && epoch == authority.1)? == Some(true)
+            && read_original(&target_identity)?.as_deref() == Some(candidate_bytes.as_slice()),
+            "import target vault changed");
+        Ok(())
+    };
+    let control = ImportSyncControl::new(&current);
+    if login.import.is_none() {
     let snapshot = login.snapshot.as_ref().context("admitted encrypted import snapshot missing")?;
     ensure!(snapshot.target == target, "admitted import destination changed");
     let bytes = crate::memory::crypto::decrypt_bytes(&import_key(&keys, record, &target)?, &snapshot.ciphertext, &snapshot.nonce)?;
@@ -351,7 +379,9 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     ensure!(!crate::service::off_mode(), "target service disabled; import receipt retained");
     crate::service::ensure_writable()?;
     let _deferred = crate::core_sdk::defer_indexing();
-    let target_app = crate::service::App::open()?;
+    let target_store = crate::service::open_store()?;
+    ensure!(target_store.database_path().context("import store has no database")?.canonicalize()?
+        == crate::service::database_path(&target_identity)?.canonicalize()?, "import store changed");
     // Inspect all epochs/states, not only the currently sendable outbox batch.
     let database = rusqlite::Connection::open_with_flags(crate::service::database_path(&target)?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
@@ -359,17 +389,15 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
         AND NOT EXISTS(SELECT 1 FROM sync_outbox) AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox)",
         [], |row| row.get(0))?;
     drop(database);
-    let control = ImportSyncControl::default();
     let before = (|| -> Result<()> {
-        let remote = crate::sync::build_remote_from_env()?;
-        let stats = crate::sync::sync_controlled(&target_app.keys, &target_app.store, &remote, &control, None)?;
-        let blobs = target_app.store.all(true)?;
+        let stats = crate::sync::sync_controlled(&keys, &target_store, &remote, &control, None)?;
+        let blobs = target_store.all(true)?;
         ensure!(blobs.len() == stats.remote_total
             && blobs.iter().filter(|entry| !entry.deleted).count() == stats.remote_alive,
             "target has not converged; import receipt retained");
         Ok(())
     })();
-    drop(target_app);
+    drop(target_store);
     if let Err(error) = before {
         if first_sync && empty_target && !control.remote_effect_possible.get() {
             progress(journal, index)?.sync = Some(json!({"status":"failed","reason":"target_sync_failed_before_copying"}));
@@ -386,7 +414,19 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     progress(journal, index)?.import = Some(json!({"report":report,"recovered":recovered}));
     save_journal(journal)?;
     }
-    let sync = match crate::service::App::open().and_then(|app| app.sync()) {
+    let sync = match (|| -> Result<crate::service::SyncOutcome> {
+        let store = crate::service::open_store()?;
+        ensure!(store.database_path().context("import store has no database")?.canonicalize()?
+            == crate::service::database_path(&target_identity)?.canonicalize()?, "import store changed");
+        let stats = crate::sync::sync_controlled(&keys, &store, &remote, &control, None)?;
+        let (local_total, local_alive) = store.catalog_counts()?;
+        Ok(crate::service::SyncOutcome {
+            pulled: stats.pulled, pushed: stats.pushed,
+            remote_total: stats.remote_total, remote_alive: stats.remote_alive,
+            local_total, local_alive,
+            converged: local_total == stats.remote_total && local_alive == stats.remote_alive,
+        })
+    })() {
         Ok(outcome) => json!({"status":if outcome.converged { "ok" } else { "pending" },"details":outcome}),
         Err(_) => json!({"status":"pending","reason":"post_import_sync_failed"}),
     };

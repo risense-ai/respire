@@ -15,7 +15,6 @@ use crate::memory::bge::BgeEmbedder;
 use crate::memory::engine::MemoryEngine;
 use crate::memory::model::{Kind, MemoryEntry, MemoryQuery};
 use crate::memory::search::Embedder;
-use crate::memory::SessionKeys;
 use crate::sync::{remote_configured, sync_all};
 use crate::transport::local::LocalStore;
 use crate::transport::MemoryTransport;
@@ -142,10 +141,9 @@ pub fn notify_autosync() {
     }
 }
 
-/// Unlocked session + local authoritative store + embedder, as one unit.
+/// Local authoritative store and embedder, independent of cloud credentials.
 /// Production `open()` always loads BGE (no hashing fallback). Tests inject `HashingEmbedder`.
 pub struct App {
-    pub keys: crate::memory::SessionKeys,
     pub store: LocalStore,
     pub embedder: Box<dyn Embedder>,
 }

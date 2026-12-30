@@ -365,10 +365,16 @@ func (m *Manager) changeDeviceConfig(ctx context.Context, intent deviceConfigInt
 	if err := edit.verifyCandidate(source, target, sourceIdentity, targetIdentity); err != nil {
 		return nil, err
 	}
+	if space != nil {
+		publishingSpace = true
+		if err := space.publishOwner(); err != nil {
+			return nil, err
+		}
+		publishingSpace = false
+	}
 
 	applied := false
-	idle := space != nil || targetIdentity.Kind == "unbound" ||
-		(targetIdentity.Kind == "absent" && !wasServing && source == target && sourceIdentity.Kind == "absent")
+	idle := false
 	if workspace != nil {
 		idle = !wasServing
 	}
@@ -450,7 +456,7 @@ func (m *Manager) changeDeviceConfig(ctx context.Context, intent deviceConfigInt
 		return nil, err
 	}
 	if space != nil {
-		if err := space.verifyEmpty(); err != nil {
+		if err := space.verifyOwner(); err != nil {
 			return nil, err
 		}
 		result, err = space.result()
@@ -480,12 +486,6 @@ func (m *Manager) changeDeviceConfig(ctx context.Context, intent deviceConfigInt
 	}
 	if err := updateMarker("Verified", target); err != nil {
 		return nil, err
-	}
-	if space != nil {
-		publishingSpace = true
-		if err := space.publishOwner(); err != nil {
-			return nil, err
-		}
 	}
 	if err := removeOwnedRuntimeAccountRecord(markerPath, maintenance.Marker); err != nil {
 		return nil, err

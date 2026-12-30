@@ -5,13 +5,19 @@ use crate::{
 use anyhow::Result;
 
 /// Only typed library operations can use the verified vault.
-pub struct RuntimeLibrary<'a>(pub(super) &'a SessionKeys, &'a str, &'a std::path::Path);
+pub struct RuntimeLibrary<'a>(pub(super) Result<(&'a SessionKeys, &'a str)>, &'a str, &'a std::path::Path);
+
+impl RuntimeLibrary<'_> {
+    pub(super) fn vault(&self) -> Result<(&SessionKeys, &str)> {
+        self.0.as_ref().copied().map_err(|error| anyhow::anyhow!("{error:#}"))
+    }
+}
 
 /// Persist the library's local identity under its existing Runtime ownership.
 pub fn initialize_local_identity(store: &LocalStore, ownership: &crate::lock::LibraryLock) -> Result<uuid::Uuid> {
     let profile = std::path::Path::new(store.library_identity()?).parent()
-        .ok_or_else(|| anyhow::anyhow!("local library has no profile"))?;
-    anyhow::ensure!(ownership.protects(profile)?, "local library ownership changed");
+        .ok_or_else(|| anyhow::anyhow!("local library has no profile"))?.canonicalize()?;
+    anyhow::ensure!(ownership.protects(&profile)?, "local library ownership changed");
     store.require_plaintext()?;
     store.write_transaction(|| {
         const KEY: &str = "local_identity_v1";
@@ -25,6 +31,22 @@ pub fn initialize_local_identity(store: &LocalStore, ownership: &crate::lock::Li
         store.meta_set(KEY, &identity.to_string())?;
         Ok(identity)
     })
+}
+
+/// Install the owned local library in the existing Runtime authority slot.
+pub fn activate_runtime_library(store: &LocalStore, ownership: &crate::lock::LibraryLock) -> Result<uuid::Uuid> {
+    let identity = initialize_local_identity(store, ownership)?;
+    let profile = std::path::Path::new(store.library_identity()?).parent()
+        .ok_or_else(|| anyhow::anyhow!("local library has no profile"))?.canonicalize()?;
+    let mut current = RUNTIME_SESSION.lock().map_err(|_| anyhow::anyhow!("runtime session lock poisoned"))?;
+    if !current.as_ref().is_some_and(|live| live.profile == profile && live.local_identity.as_deref() == Some(identity.to_string().as_str())) {
+        let vault = current.as_ref().filter(|live| live.profile == profile).and_then(|live| live.vault.clone());
+        *current = Some(super::RuntimeSession {
+            profile: profile.to_owned(), local_identity: Some(identity.to_string()),
+            authority_epoch: uuid::Uuid::new_v4(), vault,
+        });
+    }
+    Ok(identity)
 }
 
 #[path = "backup_vault.rs"]
@@ -46,13 +68,19 @@ pub fn with_runtime_library<T>(
     let Some(session) = verified_session(canonical_profile)? else {
         return Ok(None);
     };
-    let Some(owner) = session.owner.as_deref() else {
+    let Some(owner) = session.local_identity.as_deref() else {
         return Ok(None);
     };
+    // A Vault failure belongs to Vault operations; it must not deny local access.
+    let vault = (|| {
+        let vault = session.vault.as_ref().ok_or_else(|| anyhow::anyhow!("cloud credentials required for this operation"))?;
+        anyhow::ensure!(super::current_runtime_vault(vault)?, "runtime vault session changed");
+        Ok((&vault.keys, vault.owner.as_deref().ok_or_else(|| anyhow::anyhow!("cloud account binding required"))?))
+    })();
     Ok(Some(action(
         owner,
         session.authority_epoch,
-        RuntimeLibrary(&session.keys, owner, &session.profile),
+        RuntimeLibrary(vault, owner, &session.profile),
     )))
 }
 
@@ -82,8 +110,16 @@ pub(super) fn verified_session(profile: &std::path::Path) -> Result<Option<super
     Ok(live.then_some(snapshot))
 }
 
+pub(super) fn verified_vault(profile: &std::path::Path) -> Result<Option<super::RuntimeVault>> {
+    let Some(session) = verified_session(profile)? else { return Ok(None) };
+    match session.vault {
+        Some(vault) if super::current_runtime_vault(&vault)? => Ok(Some(vault)),
+        _ => Ok(None),
+    }
+}
+
 /// Keeps the verified keys private while a switch runs between vault checks.
-pub struct ModelSwitchVault(SessionKeys);
+pub struct ModelSwitchVault(std::result::Result<(SessionKeys, String), String>);
 
 impl RuntimeLibrary<'_> {
     /// Decrypt one prepared candidate input under the live Runtime vault.
@@ -93,7 +129,8 @@ impl RuntimeLibrary<'_> {
     }
 
     pub fn model_switch_vault(&self) -> ModelSwitchVault {
-        ModelSwitchVault(self.0.clone())
+        ModelSwitchVault(self.0.as_ref().map(|(keys, owner)| ((*keys).clone(), (*owner).to_owned()))
+            .map_err(|error| format!("{error:#}")))
     }
 }
 
@@ -103,17 +140,14 @@ impl ModelSwitchVault {
         &self, account: &str, profile: &std::path::Path, installation: &std::path::Path, raw: &str,
         current: impl Fn() -> bool, run: impl FnOnce(&LocalStore) -> T,
     ) -> Result<Option<T>> {
-        device_spaces::with_device_space_reader(&self.0, account, profile, installation, raw,
+        device_spaces::with_device_space_reader(account, profile, installation, raw,
             current, run, LocalStore::open_read_only, false)
     }
 
     pub fn with_library<T>(&self, owner: &str, profile: &std::path::Path,
         run: impl FnOnce(RuntimeLibrary<'_>) -> T) -> T {
-        run(RuntimeLibrary(&self.0, owner, profile))
-    }
-
-    pub fn from_session(keys: SessionKeys) -> Self {
-        Self(keys)
+        run(RuntimeLibrary(self.0.as_ref().map(|(keys, cloud_owner)| (keys, cloud_owner.as_str()))
+            .map_err(|error| anyhow::anyhow!("{error}")), owner, profile))
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -124,7 +158,6 @@ impl ModelSwitchVault {
         run: impl FnOnce(&LocalStore) -> T,
     ) -> Result<Option<T>> {
         device_spaces::with_device_space_store_in(
-            &self.0,
             &target.account,
             &target.profile,
             &target.installation,
@@ -183,8 +216,13 @@ mod tests {
         let ownership = crate::lock::LibraryLock::acquire(&profile, std::time::Duration::from_secs(1))?;
         let path = profile.join("rsrs.db");
         let store = LocalStore::open_plaintext(&path)?;
-        let identity = initialize_local_identity(&store, &ownership)?;
+        let identity = activate_runtime_library(&store, &ownership)?;
         assert!(!profile.join("session.json").exists());
+        assert_eq!(with_runtime_library(&profile, |owner, _, library| {
+            assert!(library.sync_access(&store).is_err());
+            owner.to_owned()
+        })?, Some(identity.to_string()));
+        assert!(super::super::load_local_session().is_err());
         drop(store);
         let store = LocalStore::open_plaintext(&path)?;
         assert_eq!(initialize_local_identity(&store, &ownership)?, identity);
@@ -207,6 +245,8 @@ mod tests {
             "wrapped_urk": wrapped, "urk_nonce": nonce,
         }))?;
         let profile = crate::service::data_dir().canonicalize()?;
+        let ownership = crate::lock::LibraryLock::acquire(&profile, std::time::Duration::from_secs(1))?;
+        let identity = activate_runtime_library(&LocalStore::open_plaintext(&profile.join("rsrs.db"))?, &ownership)?;
         let mut input = json!({
             "schema_version": CREDENTIAL_SCHEMA_V, "profile": profile,
             "session_sha256": format!("{:x}", Sha256::digest(std::fs::read(&path)?)),
@@ -215,14 +255,18 @@ mod tests {
         input["super_password"] = json!(credential);
         supply_runtime_session(serde_json::from_value(input)?)?;
         let released = with_runtime_library(&profile, |owner, _, _| {
-            assert_eq!(owner, "callback-owner");
+            assert_eq!(owner, identity.to_string());
             RUNTIME_SESSION.try_lock().is_ok()
         })?;
         assert_eq!(released, Some(true));
         let mut changed = super::super::read_session_json()?;
         changed["user"] = json!("replacement-owner");
         write_session_json(&changed)?;
-        assert!(with_runtime_library(&profile, |_, _, _| () )?.is_none());
+        assert!(super::super::with_runtime_session_owner(&profile, |_, _| ())?.is_none());
+        assert_eq!(with_runtime_library(&profile, |owner, _, library| {
+            assert!(library.vault().is_err());
+            owner.to_owned()
+        })?, Some(identity.to_string()));
         clear_runtime_session()?;
         Ok(())
     }

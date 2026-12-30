@@ -345,7 +345,6 @@ fn main() -> Result<()> {
     );
     std::env::set_var("RSRS_BAD_PENALTY", "1");
     let app = respire::service::App {
-        keys: SessionKeys::from_urk([11; 32])?,
         store: respire::transport::local::LocalStore::open(&root.path().join("rsrs.db"))?,
         embedder: Box::new(embedder.clone()),
     };

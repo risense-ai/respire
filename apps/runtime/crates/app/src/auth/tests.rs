@@ -165,7 +165,7 @@
                 ProviderCredentialUpdate::Unavailable { code:ProviderUnavailableCode::AccessDenied })?)?;
             {
                 let supplied = RUNTIME_SESSION.lock().map_err(|_| anyhow!("fixture session lock poisoned"))?;
-                let supplied = supplied.as_ref().context("authenticated session was not installed")?;
+                let supplied = supplied.as_ref().and_then(|session| session.vault.as_ref()).context("authenticated session was not installed")?;
                 assert_eq!(supplied.keys.urk, expected);
                 assert_eq!(supplied.owner.as_deref(), Some("provider-fixture"));
             }

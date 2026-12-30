@@ -13,13 +13,15 @@ impl RuntimeLibrary<'_> {
         &self,
         header: BackupArchiveHeader,
     ) -> Result<AuthenticatedBackupHeader> {
-        header.authenticate(self.0, self.1)
+        let (keys, owner) = self.vault()?;
+        header.authenticate(keys, owner)
     }
 
     /// Seal a manifest produced by the selected local backup workflow.
     /// Does not sign arbitrary challenges or export a Vault key.
     pub fn seal_backup_manifest_header(&self, manifest: &Manifest) -> Result<Vec<u8>> {
-        backup_archive::encode_header(self.0, self.1, manifest)
+        let (keys, owner) = self.vault()?;
+        backup_archive::encode_header(keys, owner, manifest)
     }
 
     /// Copy, strip local grants from, and seal one selected database into `stage_path`.
@@ -28,7 +30,8 @@ impl RuntimeLibrary<'_> {
         live_database: &std::path::Path,
         stage_path: &std::path::Path,
     ) -> Result<Vec<u8>> {
-        backup_archive::seal_database_header(self.0, self.1, live_database, stage_path)
+        let (keys, owner) = self.vault()?;
+        backup_archive::seal_database_header(keys, owner, live_database, stage_path)
     }
 
     /// Re-verify a staged archive against the active Vault and atomically apply it to `store`.
@@ -39,7 +42,8 @@ impl RuntimeLibrary<'_> {
         manifest: &Manifest,
         store: &crate::transport::local::LocalStore,
     ) -> Result<crate::transport::local::RestoreOutcome> {
-        backup_archive::restore_verified_stage(self.0, self.1, live_database, staged, manifest, store)
+        let (keys, owner) = self.vault()?;
+        backup_archive::restore_verified_stage(keys, owner, live_database, staged, manifest, store)
     }
 }
 
@@ -51,7 +55,8 @@ impl RuntimeLibrary<'_> {
         &self,
         draft: &backup_archive::BackupExportDraft,
     ) -> Result<backup_archive::BackupSnapshotProof> {
-        draft.prove(self.0, self.1)
+        let (keys, owner) = self.vault()?;
+        draft.prove(keys, owner)
     }
 
     /// Enforce the same Vault lineage between detached processing and wire
@@ -60,7 +65,7 @@ impl RuntimeLibrary<'_> {
         &self,
         ready: &backup_archive::BackupExportReady,
     ) -> Result<backup_archive::SealedBackupExportHeader> {
-        ready.verify_lineage(self.0)?;
+        ready.verify_lineage(self.vault()?.0)?;
         let manifest = ready.manifest();
         backup_archive::SealedBackupExportHeader::for_manifest(
             manifest,
@@ -103,10 +108,10 @@ mod tests {
         let legacy = SessionKeys::from_legacy_urk([7; 32])?;
         let wrong = SessionKeys::from_urk([8; 32])?;
         let profile = Path::new("synthetic-profile");
-        let source = RuntimeLibrary(&current, "alice", profile);
-        let reader = RuntimeLibrary(&legacy, "alice", profile);
-        let wrong_account = RuntimeLibrary(&current, "other", profile);
-        let wrong_vault = RuntimeLibrary(&wrong, "alice", profile);
+        let source = RuntimeLibrary(Ok((&current, "alice")), "local", profile);
+        let reader = RuntimeLibrary(Ok((&legacy, "alice")), "local", profile);
+        let wrong_account = RuntimeLibrary(Ok((&current, "other")), "local", profile);
+        let wrong_vault = RuntimeLibrary(Ok((&wrong, "alice")), "local", profile);
         assert!(wrong_account.seal_backup_manifest_header(&manifest).is_err());
 
         let mut wire = source.seal_backup_manifest_header(&manifest)?;
@@ -137,9 +142,9 @@ mod tests {
         db.execute_batch("INSERT INTO meta(key,value) VALUES ('backup-fixture','selected');")?;
         let keys = SessionKeys::from_urk([7; 32])?;
         let other = SessionKeys::from_urk([8; 32])?;
-        let authority = RuntimeLibrary(&keys, "alice", &profile);
-        let wrong_key = RuntimeLibrary(&other, "alice", &profile);
-        let wrong_account = RuntimeLibrary(&keys, "bob", &profile);
+        let authority = RuntimeLibrary(Ok((&keys, "alice")), "local", &profile);
+        let wrong_key = RuntimeLibrary(Ok((&other, "alice")), "local", &profile);
+        let wrong_account = RuntimeLibrary(Ok((&keys, "bob")), "local", &profile);
         let make_ready = || -> Result<_> {
             let copy = store.prepare_backup_export(&profile)?.copy(|| Ok(()))?;
             let draft = backup_archive::BackupExportDraft::new(copy)?;

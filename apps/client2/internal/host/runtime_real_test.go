@@ -316,10 +316,10 @@ func TestRealRuntimeColdLaunch(t *testing.T) {
 		t.Fatalf("exact live endpoint completion: %+v, %v", receipt, err)
 	}
 	requireStartupReaped(t, guard)
-	if health.StoreReady {
-		t.Fatal("accountless startup unexpectedly unlocked a store")
+	if !health.StoreReady {
+		t.Fatal("accountless startup did not open its local store")
 	}
-	// Invalid payloads exercise authentication without unlocking a store.
+	// Invalid payloads still cannot authorize Vault access.
 	token, err := m.runtimeUnlockToken()
 	if err != nil {
 		t.Fatal(err)
@@ -354,6 +354,24 @@ func TestRealRuntimeColdLaunch(t *testing.T) {
 	after, err := os.ReadFile(publication)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("discovery rewrote endpoint publication: %v", err)
+	}
+	m.ClientVersion = "2.0.0-test"
+	if _, err := m.desktopSpaceCreate(ctx, "offline-space"); err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := m.Health(ctx)
+	if err != nil || !selected.StoreReady || filepath.Base(selected.DataDir) != "offline-space" {
+		t.Fatalf("offline space was not ready: %+v, %v", selected, err)
+	}
+	if _, err := os.Stat(filepath.Join(selected.DataDir, "session.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("offline space created cloud credentials: %v", err)
+	}
+	if err := m.stopDetached(ctx, selected); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := m.startDetached(ctx, info)
+	if err != nil || !reopened.StoreReady || reopened.DataDir != selected.DataDir || reopened.InstanceID == selected.InstanceID {
+		t.Fatalf("offline space did not reopen: %+v, %v", reopened, err)
 	}
 }
 
