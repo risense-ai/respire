@@ -1,3 +1,14 @@
+    fn raw_outbox(db: &Connection) -> Result<(Vec<String>, Vec<Vec<rusqlite::types::Value>>)> {
+        let mut statement = db.prepare("SELECT * FROM sync_outbox ORDER BY seq")?;
+        let names = statement.column_names().into_iter().map(str::to_owned).collect();
+        let width = statement.column_count();
+        let rows = statement.query_map([], |row| (0..width)
+            .map(|column| row.get::<_, rusqlite::types::Value>(column))
+            .collect::<rusqlite::Result<Vec<_>>>())?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((names, rows))
+    }
+
     #[test]
     fn injected_failures_restore_original_grants_outbox_and_state() -> Result<()> {
         let keys = crate::SessionKeys::from_urk([7; 32])?;
@@ -24,6 +35,8 @@
                 "INSERT INTO meta VALUES('synthetic_outbox','original-pending-write')",
                 [],
             )?;
+            let before_outbox = raw_outbox(&db)?;
+            assert!(!before_outbox.1.is_empty(), "fixture must contain actual queued versions");
             drop(db);
             let ownership =
                 crate::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
@@ -33,7 +46,11 @@
                     Ok(())
                 });
             assert!(result.is_err(), "fault did not run: {stage}");
+            let error = result.err().context("injected restore failure missing")?;
+            assert!(format!("{error:#}").contains(&format!("injected restore failure at {stage}")),
+                "restore failed before the requested fault: {error:#}");
             let original = Connection::open(root.join("rsrs.db"))?;
+            assert_eq!(raw_outbox(&original)?, before_outbox, "raw outbox changed after {stage}");
             assert_eq!(
                 original.query_row("SELECT count(*) FROM memories", [], |r| r.get::<_, u64>(0))?,
                 2,
@@ -126,11 +143,14 @@
             "INSERT INTO memories(id,ciphertext,nonce) VALUES('later','','')",
             [],
         )?;
+        let before_outbox = raw_outbox(&db)?;
+        assert!(!before_outbox.1.is_empty(), "fixture must contain actual queued versions");
         drop(db);
         let ownership = crate::lock::LibraryLock::acquire(root, std::time::Duration::from_secs(1))?;
         let receipt = restore_locked(root, "account", &keys, &selected.id, &ownership)?;
         rollback_locked(root, &receipt, &ownership)?;
         let original = Connection::open(root.join("rsrs.db"))?;
+        assert_eq!(raw_outbox(&original)?, before_outbox);
         assert_eq!(
             original.query_row("SELECT count(*) FROM memories", [], |r| r.get::<_, u64>(0))?,
             2
@@ -171,7 +191,7 @@
     #[test]
     fn live_database_symlinks_are_rejected_for_creation_restore_and_rollback() -> Result<()> {
         use std::os::unix::fs::symlink;
-        let (directory, db) = fixture()?;
+        let (directory, db) = business_fixture()?;
         let root = directory.path();
         let keys = crate::SessionKeys::from_urk([7; 32])?;
         let snapshot = create(root, "account", "baseline", &keys)?;
