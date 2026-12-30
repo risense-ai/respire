@@ -406,10 +406,11 @@ pub(crate) fn restore_verified_stage(
         manifest.witness_problem.is_none() && manifest.witness_intact != Some(false),
         "backup witness checkpoint is invalid"
     );
-    ensure!(super::digest_file(staged)? == manifest.database_sha256, "staged backup digest mismatch");
     crate::metadata_gate::ensure_restore_allowed(&canonical, staged)?;
-    super::verify_key(staged, manifest, keys)?;
-    let (entries, version) = super::inventory(staged)?;
-    ensure!(entries == manifest.entries && version == manifest.sqlite_user_version, "staged backup inventory mismatch");
+    super::verify_restore_copy(staged, manifest, keys)?;
+    crate::transport::local::LocalStore::upgrade_plaintext_snapshot(staged, keys)?;
+    ensure!(crate::transport::local::LocalStore::plaintext_restore_schema_digest(staged)?
+        == crate::transport::local::LocalStore::plaintext_restore_schema_digest(&canonical)?,
+        "backup schema differs from the initialized library");
     store.restore_from_verified_stage(staged)
 }

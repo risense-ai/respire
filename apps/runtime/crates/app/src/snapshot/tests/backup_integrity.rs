@@ -1,12 +1,21 @@
+    fn encrypted_fixture(id: &str, content: &str) -> Result<crate::StoredMemory> {
+        let entry: crate::MemoryEntry = serde_json::from_value(serde_json::json!({
+            "id":id,"kind":"Context","tags":[],"title":"Legacy backup fixture","content":content,
+            "user":"account","computer":"fixture","project":"","emotion":-1,"parent_id":"",
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"
+        }))?;
+        crate::MemoryEngine::seal_sync_snapshot(&crate::SessionKeys::from_urk([7; 32])?, &entry, "account")
+    }
+
     fn fixture() -> Result<(tempfile::TempDir, Connection)> {
         let directory = tempfile::tempdir()?;
         let db = Connection::open(directory.path().join("rsrs.db"))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE memories(id TEXT PRIMARY KEY,ciphertext TEXT,nonce TEXT,user TEXT NOT NULL DEFAULT 'account',created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z'); CREATE TABLE access_grants(id TEXT PRIMARY KEY,label TEXT,root_id TEXT,token_hash TEXT,created_at TEXT,revoked INTEGER DEFAULT 0); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES('memory_revision_v1','0123456789abcdef0123456789abcdef'); INSERT INTO access_grants(id,label,root_id,token_hash,created_at) VALUES('synthetic-grant','fixture','synthetic','synthetic-private-grant-marker','2026-01-01');")?;
-        let (nonce, ciphertext) =
-            crate::SessionKeys::from_urk([7; 32])?.encrypt_content("encrypted-fixture")?;
+        // A clean pre-queue v0 library, retaining its historical raw schema.
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE memories(id TEXT PRIMARY KEY,ciphertext TEXT,nonce TEXT,user TEXT NOT NULL DEFAULT 'account',created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z',dirty INTEGER NOT NULL DEFAULT 0); CREATE TABLE access_grants(id TEXT PRIMARY KEY,label TEXT,root_id TEXT,token_hash TEXT,created_at TEXT,revoked INTEGER DEFAULT 0); CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES('memory_revision_v1','0123456789abcdef0123456789abcdef'); INSERT INTO access_grants(id,label,root_id,token_hash,created_at) VALUES('synthetic-grant','fixture','synthetic','synthetic-private-grant-marker','2026-01-01');")?;
+        let wire = encrypted_fixture("synthetic", "encrypted-fixture")?;
         db.execute(
             "INSERT INTO memories(id,ciphertext,nonce) VALUES('synthetic',?1,?2)",
-            rusqlite::params![ciphertext, nonce],
+            rusqlite::params![wire.ciphertext, wire.nonce],
         )?;
         Ok((directory, db))
     }
@@ -61,7 +70,7 @@
             db.query_row("SELECT ciphertext FROM memories", [], |r| r.get(0))?;
         let nonce: String = db.query_row("SELECT nonce FROM memories", [], |r| r.get(0))?;
         assert_eq!(
-            crate::SessionKeys::from_urk([7; 32])?.decrypt_content(&ciphertext, &nonce)?,
+            serde_json::from_str::<serde_json::Value>(&crate::SessionKeys::from_urk([7; 32])?.decrypt_content(&ciphertext, &nonce)?)?["content"],
             "encrypted-fixture"
         );
         #[cfg(unix)]
@@ -76,11 +85,10 @@
                 0o600
             );
         }
-        let (nonce, ciphertext) =
-            crate::SessionKeys::from_urk([7; 32])?.encrypt_content("second")?;
+        let wire = encrypted_fixture("second", "second")?;
         db.execute(
             "INSERT INTO memories(id,ciphertext,nonce) VALUES('second',?1,?2)",
-            rusqlite::params![ciphertext, nonce],
+            rusqlite::params![wire.ciphertext, wire.nonce],
         )?;
         let second = create(
             directory.path(),

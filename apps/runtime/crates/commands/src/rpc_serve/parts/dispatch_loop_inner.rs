@@ -11,16 +11,21 @@ fn dispatch_loop_inner(
     respire_app::core_sdk::worker::enable();
     // Keep WAL open across requests: closing the last connection can briefly lock
     // a concurrent opener during checkpoint/cleanup, even for read-only status.
-    let mut _store = if respire_app::service::off_mode() || respire_app::auth::load_local_session().is_err() {
+    let mut waiting_for_legacy_key = false;
+    let mut _store = if respire_app::service::off_mode() {
         None
     } else {
-        Some(match respire_app::service::open_runtime_store(&_lock) {
+        match respire_app::service::open_runtime_store(&_lock) {
             Ok((store, snapshot_id)) => {
                 if let Ok(mut slot) = SNAPSHOT_BOOT_ID.lock() {
                     *slot = snapshot_id;
                 }
                 STORE_READY.store(true, Ordering::Release);
-                store
+                Some(store)
+            }
+            Err(error) if error.downcast_ref::<respire_app::service::LegacyLibraryKeyRequired>().is_some() => {
+                waiting_for_legacy_key = true;
+                None
             }
             Err(error) => {
                 respire_logging::error(format_args!("runtime failed to initialize the library"));
@@ -30,7 +35,7 @@ fn dispatch_loop_inner(
                 }
                 stop_process(1);
             }
-        })
+        }
     };
     respire_app::service::install_runtime_profile(respire_app::service::data_dir());
     if let Err(error) = respire_app::read_heat::reload() {
@@ -226,7 +231,7 @@ fn dispatch_loop_inner(
             break;
         }
         if _store.is_none() && !respire_app::service::off_mode()
-            && respire_app::auth::load_local_session().is_ok()
+            && (!waiting_for_legacy_key || respire_app::auth::load_local_session().is_ok())
         {
             match respire_app::service::open_runtime_store(&_lock) {
                 Ok((store, snapshot_id)) => {
@@ -241,7 +246,11 @@ fn dispatch_loop_inner(
                     respire_logging::error(format_args!(
                         "runtime library initialization after unlock failed: {error:#}"
                     ));
-                    let _ = respire_app::auth::clear_runtime_session();
+                    if error.downcast_ref::<respire_app::service::LegacyLibraryKeyRequired>().is_some() {
+                        waiting_for_legacy_key = true;
+                    } else {
+                        stop_process(1);
+                    }
                 }
             }
         }

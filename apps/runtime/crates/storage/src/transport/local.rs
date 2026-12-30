@@ -32,6 +32,7 @@ mod backup_export_source;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use backup_export_source::{BackupExportCopy, BackupExportSource};
 mod startup_schema;
+mod plaintext_migration;
 mod witness;
 pub use witness::{WitnessReport,witness_checkpoint_file,register_witness_functions};
 mod conflicts;

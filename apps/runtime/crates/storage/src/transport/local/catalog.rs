@@ -12,16 +12,23 @@ pub(super) const MEMORY_SELECT: &str = "SELECT id, user, ciphertext, nonce, embe
     memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
     FROM memories";
 
-/// One complete field mapping for local reads and immutable queued snapshots.
-pub(super) fn entry_json(row: &str) -> String {
-    let fields = ["id", "title", "content", "computer", "project", "created_at", "emotion",
+pub(super) fn entry_fields() -> impl Iterator<Item = (&'static str, &'static str, bool)> {
+    ["id", "title", "content", "computer", "project", "created_at", "emotion",
         "parent_id", "importance", "device", "modified_by", "supersedes", "superseded_by",
         "memory_contract", "summary", "valid_until", "review_at"]
-        .iter().map(|name| format!("'{name}',{row}.{name}"))
+        .into_iter().map(|name| (name, name, false))
         .chain([("user", "payload_user"), ("updated_at", "payload_updated_at")]
-            .into_iter().map(|(name, column)| format!("'{name}',{row}.{column}")))
+            .into_iter().map(|(name, column)| (name, column, false)))
         .chain(["tags", "see_also", "source_refs", "artifact", "verification"]
-            .iter().map(|name| format!("'{name}',json({row}.{name})")))
+            .into_iter().map(|name| (name, name, true)))
+}
+
+/// One complete field mapping for local reads and immutable queued snapshots.
+pub(super) fn entry_json(row: &str) -> String {
+    let fields = entry_fields().map(|(name, column, json)| {
+        if json { format!("'{name}',json({row}.{column})") }
+        else { format!("'{name}',{row}.{column}") }
+    })
         .collect::<Vec<_>>().join(",");
     format!("json_object({fields},'kind',CASE {row}.kind WHEN 'self' THEN 'Self'
         ELSE upper(substr({row}.kind,1,1))||substr({row}.kind,2) END)")

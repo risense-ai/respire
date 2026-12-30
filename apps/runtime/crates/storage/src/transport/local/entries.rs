@@ -89,16 +89,32 @@ pub(super) fn entry_changed(old: &str, new: &str) -> String {
 }
 
 pub(super) fn install_plaintext_schema(db: &Connection) -> Result<()> {
+    add_plaintext_columns(db)?;
+    install_plaintext_triggers(db)
+}
+
+pub(super) fn add_plaintext_columns(db: &Connection) -> Result<()> {
+    let columns = db.prepare("SELECT name FROM pragma_table_info('memories')")?
+        .query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (column, kind) in [
         ("content", "TEXT"), ("emotion", "REAL NOT NULL DEFAULT -1"),
         ("supersedes", "TEXT NOT NULL DEFAULT ''"), ("superseded_by", "TEXT NOT NULL DEFAULT ''"),
         ("see_also", "TEXT NOT NULL DEFAULT '[]'"), ("extras", "TEXT NOT NULL DEFAULT '{}'"),
         ("payload_user", "TEXT NOT NULL DEFAULT ''"), ("payload_updated_at", "TEXT NOT NULL DEFAULT ''"),
         ("local_version", "INTEGER NOT NULL DEFAULT 0"),
-    ] { db.execute_batch(&format!("ALTER TABLE memories ADD COLUMN {column} {kind};"))?; }
+    ] {
+        if !columns.iter().any(|name| name == column) {
+            db.execute_batch(&format!("ALTER TABLE memories ADD COLUMN {column} {kind};"))?;
+        }
+    }
     db.execute_batch("ALTER TABLE sync_outbox ADD COLUMN local_version INTEGER;
         ALTER TABLE sync_outbox ADD COLUMN entry TEXT;
-        ALTER TABLE sync_outbox ADD COLUMN extras TEXT;
+        ALTER TABLE sync_outbox ADD COLUMN extras TEXT;")?;
+    Ok(())
+}
+
+pub(super) fn install_plaintext_triggers(db: &Connection) -> Result<()> {
+    db.execute_batch("
         DROP TRIGGER sync_capture_insert; DROP TRIGGER sync_capture_update;
         DROP TRIGGER memory_revision_update;")?;
     let changed = entry_changed("OLD", "NEW");

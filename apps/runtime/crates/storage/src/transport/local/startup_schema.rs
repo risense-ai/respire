@@ -9,6 +9,61 @@ mod startup_schema_tests;
 
 const COLUMN_REPAIR_TABLES: &[&str] = &["memories", "query_log", "sync_remote_heads"];
 
+impl LocalStore {
+    /// Compare restore schemas after only the shipped format DDL. Clone the
+    /// catalog, never library bodies; unknown columns and triggers remain part
+    /// of the digest and cannot disappear under a blanket legacy exemption.
+    pub fn plaintext_restore_schema_digest(path: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let source = Connection::open_with_flags(path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        let version = schema_version::require_supported(&source)?;
+        schema::validate_existing_memory_schema(&source)?;
+        if version != schema_version::PLAINTEXT { validate_legacy_replacements(&source)?; }
+        let objects = |db: &Connection| -> Result<Vec<(String, String, String)>> {
+            Ok(db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
+                AND name<>'snapshot_key_check' AND sql IS NOT NULL ORDER BY type,name")?
+                .query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let mut definitions = objects(&source)?;
+        if version != schema_version::PLAINTEXT {
+            definitions.sort_by_key(|(kind, _, _)| match kind.as_str() {
+                "table" => 0, "index" => 1, "view" => 2, _ => 3,
+            });
+            let model = Connection::open_in_memory()?;
+            witness::register_witness_functions(&model)?;
+            for (_, _, sql) in definitions { model.execute_batch(&sql)?; }
+            schema_steps(&model)?;
+            super::entries::install_plaintext_schema(&model)?;
+            definitions = objects(&model)?;
+        } else {
+            super::entries::validate_plaintext_schema(&source)?;
+        }
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&definitions)?)))
+    }
+}
+
+pub(super) fn validate_legacy_replacements(db: &Connection) -> Result<()> {
+    let reference = Connection::open_in_memory()?;
+    witness::register_witness_functions(&reference)?;
+    all_steps(&reference)?;
+    for name in ["sync_capture_insert", "sync_capture_update", "memory_revision_update",
+        "memory_metadata_gate_insert", "plaintext_required", "local_version_update",
+        "witness_source_insert_v1", "witness_source_update_v1", "witness_source_delete_v1"] {
+        let read = |connection: &Connection| -> Result<Option<String>> {
+            use rusqlite::OptionalExtension;
+            Ok(connection.query_row("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+                [name], |row| row.get(0)).optional()?)
+        };
+        if let Some(original) = read(db)? {
+            ensure!(Some(original) == read(&reference)?,
+                "unrecognized legacy managed trigger {name}; original definition must be preserved");
+        }
+    }
+    Ok(())
+}
+
 struct Shape {
     objects: BTreeSet<(String, String)>,
     columns: Vec<BTreeSet<String>>,
@@ -47,6 +102,12 @@ fn catalog(db: &Connection) -> Result<Shape> {
 }
 
 pub(super) fn all_steps(db: &Connection) -> Result<()> {
+    schema_steps(db)?;
+    db.execute_batch(include_str!("sync_backfill.sql"))?;
+    LocalStore::backfill_sync_heads(db)
+}
+
+pub(super) fn schema_steps(db: &Connection) -> Result<()> {
     schema::apply_schema_steps(db)?;
     db.execute_batch(include_str!("sync_schema.sql"))?;
     db.execute_batch(include_str!("resident_schema.sql"))?;
