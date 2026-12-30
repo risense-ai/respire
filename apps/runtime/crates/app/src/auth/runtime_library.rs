@@ -7,6 +7,26 @@ use anyhow::Result;
 /// Only typed library operations can use the verified vault.
 pub struct RuntimeLibrary<'a>(pub(super) &'a SessionKeys, &'a str, &'a std::path::Path);
 
+/// Persist the library's local identity under its existing Runtime ownership.
+pub fn initialize_local_identity(store: &LocalStore, ownership: &crate::lock::LibraryLock) -> Result<uuid::Uuid> {
+    let profile = std::path::Path::new(store.library_identity()?).parent()
+        .ok_or_else(|| anyhow::anyhow!("local library has no profile"))?;
+    anyhow::ensure!(ownership.protects(profile)?, "local library ownership changed");
+    store.require_plaintext()?;
+    store.write_transaction(|| {
+        const KEY: &str = "local_identity_v1";
+        if let Some(value) = store.meta_get(KEY)? {
+            let identity = uuid::Uuid::parse_str(&value)?;
+            anyhow::ensure!(identity.get_version_num() == 4 && identity.to_string() == value,
+                "invalid local library identity");
+            return Ok(identity);
+        }
+        let identity = uuid::Uuid::new_v4();
+        store.meta_set(KEY, &identity.to_string())?;
+        Ok(identity)
+    })
+}
+
 #[path = "backup_vault.rs"]
 mod backup_vault;
 
@@ -155,6 +175,28 @@ mod tests {
     use respire_protocol::credentials::{RuntimeUnlock, CREDENTIAL_SCHEMA_V};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn local_identity_reopens_without_a_session_and_rejects_changed_ownership() -> Result<()> {
+        let _isolate = crate::test_lock::Isolate::new()?;
+        let profile = crate::service::data_dir().canonicalize()?;
+        let ownership = crate::lock::LibraryLock::acquire(&profile, std::time::Duration::from_secs(1))?;
+        let path = profile.join("rsrs.db");
+        let store = LocalStore::open_plaintext(&path)?;
+        let identity = initialize_local_identity(&store, &ownership)?;
+        assert!(!profile.join("session.json").exists());
+        drop(store);
+        let store = LocalStore::open_plaintext(&path)?;
+        assert_eq!(initialize_local_identity(&store, &ownership)?, identity);
+        let other = tempfile::tempdir()?;
+        let foreign = LocalStore::open_plaintext(&other.path().join("rsrs.db"))?;
+        assert!(initialize_local_identity(&foreign, &ownership).is_err());
+        assert!(foreign.meta_get("local_identity_v1")?.is_none());
+        store.meta_set("local_identity_v1", "invalid")?;
+        assert!(initialize_local_identity(&store, &ownership).is_err());
+        assert_eq!(store.meta_get("local_identity_v1")?.as_deref(), Some("invalid"));
+        Ok(())
+    }
 
     #[test]
     fn runtime_callback_releases_session_lock_and_rejects_changed_session() -> Result<()> {
