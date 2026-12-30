@@ -12,11 +12,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+
+	runtimesdk "github.com/risense-ai/respire/packages/runtime-sdk-go"
 )
 
 func disposableV4Session(t *testing.T, profile string) (string, string) {
@@ -152,6 +155,94 @@ func TestRealRuntimeUnlockV2(t *testing.T) {
 		t.Fatalf("restart must preserve local identity while requiring fresh cloud credentials: %v", err)
 	}
 	realUnlockV2(t, ctx, m, restarted, profile, digest, token, secret, http.StatusOK)
+	client, _, err := m.runtimeDiscoveryAuth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := sdkJSON(client.ExecuteLoginTransaction(ctx, runtimesdk.ExecuteLoginTransactionJSONRequestBody{
+		Mode: runtimesdk.LoginTransactionRequestMode("browser_oauth"),
+	}, m.authorizeRuntime))
+	if err != nil || !bytes.Contains(login, []byte("pending_confirmation")) {
+		t.Fatalf("verified cloud owner did not reach local REST login admission: %s, %v", login, err)
+	}
+	if session, err := os.ReadFile(filepath.Join(profile, "session.json")); err != nil || controlDigest(session) != digest {
+		t.Fatalf("local login request changed its authenticated session: %v", err)
+	}
+	m.ClientVersion = "2.0.0-test"
+	operation, err := controlUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.runtimeLogout(ctx, "desktop-"+operation, true, false, hostCredentialStore{
+		read: func(string, string, string) (*string, error) {
+			t.Fatal("full logout attempted to read a credential store")
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("serving full logout did not finish: %v", err)
+	}
+	var logout struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(result, &logout) != nil || logout.Status != "ok" {
+		t.Fatalf("full logout result: %s", result)
+	}
+	accountless := requireCompletedLocalLogout(t, ctx, m, info, restarted)
+	realUnlockV2(t, ctx, m, accountless, profile, digest, token, secret, http.StatusConflict)
+	if retained, _, err := m.Health(ctx); err != nil || retained != accountless {
+		t.Fatalf("obsolete cloud credentials changed the local Runtime: %v", err)
+	}
+	_, handledSync, syncErr := m.executeV1Operation(ctx, "sync", "logout-sync", json.RawMessage(`{}`))
+	var rejected *RuntimeHTTPError
+	if !handledSync || !errors.As(syncErr, &rejected) || rejected.Status != http.StatusConflict || rejected.Code != "sync_credentials_required" {
+		t.Fatalf("post-logout sync was not explicitly refused before acceptance: %v", syncErr)
+	}
+	requirePostLogoutWriteRestart(t, ctx, m, info)
+}
+
+func requireCompletedLocalLogout(t *testing.T, ctx context.Context, m *Manager, info InstalledRuntime, previous HealthInfo) HealthInfo {
+	t.Helper()
+	_, profile, account, err := m.startupScope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, _, err := m.Health(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.verifyScopedRuntimeOwner(ctx, health, info, profile, account); err != nil {
+		t.Fatal(err)
+	}
+	m.directRuntime = health
+	if !health.StoreReady || health.CredentialState != "available" || health.InstanceID == previous.InstanceID {
+		t.Fatalf("full logout did not restart a ready local library: %+v", health)
+	}
+	for _, path := range []string{filepath.Join(profile, "session.json"),
+		filepath.Join(m.DataRoot, "runtime", "autostart", "identity-write.json"),
+		filepath.Join(m.DataRoot, "runtime", "autostart", "maintenance.json")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("logout retained %s: %v", path, err)
+		}
+	}
+	return health
+}
+
+func requirePostLogoutWriteRestart(t *testing.T, ctx context.Context, m *Manager, info InstalledRuntime) {
+	t.Helper()
+	handled, _, err := m.executeV1MemoryOperation(ctx, "memory_create", "logout-local-write",
+		json.RawMessage(`{"content":"Local write after full logout","importance":"trivial"}`))
+	if err != nil || !handled {
+		t.Fatalf("local write after full logout: %v", err)
+	}
+	cleanupRealRuntime(t, m, info)
+	if _, err := m.startDetached(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	handled, memories, err := m.executeV1MemoryOperation(ctx, "memory_list", "logout-local-read", json.RawMessage(`{"limit":20}`))
+	if err != nil || !handled || !bytes.Contains(memories, []byte("Local write after full logout")) {
+		t.Fatalf("post-logout local body did not survive restart: %s, %v", memories, err)
+	}
 }
 
 func TestRealRuntimeNativeUnlockBridge(t *testing.T) {
