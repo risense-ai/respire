@@ -1,6 +1,12 @@
 # Delivery and acceptance
 
-Plan only. Six issues, one milestone, Preview only. Merge in order. Each stage uses its predecessor's accepted behavior. Stage 4 tests legacy space conversion on isolated input. Stage 5 owns integrated profile upgrade. The final stage may close on integration evidence alone. No stage depends on a later stage. Prepare old-client evidence and sanitized samples in parallel.
+Preview delivery order: #456 / #463 → #454 / #461 → #455 / #462 → #457. Issue and test numbers are stable references.
+
+Each PR must build and pass its own real entry tests on its actual Preview base, with independent file review, exact-head bot PASS, resolved discussions and applicable CI. Recheck the merge result. Joint evidence supplements these gates. Live 5.1–5.5 block merging #461 and closing #456. Full keyless 3.1 blocks merging #462 and closing #454. These checks do not block earlier PRs. No acceptance case is waived.
+
+#452 and #453 were accepted on Preview via #459 and #460. Checklists define repeatable tests. Project #6 tracks acceptance.
+
+Before resuming product changes, classify each changed file against 58f03bf9 and its PR base as keep, delete, restore or refactor. Link the reproducer and explain why the prior flow cannot be reused. Reconcile all three PRs and the local integration SHA. Review production, test and documentation deltas separately.
 
 ## Shared review rules
 
@@ -13,7 +19,7 @@ Plan only. Six issues, one milestone, Preview only. Merge in order. Each stage u
 
 A 500-character preview loses the rest of a body. A ciphertext-only trigger misses plaintext edits. Extend memories and the existing outbox together.
 
-**Allowed scope** — Runtime storage local.rs, schema, catalog, entries, resident, sync_schema.sql, revision and witness triggers, startup_schema and schema_version. Reuse MemoryEntry, current SQLite transactions and chunk writes. Add only missing fields and a local version. Establish fresh v2 storage and legacy open/backup guards. Leave conversion to PR 5.
+**Allowed scope** — Runtime storage local.rs, schema, catalog, entries, resident, sync_schema.sql, revision and witness triggers, startup_schema and schema_version. Reuse MemoryEntry, current SQLite transactions and chunk writes. Add only missing fields and a local version. Establish fresh v2 storage and legacy open/backup guards. Leave conversion to #463.
 
 **Production estimate** — +300–450 / −150–250 lines.
 
@@ -38,11 +44,37 @@ A late receipt can clear a newer edit. Resealing after a lost reply can change t
 
 **Independent audit** — Trace real callers and raw queue before/after. Count blocked-prefix visits across batches and encrypted body reads. Reject duplicate selection, classification, acknowledgements, retries, permanent history stores or full rescans. Compare wire fields and server diff to baseline. A transport fixture alone cannot certify old-client interoperability.
 
+## 5. [Upgrade legacy libraries and restore backups without loss](https://github.com/risense-ai/respire/issues/456)
+
+Versioned v1 databases currently fail the old == 0 upgrade guard. Backup schema digests can also reject old archives. Convert one verified copy using the shared reader and writer.
+
+**Allowed scope** — Runtime storage migration, schema, catalog and backup primitives, original snapshot/manifest verification and isolated tests. Activation belongs to #461. Limit sync edits to shared predicates and separation of schema from business backfill.
+
+**Converter gate · #463** — Provide one authenticated detached-copy converter on current Preview. Keep live startup, restore publication and business writes on their existing paths. Move activation hunks and post-cutover assertions together to #461. Use the baseline legacy row decoder and shared field projection. Compile without #461 or #462.
+
+- [ ] Compare populated v0/v1, committed WAL, archives and pending chains before and after detached conversion. Verify original manifests first. Reject unsupported shape, ambiguous queue heads, bad keys and corrupt rows without writing the original. Replay the original ACK and restart. Verify the baseline still opens and writes its original format.
+- [ ] Audit every trigger and column, preservation of unknowns, and query plans for bounded batches. Retain the original missing-dirty/queue negative case. Remove duplicate mappings or inferred edits.
+
+**Production estimate** — +300–500 / −50–150 lines.
+
+- [ ] 5.1 Run real product startup on populated v0 and v1 copies including committed WAL and pending edits. Identify v0 by columns and triggers. Verify pre-DDL backup, transactional quick_check, safe publication and idempotent v2 restart. Refuse newer formats.
+- [ ] 5.2 Compare all IDs and fields, nested unknown values, relations in order, clocks, author versus owner, device data, deleted and recoverable bodies, purged tombstones, diary, grants, review, audit and other authoritative tables. Reopen spaces and verify recall.
+- [ ] 5.3 Compare pending IDs, order, parents, base revisions, original ciphertext and nonce, history, conflicts and cursors. No synthetic edits, duplicate operations, business clock changes or spurious audit entries. Verify first sync and restart.
+- [ ] 5.4 Inject missing keys, unreadable active data, disk exhaustion, interruption during conversion and at publication. Verify a complete recoverable database at each boundary. Preserve anomalous history verbatim and report it. Never silently discard a row.
+- [ ] 5.5 Authenticate an old backup against its original manifest before upgrading the staged copy. Reopen it. Exercise rollback before new writes and protect post-upgrade edits from overwrite after new writes.
+
+**Independent audit** — Compare source to destination independently using raw rows and existing decoders. Check WAL, backup usability, old schema checks, trigger behavior and recovery before/after commit. Reject best-effort share export, duplicate converters, per-row full scans and unrelated historical repairs.
+
 ## 3. [Use local records for CRUD, indexing and recall](https://github.com/risense-ai/respire/issues/454)
 
 Local edits, review checks and recall currently depend on ciphertext or keys. Switch existing business callers to the shared plaintext writer and local version.
 
-**Allowed scope** — Runtime app service, auth/runtime_memory, resident, retrieval, review and review_snapshot, necessary command engine and HTTP v1 business callers. Include diary, merge, retitle, metadata, tree, review, local import/export and model-index consumers.
+**Allowed scope** — Runtime business callers and existing storage projections, plus the single startup, child-space and restore activation boundary transferred from #463. Preserve existing authorization, retrieval policy and Core behavior.
+
+**Cutover gate · #461** — After #463, activate the converter under existing ownership and credentials for root, existing device databases, new spaces, snapshot and archive restore. Keep legacy claim/state discovery usable until #462. Reuse one locked backup, validation and publication path. Test each reader and writer on the resulting format before rollout.
+
+- [ ] Start from the original App list/search snapshot flow. Replace only the encrypted input with typed records. Keep resident indexing at existing callers. Compare old and new ordered IDs at k=1 and k=10 with ties, real models, incremental edits, cold restart and unchanged heat. Reject ranking changes, post-sort patches and per-edit full rebuilds. Check latency, rows visited and artifact reuse on reparenting.
+- [ ] Execute 5.1–5.5 at actual startup and restore, including old child spaces, first accepted write, rollback and restart. Reproduce interrupted_restore_has_recoverable_original_image and scoped_archive_over_loopback. Verify legacy tags, access checks and pending wire bytes. Prove ordinary business operations use zero body crypto.
 
 **Production estimate** — +230–350 / −450–700 lines.
 
@@ -56,37 +88,29 @@ Local edits, review checks and recall currently depend on ciphertext or keys. Sw
 
 A plaintext database can still be inaccessible if space discovery or App::open requires a vault. Make local identity stable across restarts and account changes.
 
-**Allowed scope** — Runtime space discovery, runtime_library, device_spaces, device_space_state, profile/session entry points, CLI startup, Client2 first launch and space creation. Reuse account authentication, scoped Runtime authorization, cloud key custody and recovery.
+**Allowed scope** — Runtime library and profile ownership, existing space claim/state, login publication, affected local operations, CLI and Client2 lifecycle. Reuse credential custody, authorization checks and database conversion.
+
+**Identity gate · #462** — After #461, separate local readiness from verified cloud credentials. Use the existing profile and authorization paths. Migrate sealed space claims and selection state with original credentials before publishing new identity records. Reuse the database opener from #461.
+
+- [ ] Compare space IDs, names, selection, ownership and grants before and after migration, interruption and retry. Missing proof must surface a recoverable error. Never silently present an empty space list.
+- [ ] Trace local UUID, verified cloud account, persisted owner and author separately through split/deepen, login, invites, import, sync and logout. Reject a union of identities as authorization. Verify explicit binding with pre-existing edits and retries, preserving authors, operation chain and sealed bytes. Test account A → logout → offline writes → restart → account B with zero cross-account access or uploads.
+- [ ] Run the complete 3.1 keyless journey through real CLI, Client2 and Runtime, including authenticated review confirmation where required. Retest the old-space writer, bound restart, full logout and unavailable cloud keys.
 
 **Production estimate** — +220–400 / −300–600 lines.
 
 - [ ] 4.1 Create and reopen local spaces offline through CLI and Client2 without login, keygen or synthetic credentials. Verify Runtime HTTP local access with existing bearer and grant checks.
 - [ ] 4.2 Bind an existing local space deliberately, sync prior changes, log out, restart and continue locally. Missing cloud keys block sync with an explicit result.
-- [ ] 4.3 Switch accounts and spaces. Verify stable identity, correct cache isolation and zero unintended uploads. Validate conversion of legacy claims/state on an isolated space and recovery of original ownership. PR 5 verifies whole-profile upgrade.
+- [ ] 4.3 Switch accounts and spaces. Verify stable identity, correct cache isolation and zero unintended uploads. Validate conversion of legacy claims/state on an isolated space and recovery of original ownership. Verify whole-profile recovery on the integrated tree.
 
 **Independent audit** — Trace desktopSpaceCreate and /v1/spaces separately through Runtime. Check profile, owner, generation and vault epoch fences on sync. Remove obsolete offline key setup. Reject dummy accounts, duplicate managers and broadened API access.
-
-## 5. [Upgrade legacy libraries and restore backups without loss](https://github.com/risense-ai/respire/issues/456)
-
-Versioned v1 databases currently fail the old == 0 upgrade guard. Backup schema digests can also reject old archives. Convert one verified copy using the shared reader and writer.
-
-**Allowed scope** — Runtime startup_schema, schema_version, migration_backup, app migration, snapshot/restore, integration of space conversion from PR 4 and existing sanitized fixtures. Reuse Online Backup, original key recovery, validation, locking and publication.
-
-**Production estimate** — +300–500 / −50–150 lines.
-
-- [ ] 5.1 Run real product startup on populated v0 and v1 copies including committed WAL and pending edits. Identify v0 by columns and triggers. Verify pre-DDL backup, transactional quick_check, safe publication and idempotent v2 restart. Refuse newer formats.
-- [ ] 5.2 Compare all IDs and fields, nested unknown values, relations in order, clocks, author versus owner, device data, deleted and recoverable bodies, purged tombstones, diary, grants, review, audit and other authoritative tables. Reopen spaces and verify recall.
-- [ ] 5.3 Compare pending IDs, order, parents, base revisions, original ciphertext and nonce, history, conflicts and cursors. No synthetic edits, duplicate operations, business clock changes or spurious audit entries. Verify first sync and restart.
-- [ ] 5.4 Inject missing keys, unreadable active data, disk exhaustion, interruption during conversion and at publication. Verify a complete recoverable database at each boundary. Preserve anomalous history verbatim and report it. Never silently discard a row.
-- [ ] 5.5 Authenticate an old backup against its original manifest before upgrading the staged copy. Reopen it. Exercise rollback before new writes and protect post-upgrade edits from overwrite after new writes.
-
-**Independent audit** — Compare source to destination independently using raw rows and existing decoders. Check WAL, backup usability, old schema checks, trigger behavior and recovery before/after commit. Reject best-effort share export, duplicate converters, per-row full scans and unrelated historical repairs.
 
 ## 6. [Qualify real clients and document local access](https://github.com/risense-ai/respire/issues/457)
 
 Verify the complete user journey on the combined Preview tree. Limit changes to remaining interaction, help, documentation, proven dead code and necessary integration tests.
 
 **Allowed scope** — Client2 UI, CLI help, field/backup/upgrade instructions and existing integration suites only. Return defects to the owning stage. If evidence alone completes this stage, record it in the issue without an empty PR.
+
+**Release evidence gate** — After all three changes land on Preview, replay the original failing cases against final binaries. Compare pinned main and Preview on identical inputs. Verify SQLite readability, legacy space inventory, ordered search and recall, first binding, logout, account changes, backup recovery and real old/new clients in both directions. Record missing platform or model evidence as open. Return regressions to their owning issue.
 
 **Production estimate** — +80–180 / −100–250 lines.
 

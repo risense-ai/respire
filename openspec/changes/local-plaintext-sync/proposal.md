@@ -16,4 +16,4 @@ Runtime storage, app and commands, necessary CLI and Client2 entry points, exist
 
 ## Delivery
 
-Planning only. [Six stages](tasks.md) · [Design and rollback](design.md) · [Milestone](https://github.com/risense-ai/respire/milestone/28) · [Project](https://github.com/orgs/risense-ai/projects/6). Baseline [main 58f03bf9](https://github.com/risense-ai/respire/commit/58f03bf97a91bb5b8d081aa1a535f38fe4176dca). Target Preview only. No production data, release, main or Develop integration.
+Preview delivery order: #456 / #463 → #454 / #461 → #455 / #462 → #457. Issue and test numbers are stable references. [Six stages](tasks.md) · [Design and rollback](design.md) · [Milestone](https://github.com/risense-ai/respire/milestone/28) · [Project](https://github.com/orgs/risense-ai/projects/6). Baseline [main 58f03bf9](https://github.com/risense-ai/respire/commit/58f03bf97a91bb5b8d081aa1a535f38fe4176dca). Target Preview only. No production data, release, main or Develop integration.
