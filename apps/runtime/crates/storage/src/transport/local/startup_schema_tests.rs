@@ -254,7 +254,7 @@ fn detached_plaintext_conversion_preserves_legacy_wire_queue_and_rejects_wrong_k
         }
         assert_eq!(entry.title, "Legacy fixture");
         assert_eq!(entry.content, "Frozen synthetic historical format sample.");
-        assert_eq!(schema_version::require_supported(&store.connection)?, 2);
+        assert_eq!(schema_version::require_supported(&store.connection)?, 3);
         drop(store);
         let converted = std::fs::read(&path)?;
         LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;

@@ -2,7 +2,15 @@ use anyhow::{ensure, Result};
 use rusqlite::Connection;
 
 pub(super) const CURRENT: i64 = 1;
-pub(super) const PLAINTEXT: i64 = 2;
+pub(super) const PLAINTEXT_V2: i64 = 2;
+pub const PLAINTEXT: i64 = 3;
+
+pub(super) fn initialized_plaintext(connection: &Connection) -> Result<bool> {
+    let version = require_supported(connection)?;
+    ensure!(version != PLAINTEXT_V2,
+        "plaintext v2 library requires verified clear-state conversion; original database unchanged");
+    Ok(version == PLAINTEXT)
+}
 
 pub(super) fn require_legacy_writer(connection: &Connection) -> Result<()> {
     ensure!(require_supported(connection)? <= CURRENT,
