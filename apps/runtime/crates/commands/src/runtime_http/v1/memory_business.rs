@@ -506,19 +506,10 @@ async fn merge(
 pub(super) fn replay(
     ctx: &LibraryContext<'_>,
     admission: &rest_dispatch::Admission,
-    receipt: Value,
+    mut receipt: Value,
 ) -> V1Result<Value> {
-    let mut snapshot: respire_app::StoredMemory =
-        serde_json::from_value(receipt["snapshot"].clone())
-            .map_err(|_| transport::unavailable())?;
-    snapshot.local_parent_id = receipt["parent_id"]
-        .as_str()
-        .ok_or_else(transport::unavailable)?
-        .to_owned();
-    let entry = ctx
-        .library
-        .open_memory(&snapshot)
-        .map_err(super::write_failure)?;
+    let entry = respire_app::transport::local::LocalStore::take_receipt_entry(&mut receipt,
+        |snapshot| ctx.library.open_memory(snapshot)).map_err(super::write_failure)?;
     let mut item = memory_fields::item(&entry)?;
     item["operation_id"] = receipt["operation_id"].clone();
     if !super::admit_device_write(ctx, admission) {
