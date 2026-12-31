@@ -22,7 +22,7 @@ pub fn verify_login_merge_offer(ownership: &AuthOwnership, identity: &HostAuthId
         && active.operation_id.as_deref() == Some(id) && active.alias == record.alias
         && active.directory == ownership.profile && !active.retired
         && login.offer_local_merge && !login.migrate_local && login.merge_local.is_none()
-        && login.merge_target.is_some() && login.required_inputs.as_slice() == ["merge_local"],
+        && login.required_inputs.as_slice() == ["merge_local"],
         "no pending login merge confirmation");
     active.verify_destination(login.merge_target.as_deref().context("merge target missing")?)
 }

@@ -48,13 +48,13 @@ impl Recovery {
         Ok(())
     }
 
-    fn bind_destination(&self, account: &AccountOperation) -> Result<bool> {
+    fn check_destination(&self, account: &AccountOperation, bind_empty: bool) -> Result<bool> {
         let Some(DestinationLibrary::Existing(id)) = &self.destination else {
             anyhow::bail!("verified login destination missing");
         };
         ensure!(account.target.as_ref() == Some(&self.directory), "login destination changed");
-        crate::transport::local::LocalStore::bind_empty_sync_destination(
-            &crate::service::database_path(&self.directory)?, id, &account.user, &account.addr)
+        crate::transport::local::LocalStore::check_sync_destination(
+            &crate::service::database_path(&self.directory)?, id, &account.user, &account.addr, bind_empty)
     }
 }
 
@@ -169,11 +169,8 @@ pub fn control_account_complete(root: &Path, profile: &Path, identity: &HostAuth
     ensure!(root == crate::service::main_data_dir().canonicalize()?
         && profile == crate::service::data_dir().canonicalize()?, "completion selection changed");
     let _journal_lock = auth_journal_lock()?;
-    if is_registration_receipt(&root, &profile, operation_id, key)? {
-        verify_locked_auth_identity(&root, &profile, identity)?;
-    } else {
-        verify_locked_auth_identity(&root, &profile, identity)?;
-    }
+    is_registration_receipt(&root, &profile, operation_id, key)?;
+    verify_locked_auth_identity(&root, &profile, identity)?;
     let mut journal = load_journal()?;
     let index = owned_account_index(&journal, &root, &profile, operation_id, key)?;
     let record = &journal.operations[index];
@@ -189,6 +186,8 @@ pub fn control_account_complete(root: &Path, profile: &Path, identity: &HostAuth
     ensure!(journal.active.as_ref().and_then(|active| active.operation_id.as_deref()) == Some(operation_id),
         "completion does not own active recovery");
     verify_runtime(&account_result(record)?)?;
+    journal.active.as_ref().context("account recovery missing")?.check_destination(
+        record.account.as_ref().context("account receipt missing")?, false)?;
     login::finish_migration(&mut journal, index, migration_password)?;
     if journal.operations[index].account.as_ref().and_then(|account| account.login.as_ref())
         .is_some_and(|login| login.pending()) {
@@ -221,7 +220,7 @@ pub fn control_account_complete(root: &Path, profile: &Path, identity: &HostAuth
     verify_account_candidate(&journal.operations[index])?;
     verify_runtime(&account_result(&journal.operations[index])?)?;
     let account = journal.operations[index].account.as_ref().context("verified account missing")?;
-    journal.active.as_ref().context("account recovery missing")?.bind_destination(account)?;
+    journal.active.as_ref().context("account recovery missing")?.check_destination(account, true)?;
     journal.operations[index].phase = AuthPhase::Committed;
     retire_active(&mut journal)?;
     account_result(&journal.operations[index])
@@ -230,11 +229,8 @@ pub fn control_account_complete(root: &Path, profile: &Path, identity: &HostAuth
 pub fn control_account_rollback(mut ownership: AuthOwnership, identity: &HostAuthIdentity,
     operation_id: &str, key: &str) -> Result<HostAuthAccountResult> {
     crate::service::require_profile_change_host()?;
-    if is_registration_receipt(&ownership.root, &ownership.profile, operation_id, key)? {
-        verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
-    } else {
-        verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
-    }
+    is_registration_receipt(&ownership.root, &ownership.profile, operation_id, key)?;
+    verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
     let mut journal = load_journal()?;
     let index = owned_account_index(&journal, &ownership.root, &ownership.profile, operation_id, key)?;
     let record = &journal.operations[index];

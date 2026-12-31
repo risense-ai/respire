@@ -16,9 +16,8 @@ impl LocalStore {
         Ok(library)
     }
 
-    fn sync_binding(db: &Connection, owner: &str, address: &str) -> Result<String> {
+    fn sync_binding(library: &str, owner: &str, address: &str) -> Result<String> {
         use sha2::{Digest, Sha256};
-        let library = Self::read_sync_library_id(db)?;
         let address = address.trim().trim_end_matches('/');
         anyhow::ensure!(!owner.is_empty() && !address.is_empty(), "missing sync identity");
         Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(library, owner, address))?)))
@@ -26,7 +25,11 @@ impl LocalStore {
 
     /// Call inside the verified conversion transaction, after witness initialization.
     pub fn bind_verified_sync_account(db: &Connection, owner: &str, address: &str) -> Result<()> {
-        let binding = Self::sync_binding(db, owner, address)?;
+        let binding = Self::sync_binding(&Self::read_sync_library_id(db)?, owner, address)?;
+        Self::insert_sync_binding(db, binding)
+    }
+
+    fn insert_sync_binding(db: &Connection, binding: String) -> Result<()> {
         db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('sync_account_v1',?1)", [&binding])?;
         anyhow::ensure!(db.prepare("SELECT 1 FROM meta WHERE key='sync_account_v1' AND value=?1")?
             .exists([binding])?, "library belongs to another sync account or server");
@@ -34,21 +37,25 @@ impl LocalStore {
     }
 
     /// Only verified account completion or an approved import may claim a fresh destination.
-    pub fn bind_empty_sync_destination(path: &Path, expected: &str, owner: &str, address: &str) -> Result<bool> {
+    pub fn check_sync_destination(path: &Path, expected: &str, owner: &str, address: &str, bind_empty: bool) -> Result<bool> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         let tx = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)?;
         anyhow::ensure!(Self::read_sync_library_id(&tx)? == expected, "login destination library changed");
         let empty = !tx.prepare("SELECT 1 FROM memories UNION ALL SELECT 1 FROM sync_outbox
             UNION ALL SELECT 1 FROM sync_resolution_outbox")?.exists([])?;
-        if empty {
-            Self::bind_verified_sync_account(&tx, owner, address)?;
+        let binding = Self::sync_binding(expected, owner, address)?;
+        if empty && bind_empty {
+            Self::insert_sync_binding(&tx, binding)?;
+        } else {
+            anyhow::ensure!(!tx.prepare("SELECT 1 FROM meta WHERE key='sync_account_v1' AND value IS NOT ?1")?
+                .exists([binding])?, "library belongs to another sync account or server");
         }
         tx.commit()?;
         Ok(empty)
     }
 
     pub fn verify_sync_binding(&self, owner: &str, address: &str) -> Result<()> {
-        let binding = Self::sync_binding(&self.connection, owner, address)?;
+        let binding = Self::sync_binding(&self.sync_library_id()?, owner, address)?;
         anyhow::ensure!(self.connection.prepare("SELECT 1 FROM meta WHERE key='sync_account_v1' AND value=?1
             AND NOT EXISTS(SELECT 1 FROM sync_outbox WHERE state='pending' AND user IS NOT ?2)")?
             .exists(params![binding, owner])?, "plaintext library or pending changes lack verified sync approval");

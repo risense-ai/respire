@@ -38,11 +38,7 @@ fn admit_account_with_intent(ownership: &AuthOwnership, identity: &HostAuthIdent
     ensure!(ownership.root == crate::service::main_data_dir().canonicalize()?
         && ownership.profile == crate::service::data_dir().canonicalize()?, "auth ownership changed");
     ensure!(!user.is_empty() && !addr.is_empty(), "account and server are required");
-    if register {
-        verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
-    } else {
-        verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
-    }
+    verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
     let base = account_fingerprint(ownership, identity, register, addr, user)?;
     let fingerprint = match login_intent {
         Some(intent) => digest(&serde_json::to_vec(&(&base, intent))?),
@@ -264,11 +260,8 @@ pub fn login_reply(receipt: HostAuthAccountResult) -> Result<respire_protocol::h
 pub fn control_account_result(ownership: &AuthOwnership, identity: &HostAuthIdentity,
     operation_id: &str, key: &str,
     candidate: Option<&respire_protocol::host_control::HostAuthSessionMaterial>) -> Result<HostAuthAccountResult> {
-    if is_registration_receipt(&ownership.root, &ownership.profile, operation_id, key)? {
-        verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
-    } else {
-        verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
-    }
+    is_registration_receipt(&ownership.root, &ownership.profile, operation_id, key)?;
+    verify_locked_auth_identity(&ownership.root, &ownership.profile, identity)?;
     let mut journal = load_journal()?;
     let index = owned_account_index(&journal, &ownership.root, &ownership.profile, operation_id, key)?;
     let record = &journal.operations[index];
@@ -287,10 +280,12 @@ pub fn control_account_result(ownership: &AuthOwnership, identity: &HostAuthIden
             account_material_keys(record, false, candidate)?;
         }
         verify_account_config(active)?;
+        active.verify_destination(target)?;
         if current != record.candidate {
             private_write(&target.join("session.json"), record.candidate.as_deref().context("account candidate is missing")?)?;
         }
         crate::service::set_data_dir(&target.to_string_lossy())?;
+        journal.active.as_mut().context("account recovery missing")?.prepare_destination()?;
         journal.operations[index].phase = AuthPhase::AwaitingVerification;
         save_journal(&mut journal)?;
     }

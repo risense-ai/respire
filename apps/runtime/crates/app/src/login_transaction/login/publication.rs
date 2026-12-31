@@ -365,7 +365,7 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     let _deferred = crate::core_sdk::defer_indexing();
     let target_app = crate::service::App::open()?;
     let account = journal.operations[index].account.as_ref().context("import account missing")?;
-    let empty_target = journal.active.as_ref().context("import recovery missing")?.bind_destination(account)?;
+    let empty_target = journal.active.as_ref().context("import recovery missing")?.check_destination(account, true)?;
     let control = ImportSyncControl::default();
     let before = (|| -> Result<()> {
         let remote = crate::sync::build_remote_from_env()?;

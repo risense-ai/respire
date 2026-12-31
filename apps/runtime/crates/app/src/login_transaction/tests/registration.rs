@@ -107,6 +107,19 @@
         assert_eq!(session["wrapped_urk"], params.material.as_ref().context("host material missing")?.wrapped_urk);
         let identity = HostAuthIdentity::Bound { account_id: digest(params.user.as_bytes()), session_sha256: digest(&bytes) };
         assert!(is_registration_receipt(&root, &root, &id, &id)?);
+        if matches!(finish, RegistrationFinish::Complete) {
+            let mut journal = load_journal()?;
+            journal.operations[0].phase = AuthPhase::Prepared;
+            journal.active.as_mut().context("missing recovery")?.destination = Some(DestinationLibrary::New);
+            save_journal(&mut journal)?;
+            let before = std::fs::read(recovery_path())?;
+            assert!(control_account_result(&ownership, &identity, &id, &id).is_err());
+            assert_eq!(std::fs::read(recovery_path())?, before);
+            std::fs::rename(crate::service::database_path(&root)?, root.join("unproven.db"))?;
+            assert_eq!(control_account_result(&ownership, &identity, &id, &id)?.outcome,
+                HostAuthAccountOutcome::AwaitingVerification);
+            load_journal()?.active.context("missing recovery")?.verify_destination(&root)?;
+        }
         assert!(control_account_result(&ownership, &identity, &id, &id)?.super_password.is_none());
         let journal = load_journal()?;
         assert!(journal.active.as_ref().is_some_and(|active|
@@ -115,6 +128,18 @@
         assert!(!durable.contains(&secret) && !durable.contains("synthetic-host-password"));
         if !matches!(finish, RegistrationFinish::Rollback) {
             drop(ownership);
+            if matches!(finish, RegistrationFinish::RejectReplacement) {
+                let path = crate::service::database_path(&root)?;
+                std::fs::rename(&path, root.join("original.db"))?;
+                drop(crate::transport::local::LocalStore::open_plaintext(&path)?);
+                let error = super::control_account_complete(&root, &root, &identity, &id, &id, None, None, |_| Ok(()))
+                    .err().context("replacement reached publication")?;
+                assert_eq!(error.to_string(), "login destination library changed");
+                assert!(server.try_recv()?.is_none());
+                assert_eq!(std::fs::read(recovery_path())?, durable.as_bytes());
+                std::fs::rename(&path, root.join("unapproved.db"))?;
+                std::fs::rename(root.join("original.db"), &path)?;
+            }
             // Start at the already-published checkpoint to isolate local completion.
             let mut journal = load_journal()?;
             journal.operations[0].account.as_mut().context("registration missing")?.published_vault = true;
@@ -296,10 +321,16 @@
         drop(db);
         assert!(store.verify_sync_binding("other", address).is_err());
         assert!(store.verify_sync_binding(user, "https://other.invalid").is_err());
+        let id = store.sync_library_id()?;
+        for bind in [false, true] {
+            assert!(!LocalStore::check_sync_destination(&path, &id, user, address, bind)?);
+            assert!(LocalStore::check_sync_destination(&path, &id, "other", address, bind).is_err());
+            assert!(LocalStore::check_sync_destination(&path, &id, user, "https://other.invalid", bind).is_err());
+        }
         let other = LocalStore::open_plaintext(&root.join("other.db"))?;
         other.put_entry(&entry, user, stamp, false, None)?;
         let other_id = other.sync_library_id()?;
-        assert!(!LocalStore::bind_empty_sync_destination(&root.join("other.db"), &other_id, user, address)?);
+        assert!(!LocalStore::check_sync_destination(&root.join("other.db"), &other_id, user, address, true)?);
         assert!(sync_all(&keys, &other, &remote).is_err());
         assert_eq!(other.sync_counts()?.0, 1);
         assert!(server.try_recv()?.is_none());
