@@ -5,6 +5,14 @@ use respire_protocol::MemoryEntry;
 #[path = "plaintext_tests.rs"]
 mod plaintext_tests;
 
+/// The owner and local revision belong to the row, independently of the payload author.
+pub struct LocalEntry {
+    pub entry: MemoryEntry,
+    pub owner: String,
+    pub deleted: bool,
+    pub version: Option<i64>,
+}
+
 impl LocalStore {
     pub(super) fn content_clear_values(plaintext: bool) -> Vec<(&'static str, &'static str)> {
         let mut values = vec![("ciphertext", "''"), ("nonce", "''"), ("embedding_enc", "''"),
@@ -29,12 +37,35 @@ impl LocalStore {
     /// None requires a new ID; otherwise the exact prior version must still exist.
     pub fn put_entry(&self, entry: &MemoryEntry, owner: &str, sync_stamp: &str,
         deleted: bool, expected_version: Option<i64>) -> Result<i64> {
+        self.put_entry_with_artifact(entry, owner, sync_stamp, deleted, expected_version, Vec::new())
+    }
+
+    /// Prepare outside SQLite's writer. The row and its locator publish in one savepoint.
+    pub fn save_entry<E: crate::memory::search::Embedder>(&self, keys: &crate::SessionKeys,
+        embedder: &E, entry: &MemoryEntry, owner: &str, expected_version: Option<i64>) -> Result<()> {
+        if !self.plaintext {
+            let sealed = crate::MemoryEngine::seal(keys, embedder, entry, &entry.user)?;
+            self.put(&sealed)?;
+            return Ok(());
+        }
+        let artifact = if respire_core_sdk::indexing_deferred() {
+            Vec::new()
+        } else {
+            embedder.prepare(entry)?.artifact
+        };
+        self.put_entry_with_artifact(entry, owner, &entry.updated_at, false, expected_version, artifact)?;
+        Ok(())
+    }
+
+    fn put_entry_with_artifact(&self, entry: &MemoryEntry, owner: &str, sync_stamp: &str,
+        deleted: bool, expected_version: Option<i64>, artifact: Vec<u8>) -> Result<i64> {
         let immediate = self.connection.is_autocommit().then(||
             rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
         let current: Option<i64> = self.connection.query_row(
             "SELECT local_version FROM memories WHERE id=?1", [&entry.id], |row| row.get(0)).optional()?;
         if current != expected_version { return Err(MemorySourceChanged.into()); }
-        let memory = Self::entry_projection(entry, owner, sync_stamp, deleted)?;
+        let mut memory = Self::entry_projection(entry, owner, sync_stamp, deleted)?;
+        memory.local_artifact = artifact;
         self.put_record_policy(&memory, true, true, Some(entry), false)?;
         let version = self.connection.query_row("SELECT local_version FROM memories WHERE id=?1",
             [&entry.id], |row| row.get(0))?;
@@ -62,15 +93,56 @@ impl LocalStore {
         Ok(memory)
     }
 
+    /// Narrow the catalog before the caller applies title and short-ID precedence.
+    pub fn prefix_candidates(&self, input: &str) -> Result<Vec<StoredMemory>> {
+        let prefix = input.trim_start_matches('#');
+        if let Some(exact) = self.active_memory_exact(prefix)? {
+            return Ok(vec![exact]);
+        }
+        let sql = format!("{} WHERE deleted=0 AND (title=?1 OR substr(id,1,8)=substr(?1,1,8))",
+            catalog::MEMORY_SELECT);
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map([prefix], Self::row_to_memory)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn entry(&self, id: &str) -> Result<Option<(MemoryEntry, i64)>> {
-        let sql = format!("SELECT {},extras,local_version FROM memories m WHERE id=?1",
-            catalog::entry_json("m"));
-        let raw: Option<(String, String, i64)> = self.connection.query_row(&sql, [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-        raw.map(|(known, extras, version)| {
-            Ok((decode_entry(&known, &extras)?, version))
+        self.plaintext_entry(id)?.map(|(record, _)| {
+            Ok((record.entry, record.version.context("missing plaintext version")?))
         }).transpose()
     }
+
+    /// Fetch the body and edit precondition from the same SQLite row.
+    pub fn read_entry(&self, keys: &crate::SessionKeys, id: &str) -> Result<Option<LocalEntry>> {
+        if !self.plaintext {
+            return self.memory_exact(id)?.map(|row| Ok(LocalEntry {
+                entry: crate::MemoryEngine::open(keys, &row)?,
+                owner: row.user,
+                deleted: row.deleted,
+                version: None,
+            })).transpose();
+        }
+        let Some((record, purged)) = self.plaintext_entry(id)? else { return Ok(None) };
+        anyhow::ensure!(purged == Some(false), "this version has no verified restorable content");
+        Ok(Some(record))
+    }
+
+    fn plaintext_entry(&self, id: &str) -> Result<Option<(LocalEntry, Option<bool>)>> {
+        let sql = format!("SELECT {},extras,local_version,user,deleted,local_purged FROM memories m WHERE id=?1",
+            catalog::entry_json("m"));
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut rows = statement.query([id])?;
+        let Some(row) = rows.next()? else { return Ok(None) };
+        let record = LocalEntry {
+            entry: decode_entry(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?)?,
+            version: Some(row.get(2)?),
+            owner: row.get(3)?,
+            deleted: row.get(4)?,
+        };
+        Ok(Some((record, row.get(5)?)))
+    }
+
+    pub fn is_plaintext(&self) -> bool { self.plaintext }
 }
 
 pub(super) fn decode_entry(known: &str, extras: &str) -> Result<MemoryEntry> {

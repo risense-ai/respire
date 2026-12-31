@@ -544,6 +544,7 @@ impl LocalStore {
 mod diagnostics;
 mod query_log_daily;
 mod entries;
+pub use entries::LocalEntry;
 mod schema;
 
 #[cfg(test)]
