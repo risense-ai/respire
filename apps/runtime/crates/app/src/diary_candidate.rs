@@ -73,13 +73,13 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
+    let mut sources = store.diary_index_entries()?;
     let Some(db) = cache_at(&path, true)? else {
         return Ok(!sources.is_empty());
     };
     // Background indexing owns the active cache and does not update candidate checkpoints.
     if active_generation(store)? == generation {
-        return cache_needs_rebuild(&db, &sources, || Ok(generation.to_owned()));
+        return cache_needs_rebuild_mode(&db, sources, || Ok(generation.to_owned()), true);
     }
     if sources.is_empty() {
         let has_rows = db.query_row(
@@ -92,16 +92,6 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     let Some(manifest) = read_manifest(store, &manifest_key(generation))? else {
         return Ok(true);
     };
-    if manifest.sources.len() != sources.len()
-        || sources.iter().any(|source| {
-            manifest
-                .sources
-                .get(&source.id)
-                .is_none_or(|expected| expected.source != version(source))
-        })
-    {
-        return Ok(true);
-    }
     let tx = db.unchecked_transaction()?;
     let recorded = {
         let mut statement = tx.prepare("SELECT id,source FROM diary_sources")?;
@@ -110,12 +100,16 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
         })?;
         rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
     };
-    if recorded.len() != sources.len()
-        || sources
-            .iter()
-            .any(|source| recorded.get(&source.id) != Some(&version(source)))
-    {
+    if manifest.sources.len() != sources.len() || recorded.len() != sources.len() {
         return Ok(true);
+    }
+    for (source, token) in &mut sources {
+        let current = token.take().unwrap_or_else(|| version(source));
+        if recorded.get(&source.id) != Some(&current)
+            || manifest.sources.get(&source.id).is_none_or(|expected| expected.source != current)
+        {
+            return Ok(true);
+        }
     }
     let mut artifacts_by_source = {
         let mut statement =
@@ -146,7 +140,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
         return Ok(true);
     }
     let mut all_artifacts = Vec::new();
-    for source in &sources {
+    for (source, _) in &sources {
         let expected = &manifest.sources[&source.id];
         let artifacts = artifacts_by_source.remove(&source.id).unwrap_or_default();
         if expected.count != artifacts.len()
@@ -171,7 +165,7 @@ pub fn rebuild_candidate_with_progress(
     generation: &str,
     task_id: &str,
     mut check: impl FnMut() -> Result<()>,
-    mut open_entry: impl FnMut(&StoredMemory) -> Result<MemoryEntry>,
+    mut open_entry: impl FnMut(&StoredMemory) -> Result<(MemoryEntry, Option<String>)>,
     mut prepare_entry: impl FnMut(&MemoryEntry) -> Result<core_sdk::Prepared>,
     mut commit: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     mut progress: impl FnMut(usize, Option<usize>) -> Result<()>,
@@ -183,7 +177,7 @@ pub fn rebuild_candidate_with_progress(
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
+    let sources = store.diary_index_entries()?;
     let mut commit_checkpoint = |action: &mut dyn FnMut() -> Result<()>| {
         commit(&mut || checkpoint(store, task_id, generation, &mut *action))
     };
@@ -199,7 +193,7 @@ pub fn rebuild_candidate_with_progress(
     progress(0, initial_total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
-    for source in sources {
+    for (source, revision_token) in sources {
         check()?;
         live_sources.insert(source.id.clone());
         let recorded: Option<String> = db
@@ -220,7 +214,7 @@ pub fn rebuild_candidate_with_progress(
             })?;
             rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
         };
-        let current_version = version(&source);
+        let current_version = revision_token.unwrap_or_else(|| version(&source));
         if let Some(expected) = manifest.sources.get(&source.id) {
             if recorded.as_ref() == Some(&expected.source)
                 && current_version == expected.source
@@ -246,8 +240,13 @@ pub fn rebuild_candidate_with_progress(
             }
         }
         check()?;
-        let entry =
+        let (entry, token) =
             open_entry(&source).with_context(|| format!("cannot decode diary {}", source.id))?;
+        let check_source = || -> Result<()> {
+            anyhow::ensure!(token.as_ref().is_none_or(|value| value == &current_version)
+                && store.diary_index_source(&source.id)? == token, "diary source changed while indexing; retry");
+            Ok(())
+        };
         let fragments = split(&entry, &current_version);
         let mut live = HashSet::new();
         let mut changed = recorded.as_deref() != Some(current_version.as_str());
@@ -270,6 +269,7 @@ pub fn rebuild_candidate_with_progress(
                     "candidate diary artifact is not ready"
                 );
                 commit_checkpoint(&mut || {
+                    check_source()?;
                     db.execute(
                         "INSERT OR REPLACE INTO diary_artifacts(id,source_id,generation,artifact) VALUES(?1,?2,?3,?4)",
                         params![fragment.index_id, source.id, generation, prepared.artifact],
@@ -297,6 +297,7 @@ pub fn rebuild_candidate_with_progress(
         {
             manifest.sources.insert(source.id.clone(), expected);
             commit_checkpoint(&mut || {
+                check_source()?;
                 let tx = db.transaction()?;
                 for &id in &stale_artifacts {
                     tx.execute("DELETE FROM diary_artifacts WHERE id=?1", [id])?;

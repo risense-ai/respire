@@ -56,7 +56,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     let opened = Cell::new(0);
     let open = |row: &StoredMemory| {
         opened.set(opened.get() + 1);
-        MemoryEngine::open(&keys, row)
+        store.index_input(row, |row| MemoryEngine::open(&keys, row))
     };
     let incumbent_paths = [cache_path(), candidate_cache_path(&active.generation)?];
     for path in &incumbent_paths {
@@ -289,7 +289,7 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
             || Ok(()),
             |row| {
                 opened += 1;
-                MemoryEngine::open(&keys, row)
+                store.index_input(row, |row| MemoryEngine::open(&keys, row))
             },
             |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
             |action| action(),
@@ -355,7 +355,7 @@ fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
                 Ok(())
             },
             |row| {
-                let entry = MemoryEngine::open(&keys, row)?;
+                let entry = store.index_input(row, |row| MemoryEngine::open(&keys, row))?;
                 decoded.set(decoded.get() + 1);
                 Ok(entry)
             },
@@ -413,7 +413,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         generation,
         task_id,
         || Ok(()),
-        |row| MemoryEngine::open(&keys, row),
+        |row| store.index_input(row, |row| MemoryEngine::open(&keys, row)),
         |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
         |action| {
             commits += 1;
@@ -475,7 +475,7 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
             },
             |row| {
                 opened += 1;
-                MemoryEngine::open(&keys, row)
+                store.index_input(row, |row| MemoryEngine::open(&keys, row))
             },
             |entry| {
                 prepared.push(entry.id.clone());

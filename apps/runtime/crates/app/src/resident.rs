@@ -77,7 +77,8 @@ pub fn recall_catalog(keys: &SessionKeys, store: &LocalStore)
     -> Result<(Arc<Vec<StoredMemory>>, usize, Arc<respire_core_sdk::ResidentLease>)> {
     let mut hash = Sha256::new();
     hash.update(store.library_identity()?.as_bytes());
-    hash.update(store.active_generation_key()?.as_bytes());
+    let generation = store.active_generation_key()?;
+    hash.update(generation.as_bytes());
     hash.update(keys.urk);
     let identity = hash.finalize().to_vec();
     let revision = store.retrieval_revision()?;
@@ -98,7 +99,8 @@ pub fn recall_catalog(keys: &SessionKeys, store: &LocalStore)
     let (revision, mut delta, removed) = store.retrieval_delta(matching.map(|cache| cache.revision))?;
     let mut snapshots = Vec::with_capacity(delta.len());
     for memory in &mut delta {
-        let entry = MemoryEngine::open(keys, memory).context("decrypt changed resident entry")?;
+        let (entry, _) = store.index_input(memory, |row| MemoryEngine::open(keys, row))
+            .context("read changed resident entry")?;
         snapshots.push(respire_core_sdk::Snapshot::new(memory, Some(entry)));
         // Catalog metadata suffices after Core has received the authorized body.
         // Clear would retain the encrypted-body allocation in the long-lived cache.
@@ -106,8 +108,12 @@ pub fn recall_catalog(keys: &SessionKeys, store: &LocalStore)
         memory.nonce = String::new();
         memory.embedding_enc = String::new();
     }
+    // Plaintext bodies are read after the delta snapshot. Reject a mixed view before Core sees it.
+    let model = store.retrieval_model()?;
+    anyhow::ensure!(store.retrieval_revision()? == revision && store.active_generation_key()? == generation,
+        "resident sources changed during refresh");
     let lease = respire_core_sdk::ResidentLease::publish(uuid::Uuid::new_v4().to_string(),
-        matching.map(|cache| cache.lease.as_ref()), &store.retrieval_model()?, &snapshots, &removed)?;
+        matching.map(|cache| cache.lease.as_ref()), &model, &snapshots, &removed)?;
     drop(snapshots);
     let changed: HashSet<&str> = delta.iter().map(|memory| memory.id.as_str()).collect();
     let removed: HashSet<&str> = removed.iter().map(String::as_str).collect();

@@ -136,6 +136,48 @@ fn candidate_cancellation_retains_completed_checkpoints_and_retries_only_missing
 }
 
 #[test]
+fn plaintext_rebuild_rejects_a_late_worker_and_reuses_the_cold_index() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let path = temporary.path().join("plaintext.db");
+    let store = LocalStore::open_plaintext(&path)?;
+    let writer = LocalStore::open_plaintext(&path)?;
+    let stamp = "2026-11-21T00:00:00Z";
+    let keys = SessionKeys::from_urk([9; 32])?;
+    let mut entry = MemoryEngine::open(&keys, &source(&keys, "tail", stamp)?)?;
+    entry.content = "x".repeat(501);
+    store.put_entry(&entry, "owner", stamp, false, None)?;
+    let target = profile("fixture-target", "r1")?;
+    let embedder = fixture(&target);
+    assert!(store.rebuild_plaintext_index_with_progress(&embedder, |_, _| Ok(())).is_err());
+    let fallback = fixture(&profile("m3", "legacy")?);
+    assert_eq!(store.rebuild_plaintext_index_with_progress(&fallback, |_, _| Ok(()))?, 1);
+    store.meta_set(profiles::ACTIVE_SELECTION_KEY, &serde_json::to_string(&target)?)?;
+    let generation = store.active_generation_key()?;
+    let mut edited = false;
+    let result = store.rebuild_plaintext_index_with_progress(&embedder, |_, _| {
+        if !edited && embedder.calls.load(Ordering::Relaxed) == 1 {
+            entry.content.push_str("changed tail");
+            writer.put_entry(&entry, "owner", stamp, false, Some(1))?;
+            assert!(writer.set_artifact("tail", &[9], "v:2")?);
+            edited = true;
+        }
+        Ok(())
+    });
+    assert!(edited);
+    assert!(result.unwrap_err().is::<IndexSourceChanged>());
+    assert_eq!(store.active_indexed_memory_exact("tail", &generation)?.context("tail entry missing")?.local_artifact, [9]);
+    assert_eq!(store.rebuild_plaintext_index_with_progress(&embedder, |_, _| Ok(()))?, 1);
+    assert_eq!(store.rebuild_plaintext_index_with_progress(&embedder, |_, _| Ok(()))?, 1);
+    drop(writer);
+    drop(store);
+    let reopened = LocalStore::open_plaintext(&path)?;
+    assert_eq!(reopened.build_candidate_index_with_progress(&keys, &embedder, &target, |_, _| Ok(()))?, 0);
+    assert_eq!(embedder.calls.load(Ordering::Relaxed), 3);
+    assert_eq!(reopened.pending_candidate_counts(&generation)?, (1, 1));
+    Ok(())
+}
+
+#[test]
 fn candidate_checkpoint_cannot_publish_over_replaced_source() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("db.sqlite");

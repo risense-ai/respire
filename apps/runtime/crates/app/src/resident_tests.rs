@@ -20,9 +20,59 @@ fn legacy_embedding(keys: &SessionKeys, value: f32) -> Result<String> {
 }
 
 fn recall(lease: &respire_core_sdk::ResidentLease) -> Result<Vec<MemoryEntry>> {
+    recall_at(lease, 5)
+}
+
+fn recall_at(lease: &respire_core_sdk::ResidentLease, k: usize) -> Result<Vec<MemoryEntry>> {
     let _scope = lease.enter();
     let provider = respire_core_sdk::bge::BgeEmbedder::load_model("m3")?;
-    respire_core_sdk::query(&provider, &[], &MemoryQuery::new("resident regression keyword").limit(5), "plain")
+    respire_core_sdk::query(&provider, &[], &MemoryQuery::new("resident regression keyword").limit(k), "plain")
+}
+
+#[test]
+fn plaintext_resident_tail_changes_survive_delete_restore_and_cold_recall() -> Result<()> {
+    let _guard = crate::test_lock::guard();
+    clear()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("resident.db");
+    let store = LocalStore::open_plaintext(&path)?;
+    let keys = SessionKeys::from_urk([7; 32])?;
+    let stamp = "2026-10-10T00:00:00Z";
+    let mut entry = MemoryEngine::open(&keys, &seal_pending(&keys, "one", "same", stamp)?)?;
+    for id in ["one", "two"] {
+        entry.id = id.into();
+        store.put_entry(&entry, "test", stamp, false, None)?;
+    }
+    let (_, _, first) = recall_catalog(&keys, &store)?;
+    let original = recall(&first)?;
+    assert_eq!(original.len(), 2);
+    let ordered_ids = |lease: &respire_core_sdk::ResidentLease, k| -> Result<Vec<String>> {
+        Ok(recall_at(lease, k)?.into_iter().map(|entry| entry.id).collect())
+    };
+    let tied_ids = ordered_ids(&first, 10)?;
+    assert_eq!(ordered_ids(&first, 1)?, tied_ids[..1]);
+    entry.content.push_str(" new tail");
+    store.put_entry(&entry, "test", stamp, false, Some(1))?;
+    let (_, _, refreshed) = recall_catalog(&keys, &store)?;
+    let changed = recall(&refreshed)?;
+    assert_eq!(changed.iter().find(|e| e.id == "two").context("edited entry missing")?.content, entry.content);
+    assert_eq!(recall(&first)?.iter().find(|e| e.id == "two").context("original entry missing")?.content, original[0].content);
+    store.put_entry(&entry, "test", stamp, true, Some(2))?;
+    let (_, _, removed) = recall_catalog(&keys, &store)?;
+    assert_eq!(recall(&removed)?.len(), 1);
+    store.put_entry(&entry, "test", stamp, false, Some(3))?;
+    let (_, _, restored) = recall_catalog(&keys, &store)?;
+    let expected = recall(&restored)?;
+    assert_eq!(expected.len(), 2);
+    clear()?;
+    drop(store);
+    let reopened = LocalStore::open_plaintext(&path)?;
+    let (_, _, cold) = recall_catalog(&keys, &reopened)?;
+    assert_eq!(serde_json::to_value(recall(&cold)?)?, serde_json::to_value(expected)?);
+    for k in [1, 10] {
+        assert_eq!(ordered_ids(&cold, k)?, ordered_ids(&restored, k)?);
+    }
+    clear()
 }
 
 #[test]

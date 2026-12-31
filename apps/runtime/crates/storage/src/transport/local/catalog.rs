@@ -7,10 +7,14 @@ use rusqlite::{Row, Statement};
 use super::LocalStore;
 use crate::memory::model::StoredMemory;
 
-pub(super) const MEMORY_SELECT: &str = "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
+macro_rules! memory_columns {
+    () => { "id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
     kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-    memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
-    FROM memories";
+    memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')" };
+}
+
+pub(super) const MEMORY_COLUMNS: &str = memory_columns!();
+pub(super) const MEMORY_SELECT: &str = concat!("SELECT ", memory_columns!(), " FROM memories");
 
 pub(super) fn entry_fields() -> impl Iterator<Item = (&'static str, &'static str, bool)> {
     ["id", "title", "content", "computer", "project", "created_at", "emotion",

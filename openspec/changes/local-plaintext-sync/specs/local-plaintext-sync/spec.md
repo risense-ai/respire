@@ -11,6 +11,17 @@ Runtime SHALL store the complete working entry in structured SQLite fields and a
 - **WHEN** the outbox insert fails during an edit
 - **THEN** both the edit and its captured version roll back
 
+### Requirement: Rebuild retrieval after conversion
+Runtime SHALL rebuild derived retrieval data from complete plaintext with the selected model on each converted root, child or restored copy. It SHALL verify coverage and recall before publication.
+
+#### Scenario: Rebuild cannot finish
+- **WHEN** the model is unavailable or a rebuild is interrupted
+- **THEN** the original and backup remain recoverable, no incomplete result is published and retry can finish the rebuild
+
+#### Scenario: A later edit races an earlier worker
+- **WHEN** only the Unicode tail after character 500 changes at the same timestamp and an old worker finishes late
+- **THEN** the local version prevents stale publication, incremental recall uses the new entry and a clean restart reuses the verified index without another full rebuild
+
 ### Requirement: Existing encrypted sync contract
 The client SHALL seal outgoing business content before transmission and use existing V1 and V2 formats, APIs and server behavior with zero cloud changes. It SHALL preserve inbound history, version identity and existing conflict semantics.
 

@@ -333,10 +333,12 @@ impl MemoryTransport for LocalStore {
     }
 
     fn all(&self, include_deleted: bool) -> Result<Vec<StoredMemory>> {
+        let snapshot = self.connection.is_autocommit().then(|| self.connection.unchecked_transaction()).transpose()?;
         let mut statement = self.catalog_statement(include_deleted)?;
         let rows = statement.query_map([], Self::row_to_memory)?;
         let mut out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         self.attach_retrieval_index(&mut out)?;
+        if let Some(snapshot) = snapshot { snapshot.commit()?; }
         Ok(out)
     }
 
