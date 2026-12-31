@@ -161,6 +161,18 @@ fn frozen_v2_images_keep_original_queue_versions() -> Result<()> {
             let before = std::fs::read(&blocked)?;
             assert!(LocalStore::upgrade_plaintext_snapshot(&blocked, &keys).is_err());
             assert_eq!(std::fs::read(&blocked)?, before); // The preceding memories ALTER also rolls back.
+
+            let many = directory.path().join("many.db");
+            std::fs::write(&many, &image)?;
+            Connection::open(&many)?.execute_batch("
+                WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<513)
+                INSERT INTO sync_outbox(seq,op_id,id,user,ciphertext,nonce,updated_at,deleted,entry,extras)
+                SELECT -2*n,'copy-'||n,id,user,'','',updated_at,1,entry,extras
+                FROM batch JOIN sync_outbox ON seq=3")?;
+            LocalStore::upgrade_plaintext_snapshot(&many, &keys)?;
+            let ambiguous: i64 = Connection::open(&many)?.query_row(
+                "SELECT count(*) FROM sync_outbox WHERE seq<0 AND local_purged IS NULL", [], |row| row.get(0))?;
+            assert_eq!(ambiguous, 513);
         }
         for open in [LocalStore::open_plaintext, LocalStore::open_existing, LocalStore::open_read_only] {
             assert!(open(&path).is_err());

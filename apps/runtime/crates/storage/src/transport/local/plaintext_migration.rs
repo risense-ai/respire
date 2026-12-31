@@ -151,10 +151,10 @@ fn classify_queued_clearing(db: &Connection, legacy_wire: bool) -> Result<()> {
     }).collect::<Vec<_>>().join(",");
     let raw: String = db.query_row(&format!("SELECT json_object({fields})"), [], |row| row.get(0))?;
     let expected: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&raw)?;
-    let mut statement = db.prepare("SELECT seq,entry,extras FROM sync_outbox WHERE deleted=1
-        AND (entry IS NOT NULL OR (ciphertext='' AND nonce=''))")?;
-    for row in statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)))? {
-        let (seq, entry, extras) = row?;
+    let classify = |row: &rusqlite::Row<'_>| {
+        let seq: i64 = row.get(0)?;
+        let entry: Option<String> = row.get(1)?;
+        let extras: Option<String> = row.get(2)?;
         let state = match entry {
             None => legacy_wire.then_some(true), // Legacy wire has an explicit purge; a missing v2 snapshot is unknown.
             Some(raw) => {
@@ -168,7 +168,19 @@ fn classify_queued_clearing(db: &Connection, legacy_wire: bool) -> Result<()> {
                 retained.then_some(false)
             }
         };
-        db.execute("UPDATE sync_outbox SET local_purged=?2 WHERE seq=?1", params![seq,state])?;
+        Ok((seq, state))
+    };
+    // Finish each SQLite scan before writing to the same table. Buffer only flags.
+    let mut scan = db.prepare("SELECT seq,entry,extras FROM sync_outbox WHERE seq>=?1 AND deleted=1
+        AND (entry IS NOT NULL OR (ciphertext='' AND nonce='')) ORDER BY seq LIMIT 256")?;
+    let mut update = db.prepare("UPDATE sync_outbox SET local_purged=?2 WHERE seq=?1")?;
+    let mut next = Some(i64::MIN);
+    while let Some(first) = next {
+        let batch = scan.query_map([first], classify)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        next = batch.last().and_then(|(seq, _)| seq.checked_add(1));
+        for (seq, state) in batch {
+            update.execute(params![seq, state])?;
+        }
     }
     Ok(())
 }
