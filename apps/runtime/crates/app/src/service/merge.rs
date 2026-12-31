@@ -175,31 +175,7 @@ pub fn merge_entries_with_metadata_revision<E: Embedder>(
             Some(revision.to_owned())
         } else { None };
         let replacement = MemoryEngine::seal(keys, embedder, entry, &entry.user)?;
-        for (row, parent) in moves {
-            let moved =
-                MemoryEngine::reseal_parent(keys, row, &parent, &store.edit_stamp(&row.id)?)?;
-            if !store.put(&moved)? {
-                bail!("merge child changed during write: {}", row.id);
-            }
-        }
-        if !store.put(&replacement)? {
-            bail!("merge replacement was not written: {}", entry.id);
-        }
-        // Read after parent edits so relation resealing cannot revert a reparent.
-        for row in store.all(false)?.iter().filter(|r| r.id != entry.id && !selected.contains(&r.id)) {
-            let current = MemoryEngine::open(keys,row)?;
-            if selected.contains(&current.supersedes) || selected.contains(&current.superseded_by)
-                || current.see_also.iter().any(|id| selected.contains(id)) {
-                let updated = MemoryEngine::reseal_edges(keys,row,&store.edit_stamp(&row.id)?,|p| {
-                    if selected.contains(&p.supersedes) { p.supersedes = entry.id.clone(); }
-                    if selected.contains(&p.superseded_by) { p.superseded_by = entry.id.clone(); }
-                    p.see_also = p.see_also.iter().map(|id| if selected.contains(id) { entry.id.clone() } else { id.clone() })
-                        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-                    p.modified_by = super::device_tag();
-                })?;
-                anyhow::ensure!(store.put(&updated)?, "merge association was not saved");
-            }
-        }
+        write_merge_replacement(keys, store, &replacement, moves, &selected)?;
         for id in &resolved {
             if !store.forget(id)? {
                 bail!("merge source was not deleted: {id}");
@@ -207,6 +183,42 @@ pub fn merge_entries_with_metadata_revision<E: Embedder>(
         }
         Ok((resolved, record_revision))
     })
+}
+
+/// Apply the prepared replacement inside the caller's merge transaction.
+pub fn write_merge_replacement(
+    keys: &SessionKeys,
+    store: &LocalStore,
+    replacement: &StoredMemory,
+    moves: Vec<(&StoredMemory, String)>,
+    selected: &HashSet<String>,
+) -> Result<()> {
+    for (row, parent) in moves {
+        let moved =
+            MemoryEngine::reseal_parent(keys, row, &parent, &store.edit_stamp(&row.id)?)?;
+        if !store.put(&moved)? {
+            bail!("merge child changed during write: {}", row.id);
+        }
+    }
+    if !store.put(replacement)? {
+        bail!("merge replacement was not written: {}", replacement.id);
+    }
+    // Read after parent edits so relation resealing cannot revert a reparent.
+    for row in store.all(false)?.iter().filter(|r| r.id != replacement.id && !selected.contains(&r.id)) {
+        let current = MemoryEngine::open(keys, row)?;
+        if selected.contains(&current.supersedes) || selected.contains(&current.superseded_by)
+            || current.see_also.iter().any(|id| selected.contains(id)) {
+            let updated = MemoryEngine::reseal_edges(keys, row, &store.edit_stamp(&row.id)?, |p| {
+                if selected.contains(&p.supersedes) { p.supersedes = replacement.id.clone(); }
+                if selected.contains(&p.superseded_by) { p.superseded_by = replacement.id.clone(); }
+                p.see_also = p.see_also.iter().map(|id| if selected.contains(id) { replacement.id.clone() } else { id.clone() })
+                    .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                p.modified_by = super::device_tag();
+            })?;
+            anyhow::ensure!(store.put(&updated)?, "merge association was not saved");
+        }
+    }
+    Ok(())
 }
 
 struct SurvivingParents<'a> {

@@ -96,6 +96,10 @@
                         ("other", "p"),
                     ],
                 )?;
+                let mut linked = entry("leaf", "c");
+                linked.see_also = vec!["a".into(), "b".into()];
+                linked.updated_at = store.edit_stamp(&linked.id)?;
+                assert!(store.put(&MemoryEngine::seal(&keys, &HashingEmbedder::default(), &linked, &linked.user)?)?);
                 let before = store.all(false)?;
                 let old_leaf = before
                     .iter()
@@ -121,7 +125,10 @@
                     .ok_or_else(|| anyhow!("lost leaf"))?;
                 assert_eq!(leaf.local_parent_id, parent);
                 assert_eq!(leaf.local_artifact, old_leaf.local_artifact);
-                assert_eq!(MemoryEngine::open(&keys, leaf)?.content, "memory leaf");
+                let decoded = MemoryEngine::open(&keys, leaf)?;
+                assert_eq!(decoded.content, "memory leaf");
+                assert_eq!(decoded.parent_id, parent);
+                assert_eq!(decoded.see_also, ["merged"]);
                 let old_other = before
                     .iter()
                     .find(|r| r.id == "other")
