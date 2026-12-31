@@ -17,7 +17,7 @@ pub fn open_store_with_profile() -> Result<(PathBuf, LocalStore)> {
     let store = if RUNTIME_PROFILE.get().is_some() {
         LocalStore::open_existing(&db)
     } else {
-        open_or_initialize_models(&db)
+        LocalStore::open_with_model_default(&db, initial_model)
     }?;
     respire_core_sdk::profiles::set_active(store.active_selection()?);
     crate::embedding::install_transport()?;
@@ -28,10 +28,11 @@ pub fn open_store_with_profile() -> Result<(PathBuf, LocalStore)> {
 pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalStore,Option<String>)> {
     let root=data_dir();check_runtime_profile(&root)?;
     anyhow::ensure!(ownership.protects(&root)?,"runtime bootstrap requires matching library ownership");
+    // A child lock alone does not authenticate the device-space owner receipt.
+    ensure!(!root.canonicalize()?.iter().any(|part| part.eq_ignore_ascii_case(std::ffi::OsStr::new(".respire-local-spaces-v1"))),
+        "device spaces require their verified owner and lease");
     let expected=crate::snapshot::runtime_bootstrap_target(&root)?;
-    respire_core_sdk::set_index_root(&root)?;
-    let store=open_or_initialize_models(&database_path(&root)?)?;
-    store.clear_pending_selection(None)?;
+    let store = LocalStore::open_runtime(&database_path(&root)?, initial_model)?;
     if let Some(id)=expected.as_ref() {
         store.verify_sqlite_integrity()?;
         anyhow::ensure!(store.snapshot_quarantine_id()?.as_ref()==Some(id),"opened library does not match the restored snapshot transaction");
@@ -39,6 +40,43 @@ pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalSto
     respire_core_sdk::profiles::set_active(store.active_selection()?);
     crate::embedding::install_transport()?;
     Ok((store,expected))
+}
+
+#[test]
+fn locked_runtime_reopens_v3_offline_without_rewriting() -> Result<()> {
+    use crate::lock::LibraryLock;
+    let isolated = crate::test_lock::Isolate::new()?;
+    let root = isolated.path().canonicalize()?;
+    let db = database_path(&root)?;
+    let entry: MemoryEntry = serde_json::from_value(serde_json::json!({
+        "id":"offline", "kind":"Context", "tags":[], "title":"offline", "content":"persisted",
+        "user":"author", "computer":"host", "project":"local", "parent_id":"", "emotion":0.0,
+        "created_at":"2026-12-01T00:00:00Z", "updated_at":"2026-12-02T00:00:00Z"
+    }))?;
+    let boundary = {
+        let _held = LibraryLock::try_acquire(&root)?;
+        let store = LocalStore::open_plaintext(&db)?;
+        store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+        store.meta_set("embedding_pending_selection_v1", "null")?;
+        store.outgoing_boundary()?
+    };
+    let before = std::fs::read(&db)?;
+    let held = LibraryLock::try_acquire(&root)?;
+    assert!(held.protects(&root)? && LibraryLock::try_acquire(&root).is_err());
+    let foreign = LibraryLock::try_acquire(&root.join("foreign"))?;
+    assert!(open_runtime_store(&foreign).err().context("foreign lock accepted")?.to_string().contains("matching library ownership"));
+    let (store, quarantine) = open_runtime_store(&held)?;
+    assert!(quarantine.is_none());
+    assert_eq!(store.entry(&entry.id)?.context("missing entry")?.0.content, entry.content);
+    assert!(boundary > 0 && store.outgoing_boundary()? == boundary);
+    drop(store);
+    assert_eq!(std::fs::read(&db)?, before);
+    assert!(!root.join("session.json").try_exists()?);
+    let child = root.join(".respire-local-spaces-v1").join(uuid::Uuid::new_v4().simple().to_string());
+    let child_lock = LibraryLock::try_acquire(&child)?;
+    set_data_dir(child.to_str().context("invalid child path")?)?;
+    assert!(open_runtime_store(&child_lock).err().context("child accepted as root")?.to_string().contains("verified owner"));
+    Ok(())
 }
 
 /// Initialize the runtime's owned library after normal service is restored.
@@ -50,18 +88,16 @@ pub fn initialize_runtime_store() -> Result<LocalStore> {
     crate::snapshot::ensure_no_incomplete_restore(&root)?;
     check_runtime_profile(&root)?;
     respire_core_sdk::set_index_root(&root)?;
-    let store = open_or_initialize_models(&database_path(&root)?)?;
+    let store = LocalStore::open_with_model_default(&database_path(&root)?, initial_model)?;
     store.clear_pending_selection(None)?;
     Ok(store)
 }
 
-fn open_or_initialize_models(path: &Path) -> Result<LocalStore> {
-    LocalStore::open_with_model_default(path, || {
-        if respire_core_sdk::onnx::has_legacy_settings()? { return Ok(None); }
-        let mut selection = crate::embedding::default_selection()?;
-        selection.generation = respire_core_sdk::profiles::generation_key_for_profile(&selection)?;
-        Ok(Some(selection))
-    })
+fn initial_model() -> Result<Option<respire_core_sdk::profiles::Selection>> {
+    if respire_core_sdk::onnx::has_legacy_settings()? { return Ok(None); }
+    let mut selection = crate::embedding::default_selection()?;
+    selection.generation = respire_core_sdk::profiles::generation_key_for_profile(&selection)?;
+    Ok(Some(selection))
 }
 
 /// New libraries use rsrs.db; opening an existing library never renames it.

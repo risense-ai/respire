@@ -23,6 +23,7 @@ pub use catalog::ActiveTreeCatalog;
 mod feedback;
 pub use feedback::{FeedbackCounts, QueryFeedbackInputError};
 mod schema_version;
+use startup_schema::Startup;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod migration_backup;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -147,19 +148,18 @@ impl LocalStore {
         Self::open_with_model_default(path, || Ok(None))
     }
 
-    /// Explicit new-format library entry point. Legacy conversion is separate;
-    /// ordinary product startup keeps its encrypted writer until sync is ready.
+    /// Explicit plaintext creation. Legacy conversion is separate.
     pub fn open_plaintext(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-            respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
-        }
-        let mut store = Self {
-            connection: startup_schema::open_format(path, || Ok(None), true)?,
-            plaintext: true,
-        };
-        status_snapshot::observe(&mut store.connection);
-        invalidate_status_snapshot();
+        Self::startup(path, || Ok(None), Startup::Plaintext)
+    }
+
+    /// The caller holds the selected profile lock. Existing v3 needs validation only.
+    pub fn open_runtime(
+        path: &Path,
+        initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
+    ) -> Result<Self> {
+        let store = Self::startup(path, initial_model, Startup::Runtime)?;
+        if !store.plaintext { store.clear_pending_selection(None)?; }
         Ok(store)
     }
 
@@ -167,15 +167,23 @@ impl LocalStore {
         path: &Path,
         initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
     ) -> Result<Self> {
+        Self::startup(path, initial_model, Startup::Legacy)
+    }
+
+    fn startup(
+        path: &Path,
+        initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
+        startup: Startup,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create data dir: {}", parent.display()))?;
             respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
         }
-        let mut store = Self { connection: startup_schema::open(path, initial_model)?, plaintext: false };
+        let mut store = startup_schema::open(path, initial_model, startup)?;
         status_snapshot::observe(&mut store.connection);
         invalidate_status_snapshot();
-        store.maintain_sync_storage()?;
+        if !store.plaintext { store.maintain_sync_storage()?; }
         Ok(store)
     }
 
@@ -196,23 +204,22 @@ impl LocalStore {
                 respire_core_sdk::set_index_root(&std::fs::canonicalize(parent)?)?;
             }
         }
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        if budget.is_some() {
-            flags |= OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut connection = Connection::open_with_flags(path, flags)
         .with_context(|| {
             format!("failed to open initialized local memory db: {}", path.display())
         })?;
-        schema_version::require_legacy_writer(&connection)?;
+        connection.busy_timeout(budget.unwrap_or(std::time::Duration::from_secs(30)))?;
+        let plaintext = schema_version::initialized_plaintext(&connection)?;
         witness::register_witness_functions(&connection)?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
-        connection.busy_timeout(budget.unwrap_or(std::time::Duration::from_secs(30)))?;
+        if plaintext { entries::validate_plaintext_schema(&connection)?; }
         connection
             .prepare("SELECT seq, op_id, state FROM sync_outbox LIMIT 0")
             .context("runtime library schema is not initialized")?;
         status_snapshot::observe(&mut connection);
-        Ok(Self { connection, plaintext: false })
+        Ok(Self { connection, plaintext })
     }
 
     /// Benchmark an initialized library without migrations or database writes.

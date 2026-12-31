@@ -125,18 +125,18 @@ pub(super) fn requires_repair(db: &Connection) -> Result<bool> {
     Ok(false)
 }
 
+pub(super) enum Startup {
+    Legacy,
+    Runtime,
+    Plaintext,
+}
+
 pub(super) fn open(
     path: &Path,
     initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
-) -> Result<Connection> {
-    open_format(path, initial_model, false)
-}
-
-pub(super) fn open_format(
-    path: &Path,
-    initial_model: impl FnOnce() -> Result<Option<respire_core_sdk::profiles::Selection>>,
-    create_plaintext: bool,
-) -> Result<Connection> {
+    startup: Startup,
+) -> Result<LocalStore> {
+    let create_plaintext = matches!(startup, Startup::Plaintext);
     let mut db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -145,7 +145,7 @@ pub(super) fn open_format(
     )
     .with_context(|| format!("failed to open local memory db: {}", path.display()))?;
     schema_version::initialized_plaintext(&db)?;
-    if !create_plaintext { schema_version::require_legacy_writer(&db)?; }
+    if matches!(startup, Startup::Legacy) { schema_version::require_legacy_writer(&db)?; }
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
     witness::register_witness_functions(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -158,8 +158,8 @@ pub(super) fn open_format(
     if old == schema_version::PLAINTEXT {
         super::entries::validate_plaintext_schema(&tx)?;
         tx.commit()?;
-        db.execute_batch("PRAGMA journal_mode=WAL;")?;
-        return Ok(db);
+        if create_plaintext { db.execute_batch("PRAGMA journal_mode=WAL;")?; }
+        return Ok(LocalStore { connection: db, plaintext: true });
     }
     schema::validate_existing_memory_schema(&tx)?;
     if old < schema_version::CURRENT || !existing || requires_repair(&tx)? {
@@ -209,7 +209,7 @@ pub(super) fn open_format(
     }
     tx.commit()?;
     db.execute_batch("PRAGMA journal_mode=WAL;")?;
-    Ok(db)
+    Ok(LocalStore { connection: db, plaintext: create_plaintext })
 }
 
 // The caller has custody of an authenticated detached file. No live-library

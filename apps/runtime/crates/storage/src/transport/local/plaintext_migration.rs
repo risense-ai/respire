@@ -6,13 +6,43 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use std::path::Path;
 
 impl LocalStore {
+    /// Older writers must never receive a plaintext image, including transitional v2.
+    pub fn plaintext_restore_target(live: &Connection, staged: &Path) -> Result<bool> {
+        if schema_version::initialized_plaintext(live)? { return Ok(true); }
+        let source = Connection::open_with_flags(staged,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        schema_version::require_legacy_writer(&source)?;
+        Ok(false)
+    }
+
+    pub const PLAINTEXT_VERSION: i64 = schema_version::PLAINTEXT;
+
     /// The caller owns the detached copy and authenticates its original image.
     /// This never opens or creates a live library, reseals history, or publishes files.
-    pub fn upgrade_plaintext_snapshot(path: &Path, keys: &SessionKeys) -> Result<()> {
+    /// Retain the verified connection without selecting the staging directory as a Core root.
+    pub fn upgrade_plaintext_snapshot(path: &Path, keys: &SessionKeys) -> Result<Self> {
         let mut db = Connection::open_with_flags(path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        let version = schema_version::require_supported(&db)?;
-        witness::register_witness_functions(&db)?;
+        Self::convert_snapshot(&mut db, keys)?;
+        Ok(Self { connection: db, plaintext: true })
+    }
+
+    /// Restore the destination's model policy before any staged content reaches Core.
+    pub fn restore_index_selection(&self, selection: Option<&respire_core_sdk::profiles::Selection>) -> Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        if let Some(selection) = selection {
+            super::retrieval::write_active_selection(&tx, selection, &serde_json::to_string(selection)?)?;
+        } else {
+            tx.execute("DELETE FROM meta WHERE key IN (?1,'retrieval_model','embedding_pending_selection_v1','embedding_pending_task_v1')",
+                [respire_core_sdk::profiles::ACTIVE_SELECTION_KEY])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn convert_snapshot(db: &mut Connection, keys: &SessionKeys) -> Result<()> {
+        let version = schema_version::require_supported(db)?;
+        witness::register_witness_functions(db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if version == schema_version::PLAINTEXT {

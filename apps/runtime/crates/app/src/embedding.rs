@@ -41,7 +41,6 @@ fn registry_path() -> PathBuf {
 }
 
 pub fn saved_selection() -> Result<Option<Selection>> {
-    use rusqlite::OptionalExtension;
     let path = crate::service::database_path(&crate::service::data_dir())?;
     if !path.is_file() {
         return Ok(None);
@@ -50,6 +49,11 @@ pub fn saved_selection() -> Result<Option<Selection>> {
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    selection_from(&connection)
+}
+
+pub(crate) fn selection_from(connection: &rusqlite::Connection) -> Result<Option<Selection>> {
+    use rusqlite::OptionalExtension;
     let saved: Option<String> = connection
         .query_row(
             "SELECT value FROM meta WHERE key=?1",

@@ -139,6 +139,11 @@ where
     T: Send + 'static,
     F: for<'a> FnOnce(&RecallContext<'a>) -> V1Result<T> + Send + 'static,
 {
+    submit_inference(scope, Access::Read, run).await
+}
+
+pub(super) async fn submit_inference<T: Send + 'static>(scope: RestScope, access: Access,
+    run: impl FnOnce(&RecallContext<'_>) -> V1Result<T> + Send + 'static) -> V1Result<T> {
     let started = Instant::now();
     let _queued = RECALL_QUEUE
         .try_acquire()
@@ -161,7 +166,7 @@ where
     .map_err(|_| transport::unavailable().with_phase_since("queue_timeout", started))?
     .map_err(|_| transport::unavailable())?;
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let prepared = rest_dispatch::submit_with_wait(scope.clone(), Access::Read, remaining, move |ctx| {
+    let prepared = rest_dispatch::submit_with_wait(scope.clone(), access, remaining, move |ctx| {
         let _owner_permit = owner_permit;
         let in_flight = crate::rpc_serve::V1RecallInFlightGuard::try_start()
             .map_err(|_| transport::unavailable())?

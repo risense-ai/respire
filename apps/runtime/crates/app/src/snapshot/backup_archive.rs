@@ -383,16 +383,17 @@ pub(crate) fn seal_database_header(
     encode_header(keys, account, &manifest)
 }
 
-pub(crate) fn restore_verified_stage(
+pub(crate) fn prepare_verified_stage(
     keys: &crate::SessionKeys,
     account: &str,
     live_db: &Path,
     staged: &Path,
     manifest: &Manifest,
     store: &crate::transport::local::LocalStore,
-) -> Result<crate::transport::local::RestoreOutcome> {
+) -> Result<impl FnOnce(&crate::transport::local::LocalStore) -> Result<crate::transport::local::RestoreOutcome> + 'static> {
     let canonical = live_db.canonicalize()?;
     ensure!(canonical == live_db && store.backup_target()? == canonical, "restore target mismatch");
+    let revision = store.memory_revision()?;
     let target_text = canonical.to_str().context("restore target must be UTF-8")?;
     ensure!(
         manifest.source_library == format!("{:x}", Sha256::digest(target_text.as_bytes())),
@@ -408,13 +409,40 @@ pub(crate) fn restore_verified_stage(
     );
     ensure!(super::digest_file(staged)? == manifest.database_sha256, "staged backup digest mismatch");
     ensure!(super::schema_digest(staged)? == manifest.database_schema_sha256, "staged backup schema digest mismatch");
-    // Older envelopes may omit witness fields. Verify a complete checkpoint against the original image.
-    if manifest.witness_head.is_some() && manifest.witness_count.is_some() && manifest.witness_intact.is_some() {
+    // Historical writers omitted the whole checkpoint or emitted all three fields.
+    if manifest.witness_head.is_some() || manifest.witness_count.is_some() || manifest.witness_intact.is_some() {
         super::verify_witness(staged, manifest)?;
     }
     crate::metadata_gate::ensure_restore_allowed(&canonical, staged)?;
     super::verify_key(staged, manifest, keys)?;
     let (entries, version) = super::inventory(staged)?;
     ensure!(entries == manifest.entries && version == manifest.sqlite_user_version, "staged backup inventory mismatch");
-    store.restore_from_verified_stage(staged)
+    let (digest, selection) = if super::prepare_plaintext_restore(&canonical, staged, manifest, keys, None)? {
+        let db = rusqlite::Connection::open_with_flags(staged,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        super::quarantine_restore(&db, &manifest.id, None)?;
+        let selection = crate::embedding::selection_from(&db)?;
+        drop(db);
+        (super::digest_file(staged)?, Some(selection))
+    } else {
+        (manifest.database_sha256.clone(), None)
+    };
+    let staged = staged.to_owned();
+    Ok(move |store: &crate::transport::local::LocalStore| {
+        ensure!(store.backup_target()? == canonical && super::digest_file(&staged)? == digest,
+            "prepared restore changed before publication");
+        crate::metadata_gate::ensure_restore_allowed(&canonical, &staged)?;
+        if let Some(selection) = selection {
+            let db = rusqlite::Connection::open_with_flags(&canonical,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+            let current = crate::embedding::selection_from(&db)?;
+            ensure!(serde_json::to_value(selection)? == serde_json::to_value(current)?, "restore model changed");
+        }
+        ensure!(store.memory_revision()? == revision, "restore target changed during preparation");
+        let mut outcome = store.restore_from_verified_stage(&staged)?;
+        if let Err(error) = crate::resident::clear() {
+            outcome.post_commit_warning.get_or_insert_with(|| format!("{error:#}"));
+        }
+        Ok(outcome)
+    })
 }

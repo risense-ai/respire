@@ -383,9 +383,22 @@ pub(in crate::runtime_http::v1) async fn confirm_local_restore(
     {
         let _ = tokio::task::spawn_blocking(hook).await;
     }
+    let space = selected.clone();
+    let (staged, job, prepared) = super::super::recall_dispatch::submit_inference(
+        owner.clone(), rest_dispatch::Access::Write, move |ctx| ctx.with_memory_store(space, |store, _| {
+            staged.verify_private()?;
+            let prepared = if job.entry().cancelled().unwrap_or(true) {
+                Err(crate::model_progress::OperationStopped::Cancelled.into())
+            } else {
+                ctx.library.prepare_staged_backup(&target, staged.path(), &manifest, store)
+            };
+            Ok((staged, job, prepared))
+        }),
+    ).await?;
     rest_dispatch::submit_backup_restore(owner, move |ctx| {
         reads::with_memory_store(ctx, selected, |store, _| {
-            let outcome = job.commit(true, || {
+            let outcome = prepared.and_then(|publish| job.commit(true, || {
+                anyhow::ensure!(ctx.may_commit(), crate::model_progress::OperationStopped::Cancelled);
                 #[cfg(test)]
                 if let Some(hook) = DURING_RESTORE_COMMIT
                     .get()
@@ -393,17 +406,13 @@ pub(in crate::runtime_http::v1) async fn confirm_local_restore(
                 {
                     hook();
                 }
-                staged
-                    .verify_private()
-                    .map_err(|_| anyhow::anyhow!("staged backup custody verification failed"))?;
-                let outcome = ctx
-                    .library
-                    .restore_staged_backup(&target, staged.path(), &manifest, store)?;
+                staged.verify_private().map_err(|_| anyhow::anyhow!("staged backup custody verification failed"))?;
+                let outcome = publish(store)?;
                 if let Some(warning) = outcome.post_commit_warning {
                     eprintln!("command=backup_import status=post_commit_warning error={warning}");
                 }
                 Ok(())
-            });
+            }));
             drop(staged);
             match outcome {
                 Ok(()) => {

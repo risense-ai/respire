@@ -31,15 +31,15 @@ impl RuntimeLibrary<'_> {
         backup_archive::seal_database_header(self.0, self.1, live_database, stage_path)
     }
 
-    /// Re-verify a staged archive against the active Vault and atomically apply it to `store`.
-    pub fn restore_staged_backup(
+    /// Authenticate and prepare outside the job commit fence. The caller rechecks custody inside it.
+    pub fn prepare_staged_backup(
         &self,
         live_database: &std::path::Path,
         staged: &std::path::Path,
         manifest: &Manifest,
         store: &crate::transport::local::LocalStore,
-    ) -> Result<crate::transport::local::RestoreOutcome> {
-        backup_archive::restore_verified_stage(self.0, self.1, live_database, staged, manifest, store)
+    ) -> Result<impl FnOnce(&crate::transport::local::LocalStore) -> Result<crate::transport::local::RestoreOutcome> + 'static> {
+        backup_archive::prepare_verified_stage(self.0, self.1, live_database, staged, manifest, store)
     }
 }
 

@@ -3,10 +3,23 @@ use std::io::Cursor;
 
 #[test]
 fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()> {
+    restore_legacy_archive(false)
+}
+
+#[test]
+#[ignore = "requires local BGE-M3 via RSRS_M3_DIR"]
+fn titleless_diary_restore_reopens_with_local_bge_recall() -> Result<()> {
+    std::env::var_os("RSRS_M3_DIR").context("set RSRS_M3_DIR to a local model")?;
+    restore_legacy_archive(true)
+}
+
+fn restore_legacy_archive(rebuild: bool) -> Result<()> {
+    use crate::core_sdk::profiles;
+    use serde_json::json;
     use crate::{MemoryEngine, MemoryEntry, MemoryTransport};
     use crate::transport::local::LocalStore;
     use crate::snapshot::{create, digest_file, inventory, schema_digest, verify_backup};
-    let directory = tempfile::tempdir()?;
+    let directory = crate::test_lock::Isolate::new()?;
     #[cfg(windows)]
     let root = respire_spawn::owner_credential::LocalSpaceNamespace::make_fixture_installation(directory.path())?;
     #[cfg(not(windows))]
@@ -14,9 +27,17 @@ fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()>
     let keys = crate::SessionKeys::from_legacy_urk([42; 32])?;
     let source = root.join("rsrs.db");
     let legacy = LocalStore::open(&source)?;
+    let mut profile: profiles::Selection = serde_json::from_value(json!({
+        "model":"fixture", "backend":"remote", "engine":"cpu",
+        "profile":{"id":"fixture","embedding":{"model_id":"fixture","revision":"r1",
+            "dimensions":8,"max_tokens":32,"pooling":"sentence_embedding","normalize":true,
+            "query_prefix":"","document_prefix":""}},
+        "backend_profile":{"id":"remote","backend":"host_transport","provider":"fixture","protocol":"openai_embeddings"}
+    }))?;
+    profile.generation = profiles::generation_key_for_profile(&profile)?;
     let entry: MemoryEntry = serde_json::from_value(serde_json::json!({
         "id":"archive-entry","kind":"Context","tags":["second","first"],
-        "title":"Archived","content":format!("{}\u{5c3e}\u{90e8}", "Unicode \u{6587}\u{672c}\n".repeat(90)),
+        "title":"","content":format!("{}\u{5c3e}\u{90e8}", "Unicode \u{6587}\u{672c}\n".repeat(90)),
         "user":"payload-author","computer":"fixture","project":"legacy",
         "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z",
         "emotion":0.25,"parent_id":"","importance":"trivial","future":{"nested":[null,{"number":7}]}
@@ -45,13 +66,17 @@ fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()>
     assert_eq!(inventory(&detached)?, (manifest.entries, manifest.sqlite_user_version));
     // Authenticate inconsistent metadata with the fixture key. The database bytes still match.
     let target = source.canonicalize()?;
-    for field in ["schema", "witness"] {
+    for field in ["schema", "witness", "partial"] {
         let mut inconsistent = verify_backup(&root, &selected.id, &keys)?;
         let expected = if field == "schema" {
             inconsistent.database_schema_sha256 = "0".repeat(64);
             "staged backup schema digest mismatch"
         } else {
-            inconsistent.witness_count = Some(u64::MAX);
+            if field == "partial" {
+                inconsistent.witness_count = None;
+            } else {
+                inconsistent.witness_count = Some(u64::MAX);
+            }
             "snapshot witness checkpoint mismatch"
         };
         let mut archive = Vec::new();
@@ -59,7 +84,7 @@ fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()>
         let stage = root.join(format!("{field}.db"));
         let authenticated = open_to_stage(&keys, "alice", archive.as_slice(),
             crate::snapshot::private_new(&stage)?, || Ok(()))?;
-        let error = restore_verified_stage(&keys, "alice", &target, &stage, &authenticated, &legacy)
+        let error = prepare_verified_stage(&keys, "alice", &target, &stage, &authenticated, &legacy)
             .err().context("inconsistent archive was published")?;
         assert!(error.to_string().contains(expected), "{error:#}");
         assert_eq!(digest_file(&stage)?, selected.database_sha256);
@@ -72,7 +97,99 @@ fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()>
     for (path, before) in [&source, &original, &metadata].into_iter().zip(unchanged) {
         assert_eq!(std::fs::read(path)?, before?, "original image remains unchanged: {}", path.display());
     }
-    Ok(())
+    drop(converted);
+    let transitional = rusqlite::Connection::open(&detached)?;
+    transitional.pragma_update(None, "user_version", 2)?;
+    drop(transitional);
+    let mut v2 = verify_backup(&root, &selected.id, &keys)?;
+    v2.sqlite_user_version = 2;
+    v2.database_schema_sha256 = schema_digest(&detached)?;
+    v2.database_sha256 = digest_file(&detached)?;
+    let error = prepare_verified_stage(&keys, "alice", &target, &detached, &v2, &legacy)
+        .err().context("v1 writer accepted v2")?;
+    assert!(error.to_string().contains("explicit local writer"), "{error:#}");
+    drop(legacy);
+    std::fs::remove_file(&source)?;
+    let live = LocalStore::open_plaintext(&source)?;
+    live.activate_selection(&profile, &live.memory_revision()?)?;
+    let custody = tempfile::tempdir_in(&root)?;
+    let stage = custody.path().join("prepared.db");
+    let unpack = || open_to_stage(&keys, "alice", wire.as_slice(), crate::snapshot::private_new(&stage)?, || Ok(()));
+    let authenticated = unpack()?;
+    let failure = prepare_verified_stage(&keys, "alice", &target, &stage, &authenticated, &live)
+        .err().context("accepted a remote restore model")?;
+    assert!(failure.to_string().contains("requires a local embedding model"), "{failure:#}");
+    assert!(live.entry(&entry.id)?.is_none());
+    assert_eq!(digest_file(&stage)?, selected.database_sha256);
+    assert!(!root.join("core-index").exists());
+    assert_eq!(std::fs::read_dir(custody.path())?.count(), 1);
+    if !rebuild { return Ok(()); }
+    crate::service::set_data_dir(root.to_str().context("invalid fixture root")?)?;
+    drop(live);
+    std::fs::remove_file(&source)?;
+    let live = LocalStore::open_plaintext(&source)?;
+    let stale = prepare_verified_stage(&keys, "alice", &target, &stage, &authenticated, &live)?;
+    rusqlite::Connection::open(&stage)?.pragma_update(None, "application_id", 9876)?;
+    assert!(stale(&live).err().context("changed stage published")?.to_string().contains("changed before publication"));
+    assert!(live.entry(&entry.id)?.is_none());
+    assert_eq!(std::fs::read_dir(custody.path())?.count(), 1);
+    std::fs::remove_file(&stage)?;
+    let drift = prepare_verified_stage(&keys, "alice", &target, &stage, &unpack()?, &live)?;
+    let mut newer = entry.clone();
+    newer.content = "accepted during detached rebuild".into();
+    live.put_entry(&newer, "alice", &newer.updated_at, false, None)?;
+    let revision = live.memory_revision()?;
+    let boundary = live.outgoing_boundary()?;
+    assert!(drift(&live).err().context("overwrote new edit")?.to_string().contains("target changed"));
+    assert_eq!(live.memory_revision()?, revision);
+    assert_eq!(live.outgoing_boundary()?, boundary);
+    assert_eq!(live.entry(&entry.id)?.context("lost edit")?.0.content, newer.content);
+    std::fs::remove_file(&stage)?;
+    let invalid = prepare_verified_stage(&keys, "alice", &target, &stage, &unpack()?, &live)?;
+    let db = rusqlite::Connection::open(&target)?;
+    db.execute("INSERT INTO meta(key,value) VALUES(?1,x'ff')", [profiles::ACTIVE_SELECTION_KEY])?;
+    assert!(invalid(&live).is_err(), "unreadable selection treated as default");
+    db.execute("DELETE FROM meta WHERE key=?1", [profiles::ACTIVE_SELECTION_KEY])?;
+    std::fs::remove_file(&stage)?;
+    let publish = prepare_verified_stage(&keys, "alice", &target, &stage, &unpack()?, &live)?;
+    // Reproduce equal cache keys for different images of the same library.
+    let counter: i64 = rusqlite::Connection::open(&stage)?.query_row(
+        "SELECT revision FROM retrieval_revision WHERE singleton=1", [], |row| row.get(0))?;
+    db.execute("UPDATE retrieval_revision SET revision=?1 WHERE singleton=1", [counter])?;
+    drop(db);
+    let (_, pending, warm) = crate::resident::recall_catalog(&keys, &live)?;
+    assert_eq!(pending, 1);
+    let outcome = publish(&live)?;
+    assert!(outcome.post_commit_warning.is_none());
+    drop(live);
+    let verify = |expected: Option<&str>| -> Result<()> {
+        let (reopened, installed) = crate::service::open_runtime_store(&ownership)?;
+        assert_eq!(installed.as_deref(), expected);
+        assert_eq!(reopened.snapshot_quarantine_id()?.as_ref(), Some(&selected.id));
+        assert!(reopened.ensure_snapshot_sync_allowed().is_err());
+        let row = reopened.active_indexed_memory_exact(&entry.id, &reopened.active_generation_key()?)?.context("missing entry")?;
+        let locator = row.local_artifact.strip_prefix(b"rsi1:").context("missing locator")?;
+        let relative = Path::new("core-index").join(std::str::from_utf8(locator)?);
+        assert!(root.join(&relative).is_file() && !custody.path().join(relative).exists());
+        let (_, pending, lease) = crate::resident::recall_catalog(&keys, &reopened)?;
+        assert!(!std::sync::Arc::ptr_eq(&warm, &lease));
+        assert_eq!(pending, 0);
+        let _scope = lease.enter();
+        let model = crate::memory::bge::BgeEmbedder::load()?;
+        let results: Vec<MemoryEntry> = crate::core_sdk::query(&model, &[],
+            &crate::MemoryQuery::new("Unicode 文本").limit(1), "plain")?;
+        assert_eq!(serde_json::to_value(&results)?, json!([entry]));
+        crate::resident::clear()?;
+        assert_eq!(serde_json::to_value(reopened.outgoing_through(i64::MAX, Some(&keys))?)?, queue);
+        assert_eq!(digest_file(&original)?, selected.database_sha256);
+        Ok(())
+    };
+    verify(None)?;
+    let receipt = crate::snapshot::restore_locked(&root, "alice", &keys, &selected.id, &ownership)?;
+    verify(Some(&selected.id))?;
+    crate::snapshot::complete_restore(&root, &receipt)?;
+    crate::snapshot::ensure_no_incomplete_restore(&root)?;
+    verify(None)
 }
 
 fn manifest(account: &str, db: &[u8]) -> Manifest {

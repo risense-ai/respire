@@ -223,14 +223,22 @@ fn unchanged_save_keeps_version_clean_state_revision_and_snapshot_count() -> Res
 }
 
 #[test]
-fn ordinary_writers_refuse_v3_but_read_only_inspection_remains_available() -> Result<()> {
+fn initialized_stores_reopen_v3_but_legacy_creation_refuses_it() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("working.db");
-    drop(LocalStore::open_plaintext(&path)?);
-    for open in [LocalStore::open, LocalStore::open_existing, LocalStore::open_existing_device_space] {
-        assert!(open(&path).err().unwrap().to_string().contains("explicit local writer"));
+    let entry = sample()?;
+    let created = LocalStore::open_plaintext(&path)?;
+    created.meta_set("memory_metadata_v1_enabled", "1")?;
+    created.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    drop(created);
+    assert!(LocalStore::open(&path).err().unwrap().to_string().contains("explicit local writer"));
+    let before = std::fs::read(&path)?;
+    for open in [LocalStore::open_existing, LocalStore::open_existing_device_space, LocalStore::open_read_only] {
+        let store = open(&path)?;
+        assert!(store.plaintext);
+        assert_eq!(store.entry(&entry.id)?.unwrap().0.content, entry.content);
     }
-    assert_eq!(LocalStore::open_read_only(&path)?.count()?, 0);
+    assert_eq!(std::fs::read(&path)?, before);
     Ok(())
 }
 
@@ -244,7 +252,9 @@ fn v3_reopen_rejects_missing_or_stale_capture_triggers_without_repair() -> Resul
         if stale { store.connection.execute_batch(include_str!("sync_schema.sql"))?; }
         drop(store);
         let before = std::fs::read(&path)?;
-        assert!(LocalStore::open_plaintext(&path).err().unwrap().to_string().contains("verified restore"));
+        for open in [LocalStore::open_plaintext, LocalStore::open_existing, LocalStore::open_existing_device_space] {
+            assert!(open(&path).err().unwrap().to_string().contains("verified restore"));
+        }
         assert_eq!(std::fs::read(&path)?, before);
     }
     Ok(())

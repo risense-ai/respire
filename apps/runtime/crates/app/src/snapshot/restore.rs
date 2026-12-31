@@ -101,13 +101,17 @@ fn restore_operation_with_hook(
     };
     crate::metadata_gate::ensure_restore_allowed(&live, &source)?;
     verify_key(&source, &selected, keys)?;
-    let mut temporary = prepare_restore_copy(root, &source, &selected, keys, &legacy_columns)?;
-    // Historical portable v0 snapshots may predate the known additive
-    // fields. Restore only if that exact detached normalization reaches
-    // the existing live shape; arbitrary changes still fail before backups.
-    if !schemas_match {
+    let mut temporary = prepare_restore_copy(root, &source, &selected, keys)?;
+    let path = &temporary.path;
+    if !legacy_columns.is_empty() {
+        install_legacy_revision_triggers(path, &legacy_columns)?;
+    }
+    if !prepare_plaintext_restore(&live, path, &selected, keys, Some(&live_schema))? {
+        crate::transport::local::validate_migration_snapshot(path)?;
+        verify_key(path, &selected, keys)?;
+        verify_restored_image(path, &selected, selected.sqlite_user_version, None)?;
         anyhow::ensure!(
-            schema_digest(&temporary.path)? == live_schema,
+            schemas_match || schema_digest(path)? == live_schema,
             "snapshot schema differs from the initialized library; explicit migration is required"
         );
     }
@@ -148,8 +152,7 @@ fn restore_operation_with_hook(
         let stage_path = &temporary.path;
         let staged = Connection::open(stage_path).context("open verified detached snapshot for publication")?;
         staged.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
-        staged.execute("INSERT INTO meta(key,value) VALUES('snapshot_sync_quarantine_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::json!({"snapshot":id,"before_restore":receipt.before_restore}).to_string()])?;
+        quarantine_restore(&staged, id, Some(&receipt.before_restore))?;
         drop(staged);
         inventory(stage_path)?;
         OpenOptions::new()
@@ -232,7 +235,6 @@ fn prepare_restore_copy(
     source: &Path,
     selected: &Manifest,
     keys: &crate::SessionKeys,
-    legacy_columns: &[&str],
 ) -> Result<PreparedRestoreCopy> {
     let name = format!(".snapshot-restore-{}", uuid::Uuid::new_v4().simple());
     let mut input = fs::File::open(source)?;
@@ -259,12 +261,63 @@ fn prepare_restore_copy(
     );
     verify_key(path, selected, keys)?;
     verify_witness(path, selected)?;
-    if !legacy_columns.is_empty() {
-        install_legacy_revision_triggers(path, legacy_columns)?;
+    Ok(owned)
+}
+
+fn quarantine_restore(db: &Connection, id: &str, before: Option<&str>) -> Result<()> {
+    db.execute("INSERT INTO meta(key,value) VALUES('snapshot_sync_quarantine_v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [serde_json::json!({"snapshot":id,"before_restore":before}).to_string()])?;
+    Ok(())
+}
+
+fn prepare_plaintext_restore(
+    live: &Path, path: &Path, selected: &Manifest, keys: &crate::SessionKeys,
+    expected_schema: Option<&str>,
+) -> Result<bool> {
+    use crate::transport::local::LocalStore;
+    use crate::core_sdk::{self, profiles};
+    let live = live.canonicalize()?;
+    let db = Connection::open_with_flags(&live,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    if !LocalStore::plaintext_restore_target(&db, path)? { return Ok(false); }
+    let root = live.parent().context("restore target has no index root")?;
+    let selection = crate::embedding::selection_from(&db)?;
+    anyhow::ensure!(selection.as_ref().is_none_or(|s| matches!(s.backend_profile.backend.as_str(), "onnx" | "mlx")),
+        "restore requires a local embedding model");
+    drop(db);
+    // Older archives can omit the checkpoint even when the authenticated image has a ledger.
+    let original = if selected.witness_head.is_none() || selected.witness_count.is_none()
+        || selected.witness_intact.is_none() {
+        crate::transport::local::witness_checkpoint_file(path)?
+    } else {
+        None
+    };
+    let store = LocalStore::upgrade_plaintext_snapshot(path, keys)?;
+    store.restore_index_selection(selection.as_ref())?;
+    verify_restored_image(path, selected, LocalStore::PLAINTEXT_VERSION, original)?;
+    if let Some(expected) = expected_schema {
+        anyhow::ensure!(schema_digest(path)? == expected, "snapshot schema differs from the initialized library; explicit migration is required");
     }
-    crate::transport::local::validate_migration_snapshot(path)?;
-    verify_key(path, selected, keys)?;
-    if selected.witness_head.is_some() {
+    if !store.active_memory_page(1, None)?.is_empty() {
+        core_sdk::with_index_root(Some(root), || {
+            let embedder = profiles::scoped(selection, crate::memory::bge::BgeEmbedder::load)?;
+            store.rebuild_plaintext_index_with_progress(&embedder, |_, _| Ok(()))
+        })?;
+    }
+    drop(store);
+    checkpoint_closed(path)?;
+    Ok(true)
+}
+
+fn verify_restored_image(
+    path: &Path, selected: &Manifest, expected_version: i64,
+    original: Option<crate::transport::local::WitnessReport>,
+) -> Result<()> {
+    if let Some(before) = original {
+        let after = crate::transport::local::witness_checkpoint_file(path)?.context("lost witness ledger")?;
+        anyhow::ensure!(before.intact && after.intact && before.count == after.count && before.head == after.head,
+            "archive witness changed during conversion");
+    } else if selected.witness_head.is_some() {
         verify_witness(path, selected)?;
     } else {
         // A valid pre-witness file never attested entries. Initialization
@@ -276,10 +329,10 @@ fn prepare_restore_copy(
     }
     let (entries, version) = inventory(path)?;
     anyhow::ensure!(
-        entries == selected.entries && version == selected.sqlite_user_version,
+        entries == selected.entries && version == expected_version,
         "snapshot inventory mismatch after detached schema initialization"
     );
-    Ok(owned)
+    Ok(())
 }
 
 /// Restore only this operation's original local image, including grants/outbox.
