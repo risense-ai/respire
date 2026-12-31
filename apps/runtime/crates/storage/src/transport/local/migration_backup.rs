@@ -438,15 +438,13 @@ mod tests {
             Ok(())
         })?;
         assert!(backup.is_file());
+        // Repair preserves the marker. Only the subsequent legacy startup stamps v1.
+        assert_eq!(super::super::schema_version::require_supported(&current)?, 0);
         drop(current);
-        let reopened = super::super::LocalStore::open(&path)?;
-        drop(reopened);
+        drop(super::super::LocalStore::open(&path)?);
         let current = Connection::open(&path)?;
         assert!(has_index(&current)?);
-        assert_eq!(
-            current.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-            0
-        );
+        assert_eq!(super::super::schema_version::require_supported(&current)?, 1);
         assert_eq!(
             current.query_row::<String, _, _>("SELECT token_hash FROM access_grants", [], |r| r
                 .get(0))?,
