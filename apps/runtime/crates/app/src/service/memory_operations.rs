@@ -386,17 +386,9 @@ impl App {
         let all = self.store.all(true)?;
         let child = resolve_prefix(&all, id)?;
         let parent_full = resolve_prefix(&all, parent)?;
-        if child == parent_full {
-            return Err(crate::input_error::InputError("cannot attach to self".into()).into());
-        }
-        for anc in self.store.ancestor_chain(&parent_full)? {
-            if anc == child {
-                return Err(crate::input_error::InputError("cycle: new parent is a descendant of this entry".into()).into());
-            }
-        }
-        reparent(&self.keys, &self.store, &child, &parent_full)?;
+        let attached = reparent_stored(&self.keys, &self.store, &child, &parent_full)?;
         self.auto_sync();
-        Ok((child, parent_full))
+        Ok(attached)
     }
 
     /// Promote: this entry becomes its grandparent/root (children move with it).

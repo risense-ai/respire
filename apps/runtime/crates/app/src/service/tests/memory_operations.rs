@@ -116,6 +116,9 @@
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))?;
         assert_eq!(captures, (5, 5, 1, 4));
         let parent = app.create(&important("parent", "parent body"))?;
+        let rejected = app.attach(&entry.id, &parent.id).expect_err("cross-owner attachment");
+        assert!(rejected.is::<crate::input_error::InputError>());
+        app.store.put_entry(&parent, "storage-owner", &parent.updated_at, false, Some(1))?;
         app.attach(&entry.id, &parent.id)?;
         let attached = app.show(&entry.id)?.entry;
         assert_eq!(attached.parent_id, parent.id);
@@ -128,6 +131,42 @@
         assert_eq!(app.store.entry(&entry.id)?.context("missing child")?.1, 8);
         assert!(app.store.purge_memory_exact(&entry.id)?);
         assert!(app.restore(&entry.id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn opposite_attachments_commit_only_one_edge() -> anyhow::Result<()> {
+        let isolate = crate::test_lock::Isolate::new()?;
+        let path = isolate.path().join("tree.db");
+        let store = LocalStore::open_plaintext(&path)?;
+        let app = App {
+            keys: SessionKeys::from_urk([7; 32])?, store,
+            embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
+        };
+        let a = app.create(&important("a", "first"))?.id;
+        let b = app.create(&important("b", "second"))?.id;
+        let other = LocalStore::open_plaintext(&path)?;
+        let first = other.active_memory_exact(&a)?.context("missing first row")?;
+        let second = app.store.active_memory_exact(&b)?.context("missing second row")?;
+        let start = std::sync::Barrier::new(2);
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                let store = other;
+                start.wait();
+                reparent_exact(&app.keys, &store, &first, &b)
+            });
+            start.wait();
+            let right = reparent_exact(&app.keys, &app.store, &second, &a);
+            (left.join(), right)
+        });
+        let left = left.map_err(|_| anyhow!("attachment worker panicked"))?;
+        let ((child, parent), error) = match (left, right) {
+            (Ok(edge), Err(error)) | (Err(error), Ok(edge)) => (edge, error),
+            results => anyhow::bail!("expected exactly one successful attachment: {results:?}"),
+        };
+        assert!(error.is::<crate::input_error::InputError>());
+        assert_eq!(app.store.ancestor_chain(&child)?, [parent.clone()]);
+        assert!(app.store.ancestor_chain(&parent)?.is_empty());
         Ok(())
     }
 

@@ -176,29 +176,30 @@ pub fn candidate_report_page_for_model(
 fn reparent_stored(
     keys: &SessionKeys,
     store: &LocalStore,
-    stored: &crate::StoredMemory,
+    id: &str,
     new_parent: &str,
 ) -> Result<(String, String)> {
-    anyhow::ensure!(!stored.deleted, "cannot reparent deleted entry");
-    if stored.id == new_parent {
-        anyhow::bail!("cannot attach to self");
-    }
-    for anc in store.ancestor_chain(new_parent)? {
-        if anc == stored.id {
-            anyhow::bail!("cycle: new parent is a descendant of this entry");
+    use crate::input_error::InputError;
+    ensure!(id != new_parent, InputError("cannot attach to self".into()));
+    store.with_reparent_child(id, |stored| {
+        let mut seen = HashSet::from([stored.id.clone()]);
+        let mut cursor = new_parent.to_owned();
+        while !cursor.is_empty() {
+            ensure!(seen.insert(cursor.clone()), InputError("cycle: new parent is a descendant of this entry".into()));
+            cursor = store.active_parent_id(&cursor, &stored.user)?
+                .ok_or_else(|| InputError(format!("no such entry: {cursor}")))?;
         }
-    }
-    if store.is_plaintext() {
-        let current = store.read_entry(keys, &stored.id)?.context("missing child")?;
-        crate::metadata_gate::ensure_edit(store, &current.entry)?;
-        anyhow::ensure!(store.set_parent(&stored.id, new_parent)?, "child no longer live");
-    } else {
-        crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
-        let stamp = store.edit_stamp(&stored.id)?;
-        let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
-        store.put(&out)?;
-    }
-    Ok((stored.id.clone(), new_parent.to_owned()))
+        if store.is_plaintext() {
+            let current = store.read_entry(keys, id)?.context("missing child")?;
+            crate::metadata_gate::ensure_edit(store, &current.entry)?;
+            ensure!(store.set_parent(id, new_parent)?, "child no longer live");
+        } else {
+            crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, &stored)?)?;
+            let stamp = store.edit_stamp(id)?;
+            store.put(&MemoryEngine::reseal_parent(keys, &stored, new_parent, &stamp)?)?;
+        }
+        Ok((stored.id, new_parent.to_owned()))
+    })
 }
 
 /// Exact-ID reparent without full-table scan or `#`/prefix resolution.
@@ -208,7 +209,8 @@ pub fn reparent_exact(
     stored: &crate::StoredMemory,
     new_parent: &str,
 ) -> Result<(String, String)> {
-    reparent_stored(keys, store, stored, new_parent)
+    ensure!(!stored.deleted, "cannot reparent deleted entry");
+    reparent_stored(keys, store, &stored.id, new_parent)
 }
 
 /// Update the authoritative parent and keep the legacy encrypted payload in sync.
@@ -218,12 +220,8 @@ pub fn reparent(
     id_prefix: &str,
     new_parent: &str,
 ) -> Result<(String, String)> {
-    let all = store.all(true)?;
-    let id = resolve_prefix(&all, id_prefix)?;
-    let Some(stored) = all.iter().find(|m| m.id == id && !m.deleted) else {
-        anyhow::bail!("no such entry: {id_prefix}");
-    };
-    reparent_stored(keys, store, stored, new_parent)
+    let id = resolve_prefix(&store.all(true)?, id_prefix)?;
+    reparent_stored(keys, store, &id, new_parent)
 }
 
 #[derive(Debug, Clone, Deserialize)]

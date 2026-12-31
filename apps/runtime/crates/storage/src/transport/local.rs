@@ -487,6 +487,24 @@ impl LocalStore {
             .map_err(Into::into)
     }
 
+    /// Classification already owns the writer. Otherwise acquire it before reading either side.
+    pub fn with_reparent_child<T>(&self, id: &str, edit: impl FnOnce(StoredMemory) -> Result<T>) -> Result<T> {
+        let run = || {
+            let child = if self.plaintext { self.active_memory_exact(id)? }
+                else { self.active_indexed_memory_exact(id, &self.active_generation_key()?)? };
+            edit(child.context("child no longer live")?)
+        };
+        match self.connection.transaction_state(Some(rusqlite::DatabaseName::Main))? {
+            rusqlite::TransactionState::Write => run(),
+            _ => self.write_transaction(run),
+        }
+    }
+
+    pub fn active_parent_id(&self, id: &str, owner: &str) -> Result<Option<String>> {
+        Ok(self.connection.prepare_cached("SELECT parent_id FROM memories WHERE id=?1 AND user=?2 AND deleted=0")?
+            .query_row(params![id, owner], |row| row.get(0)).optional()?)
+    }
+
     /// Causal tree: reparent (new parent) — update parent_id, bump updated_at and mark dirty (syncs),
     /// used by promote / demote and --parent reattach.
     /// Cycle check is the caller's: the new parent must not be a descendant (this store does not recurse; the command layer does).
