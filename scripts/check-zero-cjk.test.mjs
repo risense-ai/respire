@@ -66,7 +66,8 @@ test("unknown binary and text disguised as asset still fail", () => {
 });
 
 test("accepts only exact SQLite fixture bytes at their reviewed paths", () => {
-  for (const fixture of ["comprehensive-synthetic.db", "respire-1x-synthetic.db"]) {
+  for (const fixture of ["comprehensive-synthetic.db", "respire-1x-synthetic.db",
+    "local-v2-unsealed-purge.db", "local-v2-sealed-history.db"]) {
     const path = "test-cases/fixtures/db/" + fixture;
     const database = readFileSync(new URL("../" + path, import.meta.url));
     const reviewed = new Map();

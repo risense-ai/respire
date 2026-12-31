@@ -20,8 +20,10 @@ const binaryFixtures = new Set([
 ]);
 const sqliteHeader = Buffer.from("SQLite format 3\0", "ascii");
 const sqliteFixtures = new Map([
-  ["test-cases/fixtures/db/comprehensive-synthetic.db", "33f83225b1441f6d813792add07ea3d5ab0d0748b2ae4f14363b1725f17e2e30"],
-  ["test-cases/fixtures/db/respire-1x-synthetic.db", "a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d"],
+  ["test-cases/fixtures/db/comprehensive-synthetic.db", [270336, "33f83225b1441f6d813792add07ea3d5ab0d0748b2ae4f14363b1725f17e2e30"]],
+  ["test-cases/fixtures/db/respire-1x-synthetic.db", [270336, "a081b149521d3dd516fdda50bc744249293fb30990e3b98d1ee392189fe02c9d"]],
+  ["test-cases/fixtures/db/local-v2-unsealed-purge.db", [286720, "5892549fa3dbc3da4d0d38bc33e205d00f187ed8cd74138473819c2fef31cb21"]],
+  ["test-cases/fixtures/db/local-v2-sealed-history.db", [294912, "903a6f8695ee3dd3a82ffdfb1b46b5ecc5accd98d8c6a65975ed6bce35dd67be"]],
 ]);
 
 function validName(name) {
@@ -40,10 +42,10 @@ export function cjkProjection(text) {
 
 function binary(file, bytes) {
   if (binaryFixtures.has(file)) return bytes.length === 12 && sha(bytes) === binaryFixtureSha;
-  const sqliteSha = sqliteFixtures.get(file);
-  if (sqliteSha) {
-    return bytes.length === 270336 && bytes.subarray(0, sqliteHeader.length).equals(sqliteHeader)
-      && sha(bytes) === sqliteSha;
+  const sqlite = sqliteFixtures.get(file);
+  if (sqlite) {
+    return bytes.length === sqlite[0] && bytes.subarray(0, sqliteHeader.length).equals(sqliteHeader)
+      && sha(bytes) === sqlite[1];
   }
   if (file.startsWith("apps/client2/internal/desktop/frontend/fonts/") && file.endsWith(".woff2")) {
     return bytes.length >= 48 && bytes.subarray(0, 4).toString("ascii") === "wOF2"
