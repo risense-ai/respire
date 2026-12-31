@@ -62,7 +62,7 @@ impl App {
 
     /// One entry full text + ancestor chain + descendant probe (8-char prefix ok).
     pub fn show(&self, id_prefix: &str) -> Result<EntryDetail> {
-        let entry = self.resolve_entry(id_prefix)?;
+        let entry = self.resolve_entry(id_prefix)?.entry;
         let ancestors: Vec<NodeRef> = self
             .store
             .ancestor_chain(&entry.id)?
@@ -239,8 +239,8 @@ impl App {
         let mut final_parent = req.parent.clone().unwrap_or_default();
         if req.merge_ids.is_none() && !final_parent.is_empty() {
             // Prefix resolve (full id first); if it fails, really empty = own root (same as CLI)
-            let all = self.store.all(true)?;
-            final_parent = resolve_prefix(&all, &final_parent).unwrap_or_default();
+            let candidates = self.store.prefix_candidates(&final_parent)?;
+            final_parent = resolve_prefix(&candidates, &final_parent).unwrap_or_default();
         }
         let mut entry = MemoryEntry {
             metadata: req.metadata.clone(),
@@ -290,14 +290,13 @@ impl App {
         } else if req.supersedes.is_some() || !req.see_also.is_empty() {
             store_related(&self.keys,&self.store,&self.embedder,&mut entry,req.supersedes.as_deref(),&req.see_also)?;
         } else {
-            let stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
-            self.store.put(&stored)?;
+            self.store.save_entry(&self.keys, &self.embedder, &entry, &entry.user, None)?;
         }
         self.auto_sync();
         Ok(entry)
     }
 
-    /// Update an entry (any of title/body/tags/kind → decrypt, reseal, re-embed, LWW new stamp).
+    /// Update the selected version, retaining its storage owner and unedited fields.
     pub fn update(
         &self,
         id: &str,
@@ -313,13 +312,8 @@ impl App {
         &self, id: &str, title: Option<String>, content: Option<String>,
         tags: Option<String>, kind: Option<String>, metadata: Option<&MetadataPatch>,
     ) -> Result<MemoryEntry> {
-        let all = self.store.all(true)?;
-        let full = resolve_prefix(&all, id)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == full && !m.deleted)
-            .ok_or_else(|| anyhow!("not found #{id}"))?;
-        let mut entry = MemoryEngine::open(&self.keys, stored)?;
+        let current = self.resolve_entry(id)?;
+        let mut entry = current.entry;
         if let Some(t) = title {
             entry.title = t;
         }
@@ -333,21 +327,18 @@ impl App {
             entry.kind = Kind::try_from_str(&k.trim().to_lowercase()).ok_or_else(|| anyhow!("unsupported_metadata: unknown memory kind"))?;
         }
         if let Some(patch) = metadata { patch.apply(&mut entry.metadata); }
-        crate::metadata_gate::ensure_write(&self.store, &entry)?;
+        crate::metadata_gate::ensure_edit(&self.store, &entry)?;
         crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
-        entry.updated_at = self.store.edit_stamp(&stored.id)?;
-        let user = entry.user.clone();
-        let new_stored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &user)?;
-        self.store.put(&new_stored)?;
+        entry.updated_at = self.store.edit_stamp(&entry.id)?;
+        self.store.save_entry(&self.keys, &self.embedder, &entry, &current.owner, current.version)?;
         self.auto_sync();
         Ok(entry)
     }
 
     /// Delete (tombstone, propagates with sync). Full id or 8-char prefix.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let all = self.store.all(true)?;
-        let full = resolve_prefix(&all, id)?;
-        let deleted = self.store.forget(&full)?;
+        let full = self.resolve_id(id)?;
+        let deleted = self.store.forget_memory_exact(&full)?;
         if deleted {
             self.auto_sync();
         }
@@ -356,20 +347,16 @@ impl App {
 
     /// Restore a tombstone: keep identity and content, republish with a new LWW stamp.
     pub fn restore(&self, id: &str) -> Result<MemoryEntry> {
-        let all = self.store.all(true)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == id)
+        let current = self.store.read_entry(&self.keys, id)?
             .ok_or_else(|| crate::input_error::InputError(format!("not found #{id}")))?;
-        let mut entry = MemoryEngine::open(&self.keys, stored)?;
-        if !stored.deleted {
+        let mut entry = current.entry;
+        if !current.deleted {
             return Ok(entry);
         }
-        entry.updated_at = self.store.edit_stamp(&stored.id)?;
-        crate::metadata_gate::ensure_write(&self.store, &entry)?;
+        entry.updated_at = self.store.edit_stamp(id)?;
+        crate::metadata_gate::ensure_edit(&self.store, &entry)?;
         crate::metadata_gate::ensure_sources(&self.keys, &self.store, &entry)?;
-        let restored = MemoryEngine::seal(&self.keys, &self.embedder, &entry, &entry.user)?;
-        self.store.put(&restored)?;
+        self.store.save_entry(&self.keys, &self.embedder, &entry, &current.owner, current.version)?;
         self.auto_sync();
         Ok(entry)
     }
@@ -450,33 +437,25 @@ impl App {
     // ── internals ──
 
     fn stored_title(&self, id: &str) -> Option<String> {
-        self.store
-            .all(true)
-            .ok()?
-            .iter()
-            .find(|m| m.id == id)
+        self.store.memory_exact(id).ok()?
             .map(|m| {
                 if m.local_title.is_empty() {
                     short_id(&m.id)
                 } else {
-                    m.local_title.clone()
+                    m.local_title
                 }
             })
     }
 
     fn resolve_id(&self, prefix: &str) -> Result<String> {
-        let all = self.store.all(true)?;
-        resolve_prefix(&all, prefix)
+        resolve_prefix(&self.store.prefix_candidates(prefix)?, prefix)
     }
 
-    fn resolve_entry(&self, prefix: &str) -> Result<MemoryEntry> {
-        let all = self.store.all(false)?;
-        let full = resolve_prefix(&all, prefix)?;
-        let stored = all
-            .iter()
-            .find(|m| m.id == full)
-            .ok_or_else(|| anyhow!("not found #{prefix}"))?;
-        MemoryEngine::open(&self.keys, stored)
+    fn resolve_entry(&self, prefix: &str) -> Result<crate::transport::local::LocalEntry> {
+        let full = self.resolve_id(prefix)?;
+        self.store.read_entry(&self.keys, &full)?
+            .filter(|row| !row.deleted)
+            .ok_or_else(|| anyhow!("not found #{prefix}"))
     }
 }
 

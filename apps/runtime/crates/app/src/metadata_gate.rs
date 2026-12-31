@@ -167,11 +167,20 @@ pub fn control_result(root: &std::path::Path, lock: &crate::lock::LibraryLock,
 }
 
 pub fn ensure_write(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
+    crate::memory::model::metadata::validate_extra_fields(&entry.unknown_fields)?;
+    ensure_metadata(store, entry)
+}
+
+/// Update and restore carry the selected version's opaque fields through unchanged.
+pub(crate) fn ensure_edit(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
+    if store.is_plaintext() { ensure_metadata(store, entry) } else { ensure_write(store, entry) }
+}
+
+fn ensure_metadata(store: &LocalStore, entry: &MemoryEntry) -> Result<()> {
     entry.metadata.validate()?;
     ensure!(entry.metadata.memory_contract != 0 || !matches!(entry.kind,
         crate::memory::Kind::Hypothesis | crate::memory::Kind::Reflection | crate::memory::Kind::SelfNote),
         WriteError::InvalidMetadata("new kind requires memory contract 1"));
-    crate::memory::model::metadata::validate_extra_fields(&entry.unknown_fields)?;
     if entry.metadata.memory_contract != 0 {
         ensure!(store.memory_metadata_v1_enabled()?, WriteError::Disabled);
         mode(store)?;
@@ -226,8 +235,12 @@ pub fn ensure_sources(keys: &crate::SessionKeys, store: &LocalStore, entry: &Mem
     let mut graph = std::collections::HashMap::new();
     for row in store.all(false)? {
         if row.id == entry.id { continue; }
-        let old = crate::MemoryEngine::open(keys, &row)?;
-        graph.insert(old.id, old.metadata.source_refs);
+        if store.is_plaintext() {
+            graph.insert(row.id, row.local_meta.source_refs);
+        } else {
+            let old = crate::MemoryEngine::open(keys, &row)?;
+            graph.insert(old.id, old.metadata.source_refs);
+        }
     }
     graph.insert(entry.id.clone(), entry.metadata.source_refs.clone());
     let mut complete = std::collections::HashSet::new();
