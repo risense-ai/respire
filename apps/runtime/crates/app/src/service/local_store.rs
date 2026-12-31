@@ -56,17 +56,12 @@ pub fn initialize_runtime_store() -> Result<LocalStore> {
 }
 
 fn open_or_initialize_models(path: &Path) -> Result<LocalStore> {
-    let fresh = !path.try_exists()?;
-    let store = LocalStore::open_with_model_default(path, || {
+    LocalStore::open_with_model_default(path, || {
         if respire_core_sdk::onnx::has_legacy_settings()? { return Ok(None); }
         let mut selection = crate::embedding::default_selection()?;
         selection.generation = respire_core_sdk::profiles::generation_key_for_profile(&selection)?;
         Ok(Some(selection))
-    })?;
-    if fresh {
-        crate::login_transaction::bind_new_account_database(path)?;
-    }
-    Ok(store)
+    })
 }
 
 /// New libraries use rsrs.db; opening an existing library never renames it.

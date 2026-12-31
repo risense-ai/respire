@@ -8,11 +8,19 @@ mod plaintext_tests;
 impl LocalStore {
     pub fn is_plaintext(&self) -> bool { self.plaintext }
 
+    pub fn sync_library_id(&self) -> Result<String> { Self::read_sync_library_id(&self.connection) }
+
+    pub fn read_sync_library_id(db: &Connection) -> Result<String> {
+        let library: String = db.query_row("SELECT value FROM meta WHERE key='witness_library_id_v1'", [], |r| r.get(0))?;
+        uuid::Uuid::parse_str(&library)?;
+        Ok(library)
+    }
+
     fn sync_binding(db: &Connection, owner: &str, address: &str) -> Result<String> {
         use sha2::{Digest, Sha256};
-        let library: String = db.query_row("SELECT value FROM meta WHERE key='witness_library_id_v1'", [], |r| r.get(0))?;
+        let library = Self::read_sync_library_id(db)?;
         let address = address.trim().trim_end_matches('/');
-        anyhow::ensure!(!library.is_empty() && !owner.is_empty() && !address.is_empty(), "missing sync identity");
+        anyhow::ensure!(!owner.is_empty() && !address.is_empty(), "missing sync identity");
         Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(library, owner, address))?)))
     }
 
@@ -26,10 +34,10 @@ impl LocalStore {
     }
 
     /// Only verified account completion or an approved import may claim a fresh destination.
-    pub fn bind_empty_sync_destination(path: &Path, owner: &str, address: &str) -> Result<bool> {
-        if !path.try_exists()? { return Ok(false); }
+    pub fn bind_empty_sync_destination(path: &Path, expected: &str, owner: &str, address: &str) -> Result<bool> {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         let tx = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(Self::read_sync_library_id(&tx)? == expected, "login destination library changed");
         let empty = !tx.prepare("SELECT 1 FROM memories UNION ALL SELECT 1 FROM sync_outbox
             UNION ALL SELECT 1 FROM sync_resolution_outbox")?.exists([])?;
         if empty {

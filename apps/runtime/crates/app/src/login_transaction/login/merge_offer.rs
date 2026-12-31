@@ -24,7 +24,7 @@ pub fn verify_login_merge_offer(ownership: &AuthOwnership, identity: &HostAuthId
         && login.offer_local_merge && !login.migrate_local && login.merge_local.is_none()
         && login.merge_target.is_some() && login.required_inputs.as_slice() == ["merge_local"],
         "no pending login merge confirmation");
-    Ok(())
+    active.verify_destination(login.merge_target.as_deref().context("merge target missing")?)
 }
 
 #[cfg(test)]
@@ -45,7 +45,11 @@ mod tests {
         assert!(check("fixture-key").is_err());
         save_authorization(&mut journal, index, json!({"user":"fixture","token":"synthetic-unused"}))?;
         let target = login_directory("http://127.0.0.1", "fixture")?;
+        let database = crate::service::database_path(&target)?;
+        drop(crate::transport::local::LocalStore::open_plaintext(&database)?);
+        std::fs::write(target.join("session.json"), json!({"user":"fixture","addr":"http://127.0.0.1"}).to_string())?;
         progress(&mut journal, index)?.offer_merge(&target)?;
+        journal.active.as_mut().context("recovery missing")?.destination = Some(DestinationLibrary::read(&target)?);
         require_inputs(&mut journal, index, &["merge_local"])?;
         let before = std::fs::read(recovery_path())?;
         check("fixture-key")?;
@@ -112,7 +116,12 @@ mod tests {
         let approved = std::fs::read(recovery_path())?;
         params.continuation.as_mut().context("missing continuation")?.merge_local = None;
         assert_eq!(retry(&params)?.to_string(), "original import source session missing");
-        std::fs::create_dir_all(&target)?;
+        std::fs::rename(&database, target.join("approved.db"))?;
+        drop(crate::transport::local::LocalStore::open_plaintext(&database)?);
+        assert_eq!(login_directory("http://127.0.0.1", "fixture")?, target);
+        assert_eq!(retry(&params)?.to_string(), "login destination library changed or was never confirmed");
+        assert_eq!(std::fs::read(recovery_path())?, approved);
+        std::fs::rename(target.join("session.json"), target.join("previous.json"))?;
         assert_ne!(login_directory("http://127.0.0.1", "fixture")?, target);
         assert_eq!(retry(&params)?.to_string(), "local merge confirmation has no admitted offer for this destination");
         assert_eq!(std::fs::read(recovery_path())?, approved);

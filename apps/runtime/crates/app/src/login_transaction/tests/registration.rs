@@ -146,7 +146,23 @@
                 return Ok(());
             }
             let mut calls = 0;
-            drop(crate::transport::local::LocalStore::open_plaintext(&crate::service::database_path(&root)?)?);
+            let path = crate::service::database_path(&root)?;
+            let approved = root.join("approved.db");
+            let swapped = super::control_account_complete(&root, &root, &identity, &id, &id,
+                None, None, |_| {
+                    calls += 1;
+                    if calls == 2 {
+                        std::fs::rename(&path, &approved)?;
+                        drop(crate::transport::local::LocalStore::open_plaintext(&path)?);
+                    }
+                    Ok(())
+                });
+            assert_eq!(swapped.err().context("replacement accepted")?.to_string(), "login destination library changed");
+            assert_eq!(std::fs::read(recovery_path())?, before);
+            assert!(crate::transport::local::LocalStore::open_plaintext(&path)?.verify_sync_binding(&params.user, &params.addr).is_err());
+            std::fs::rename(&path, root.join("replacement.db"))?;
+            std::fs::rename(&approved, &path)?;
+            calls = 0;
             let result = super::control_account_complete(&root, &root, &identity, &id, &id,
                 None, None, |receipt| {
                     assert_eq!(receipt.operation_id, id);
@@ -264,9 +280,7 @@
         }))?)?;
         let remote = build_remote_from_env()?;
         let path = crate::service::database_path(root)?;
-        LocalStore::open_plaintext(&path)?.verify_sync_binding(user, session["addr"].as_str().context("address missing")?)?;
-        std::fs::rename(&path, root.join("first.db"))?;
-        drop(crate::service::initialize_runtime_store()?);
+        crate::service::initialize_runtime_store()?.verify_sync_binding(user, session["addr"].as_str().context("address missing")?)?;
         LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;
         let store = LocalStore::open_plaintext(&path)?;
         let stamp = "2026-01-01T00:00:00Z";
@@ -284,7 +298,8 @@
         assert!(store.verify_sync_binding(user, "https://other.invalid").is_err());
         let other = LocalStore::open_plaintext(&root.join("other.db"))?;
         other.put_entry(&entry, user, stamp, false, None)?;
-        LocalStore::bind_empty_sync_destination(&root.join("other.db"), user, address)?;
+        let other_id = other.sync_library_id()?;
+        assert!(!LocalStore::bind_empty_sync_destination(&root.join("other.db"), &other_id, user, address)?);
         assert!(sync_all(&keys, &other, &remote).is_err());
         assert_eq!(other.sync_counts()?.0, 1);
         assert!(server.try_recv()?.is_none());

@@ -308,26 +308,12 @@ impl PreparedLogin {
                 && active.totp_backends.is_empty() && active.legacy_secret_backends.is_empty(),
                 "host_recovery_required: historical credential cleanup metadata retained");
         }
-        let staged_backends = if account_index.is_some() {
-            journal.active.as_ref().context("account recovery is missing")?.backends.clone()
-        } else { Vec::new() };
-        let staged_pass_backends = if account_index.is_some() {
-            journal.active.as_ref().context("account recovery is missing")?.pass_backends.clone()
-        } else { Vec::new() };
-        let staged_legacy_secret_backends = if account_index.is_some() {
-            journal.active.as_ref().context("account recovery is missing")?.legacy_secret_backends.clone()
-        } else { Vec::new() };
-        let staged_totp_backends = if account_index.is_some() {
-            journal.active.as_ref().context("account recovery is missing")?.totp_backends.clone()
-        } else { Vec::new() };
-        let directory_existed = if account_index.is_some() {
-            journal.active.as_ref().context("account recovery is missing")?.directory_existed
-        } else { self.directory.exists() };
-        let original_backups = journal.active.as_ref().map(|active| active.original_backups.clone()).unwrap_or_default();
+        let (destination, original_backups, directory_existed) = match journal.active.take() {
+            Some(active) => (active.destination, active.original_backups, active.directory_existed),
+            None => (None, Vec::new(), self.directory.exists()),
+        };
         journal.active = Some(Recovery { directory: self.directory.clone(), original: self.original.clone(), config,
-            original_backups,
-            alias: self.alias.clone(), backends: staged_backends, pass_backends: staged_pass_backends,
-            legacy_secret_backends: staged_legacy_secret_backends, totp_backends: staged_totp_backends,
+            destination, original_backups, alias: self.alias.clone(),
             directory_existed, operation_id: operation_id.map(str::to_owned), owns_config: account_index.is_some(), ..Recovery::default() });
         if let Some(index) = account_index {
             journal.operations[index].account.as_mut().context("account receipt is missing")?.target = Some(self.directory.clone());
@@ -359,6 +345,7 @@ impl PreparedLogin {
         private_write(&self.directory.join("session.json"), &serde_json::to_vec_pretty(&self.session)?)?;
         crate::service::set_data_dir(&self.directory.to_string_lossy())?;
         if let Some(index) = account_index {
+            journal.active.as_mut().context("login recovery missing")?.prepare_destination()?;
             journal.operations[index].phase = AuthPhase::AwaitingVerification;
             save_journal(&mut journal)?;
         }

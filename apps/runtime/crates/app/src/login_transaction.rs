@@ -39,6 +39,8 @@ struct OriginalBackup {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Recovery {
     directory: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<DestinationLibrary>,
     #[serde(default)]
     original: Option<Vec<u8>>,
     #[serde(default)]

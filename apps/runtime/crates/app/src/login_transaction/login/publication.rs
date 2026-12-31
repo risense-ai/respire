@@ -166,6 +166,7 @@ pub(super) fn control_login(ownership: &AuthOwnership, id: &str, key: &str,
     if let Some(confirmed) = input.merge_local.or(login.merge_local) {
         let first_decision = login.merge_local.is_none();
         login.confirm_merge(&prepared.directory, confirmed)?;
+        journal.active.as_ref().context("login recovery missing")?.verify_destination(&prepared.directory)?;
         if first_decision {
             save_journal(&mut journal)?;
         }
@@ -175,7 +176,12 @@ pub(super) fn control_login(ownership: &AuthOwnership, id: &str, key: &str,
     if input.offer_local_merge && !input.migrate_local && !prepared_is_source
         && crate::service::database_path(&ownership.profile)?.is_file()
         && progress(&mut journal, index)?.merge_local.is_none() {
-        progress(&mut journal, index)?.offer_merge(&prepared.directory)?;
+        let login = progress(&mut journal, index)?;
+        let first_offer = login.merge_target.is_none();
+        login.offer_merge(&prepared.directory)?;
+        let active = journal.active.as_mut().context("login recovery missing")?;
+        if first_offer { active.destination = Some(DestinationLibrary::read(&prepared.directory)?); }
+        else { active.verify_destination(&prepared.directory)?; }
         return require_inputs(&mut journal, index, &["merge_local"]);
     }
     if progress(&mut journal, index)?.imports_local() {
@@ -335,6 +341,7 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
         || record.phase != AuthPhase::AwaitingVerification { return Ok(()); }
     let target = record.account.as_ref().and_then(|account| account.target.as_ref()).context("import target missing")?.clone();
     let target_identity = target.canonicalize()?;
+    journal.active.as_ref().context("import recovery missing")?.verify_destination(&target)?;
     ensure!(crate::service::data_dir().canonicalize()? == target_identity, "import selection changed");
     let _target_lock = if target_identity == ownership.root || target_identity == ownership.profile { None }
         else { Some(crate::lock::LibraryLock::acquire(&target, std::time::Duration::from_secs(1))?) };
@@ -358,8 +365,7 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     let _deferred = crate::core_sdk::defer_indexing();
     let target_app = crate::service::App::open()?;
     let account = journal.operations[index].account.as_ref().context("import account missing")?;
-    let empty_target = crate::transport::local::LocalStore::bind_empty_sync_destination(
-        &crate::service::database_path(&target)?, &account.user, &account.addr)?;
+    let empty_target = journal.active.as_ref().context("import recovery missing")?.bind_destination(account)?;
     let control = ImportSyncControl::default();
     let before = (|| -> Result<()> {
         let remote = crate::sync::build_remote_from_env()?;

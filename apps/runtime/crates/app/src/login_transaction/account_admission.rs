@@ -2,6 +2,14 @@ fn checkpoint_account_candidate(journal: &mut Journal, index: usize, session: &V
     ensure!(["pass", "super", "secret", "secret_key"].iter().all(|field| session.get(*field).is_none()),
         "plaintext factors cannot enter recovery");
     let bytes = serde_json::to_vec_pretty(session)?;
+    if let Some(target) = journal.operations[index].account.as_ref().and_then(|account| account.target.as_ref()) {
+        let active = journal.active.as_mut().context("account recovery missing")?;
+        if active.destination.is_none() && journal.operations[index].candidate_sha256.is_none() {
+            active.destination = Some(DestinationLibrary::read(target)?);
+        } else {
+            active.verify_destination(target)?;
+        }
+    }
     journal.operations[index].candidate_sha256 = Some(digest(&bytes));
     journal.operations[index].candidate = Some(bytes);
     journal.operations[index].candidate_backup = None;
@@ -231,6 +239,7 @@ pub fn control_register(ownership: &AuthOwnership, operation_id: &str, key: &str
     }
     private_write(&directory.join("session.json"), &serde_json::to_vec_pretty(&session)?)?;
     crate::service::set_data_dir(&directory.to_string_lossy())?;
+    journal.active.as_mut().context("registration recovery missing")?.prepare_destination()?;
     journal.operations[index].phase = AuthPhase::AwaitingVerification;
     save_journal(&mut journal)?;
     account_result(&journal.operations[index])
