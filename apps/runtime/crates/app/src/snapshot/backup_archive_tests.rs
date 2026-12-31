@@ -43,6 +43,27 @@ fn authenticated_legacy_archive_converts_only_its_detached_stage() -> Result<()>
     assert_eq!(digest_file(&detached)?, manifest.database_sha256);
     assert_eq!(schema_digest(&detached)?, manifest.database_schema_sha256);
     assert_eq!(inventory(&detached)?, (manifest.entries, manifest.sqlite_user_version));
+    // Authenticate inconsistent metadata with the fixture key. The database bytes still match.
+    let target = source.canonicalize()?;
+    for field in ["schema", "witness"] {
+        let mut inconsistent = verify_backup(&root, &selected.id, &keys)?;
+        let expected = if field == "schema" {
+            inconsistent.database_schema_sha256 = "0".repeat(64);
+            "staged backup schema digest mismatch"
+        } else {
+            inconsistent.witness_count = Some(u64::MAX);
+            "snapshot witness checkpoint mismatch"
+        };
+        let mut archive = Vec::new();
+        seal_to_stage(&keys, "alice", inconsistent, File::open(&original)?, &mut archive, || Ok(()))?;
+        let stage = root.join(format!("{field}.db"));
+        let authenticated = open_to_stage(&keys, "alice", archive.as_slice(),
+            crate::snapshot::private_new(&stage)?, || Ok(()))?;
+        let error = restore_verified_stage(&keys, "alice", &target, &stage, &authenticated, &legacy)
+            .err().context("inconsistent archive was published")?;
+        assert!(error.to_string().contains(expected), "{error:#}");
+        assert_eq!(digest_file(&stage)?, selected.database_sha256);
+    }
     LocalStore::upgrade_plaintext_snapshot(&detached, &keys)?;
     let converted = LocalStore::open_plaintext(&detached)?;
     assert_eq!(serde_json::to_value(converted.entry(&entry.id)?.context("converted entry missing")?.0)?, serde_json::to_value(&entry)?);

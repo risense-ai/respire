@@ -407,6 +407,11 @@ pub(crate) fn restore_verified_stage(
         "backup witness checkpoint is invalid"
     );
     ensure!(super::digest_file(staged)? == manifest.database_sha256, "staged backup digest mismatch");
+    ensure!(super::schema_digest(staged)? == manifest.database_schema_sha256, "staged backup schema digest mismatch");
+    // Older envelopes may omit witness fields. Verify a complete checkpoint against the original image.
+    if manifest.witness_head.is_some() && manifest.witness_count.is_some() && manifest.witness_intact.is_some() {
+        super::verify_witness(staged, manifest)?;
+    }
     crate::metadata_gate::ensure_restore_allowed(&canonical, staged)?;
     super::verify_key(staged, manifest, keys)?;
     let (entries, version) = super::inventory(staged)?;
