@@ -47,3 +47,22 @@ Runtime SHALL protect originals and validate full content and sync state before 
 #### Scenario: Restore a historical backup
 - **WHEN** the original archive passes authentication and inventory checks
 - **THEN** the same conversion runs on a detached copy and recovery protects any newer local edits before replacement
+
+### Requirement: Behavior-preserving cutover
+
+Runtime SHALL preserve existing ordered query results and access boundaries across format changes.
+
+#### Scenario: An incremental edit produces tied scores
+
+- **WHEN** the same stored records and query produce equal scores after an edit
+- **THEN** the ordered IDs and cutoff membership match the baseline and the cold restart
+
+#### Scenario: An existing device space is reopened
+
+- **WHEN** the owner opens an authenticated legacy child database and later upgrades its space identity
+- **THEN** the same space, selection, grants, owners and pending work remain recoverable and the current writer can reopen the database
+
+#### Scenario: Another account signs in
+
+- **WHEN** account A signs out, local work continues and account B signs in
+- **THEN** account B receives no automatic access to A's data or queued work and offline writes survive restart
