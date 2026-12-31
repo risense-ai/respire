@@ -31,7 +31,7 @@ fn checkpoint(
         .iter()
         .map(|row| ModelSwitchArtifact {
             id: &row.id,
-            ciphertext: &row.ciphertext,
+            source: &row.ciphertext,
             opaque: b"candidate opaque bytes",
         })
         .collect();
@@ -112,6 +112,29 @@ fn resume_and_activate_more_than_six_hundred_live_rows() -> Result<()> {
 }
 
 #[test]
+fn plaintext_shadow_rejects_a_late_checkpoint_after_a_tail_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = LocalStore::open_plaintext(&dir.path().join("shadow.db"))?;
+    let (target, task_id) = admitted(&store)?;
+    let stamp = "2026-11-25T01:00:00Z";
+    let mut entry: crate::MemoryEntry = serde_json::from_value(json!({
+        "id":"one", "kind":"Context", "tags":[], "title":"one", "content":"x".repeat(501),
+        "user":"owner", "computer":"", "project":"", "parent_id":"", "emotion":-1.0,
+        "created_at":stamp, "updated_at":stamp
+    }))?;
+    store.put_entry(&entry, "owner", stamp, false, None)?;
+    let rows = store.fetch_pending_candidate_batch(&target.generation, 1)?;
+    let (_, source) = store.index_input(&rows[0], |_| unreachable!())?;
+    let artifact = ModelSwitchArtifact { id: "one", source: source.as_deref().context("missing plaintext source")?, opaque: b"old" };
+    entry.content.push_str("new");
+    store.put_entry(&entry, "owner", stamp, false, Some(1))?;
+    assert_eq!(store.checkpoint_candidate_artifacts(&target, &task_id, &[artifact])?, 0);
+    assert!(store.activate_shadow_selection(&target, &task_id).is_err());
+    assert_eq!(store.pending_candidate_counts(&target.generation)?, (0, 1));
+    Ok(())
+}
+
+#[test]
 fn checkpoint_rejects_bad_admission_and_retries_edited_ciphertext() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("catch-up.db");
@@ -140,12 +163,12 @@ fn checkpoint_rejects_bad_admission_and_retries_edited_ciphertext() -> Result<()
         let bad = [
             ModelSwitchArtifact {
                 id: "edited",
-                ciphertext: "new",
+                source: "new",
                 opaque: b"valid",
             },
             ModelSwitchArtifact {
                 id: "removed",
-                ciphertext: "old",
+                source: "old",
                 opaque: invalid,
             },
         ];

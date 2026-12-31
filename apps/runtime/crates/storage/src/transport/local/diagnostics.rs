@@ -383,19 +383,16 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Persist a Core-owned index locator only if the encrypted source is current.
+    /// Persist a Core-owned index locator only if the source is current.
     /// Index work must never create a content version or an outgoing sync operation.
     pub fn set_artifact(
         &self,
         id: &str,
         artifact: &[u8],
-        source_ciphertext: &str,
+        source: &str,
     ) -> Result<bool> {
-        let n = self.connection.execute(
-            "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
-             SELECT id,?2,ciphertext,?4 FROM memories WHERE id=?1 AND ciphertext=?3 AND deleted=0",
-            params![id, self.active_generation_key()?, source_ciphertext, artifact],
-        )?;
+        let n = self.connection.execute(&self.artifact_insert(),
+            params![id, self.active_generation_key()?, source, artifact])?;
         Ok(n > 0)
     }
 

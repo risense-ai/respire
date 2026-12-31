@@ -7,13 +7,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 pub struct ModelSwitchArtifact<'a> {
     pub id: &'a str,
-    pub ciphertext: &'a str,
+    pub source: &'a str,
     pub opaque: &'a [u8],
 }
-
-const INSERT_INLINE_ARTIFACT: &str =
-    "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
-     SELECT id,?2,ciphertext,?4 FROM memories WHERE id=?1 AND ciphertext=?3 AND deleted=0";
 
 fn validate_inline_artifact(opaque: &[u8]) -> Result<()> {
     ensure!(
@@ -62,10 +58,8 @@ impl LocalStore {
         limit: usize,
     ) -> Result<Vec<StoredMemory>> {
         let mut statement = self.connection.prepare(&format!(
-            "{MEMORY_SELECT} m WHERE m.deleted=0 AND NOT EXISTS (
-                SELECT 1 FROM core_artifacts a
-                WHERE a.memory_id=m.id AND a.model=?1 AND a.source=m.ciphertext
-             ) ORDER BY m.dirty DESC, m.updated_at DESC LIMIT ?2"
+            "{MEMORY_SELECT} m WHERE {} ORDER BY m.dirty DESC, m.updated_at DESC LIMIT ?2",
+            self.missing_index_filter()
         ))?;
         let rows = statement.query_map(
             params![generation, i64::try_from(limit)?],
@@ -84,13 +78,13 @@ impl LocalStore {
         self.check_shadow_admission(&tx, target, task_id)?;
         let mut indexed = 0;
         {
-            let mut insert = tx.prepare(INSERT_INLINE_ARTIFACT)?;
+            let mut insert = tx.prepare(&self.artifact_insert())?;
             for row in batch {
                 validate_inline_artifact(row.opaque)?;
                 indexed += insert.execute(params![
                     row.id,
                     target.generation,
-                    row.ciphertext,
+                    row.source,
                     row.opaque
                 ])?;
             }

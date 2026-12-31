@@ -447,18 +447,8 @@ impl LocalStore {
             .map_err(Into::into)
     }
 
-    /// Live rows pending a vector: embedding column empty (not yet embedded on this machine).
-    /// Called after cross-device sync — remote only syncs ciphertext; this machine recomputes vectors with its own model (frozen 2026-09-14).
     pub fn missing_embedding(&self) -> Result<Vec<StoredMemory>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
-                 kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
-             FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source=memories.ciphertext AND a.model=?1)",
-        )?;
-        let rows = statement.query_map([self.active_generation_key()?], Self::row_to_memory)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        self.fetch_pending_candidate_batch(&self.active_generation_key()?, i64::MAX as usize)
     }
 
     /// Clear dirty (called after a successful push).
@@ -501,11 +491,19 @@ impl LocalStore {
     /// used by promote / demote and --parent reattach.
     /// Cycle check is the caller's: the new parent must not be a descendant (this store does not recurse; the command layer does).
     pub fn set_parent(&self, id: &str, new_parent_id: &str) -> Result<bool> {
+        let tx = (self.plaintext && self.connection.is_autocommit()).then(||
+            rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
         let now = self.edit_stamp(id)?;
         let n = self.connection.execute(
             "UPDATE memories SET parent_id = ?2, updated_at = ?3, dirty = 1 WHERE id = ?1 AND deleted = 0",
             params![id, new_parent_id, now],
         )?;
+        if self.plaintext && n > 0 {
+            // Reparenting changes the version but preserves the indexed body.
+            self.connection.execute("UPDATE core_artifacts AS a SET source='v:' || m.local_version
+                FROM memories m WHERE m.id=?1 AND a.memory_id=m.id AND a.source='v:' || (m.local_version-1)", [id])?;
+        }
+        if let Some(tx) = tx { tx.commit()?; }
         Ok(n > 0)
     }
 

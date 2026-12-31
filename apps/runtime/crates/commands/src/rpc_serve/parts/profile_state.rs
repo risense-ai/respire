@@ -134,8 +134,8 @@ fn start_profile_switch_target(
             if shadow_target(store, &mut target)? {
                 return run_shadow_switch(store, &task_id, &target, check, |row| {
                     validate_job_scope(&scope).map_err(anyhow::Error::msg)?;
-                    open_locked_model_switch_row(row)?
-                        .context("verified model switch authority unavailable")
+                    store.index_input(row, |row| open_locked_model_switch_row(row)?
+                        .context("verified model switch authority unavailable"))
                 }, |_, _, _| Ok(()), commit);
             }
             pause_shadow_serving()?;
