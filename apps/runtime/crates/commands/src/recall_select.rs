@@ -111,18 +111,21 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
         metadata.superseded
     } else { Default::default() };
     let render_budget = render_budget.map(|mut budget| -> Result<RenderBudget> {
-        // Resident catalogs deliberately discard ciphertext; load only authorized source records.
-        let authorized: std::collections::HashSet<&str> = candidates.iter().map(|memory| memory.id.as_str()).collect();
-        let legacy;
+        // Only encrypted resident catalogs need a second read to recover titles.
+        let mut legacy;
         let records = if store.is_plaintext() { candidates } else {
-            legacy = store.all(false)?;
+            let authorized: std::collections::HashSet<_> = candidates.iter().map(|memory| &memory.id).collect();
+            legacy = store.catalog_rows(false)?;
+            legacy.retain(|memory| authorized.contains(&memory.id));
             &legacy
         };
-        budget.items = records.iter().filter(|memory| authorized.contains(memory.id.as_str())).map(|memory| {
-            let title = if store.is_plaintext() { memory.local_title.clone() } else {
-                respire_app::MemoryEngine::open(keys, memory).context("decrypt title for render budget")?.title
+        budget.items = records.iter().map(|memory| {
+            let decoded;
+            let title = if store.is_plaintext() { &memory.local_title } else {
+                decoded = respire_app::MemoryEngine::open(keys, memory).context("decrypt title for render budget")?;
+                &decoded.title
             };
-            let title = if title.is_empty() { "(untitled)" } else { &title };
+            let title = if title.is_empty() { "(untitled)" } else { title };
             let state = if superseded.contains_key(&memory.id) { " \u{2192}superseded" } else { "" };
             Ok(RenderItem { id: memory.id.clone(), representation: RecallRepresentation::Title,
                 rendered_text: format!("- {title}\u{ff08}{}\u{ff09}{state}", memory.id) })
