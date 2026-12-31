@@ -168,13 +168,10 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
         done.extend(chain);
     }
     if entries.is_empty() { return Ok(report); }
-    let app = App::open()?;
+    let (app, owner) = App::open_with_owner()?;
+    let owner = owner.as_deref().unwrap_or("local");
     app.store.write_transaction(|| {
-        let (rows, records) = app.store.selected_entries(|store| {
-            let mut existing = store.all(false)?;
-            existing.sort_by(|left, right| left.id.cmp(&right.id));
-            Ok(existing)
-        })?;
+        let (rows, records) = app.store.selected_entries(|store| store.owner_catalog(owner, false))?;
         let mut records = records.into_iter();
         let mut contents = HashMap::new();
         let mut canonical = HashMap::new();
@@ -278,17 +275,13 @@ pub fn import_json_text(text: &str) -> Result<ImportReport> {
             ensure!(app.store.put_inner(&updated, true)?, "deduplicated association target changed");
         }
         report.imported = fresh.len();
-        if app.store.is_plaintext() {
-            for entry in fresh {
-                app.store.save_entry(&app.keys, &app.embedder, &entry, &entry.user, None)?;
+        for entry in fresh {
+            if app.store.is_plaintext() {
+                app.store.save_entry(&app.keys, &app.embedder, &entry, owner, None)?;
+            } else {
+                let memory = MemoryEngine::seal(&app.keys, &app.embedder, &entry, owner)?;
+                ensure!(app.store.put_inner(&memory, true)?, "import conflict: {}", memory.id);
             }
-            return Ok(());
-        }
-        let stored = fresh.iter()
-            .map(|entry| MemoryEngine::seal(&app.keys, &app.embedder, entry, &entry.user))
-            .collect::<Result<Vec<_>>>()?;
-        for memory in &stored {
-            if !app.store.put_inner(memory, true)? { anyhow::bail!("import conflict: {}", memory.id); }
         }
         Ok(())
     })?;

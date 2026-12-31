@@ -12,12 +12,18 @@ pub struct ReviewSnapshot {
 }
 
 impl LocalStore {
+    pub fn owner_catalog(&self, owner: &str, include_deleted: bool) -> Result<Vec<crate::StoredMemory>> {
+        let filter = if include_deleted { "" } else { " AND deleted=0 ORDER BY id" };
+        let mut statement = self.connection.prepare(&format!("{} WHERE user=?1{filter}", catalog::MEMORY_SELECT))?;
+        let rows = statement.query_map([owner], Self::row_to_memory)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Select the owner's rows before reading live bodies in the same transaction.
     pub fn recall_snapshot(&self, owner: &str) -> Result<(ReviewSnapshot, Vec<super::LocalEntry>)> {
         let transaction = self.connection.unchecked_transaction()?;
         let memory_revision = self.memory_revision()?;
-        let mut statement = self.connection.prepare(&format!("{} WHERE user=?1", catalog::MEMORY_SELECT))?;
-        let mut memories = statement.query_map([owner], Self::row_to_memory)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut memories = self.owner_catalog(owner, true)?;
         self.attach_retrieval_index(&mut memories)?;
         let entries = self.live_bodies(memories.iter().filter(|row| !row.deleted))?;
         let unavailable_ids = {

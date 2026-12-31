@@ -366,6 +366,19 @@
             let replacement = entries.iter().find(|entry| entry.content == "fourth body").ok_or_else(|| anyhow!("replacement missing"))?;
             assert_eq!(parent.superseded_by, replacement.id);
             assert!(parent.see_also.contains(&replacement.id));
+            let mut foreign = parent.clone();
+            foreign.id = uuid::Uuid::new_v4().to_string();
+            foreign.content = "foreign copy".into();
+            let other_keys = crate::memory::SessionKeys::from_urk([9; 32])?;
+            store.put(&MemoryEngine::seal(&other_keys, &crate::memory::search::HashingEmbedder::default(), &foreign, "other")?)?;
+            let imported = r#"[{"content":"foreign copy","user":"author"}]"#;
+            assert_eq!(import_json_text(imported)?.imported, 1);
+            assert_eq!(import_json_text(imported)?.duplicates, 1);
+            let rows = store.catalog_rows(false)?;
+            let owned = rows.iter().filter(|row| row.user == "fixture")
+                .map(|row| MemoryEngine::open(&keys, row)).collect::<Result<Vec<_>>>()?;
+            assert_eq!(owned.len(), 5);
+            assert!(owned.iter().any(|entry| entry.content == "foreign copy" && entry.user == "author"));
             Ok(())
         })();
         match saved_super {

@@ -1,16 +1,20 @@
 impl App {
     /// Unlock the local session → open the store → load BGE. Missing model is an error (no fallback).
     pub fn open() -> Result<Self> {
-        let keys = auth::load_local_session()
+        Self::open_with_owner().map(|(app, _)| app)
+    }
+
+    fn open_with_owner() -> Result<(Self, Option<String>)> {
+        let (keys, owner) = auth::load_local_session_with_owner()
             .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
         let store = open_store()?;
         let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
         notify_index();
-        Ok(Self {
+        Ok((Self {
             keys,
             store,
             embedder: Box::new(embedder),
-        })
+        }, owner))
     }
 
     // ── read ──
