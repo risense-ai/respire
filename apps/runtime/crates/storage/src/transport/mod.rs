@@ -55,6 +55,9 @@ pub struct FetchReply {
 /// Local impl = authoritative working library; remote impl = cloud backup store.
 /// Conflict: same id, last-write-wins on updated_at.
 pub trait MemoryTransport {
+    /// Verified account and server for cloud sync. Only local transports have no cloud destination.
+    fn cloud_target(&self) -> Result<Option<(String, String)>>;
+
     /// None denotes a legacy server; transport failures must not imply downgrade.
     fn capabilities(&self) -> Result<Option<protocol::Capabilities>> { Ok(None) }
 

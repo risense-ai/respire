@@ -146,6 +146,7 @@
                 return Ok(());
             }
             let mut calls = 0;
+            drop(crate::transport::local::LocalStore::open_plaintext(&crate::service::database_path(&root)?)?);
             let result = super::control_account_complete(&root, &root, &identity, &id, &id,
                 None, None, |receipt| {
                     assert_eq!(receipt.operation_id, id);
@@ -181,6 +182,7 @@
             }
             let prior: PriorJournal = serde_json::from_slice(&bytes)?;
             assert!(prior.operations[0].account.register);
+            verified_plaintext_sync(&root, &session, &secret, server)?;
             return Ok(());
         }
         assert_eq!(control_account_rollback(ownership, &identity, &id, &id)?.outcome, HostAuthAccountOutcome::RolledBack);
@@ -247,5 +249,66 @@
         verify_locked_auth_identity(&root, &root, &identity)?;
         verify_auth_identity(&root, &root, &identity)?;
         assert_eq!(std::fs::read(root.join("session.json"))?, candidate);
+        Ok(())
+    }
+
+    fn verified_plaintext_sync(root: &Path, session: &Value, secret: &str, server: tiny_http::Server) -> Result<()> {
+        use crate::transport::local::LocalStore;
+        use crate::sync::{build_remote_from_env, sync_all};
+        let user = session["user"].as_str().context("missing fixture user")?;
+        let keys = crate::auth::unlock_session_keys(session, "", Some(secret), user)?;
+        crate::auth::supply_runtime_session(serde_json::from_value(json!({
+            "schema_version":respire_protocol::credentials::CREDENTIAL_SCHEMA_V,"profile":root,
+            "session_sha256":digest(&std::fs::read(root.join("session.json"))?),
+            "instance_id":uuid::Uuid::new_v4().to_string(),"generation":1,"super_password":secret
+        }))?)?;
+        let remote = build_remote_from_env()?;
+        let path = crate::service::database_path(root)?;
+        LocalStore::open_plaintext(&path)?.verify_sync_binding(user, session["addr"].as_str().context("address missing")?)?;
+        std::fs::rename(&path, root.join("first.db"))?;
+        drop(crate::service::initialize_runtime_store()?);
+        LocalStore::upgrade_plaintext_snapshot(&path, &keys)?;
+        let store = LocalStore::open_plaintext(&path)?;
+        let stamp = "2026-01-01T00:00:00Z";
+        let entry = serde_json::from_value(json!({"id":"pending-a","title":"title","content":"private text",
+            "kind":"Context","tags":[],"emotion":0.0,"parent_id":"","importance":"important",
+            "computer":"local","user":"author","project":"","created_at":stamp,"updated_at":stamp}))?;
+        store.put_entry(&entry, user, stamp, false, None)?;
+        let address = session["addr"].as_str().context("missing fixture address")?;
+        store.verify_sync_binding(user, address)?;
+        let db = rusqlite::Connection::open(&path)?;
+        LocalStore::bind_verified_sync_account(&db, user, address)?;
+        assert!(LocalStore::bind_verified_sync_account(&db, "other", address).is_err());
+        drop(db);
+        assert!(store.verify_sync_binding("other", address).is_err());
+        assert!(store.verify_sync_binding(user, "https://other.invalid").is_err());
+        let other = LocalStore::open_plaintext(&root.join("other.db"))?;
+        other.put_entry(&entry, user, stamp, false, None)?;
+        LocalStore::bind_empty_sync_destination(&root.join("other.db"), user, address)?;
+        assert!(sync_all(&keys, &other, &remote).is_err());
+        assert_eq!(other.sync_counts()?.0, 1);
+        assert!(server.try_recv()?.is_none());
+        let worker = std::thread::spawn(move || -> Result<()> {
+            for path in ["/sync/capabilities", "/pull", "/push/batch", "/pull"] {
+                let mut request = server.recv_timeout(std::time::Duration::from_secs(5))?.context("missing request")?;
+                assert_eq!(request.url().split('?').next(), Some(path));
+                if path == "/sync/capabilities" {
+                    request.respond(tiny_http::Response::empty(404))?;
+                } else if path == "/push/batch" {
+                    let wire: Value = serde_json::from_reader(request.as_reader())?;
+                    assert_eq!(wire["items"][0]["id"], "pending-a");
+                    assert!(!wire.to_string().contains("private text"));
+                    request.respond(tiny_http::Response::from_string(json!({"replaced":[true]}).to_string()))?;
+                } else {
+                    request.respond(tiny_http::Response::from_string(json!({"blobs":[],"cursor":0,"total":0,"alive":0}).to_string()))?;
+                }
+            }
+            Ok(())
+        });
+        let result = sync_all(&keys, &store, &remote);
+        crate::auth::clear_runtime_session()?;
+        worker.join().map_err(|_| anyhow!("sync peer failed"))??;
+        assert_eq!(result?.pushed, 1);
+        assert_eq!(store.sync_counts()?.0, 0);
         Ok(())
     }

@@ -157,12 +157,26 @@ pub fn sync_controlled(
     )
 }
 
+pub fn authorize_sync_target(store: &LocalStore, keys: &SessionKeys, target: Result<Option<(String, String)>>) -> Result<()> {
+    if store.is_plaintext() {
+        if let Some((owner, address)) = target? {
+            crate::auth::verify_sync_vault(&crate::service::data_dir().canonicalize()?, &owner, keys)?;
+            store.verify_sync_binding(&owner, &address)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn sync_with_access(
     remote: &impl MemoryTransport,
     control: &impl SyncAccess,
     boundary: Option<i64>,
 ) -> Result<SyncStats> {
-    control.local(check_local)?;
+    let target = remote.cloud_target();
+    control.local(move |local| {
+        authorize_sync_target(local.store, local.keys, target)?;
+        check_local(local)
+    })?;
     let captured_boundary = boundary.is_some();
     let mut boundary = match boundary {
         Some(value) => value,

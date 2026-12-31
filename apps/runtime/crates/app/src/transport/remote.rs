@@ -180,6 +180,16 @@ impl RemoteTransport {
 }
 
 impl MemoryTransport for RemoteTransport {
+    fn cloud_target(&self) -> Result<Option<(String, String)>> {
+        let session = crate::auth::read_session_json()?;
+        let owner = session["user"].as_str().filter(|s| !s.is_empty()).context("sync account missing")?;
+        let address = self.base();
+        anyhow::ensure!(!address.is_empty() && !self.config.token.is_empty()
+            && session["addr"].as_str().map(|s| s.trim().trim_end_matches('/')) == Some(address.as_str())
+            && session["token"].as_str() == Some(self.config.token.as_str()), "sync destination changed");
+        Ok(Some((owner.to_owned(), address)))
+    }
+
     fn resolve_conflicts(&self,request:&super::protocol::ResolveRequest)->Result<super::protocol::ResolveReply> {
         let text=self.send(self.agent.post(&format!("{}/v2/conflicts/resolve",self.base())),Some(serde_json::to_value(request)?))?;
         Ok(serde_json::from_str(&text)?)

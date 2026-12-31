@@ -357,13 +357,9 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     crate::service::ensure_writable()?;
     let _deferred = crate::core_sdk::defer_indexing();
     let target_app = crate::service::App::open()?;
-    // Inspect all epochs/states, not only the currently sendable outbox batch.
-    let database = rusqlite::Connection::open_with_flags(crate::service::database_path(&target)?,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-    let empty_target: bool = database.query_row("SELECT NOT EXISTS(SELECT 1 FROM memories)
-        AND NOT EXISTS(SELECT 1 FROM sync_outbox) AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox)",
-        [], |row| row.get(0))?;
-    drop(database);
+    let account = journal.operations[index].account.as_ref().context("import account missing")?;
+    let empty_target = crate::transport::local::LocalStore::bind_empty_sync_destination(
+        &crate::service::database_path(&target)?, &account.user, &account.addr)?;
     let control = ImportSyncControl::default();
     let before = (|| -> Result<()> {
         let remote = crate::sync::build_remote_from_env()?;

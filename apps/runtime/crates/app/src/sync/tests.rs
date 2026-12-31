@@ -194,6 +194,7 @@
     fn snapshot_quarantine_refuses_sync_before_any_remote_callback() -> Result<()> {
         struct UnreachableRemote;
         impl MemoryTransport for UnreachableRemote {
+            fn cloud_target(&self) -> Result<Option<(String, String)>> { Ok(None) }
             fn capabilities(&self) -> Result<Option<crate::transport::protocol::Capabilities>> {
                 panic!("quarantined remote capabilities")
             }
@@ -234,6 +235,7 @@
     struct FakeRemote<'a>(&'a LocalStore);
 
     impl MemoryTransport for FakeRemote<'_> {
+        fn cloud_target(&self) -> Result<Option<(String, String)>> { Ok(None) }
         fn put(&self, memory: &StoredMemory) -> Result<bool> {
             self.0.put(memory)
         }
@@ -286,6 +288,7 @@
     }
 
     impl MemoryTransport for FlakyBatchRemote<'_> {
+        fn cloud_target(&self) -> Result<Option<(String, String)>> { Ok(None) }
         fn put(&self, memory: &StoredMemory) -> Result<bool> {
             self.cloud.put(memory)
         }

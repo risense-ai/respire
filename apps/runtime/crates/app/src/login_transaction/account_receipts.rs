@@ -19,6 +19,24 @@ fn owned_account_index(journal: &Journal, root: &Path, profile: &Path, id: &str,
     Ok(index)
 }
 
+/// Startup may create the account database after verification (e.g. a paused service).
+pub(crate) fn bind_new_account_database(path: &Path) -> Result<()> {
+    let root = crate::service::main_data_dir().canonicalize()?;
+    let profile = crate::service::data_dir().canonicalize()?;
+    ensure!(path.canonicalize()? == crate::service::database_path(&profile)?.canonicalize()?, "account database changed");
+    let journal = load_journal_metadata()?;
+    for record in journal.operations.iter().rev() {
+        let Some(account) = &record.account else { continue; };
+        if record.root == root && record.phase == AuthPhase::Committed
+            && account.target.as_ref().is_some_and(|target| target.canonicalize().ok().as_ref() == Some(&profile))
+            && account_candidate_session(record, true).is_ok() {
+            crate::transport::local::LocalStore::bind_empty_sync_destination(path, &account.user, &account.addr)?;
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn verify_account_candidate(record: &AuthRecord) -> Result<()> {
     verify_account_material(record, true)
 }
@@ -181,6 +199,9 @@ pub fn control_account_complete(root: &Path, profile: &Path, identity: &HostAuth
     }
     verify_account_candidate(&journal.operations[index])?;
     verify_runtime(&account_result(&journal.operations[index])?)?;
+    let account = journal.operations[index].account.as_ref().context("verified account missing")?;
+    crate::transport::local::LocalStore::bind_empty_sync_destination(
+        &crate::service::database_path(&target)?, &account.user, &account.addr)?;
     journal.operations[index].phase = AuthPhase::Committed;
     retire_active(&mut journal)?;
     account_result(&journal.operations[index])

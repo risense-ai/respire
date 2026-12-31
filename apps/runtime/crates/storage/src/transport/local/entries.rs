@@ -6,6 +6,47 @@ use respire_protocol::MemoryEntry;
 mod plaintext_tests;
 
 impl LocalStore {
+    pub fn is_plaintext(&self) -> bool { self.plaintext }
+
+    fn sync_binding(db: &Connection, owner: &str, address: &str) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let library: String = db.query_row("SELECT value FROM meta WHERE key='witness_library_id_v1'", [], |r| r.get(0))?;
+        let address = address.trim().trim_end_matches('/');
+        anyhow::ensure!(!library.is_empty() && !owner.is_empty() && !address.is_empty(), "missing sync identity");
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(library, owner, address))?)))
+    }
+
+    /// Call inside the verified conversion transaction, after witness initialization.
+    pub fn bind_verified_sync_account(db: &Connection, owner: &str, address: &str) -> Result<()> {
+        let binding = Self::sync_binding(db, owner, address)?;
+        db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('sync_account_v1',?1)", [&binding])?;
+        anyhow::ensure!(db.prepare("SELECT 1 FROM meta WHERE key='sync_account_v1' AND value=?1")?
+            .exists([binding])?, "library belongs to another sync account or server");
+        Ok(())
+    }
+
+    /// Only verified account completion or an approved import may claim a fresh destination.
+    pub fn bind_empty_sync_destination(path: &Path, owner: &str, address: &str) -> Result<bool> {
+        if !path.try_exists()? { return Ok(false); }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        let tx = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)?;
+        let empty = !tx.prepare("SELECT 1 FROM memories UNION ALL SELECT 1 FROM sync_outbox
+            UNION ALL SELECT 1 FROM sync_resolution_outbox")?.exists([])?;
+        if empty {
+            Self::bind_verified_sync_account(&tx, owner, address)?;
+        }
+        tx.commit()?;
+        Ok(empty)
+    }
+
+    pub fn verify_sync_binding(&self, owner: &str, address: &str) -> Result<()> {
+        let binding = Self::sync_binding(&self.connection, owner, address)?;
+        anyhow::ensure!(self.connection.prepare("SELECT 1 FROM meta WHERE key='sync_account_v1' AND value=?1
+            AND NOT EXISTS(SELECT 1 FROM sync_outbox WHERE state='pending' AND user IS NOT ?2)")?
+            .exists(params![binding, owner])?, "plaintext library or pending changes lack verified sync approval");
+        Ok(())
+    }
+
     pub(super) fn content_clear_values(plaintext: bool) -> Vec<(&'static str, &'static str)> {
         let mut values = vec![("ciphertext", "''"), ("nonce", "''"), ("embedding_enc", "''"),
             ("embedding", "NULL"), ("title", "''"), ("content_head", "''"),
@@ -256,6 +297,7 @@ impl LocalStore {
 }
 
 impl MemoryTransport for LocalStore {
+    fn cloud_target(&self) -> Result<Option<(String, String)>> { Ok(None) }
     fn put(&self, memory: &StoredMemory) -> Result<bool> {
         self.put_inner(memory, true)
     }

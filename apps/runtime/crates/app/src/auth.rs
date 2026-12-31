@@ -123,6 +123,13 @@ struct RuntimeSession {
 
 static RUNTIME_SESSION: std::sync::Mutex<Option<RuntimeSession>> = std::sync::Mutex::new(None);
 
+pub(crate) fn verify_sync_vault(profile: &std::path::Path, owner: &str, keys: &SessionKeys) -> Result<()> {
+    let session = runtime_library::verified_session(profile)?.context("sync requires an unlocked account")?;
+    anyhow::ensure!(session.owner.as_deref() == Some(owner) && session.keys.urk == keys.urk,
+        "sync account or vault changed");
+    Ok(())
+}
+
 pub fn runtime_session_epoch() -> Option<uuid::Uuid> {
     RUNTIME_SESSION.lock().ok()?.as_ref().filter(|s| s.owner.is_some()).map(|s| s.authority_epoch)
 }

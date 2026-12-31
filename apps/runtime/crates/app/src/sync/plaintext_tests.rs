@@ -38,6 +38,7 @@ impl WirePeer {
 }
 
 impl MemoryTransport for WirePeer {
+    fn cloud_target(&self) -> Result<Option<(String, String)>> { Ok(None) }
     fn capabilities(&self) -> Result<Option<Capabilities>> {
         Ok(self.v2.then(|| Capabilities { protocols: vec![2], epoch: "e".into(),
             push_items: PUSH_ITEMS, push_bytes: BATCH_BYTES, conflict_resolution: false }))

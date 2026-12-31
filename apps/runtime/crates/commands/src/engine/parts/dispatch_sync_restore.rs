@@ -7,6 +7,7 @@
                 Ok(id) => id,
                 Err(error) if error.is::<respire_app::transport::local::SyncVersionNotFound>() => {
                     let transport = sync_phase(build_remote)?;
+                    sync_phase(|| respire_app::sync::authorize_sync_target(&local, &session, transport.cloud_target()))?;
                     let cap = transport
                         .capabilities()?
                         .ok_or_else(|| anyhow!("server does not support revision history"))?;
