@@ -130,17 +130,9 @@ impl LocalSpaceNamespace {
         result
     }
 
-    pub fn existing_installation(&self) -> io::Result<Option<[u8; 16]>> {
+    pub(in crate::owner_credential) fn read_installation(&self) -> io::Result<Option<Vec<u8>>> {
         self.verify()?;
-        read_record(self.catalog.as_raw_fd(), INSTALLATION, 16)?
-            .map(|bytes| {
-                let id: [u8; 16] = bytes.try_into().map_err(|_| denied())?;
-                if id == [0; 16] {
-                    return Err(denied());
-                }
-                Ok(id)
-            })
-            .transpose()
+        read_record(self.catalog.as_raw_fd(), INSTALLATION, 16)
     }
 
     pub fn installation(&self, nonce: &str, candidate: [u8; 16]) -> io::Result<[u8; 16]> {

@@ -131,18 +131,9 @@ impl LocalSpaceNamespace {
         result
     }
 
-    pub fn existing_installation(&self) -> io::Result<Option<[u8; 16]>> {
+    pub(in crate::owner_credential) fn read_installation(&self) -> io::Result<Option<Vec<u8>>> {
         self.user.verify_new_managed_directory(self.catalog.as_raw_handle())?;
-        read_record(self.catalog.as_raw_handle(), INSTALLATION, &self.user, 16)?
-            .map(|bytes| {
-                let id: [u8; 16] = bytes.try_into()
-                    .map_err(|_| denied("invalid installation key length"))?;
-                if id == [0; 16] {
-                    return Err(denied("empty installation key"));
-                }
-                Ok(id)
-            })
-            .transpose()
+        read_record(self.catalog.as_raw_handle(), INSTALLATION, &self.user, 16)
     }
 
     pub fn candidates(&self) -> io::Result<Vec<String>> {

@@ -170,6 +170,8 @@ impl RuntimeLibrary<'_> {
                 result.push(found);
             }
         }
+        ensure!(state.active.is_none() || result.iter().any(|space| space.active),
+            "active device local space receipt is missing");
         Ok(result)
     }
 

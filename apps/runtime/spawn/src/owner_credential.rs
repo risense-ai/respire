@@ -66,6 +66,27 @@ pub use windows::local_spaces::LocalSpaceNamespace;
 pub use unix::local_spaces::LocalSpaceNamespace;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+impl LocalSpaceNamespace {
+    pub fn existing_installation(&self) -> io::Result<Option<[u8; 16]>> {
+        let Some(bytes) = self.read_installation()? else {
+            // A replacement ID would invalidate every existing claim and selection slot.
+            if !self.candidates()?.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData,
+                    "restore the original installation ID for existing local spaces"));
+            }
+            return Ok(None);
+        };
+        let id: [u8; 16] = bytes.try_into().map_err(|_| {
+            io::Error::new(io::ErrorKind::PermissionDenied, "invalid installation key length")
+        })?;
+        if id == [0; 16] {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "empty installation key"));
+        }
+        Ok(Some(id))
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn is_local_space_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }

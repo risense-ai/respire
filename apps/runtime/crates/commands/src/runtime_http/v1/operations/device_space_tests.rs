@@ -8,6 +8,7 @@ mod owner_views;
 #[path = "device_space_retire_errors_tests.rs"]
 mod retire_errors;
 const BASE: &str = "/v1/spaces";
+const CATALOG: &str = ".respire-local-spaces-v1";
 
 pub(in super::super) fn persisted_record(created: &Value) -> Result<Value> {
     assert!(created["operation_id"].is_string());
@@ -69,7 +70,7 @@ pub(in super::super) async fn check(app: &Router, root: &Path, local: bool) -> R
         local,
     ).await?;
     assert_eq!(service::data_dir().canonicalize()?, before);
-    check_sealed_state(beta["id"].as_str().context("beta public ID")?).await?;
+    check_sealed_state(root, beta["id"].as_str().context("beta public ID")?).await?;
     let restored = request(app, "GET", &format!("{BASE}/{}", beta["id"].as_str().context("beta public ID")?), Some(TOKEN)).await?;
     assert_eq!(json_response(restored, StatusCode::OK).await?, beta);
 
@@ -167,7 +168,7 @@ async fn timed_out_preparation_never_publishes(
     resume_tx.send(())?;
     assert!(tokio::time::timeout(WAIT, done_rx).await??);
     assert_eq!(list(app).await?, visible);
-    let pending = root.join(".respire-local-spaces-v1").join(".pending");
+    let pending = root.join(CATALOG).join(".pending");
     assert_eq!(fs::read_dir(pending)?.count(), 0, "owned failed stage must be cleaned");
     Ok(())
 }
@@ -272,7 +273,7 @@ async fn scoped_outbox_counts(alpha: &str, beta: &str) -> Result<(i64, i64, i64)
 }
 
 
-async fn check_sealed_state(beta: &str) -> Result<()> {
+async fn check_sealed_state(root: &Path, beta: &str) -> Result<()> {
     use crate::runtime_http::v1::{rest_dispatch, transport};
     use respire_app::auth::DeviceSpacePatch;
     let parts = Request::get("/v1/spaces")
@@ -282,6 +283,7 @@ async fn check_sealed_state(beta: &str) -> Result<()> {
     let scope = transport::authorize(&parts, BOUND, BOUND).await
         .map_err(|failure| anyhow::anyhow!("fixture authorization: {failure:?}"))?;
     let beta = beta.to_owned();
+    let catalog = root.join(CATALOG);
     rest_dispatch::submit(scope, rest_dispatch::Access::Write, move |ctx| {
         let patch = |name: &str, active| DeviceSpacePatch {
             name: Some(name.to_owned()), active: Some(active),
@@ -305,6 +307,17 @@ async fn check_sealed_state(beta: &str) -> Result<()> {
         assert_eq!(renamed["active"], true);
         assert_eq!(actual()?.as_deref(), Some(beta.as_str()));
         assert_eq!(read()?, renamed);
+        for proof in [catalog.join("installation.id"), catalog.join(&beta).join("owner.receipt")] {
+            let saved = proof.with_extension("saved");
+            fs::rename(&proof, &saved).unwrap();
+            let listed = ctx.library.list_device_spaces(ctx.ownership);
+            let selected = actual();
+            fs::rename(&saved, &proof).unwrap();
+            assert!(listed.is_err());
+            assert!(selected.is_err());
+            assert_eq!(actual()?.as_deref(), Some(beta.as_str()));
+            assert_eq!(read()?, renamed);
+        }
         ctx.library.patch_device_space(ctx.ownership, &beta,
             DeviceSpacePatch { name: Some("offline beta".to_owned()), active: None },
             || ctx.may_commit()).map_err(|_| transport::unavailable())?;

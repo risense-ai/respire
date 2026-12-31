@@ -26,7 +26,7 @@ pub(super) struct ScopedState {
     installation: String,
     owner: String,
     profile: PathBuf,
-    active: Option<String>,
+    pub(super) active: Option<String>,
     names: BTreeMap<String, String>,
 }
 
