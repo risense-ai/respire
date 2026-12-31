@@ -168,31 +168,7 @@ pub(super) fn commit(
             .ok_or_else(|| anyhow!("Core omitted record_revision"))?;
         respire_app::memory::model::metadata::validate_revision(record_revision)?;
         let replacement = MemoryEngine::seal_for_indexing(keys, entry, &entry.user)?;
-        for (row, parent) in moves {
-            let moved =
-                MemoryEngine::reseal_parent(keys, row, &parent, &store.edit_stamp(&row.id)?)?;
-            if !store.put(&moved)? {
-                bail!("merge child changed during write: {}", row.id);
-            }
-        }
-        if !store.put(&replacement)? {
-            bail!("merge replacement was not written: {}", entry.id);
-        }
-        // Read after parent edits so relation resealing cannot revert a reparent.
-        for row in store.all(false)?.iter().filter(|r| r.id != entry.id && !selected.contains(&r.id)) {
-            let current = MemoryEngine::open(keys,row)?;
-            if selected.contains(&current.supersedes) || selected.contains(&current.superseded_by)
-                || current.see_also.iter().any(|id| selected.contains(id)) {
-                let updated = MemoryEngine::reseal_edges(keys,row,&store.edit_stamp(&row.id)?,|p| {
-                    if selected.contains(&p.supersedes) { p.supersedes = entry.id.clone(); }
-                    if selected.contains(&p.superseded_by) { p.superseded_by = entry.id.clone(); }
-                    p.see_also = p.see_also.iter().map(|id| if selected.contains(id) { entry.id.clone() } else { id.clone() })
-                        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-                    p.modified_by = respire_app::service::device_tag();
-                })?;
-                anyhow::ensure!(store.put(&updated)?, "merge association was not saved");
-            }
-        }
+        respire_app::service::write_merge_replacement(keys, store, &replacement, moves, &selected)?;
         for source in &resolved {
             if !store.forget(&source.id)? {
                 bail!("merge source was not deleted: {}", source.id);
