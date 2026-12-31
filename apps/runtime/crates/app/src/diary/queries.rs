@@ -139,6 +139,13 @@ impl std::fmt::Display for FragmentSourceChanged {
 }
 impl std::error::Error for FragmentSourceChanged {}
 
+fn fragment_read_error(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<crate::transport::local::MemorySourceChanged>() {
+        Ok(_) => FragmentSourceChanged.into(),
+        Err(other) => other,
+    }
+}
+
 pub fn read_fragment(
     store: &LocalStore,
     keys: &SessionKeys,
@@ -152,7 +159,7 @@ pub fn read_fragment(
         .into_iter()
         .find(|(m, _)| m.id == source_id)
         .ok_or(FragmentSourceChanged)?;
-    let (entry, token) = open_diary(store, keys, &source)?;
+    let (entry, token) = open_diary(store, keys, &source).map_err(fragment_read_error)?;
     let revision = token.unwrap_or_else(|| version(&source));
     let mut locator = fragment_id.split('.');
     anyhow::ensure!(

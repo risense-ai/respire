@@ -125,7 +125,7 @@ fn plaintext_shadow_rejects_a_late_checkpoint_after_a_tail_edit() -> Result<()> 
     store.put_entry(&entry, "owner", stamp, false, None)?;
     let rows = store.fetch_pending_candidate_batch(&target.generation, 1)?;
     let (_, source) = store.index_input(&rows[0], |_| unreachable!())?;
-    let artifact = ModelSwitchArtifact { id: "one", source: source.as_deref().unwrap(), opaque: b"old" };
+    let artifact = ModelSwitchArtifact { id: "one", source: source.as_deref().context("missing plaintext source")?, opaque: b"old" };
     entry.content.push_str("new");
     store.put_entry(&entry, "owner", stamp, false, Some(1))?;
     assert_eq!(store.checkpoint_candidate_artifacts(&target, &task_id, &[artifact])?, 0);

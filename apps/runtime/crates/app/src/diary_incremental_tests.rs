@@ -43,15 +43,21 @@ fn plaintext_diary_candidate_rejects_a_tail_edit_during_prepare() -> Result<()> 
     rebuild(false)?;
     assert!(!candidate_needs_rebuild(&store, generation)?);
     // Interleave a writer between catalog enumeration and the body read.
+    let check_stale = |stale: &StoredMemory| -> Result<()> {
+        let error = open_diary(&store, &keys, stale).err().context("ineligible diary opened")?;
+        assert!(fragment_read_error(error).is::<FragmentSourceChanged>());
+        assert!(read().err().context("ineligible fragment returned")?.is::<FragmentSourceChanged>());
+        Ok(())
+    };
     let stale = store.diary_index_entries()?.remove(0).0;
     let mut promoted = source("private promoted body");
     promoted.importance = "important".into();
     save(&promoted, Some(3))?;
-    assert!(open_diary(&store, &keys, &stale).is_err());
+    check_stale(&stale)?;
     save(&changed, Some(4))?;
     let stale = store.diary_index_entries()?.remove(0).0;
     store.put_entry(&changed, "fixture", &changed.updated_at, true, Some(5))?;
-    assert!(open_diary(&store, &keys, &stale).is_err());
+    check_stale(&stale)?;
     Ok(())
 }
 

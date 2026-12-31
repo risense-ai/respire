@@ -165,7 +165,7 @@ fn plaintext_rebuild_rejects_a_late_worker_and_reuses_the_cold_index() -> Result
     });
     assert!(edited);
     assert!(result.unwrap_err().is::<IndexSourceChanged>());
-    assert_eq!(store.active_indexed_memory_exact("tail", &generation)?.unwrap().local_artifact, [9]);
+    assert_eq!(store.active_indexed_memory_exact("tail", &generation)?.context("tail entry missing")?.local_artifact, [9]);
     assert_eq!(store.rebuild_plaintext_index_with_progress(&embedder, |_, _| Ok(()))?, 1);
     assert_eq!(store.rebuild_plaintext_index_with_progress(&embedder, |_, _| Ok(()))?, 1);
     drop(writer);

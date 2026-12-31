@@ -55,8 +55,8 @@ fn plaintext_resident_tail_changes_survive_delete_restore_and_cold_recall() -> R
     store.put_entry(&entry, "test", stamp, false, Some(1))?;
     let (_, _, refreshed) = recall_catalog(&keys, &store)?;
     let changed = recall(&refreshed)?;
-    assert_eq!(changed.iter().find(|e| e.id == "two").unwrap().content, entry.content);
-    assert_eq!(recall(&first)?.iter().find(|e| e.id == "two").unwrap().content, original[0].content);
+    assert_eq!(changed.iter().find(|e| e.id == "two").context("edited entry missing")?.content, entry.content);
+    assert_eq!(recall(&first)?.iter().find(|e| e.id == "two").context("original entry missing")?.content, original[0].content);
     store.put_entry(&entry, "test", stamp, true, Some(2))?;
     let (_, _, removed) = recall_catalog(&keys, &store)?;
     assert_eq!(recall(&removed)?.len(), 1);
