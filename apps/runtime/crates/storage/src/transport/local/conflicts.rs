@@ -341,13 +341,14 @@ impl LocalStore {
                 candidate
             };
             let deleted = selected.deleted && action == "take_incoming";
+            let purged = deleted && Self::wire_purged(&selected);
             if selected.ciphertext.is_empty() && !deleted {
                 bail!("this version has no mergeable content");
             }
             let entry = if self.plaintext {
                 let mut entry = Self::decode_wire_entry(keys, &mut selected)?;
                 if let Some(content) = content { entry.content = content.to_owned(); }
-                entry.updated_at = stamp.clone();
+                if !purged { entry.updated_at = stamp.clone(); }
                 selected = Self::entry_projection(&entry, &selected.user, &stamp, deleted)?;
                 Some(entry)
             } else if selected.ciphertext.is_empty() {
@@ -358,7 +359,7 @@ impl LocalStore {
                 None
             };
             selected.deleted = deleted;
-            if !self.put_record_policy(&selected, true, false, entry.as_ref())? {
+            if !self.put_record_policy(&selected, true, false, entry.as_ref(), purged)? {
                 bail!("resolution version was not written");
             }
             self.track_restoration(epoch, rev, &selected.id, action)?;

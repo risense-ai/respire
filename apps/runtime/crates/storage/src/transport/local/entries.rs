@@ -6,6 +6,25 @@ use respire_protocol::MemoryEntry;
 mod plaintext_tests;
 
 impl LocalStore {
+    pub(super) fn content_clear_values(plaintext: bool) -> Vec<(&'static str, &'static str)> {
+        let mut values = vec![("ciphertext", "''"), ("nonce", "''"), ("embedding_enc", "''"),
+            ("embedding", "NULL"), ("title", "''"), ("content_head", "''"),
+            ("tags", if plaintext { "'[]'" } else { "''" }), ("project", "''"), ("computer", "''")];
+        if plaintext {
+            values.extend([("content", "''"), ("emotion", "-1"), ("supersedes", "''"),
+                ("superseded_by", "''"), ("see_also", "'[]'"), ("extras", "'{}'"),
+                ("payload_user", "''"), ("payload_updated_at", "''")]);
+        }
+        values
+    }
+
+    pub(super) fn retained_content_predicate() -> String {
+        Self::content_clear_values(true).iter()
+            .map(|(column, value)| format!("{column} IS NOT {value}"))
+            .collect::<Vec<_>>().join(" OR ")
+    }
+
+
     /// Save one complete local version through the same row/chunk transaction.
     /// None requires a new ID; otherwise the exact prior version must still exist.
     pub fn put_entry(&self, entry: &MemoryEntry, owner: &str, sync_stamp: &str,
@@ -16,7 +35,7 @@ impl LocalStore {
             "SELECT local_version FROM memories WHERE id=?1", [&entry.id], |row| row.get(0)).optional()?;
         if current != expected_version { return Err(MemorySourceChanged.into()); }
         let memory = Self::entry_projection(entry, owner, sync_stamp, deleted)?;
-        self.put_record_policy(&memory, true, true, Some(entry))?;
+        self.put_record_policy(&memory, true, true, Some(entry), false)?;
         let version = self.connection.query_row("SELECT local_version FROM memories WHERE id=?1",
             [&entry.id], |row| row.get(0))?;
         tx.commit()?;
@@ -61,13 +80,17 @@ pub(super) fn decode_entry(known: &str, extras: &str) -> Result<MemoryEntry> {
 }
 
 pub(super) fn validate_plaintext_schema(db: &Connection) -> Result<()> {
-    db.prepare(&format!("SELECT {},extras,local_version FROM memories m LIMIT 0", catalog::entry_json("m")))?;
-    db.prepare("SELECT local_version,entry,extras FROM sync_outbox LIMIT 0")?;
+    let clear_state = schema_version::require_supported(db)? == schema_version::PLAINTEXT;
+    let state = if clear_state { ",local_purged" } else { "" };
+    db.prepare(&format!("SELECT {},extras,local_version{state} FROM memories m LIMIT 0", catalog::entry_json("m")))?;
+    db.prepare(&format!("SELECT local_version,entry,extras{state} FROM sync_outbox LIMIT 0"))?;
     anyhow::ensure!(!startup_schema::requires_repair(db)?, "plaintext library schema requires verified restore");
     let reference = Connection::open_in_memory()?;
     witness::register_witness_functions(&reference)?;
     startup_schema::all_steps(&reference)?;
-    install_plaintext_schema(&reference)?;
+    add_plaintext_columns(&reference)?;
+    if clear_state { add_clear_state_columns(&reference)?; }
+    install_plaintext_triggers(&reference, clear_state)?;
     for name in ["sync_capture_insert", "sync_capture_update", "memory_revision_update",
         "local_version_update", "plaintext_required", "witness_source_insert_v1",
         "witness_source_update_v1", "witness_source_delete_v1"] {
@@ -80,17 +103,25 @@ pub(super) fn validate_plaintext_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn entry_changed(old: &str, new: &str) -> String {
-    ["user", "updated_at", "deleted", "kind", "tags", "title", "project", "computer",
+pub(super) fn entry_changed(old: &str, new: &str, clear_state: bool) -> String {
+    let mut columns = vec!["user", "updated_at", "deleted", "kind", "tags", "title", "project", "computer",
         "created_at", "parent_id", "importance", "device", "modified_by", "memory_contract",
         "summary", "source_refs", "valid_until", "review_at", "artifact", "verification",
-        "content", "emotion", "supersedes", "superseded_by", "see_also", "extras", "payload_user", "payload_updated_at"]
-        .iter().map(|column| format!("{old}.{column} IS NOT {new}.{column}")).collect::<Vec<_>>().join(" OR ")
+        "content", "emotion", "supersedes", "superseded_by", "see_also", "extras", "payload_user", "payload_updated_at"];
+    if clear_state { columns.push("local_purged"); }
+    columns.iter().map(|column| format!("{old}.{column} IS NOT {new}.{column}")).collect::<Vec<_>>().join(" OR ")
 }
 
 pub(super) fn install_plaintext_schema(db: &Connection) -> Result<()> {
     add_plaintext_columns(db)?;
-    install_plaintext_triggers(db)
+    add_clear_state_columns(db)?;
+    install_plaintext_triggers(db, true)
+}
+
+pub(super) fn add_clear_state_columns(db: &Connection) -> Result<()> {
+    db.execute_batch("ALTER TABLE memories ADD COLUMN local_purged INTEGER DEFAULT 0 CHECK(local_purged IN (0,1));
+        ALTER TABLE sync_outbox ADD COLUMN local_purged INTEGER DEFAULT 0 CHECK(local_purged IN (0,1));")?;
+    Ok(())
 }
 
 pub(super) fn add_plaintext_columns(db: &Connection) -> Result<()> {
@@ -114,22 +145,25 @@ pub(super) fn add_plaintext_columns(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn install_plaintext_triggers(db: &Connection) -> Result<()> {
+pub(super) fn install_plaintext_triggers(db: &Connection, clear_state: bool) -> Result<()> {
     db.execute_batch("
         DROP TRIGGER sync_capture_insert; DROP TRIGGER sync_capture_update;
-        DROP TRIGGER memory_revision_update;")?;
-    let changed = entry_changed("OLD", "NEW");
+        DROP TRIGGER memory_revision_update;
+        DROP TRIGGER IF EXISTS plaintext_required; DROP TRIGGER IF EXISTS local_version_update;")?;
+    let changed = entry_changed("OLD", "NEW", clear_state);
     let snapshot = catalog::entry_json("NEW");
+    let snapshot = if clear_state { format!("CASE WHEN NEW.local_purged=1 THEN NULL ELSE {snapshot} END") } else { snapshot };
+    let (column, value) = if clear_state { (",local_purged", ",NEW.local_purged") } else { ("", "") };
     for (name, event, condition, version) in [
         ("insert", "INSERT", "NEW.dirty=1".to_owned(), "NEW.local_version"),
         ("update", "UPDATE", format!("NEW.dirty=1 AND ({changed})"),
             "CASE WHEN NEW.local_version=OLD.local_version THEN OLD.local_version+1 ELSE NEW.local_version END"),
     ] {
         db.execute_batch(&format!("CREATE TRIGGER sync_capture_{name} AFTER {event} ON memories WHEN {condition}
-            BEGIN INSERT INTO sync_outbox(op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,updated_at,deleted,local_version,entry,extras)
+            BEGIN INSERT INTO sync_outbox(op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,updated_at,deleted,local_version,entry,extras{column})
             VALUES(lower(hex(randomblob(16))),NEW.id,(SELECT rev FROM sync_base WHERE id=NEW.id),
                 (SELECT op_id FROM sync_outbox WHERE id=NEW.id AND state='pending' ORDER BY seq DESC LIMIT 1),
-                NEW.user,'','',NEW.updated_at,NEW.deleted,{version},{snapshot},NEW.extras); END;"))?;
+                NEW.user,'','',NEW.updated_at,NEW.deleted,{version},{snapshot},NEW.extras{value}); END;"))?;
     }
     db.execute_batch(&format!("CREATE TRIGGER plaintext_required BEFORE INSERT ON memories WHEN NEW.content IS NULL
         BEGIN SELECT RAISE(ABORT,'complete plaintext entry required'); END;
@@ -147,6 +181,9 @@ pub(super) fn install_plaintext_triggers(db: &Connection) -> Result<()> {
         witness = witness.replace(&format!("{side}.content_head"), &format!("json_array({side}.content_head,{values})"));
     }
     witness = witness.replace("WHEN OLD.id IS NOT NEW.id", &format!("WHEN {changed} OR OLD.id IS NOT NEW.id"));
+    if clear_state {
+        witness = witness.replace("CASE WHEN OLD.ciphertext", "CASE WHEN OLD.local_purged IS NOT 1 AND NEW.local_purged=1 THEN 'purge' WHEN OLD.ciphertext");
+    }
     db.execute_batch("DROP TRIGGER witness_source_insert_v1; DROP TRIGGER witness_source_update_v1; DROP TRIGGER witness_source_delete_v1;")?;
     db.execute_batch(&witness)?;
     Ok(())
@@ -157,47 +194,64 @@ impl LocalStore {
     /// Purge entry content: tombstone first, then clear ciphertext/body/vectors.
     pub fn purge_entry(&self, id: &str) -> Result<bool> {
         let id = id.trim_start_matches('#');
-        let stamp = chrono::Utc::now().to_rfc3339();
-        self.forget(id)?;
-        self.clear_entry_rows(id, &stamp, false)
+        self.write_transaction(|| {
+            self.tombstone_exact(id)?;
+            self.clear_entry_rows(id, true)
+        })
     }
 
-    pub(super) fn clear_entry_rows(&self, full_id: &str, stamp: &str, set_deleted: bool) -> Result<bool> {
+    pub(super) fn clear_entry_rows(&self, full_id: &str, explicit: bool) -> Result<bool> {
         self.connection
             .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![full_id])?;
-        let n = self.connection.execute(
-            "UPDATE memories SET deleted = CASE WHEN ?3 THEN 1 ELSE deleted END, ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='', kind='', recall_count=0, dirty=1, updated_at=?2 WHERE id=?1",
-            params![full_id, stamp, set_deleted],
-        )?;
+        let kind = if self.plaintext { "context" } else { "" };
+        let mut values = Self::content_clear_values(self.plaintext);
+        if self.plaintext { values.push(("local_purged", "1")); }
+        let clear = values.iter().map(|(column, value)| format!("{column}={value}")).collect::<Vec<_>>().join(",");
+        let stamp = if explicit {
+            Some(self.edit_stamp(full_id)?)
+        } else if self.plaintext {
+            // Only a pending clear emits a child operation. Local cleanup keeps the remote clock.
+            let previous: Option<String> = self.connection.query_row(
+                "SELECT updated_at FROM memories WHERE id=?1 AND dirty=1 AND local_purged IS NOT 1",
+                [full_id], |row| row.get(0)).optional()?;
+            previous.as_deref().map(|time| crate::transport::timestamp_after(Some(time))).transpose()?
+        } else { None };
+        let state = if explicit { ",deleted=1,kind=?3,recall_count=0,dirty=1" } else { "" };
+        let sql = format!("UPDATE memories SET {clear}{state},updated_at=COALESCE(?2,updated_at) WHERE id=?1");
+        let n = if explicit {
+            self.connection.execute(&sql, params![full_id, stamp, kind])?
+        } else {
+            self.connection.execute(&sql, params![full_id, stamp])?
+        };
         Ok(n > 0)
     }
 
     /// Clear local content fields (called on an empty tombstone — remote already purged, local syncs the clear).
     pub fn purge_content(&self, id: &str) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![id])?;
-        self.connection.execute(
-            "UPDATE memories SET ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='' WHERE id=?1",
-            params![id],
-        )?;
-        Ok(())
+        self.write_transaction(|| {
+            self.clear_entry_rows(id, false).map(|_| ())
+        })
     }
 
     /// Clear tombstone content older than purge_days (auto-clean old tombstones).
     /// purge_days=0 → clear now; returns rows cleared.
     pub fn auto_purge_old(&self, days: i64) -> Result<usize> {
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-        let ids: Vec<String> = {
-            let mut stmt = self.connection.prepare(
-                "SELECT id FROM memories WHERE deleted=1 AND ciphertext<>'' AND updated_at < ?1",
-            )?;
-            let rows = stmt.query_map(params![cutoff], |row| row.get::<_, String>(0))?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
-        for id in &ids {
-            self.purge_content(id)?;
-        }
-        Ok(ids.len())
+        self.write_transaction(|| {
+            let eligible = if self.plaintext {
+                format!("local_purged=0 OR {}", Self::retained_content_predicate())
+            } else {
+                "ciphertext<>''".to_owned()
+            };
+            let mut statement = self.connection.prepare(&format!(
+                "SELECT id FROM memories WHERE deleted=1 AND updated_at < ?1 AND ({eligible})"))?;
+            let ids = statement.query_map([cutoff], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in &ids {
+                self.clear_entry_rows(id, false)?;
+            }
+            Ok(ids.len())
+        })
     }
 }
 

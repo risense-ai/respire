@@ -22,6 +22,9 @@ impl std::error::Error for SyncVersionNotFound {}
 mod diary_tests;
 
 impl LocalStore {
+    pub(super) fn wire_purged(memory: &StoredMemory) -> bool {
+        memory.deleted && memory.ciphertext.is_empty()
+    }
     /// A transport conflict receipt is not permission to discard a confirmed
     /// diary working copy. Keep distinct live diary branches visible until an
     /// explicit resolution; the canonical head and conflict bytes remain intact.
@@ -129,6 +132,8 @@ impl LocalStore {
         } else { "" };
         let same_version = if self.plaintext { "m.local_version=o.local_version" }
             else { "m.ciphertext=o.ciphertext AND m.nonce=o.nonce AND m.updated_at=o.updated_at AND m.deleted=o.deleted" };
+        // Ambiguous v2 snapshots are the only surviving evidence for remote history restore.
+        let clear_state = if self.plaintext { "AND o.local_purged IS NOT NULL" } else { "" };
         let outgoing = self.connection.execute(
             &format!("DELETE FROM sync_outbox WHERE seq IN (
                 SELECT o.seq FROM sync_outbox o WHERE
@@ -137,6 +142,7 @@ impl LocalStore {
                         SELECT 1 FROM sync_inbox i WHERE i.op_id=o.op_id){retained_diary})
                     OR (o.state='legacy' AND EXISTS(
                         SELECT 1 FROM memories m WHERE m.id=o.id AND {same_version})))
+                {clear_state}
                 AND NOT EXISTS(SELECT 1 FROM sync_outbox c
                     WHERE c.state='pending' AND c.parent_op_id=o.op_id)
                 AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox r WHERE r.restore_op_id=o.op_id)
@@ -227,8 +233,8 @@ impl LocalStore {
     pub fn outgoing_through(&self, boundary: i64, keys: Option<&SessionKeys>) -> Result<Vec<Operation>> {
         let tx = self.plaintext.then(|| Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)).transpose()?;
         let snapshot = if self.plaintext {
-            ",CASE WHEN ciphertext='' AND nonce='' THEN entry END,CASE WHEN ciphertext='' AND nonce='' THEN extras END"
-        } else { ",NULL,NULL" };
+            ",CASE WHEN ciphertext='' AND nonce='' THEN entry END,CASE WHEN ciphertext='' AND nonce='' THEN extras END,local_purged"
+        } else { ",NULL,NULL,0" };
         let mut stmt=self.connection.prepare(&format!("SELECT op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted{snapshot} FROM sync_outbox WHERE state='pending' AND seq<=?2 ORDER BY seq LIMIT ?1"))?;
         let rows = stmt.query_map([PUSH_ITEMS as i64, boundary], |r| {
             Ok((Operation {
@@ -245,12 +251,16 @@ impl LocalStore {
                     deleted: r.get::<_, i64>(9)? != 0,
                     ..StoredMemory::new_pending(String::new(), String::new())
                 },
-            }, r.get::<_,Option<String>>(10)?, r.get::<_,Option<String>>(11)?))
+            }, r.get::<_,Option<String>>(10)?, r.get::<_,Option<String>>(11)?, r.get::<_,Option<bool>>(12)?))
         })?;
         let mut batch = Vec::new();
         let mut bytes = 256;
         for row in rows {
-            let (mut op, snapshot, extras) = row?;
+            let (mut op, snapshot, extras, purged) = row?;
+            if self.plaintext && op.blob.ciphertext.is_empty() && op.blob.nonce.is_empty() && purged.is_none() {
+                if !batch.is_empty() { break; }
+                bail!("queued historical clearing state is ambiguous: {}; recover the original authenticated backup before syncing", op.blob.id);
+            }
             if self.plaintext && !op.blob.deleted && op.blob.ciphertext.is_empty() && snapshot.is_none() {
                 bail!("queued version has neither sealed ciphertext nor a complete entry: {}", op.blob.id);
             }
@@ -357,14 +367,14 @@ impl LocalStore {
         if self.plaintext {
             return Self::decode_wire_entry(keys, memory).map(Some);
         }
-        if !(memory.deleted && memory.ciphertext.is_empty()) {
+        if !Self::wire_purged(memory) {
             crate::hydrate_local(keys, memory)?;
         }
         Ok(None)
     }
 
     pub(super) fn decode_wire_entry(keys: &SessionKeys, memory: &mut StoredMemory) -> Result<MemoryEntry> {
-        if memory.deleted && memory.ciphertext.is_empty() {
+        if Self::wire_purged(memory) {
             memory.local_kind = "context".into();
             memory.local_tags = "[]".into();
             return Ok(serde_json::from_value(serde_json::json!({"id":memory.id,"kind":"Context",
@@ -422,7 +432,7 @@ impl LocalStore {
                     |r| r.get(0),
                 )?;
                 if !pending && error.is_empty() && !self.protects_diary_working_copy(&b, entry.as_ref())? {
-                    self.put_record_policy(&b, false, true, entry.as_ref())?;
+                    self.put_record_policy(&b, false, true, entry.as_ref(), Self::wire_purged(&b))?;
                     self.connection.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![b.id,change.rev])?;
                 }
             }
@@ -491,7 +501,7 @@ impl LocalStore {
                 if self.protects_diary_working_copy(&b, entry.as_ref())? {
                     continue;
                 }
-                self.put_record_policy(&b, false, true, entry.as_ref())?;
+                self.put_record_policy(&b, false, true, entry.as_ref(), Self::wire_purged(&b))?;
             }
             self.connection.execute("INSERT INTO sync_base(id,rev) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev",params![b.id,rev])?;
         }
@@ -560,7 +570,7 @@ impl LocalStore {
             "UPDATE sync_outbox SET state=?1 WHERE state='pending'",
             [&archived],
         )?;
-        let captured = if self.plaintext { ",local_version,entry,extras" } else { "" };
+        let captured = if self.plaintext { ",local_version,entry,extras,local_purged" } else { "" };
         self.connection.execute(&format!("INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,embedding_enc,updated_at,deleted{captured})
             SELECT lower(hex(randomblob(16))),id,user,ciphertext,nonce,embedding_enc,updated_at,deleted{captured}
             FROM sync_outbox WHERE state=?1 ORDER BY seq"),[&archived])?;

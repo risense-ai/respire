@@ -117,7 +117,7 @@ pub(super) fn requires_repair(db: &Connection) -> Result<bool> {
             "trigger".to_owned(),
             format!("memory_revision_{column}_update"),
         );
-        if schema_version::require_supported(db)? != schema_version::PLAINTEXT
+        if schema_version::require_supported(db)? < schema_version::PLAINTEXT_V2
             && current.columns[0].contains(column) && !current.objects.contains(&trigger) {
             return Ok(true);
         }
@@ -144,7 +144,7 @@ pub(super) fn open_format(
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .with_context(|| format!("failed to open local memory db: {}", path.display()))?;
-    schema_version::require_supported(&db)?;
+    schema_version::initialized_plaintext(&db)?;
     if !create_plaintext { schema_version::require_legacy_writer(&db)?; }
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
     witness::register_witness_functions(&db)?;
@@ -220,7 +220,7 @@ pub(super) fn validate_detached(mut db: Connection) -> Result<()> {
     witness::register_witness_functions(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     schema::validate_existing_memory_schema(&tx)?;
-    if approved == schema_version::PLAINTEXT {
+    if approved >= schema_version::PLAINTEXT_V2 {
         super::entries::validate_plaintext_schema(&tx)?;
     } else if requires_repair(&tx)? {
         ensure!(approved == 0, "versioned detached database requires verified restore");

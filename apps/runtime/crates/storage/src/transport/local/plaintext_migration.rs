@@ -19,26 +19,16 @@ impl LocalStore {
             entries::validate_plaintext_schema(&tx)?;
             return Self::commit_conversion(tx, keys);
         }
-        schema::validate_existing_memory_schema(&tx)?;
-        startup_schema::validate_legacy_replacements(&tx)?;
-        ensure!(tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'")?.exists([])?,
-            "legacy conversion requires an existing library");
-        let parent_exists = tx.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='parent_id'")?.exists([])?;
-        let replacement_exists = tx.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='superseded_by'")?.exists([])?;
-        let original_dirty = tx.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='dirty'")?.exists([])?;
-        let original_queue = tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sync_outbox'")?.exists([])?;
-        ensure!(original_dirty || original_queue || !tx.prepare("SELECT 1 FROM memories LIMIT 1")?.exists([])?,
-            "legacy library has no original dirty state or queue; use its original client before conversion");
-        startup_schema::schema_steps(&tx)?;
-        let missing_head: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM memories m WHERE m.dirty=1
-            AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.user=m.user
-                AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce AND o.updated_at=m.updated_at
-                AND o.deleted=m.deleted AND o.state='pending'
-                AND o.seq=(SELECT MAX(p.seq) FROM sync_outbox p WHERE p.id=m.id)))", [], |row| row.get(0))?;
-        ensure!(!missing_head, "legacy dirty head is not retained in its queue; resolve it with the original client before conversion");
-        entries::add_plaintext_columns(&tx)?;
+        let legacy = version < schema_version::PLAINTEXT_V2;
+        let columns = if legacy {
+            Some(Self::prepare_legacy(&tx)?)
+        } else {
+            entries::validate_plaintext_schema(&tx)?;
+            None
+        };
+        entries::add_clear_state_columns(&tx)?;
         // Backfill is representation conversion, not a business UPDATE. Restore
-        // every source trigger before installing the canonical v2 replacements.
+        // every source trigger before installing the current plaintext replacements.
         let triggers = tx.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'
             AND tbl_name IN ('memories','sync_outbox') ORDER BY rowid")?
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
@@ -46,6 +36,43 @@ impl LocalStore {
         for (name, _) in &triggers {
             tx.execute_batch(&format!("DROP TRIGGER \"{}\"", name.replace('"', "\"\"")))?;
         }
+        if let Some((parent, replacement)) = columns {
+            Self::backfill_legacy(&tx, keys, parent, replacement)?;
+        } else {
+            let retained = Self::retained_content_predicate();
+            tx.execute(&format!("UPDATE memories SET local_purged=NULL WHERE deleted=1 AND NOT ({retained})"), [])?;
+        }
+        classify_queued_clearing(&tx, legacy)?;
+        for (_, sql) in triggers { tx.execute_batch(&sql)?; }
+        entries::install_plaintext_triggers(&tx, true)?;
+        tx.pragma_update(None, "user_version", schema_version::PLAINTEXT)?;
+        entries::validate_plaintext_schema(&tx)?;
+        Self::commit_conversion(tx, keys)
+    }
+
+    fn prepare_legacy(tx: &Connection) -> Result<(bool, bool)> {
+        let parent_exists = tx.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='parent_id'")?.exists([])?;
+        let replacement_exists = tx.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='superseded_by'")?.exists([])?;
+        schema::validate_existing_memory_schema(tx)?;
+        startup_schema::validate_legacy_replacements(tx)?;
+        ensure!(tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'")?.exists([])?,
+            "legacy conversion requires an existing library");
+        let original_dirty = tx.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='dirty'")?.exists([])?;
+        let original_queue = tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sync_outbox'")?.exists([])?;
+        ensure!(original_dirty || original_queue || !tx.prepare("SELECT 1 FROM memories LIMIT 1")?.exists([])?,
+            "legacy library has no original dirty state or queue; use its original client before conversion");
+        startup_schema::schema_steps(tx)?;
+        let missing_head: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM memories m WHERE m.dirty=1
+            AND NOT EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.user=m.user
+                AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce AND o.updated_at=m.updated_at
+                AND o.deleted=m.deleted AND o.state='pending'
+                AND o.seq=(SELECT MAX(p.seq) FROM sync_outbox p WHERE p.id=m.id)))", [], |row| row.get(0))?;
+        ensure!(!missing_head, "legacy dirty head is not retained in its queue; resolve it with the original client before conversion");
+        entries::add_plaintext_columns(tx)?;
+        Ok((parent_exists, replacement_exists))
+    }
+
+    fn backfill_legacy(tx: &Connection, keys: &SessionKeys, parent_exists: bool, replacement_exists: bool) -> Result<()> {
         tx.execute("UPDATE sync_outbox SET local_version=seq", [])?;
         let mut backfill = tx.prepare(&backfill_sql())?;
         let mut after = None;
@@ -77,24 +104,19 @@ impl LocalStore {
                 };
                 let protected = if !stored.deleted
                     && (stored.local_importance == "trivial" || entry.importance == "trivial") {
-                    Some(Self::legacy_diary_protected(&tx, &stored.id, None)?)
+                    Some(Self::legacy_diary_protected(tx, &stored.id, None)?)
                 } else { None };
                 backfill.execute(params![entry.id,serde_json::to_string(&entry)?,
                     serde_json::to_string(&entry.unknown_fields)?,
-                    entry.content.chars().take(500).collect::<String>(),version])?;
+                    entry.content.chars().take(500).collect::<String>(),version,stored.ciphertext.is_empty()])?;
                 if let Some(protected) = protected {
-                    ensure!(protected == Self::plaintext_diary_protected(&tx, &stored.id)?,
+                    ensure!(protected == Self::plaintext_diary_protected(tx, &stored.id)?,
                         "legacy diary conflict protection cannot be represented without rewriting history: {}", stored.id);
                 }
             }
             after = batch.last().map(|row| row.id.clone());
         }
-        drop(backfill);
-        for (_, sql) in triggers { tx.execute_batch(&sql)?; }
-        entries::install_plaintext_triggers(&tx)?;
-        tx.pragma_update(None, "user_version", schema_version::PLAINTEXT)?;
-        entries::validate_plaintext_schema(&tx)?;
-        Self::commit_conversion(tx, keys)
+        Ok(())
     }
 
     /// Consume the saved version, even if the current memory has changed or disappeared.
@@ -117,6 +139,50 @@ impl LocalStore {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn classify_queued_clearing(db: &Connection, legacy_wire: bool) -> Result<()> {
+    // Derive the old clear image from the actual clearing list and shared payload
+    // mapping. Missing snapshot fields are unknown, never evidence of clearing.
+    let clear = LocalStore::content_clear_values(true);
+    let fields = catalog::entry_fields().filter_map(|(name, column, json)| {
+        let (_, value) = clear.iter().find(|(field, _)| *field == column)?;
+        Some(format!("'{name}',{}", if json { format!("json({value})") } else { (*value).to_owned() }))
+    }).collect::<Vec<_>>().join(",");
+    let raw: String = db.query_row(&format!("SELECT json_object({fields})"), [], |row| row.get(0))?;
+    let expected: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&raw)?;
+    let classify = |row: &rusqlite::Row<'_>| {
+        let seq: i64 = row.get(0)?;
+        let entry: Option<String> = row.get(1)?;
+        let extras: Option<String> = row.get(2)?;
+        let state = match entry {
+            None => legacy_wire.then_some(true), // Legacy wire has an explicit purge; a missing v2 snapshot is unknown.
+            Some(raw) => {
+                let known = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok();
+                let extras = extras.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw).ok());
+                let retained = known.as_ref().is_some_and(|known| expected.iter().any(|(name, clear)| {
+                    known.get(name).is_some_and(|value| if value.is_number() && clear.is_number() {
+                        value.as_f64() != clear.as_f64()
+                    } else { value != clear })
+                })) || extras.as_ref().is_some_and(|fields| !fields.is_empty());
+                retained.then_some(false)
+            }
+        };
+        Ok((seq, state))
+    };
+    // Finish each SQLite scan before writing to the same table. Buffer only flags.
+    let mut scan = db.prepare("SELECT seq,entry,extras FROM sync_outbox WHERE seq>=?1 AND deleted=1
+        AND (entry IS NOT NULL OR (ciphertext='' AND nonce='')) ORDER BY seq LIMIT 256")?;
+    let mut update = db.prepare("UPDATE sync_outbox SET local_purged=?2 WHERE seq=?1")?;
+    let mut next = Some(i64::MIN);
+    while let Some(first) = next {
+        let batch = scan.query_map([first], classify)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        next = batch.last().and_then(|(seq, _)| seq.checked_add(1));
+        for (seq, state) in batch {
+            update.execute(params![seq, state])?;
+        }
+    }
+    Ok(())
 }
 
 fn convert_receipts(db: &Connection, keys: &SessionKeys) -> Result<()> {
@@ -178,5 +244,5 @@ fn backfill_sql() -> String {
             format!("{column}={value}")
         }).collect::<Vec<_>>().join(",");
     format!("UPDATE memories SET {fields},kind=lower(json_extract(?2,'$.kind')),
-        extras=?3,content_head=?4,local_version=?5 WHERE id=?1")
+        extras=?3,content_head=?4,local_version=?5,local_purged=?6 WHERE id=?1")
 }

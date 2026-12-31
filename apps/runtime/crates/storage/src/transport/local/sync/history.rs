@@ -71,11 +71,7 @@ impl LocalStore {
     ) -> Result<String> {
         use rusqlite::OptionalExtension;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let captured: Option<(String, String)> = if self.plaintext {
-            self.connection.query_row("SELECT entry,extras FROM sync_outbox WHERE op_id=?1 AND entry IS NOT NULL",
-                [op_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
-        } else { None };
-        let wire = if let Some(op) = op_id {
+        let (mut b, selected_op) = if let Some(op) = op_id {
             let tuple=self.connection.query_row("SELECT id,user,ciphertext,nonce,updated_at,deleted FROM sync_outbox WHERE op_id=?1
                 UNION ALL SELECT id,json_extract(wire,'$.user'),json_extract(wire,'$.ciphertext'),json_extract(wire,'$.nonce'),
                     json_extract(wire,'$.updated_at'),json_extract(wire,'$.deleted')
@@ -86,7 +82,7 @@ impl LocalStore {
             let Some((id, user, ciphertext, nonce, updated_at, deleted)) = tuple else {
                 bail!(SyncVersionNotFound);
             };
-            serde_json::to_string(&StoredMemory {
+            (StoredMemory {
                 id,
                 user,
                 ciphertext,
@@ -94,38 +90,48 @@ impl LocalStore {
                 updated_at,
                 deleted,
                 ..StoredMemory::new_pending(String::new(), String::new())
-            })?
+            }, Some(op.to_owned()))
         } else if let Some(rev) = rev {
             let epoch = epoch.ok_or_else(|| {
                 anyhow::anyhow!("restoring a remote version requires both --epoch and --rev")
             })?;
-            self.connection
+            let (wire, op) = self.connection
                 .query_row(
-                    "SELECT wire FROM sync_inbox WHERE epoch=?1 AND rev=?2
-                    UNION ALL SELECT wire FROM sync_remote_heads WHERE rev=?2 AND wire<>''
+                    "SELECT wire,op_id FROM sync_inbox WHERE epoch=?1 AND rev=?2
+                    UNION ALL SELECT wire,op_id FROM sync_remote_heads WHERE rev=?2 AND wire<>''
                         AND ?1=(SELECT value FROM meta WHERE key='sync_v2_epoch') LIMIT 1",
                     params![epoch, rev],
-                    |r| r.get::<_, String>(0),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
                 )
                 .optional()?
-                .ok_or_else(|| anyhow::anyhow!(SyncVersionNotFound))?
+                .ok_or_else(|| anyhow::anyhow!(SyncVersionNotFound))?;
+            (serde_json::from_str(&wire)?, op)
         } else {
             bail!("--op-id or --rev required");
         };
-        let mut b: StoredMemory = serde_json::from_str(&wire)?;
+        let captured: Option<(String, String, Option<bool>)> = if self.plaintext && selected_op.is_some() {
+            self.connection.query_row("SELECT entry,extras,local_purged FROM sync_outbox WHERE op_id=?1 AND id=?2 AND entry IS NOT NULL",
+                params![selected_op, b.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
+        } else { None };
+        let captured = match captured {
+            Some((_, _, None)) => bail!("historical clearing state is ambiguous; recover the original authenticated backup before restoring"),
+            Some((_, _, Some(true))) => bail!("this version has no restorable content"),
+            _ if op_id.is_none() => None,
+            other => other,
+        };
         if b.ciphertext.is_empty() && captured.is_none() {
             bail!("this version has no restorable content");
         }
         let stamp = self.edit_stamp(&b.id)?;
         let wrote = if self.plaintext {
-            let mut entry = if let Some((known, extras)) = captured {
+            let mut entry = if let Some((known, extras, _)) = captured {
                 super::super::entries::decode_entry(&known, &extras)?
             } else {
                 Self::decode_wire_entry(keys, &mut b)?
             };
             entry.updated_at = stamp.clone();
             b = Self::entry_projection(&entry, &b.user, &stamp, false)?;
-            self.put_record_policy(&b, true, true, Some(&entry))?
+            self.put_record_policy(&b, true, true, Some(&entry), false)?
         } else {
             crate::MemoryEngine::restore_version(keys, &mut b, &stamp)?;
             self.put_inner(&b, true)?
@@ -158,7 +164,7 @@ impl LocalStore {
         for mut b in blobs {
             b.embedding_enc.clear();
             let entry = self.decode_wire(keys, &mut b)?;
-            if self.put_record_policy(&b, false, false, entry.as_ref())? {
+            if self.put_record_policy(&b, false, false, entry.as_ref(), Self::wire_purged(&b))? {
                 changed += 1;
             }
         }

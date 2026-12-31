@@ -305,6 +305,12 @@ fn diary_conflict_filter_avoids_body_reads_and_preserves_branch_until_resolution
     store.apply_page(&keys,&page(vec![rejected]),false)?;
     assert!(store.queue_conflict_resolution(&keys,"e",5,4,"merge",Some("cannot resurrect")).unwrap_err()
         .to_string().contains("no mergeable content"));
+    store.queue_conflict_resolution(&keys,"e",5,4,"take_incoming",None)?;
+    let outgoing = store.outgoing_through(i64::MAX,Some(&keys))?;
+    let purge = outgoing.iter().find(|op| op.blob.id == "empty")
+        .ok_or_else(|| anyhow::anyhow!("accepted purge operation missing"))?;
+    assert!(purge.blob.deleted && purge.blob.ciphertext.is_empty() && purge.blob.nonce.is_empty());
+    assert_eq!(store.auto_purge_old(-1)?, 0, "accepted purge must already be clear");
     Ok(())
 }
 
@@ -388,5 +394,34 @@ fn blocked_prefix_visits_and_encrypted_wire_reads_stay_bounded_across_batches() 
     }
     eprintln!("SQLite VM instructions for conflict-blocked outgoing prefixes 500/5000: {counts:?}");
     assert!(counts[1] < counts[0]*2,"10x blocked history must not cause repeated prefix scans");
+    Ok(())
+}
+
+#[test]
+fn purge_versions_follow_their_parent_clock() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = open(&dir.path().join("clock.db"))?;
+    for id in ["cli", "http", "auto", "content", "clean"] {
+        let explicit = matches!(id, "cli" | "http");
+        let initial = if explicit { "2099-01-01T00:00:00Z" } else { STAMP };
+        store.put_entry(&entry(id, "body")?, "owner", initial, !explicit, None)?;
+        match id {
+            "cli" => assert!(store.purge_entry(id)?),
+            "http" => assert!(store.purge_memory_exact(id)?),
+            "content" => store.purge_content(id)?,
+            "auto" => assert_eq!(store.auto_purge_old(0)?, 1),
+            _ => {
+                store.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1", [id])?;
+                assert_eq!(store.auto_purge_old(0)?, 1);
+                assert_eq!(store.updated_at_of(id)?.as_deref(), Some(initial));
+            }
+        }
+        let stamps = store.connection.prepare("SELECT updated_at FROM sync_outbox WHERE id=?1 ORDER BY seq")?
+            .query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(stamps.len(), match id { "cli" => 3, "clean" => 1, _ => 2 });
+        for pair in stamps.windows(2) {
+            assert!(crate::transport::compare_timestamps(&pair[1], &pair[0])?.is_gt());
+        }
+    }
     Ok(())
 }

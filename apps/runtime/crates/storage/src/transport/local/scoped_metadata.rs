@@ -65,13 +65,15 @@ impl LocalStore {
     /// Tombstone exactly one ID; REST identifiers never use the legacy prefix resolver.
     /// The caller must hold verified write authority for this active library.
     pub fn forget_memory_exact(&self, full_id: &str) -> Result<bool> {
-        self.write_transaction(|| {
-            let stamp = self.edit_stamp(full_id)?;
-            Ok(self.connection.execute(
-                "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1 WHERE id = ?1 AND deleted = 0",
-                params![full_id, stamp],
-            )? > 0)
-        })
+        self.write_transaction(|| self.tombstone_exact(full_id))
+    }
+
+    pub(super) fn tombstone_exact(&self, full_id: &str) -> Result<bool> {
+        let stamp = self.edit_stamp(full_id)?;
+        Ok(self.connection.execute(
+            "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1 WHERE id = ?1 AND deleted = 0",
+            params![full_id, stamp],
+        )? > 0)
     }
 
     /// Look up any stored row (active or deleted) by exact primary key.
@@ -86,10 +88,7 @@ impl LocalStore {
 
     /// Permanently clear ciphertext and artifacts for one exact ID; never uses prefix or `#` resolution.
     pub fn purge_memory_exact(&self, full_id: &str) -> Result<bool> {
-        self.write_transaction(|| {
-            let stamp = chrono::Utc::now().to_rfc3339();
-            self.clear_entry_rows(full_id, &stamp, true)
-        })
+        self.write_transaction(|| self.clear_entry_rows(full_id, true))
     }
 
     /// Seek using the update index; its implicit rowid suffix breaks equal timestamps.

@@ -3,36 +3,6 @@
 use super::*;
 use crate::transport::MemoryTransport;
 
-#[test]
-fn frozen_v2_images_keep_original_queue_versions() -> Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    for (encoded, digest, expected) in [
-        (include_str!("../../../../../../../test-cases/fixtures/db/local-v2-unsealed-purge.db.gz.b64"),
-            "5892549fa3dbc3da4d0d38bc33e205d00f187ed8cd74138473819c2fef31cb21", (3, 0, 0)),
-        (include_str!("../../../../../../../test-cases/fixtures/db/local-v2-sealed-history.db.gz.b64"),
-            "903a6f8695ee3dd3a82ffdfb1b46b5ecc5accd98d8c6a65975ed6bce35dd67be", (4, 3, 3)),
-    ] {
-        let compressed = STANDARD.decode(encoded.lines().collect::<String>())?;
-        let mut image = Vec::new();
-        flate2::read::GzDecoder::new(&compressed[..]).read_to_end(&mut image)?;
-        assert_eq!(hex::encode(Sha256::digest(&image)), digest);
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("copy.db");
-        std::fs::write(&path, image)?;
-        let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        assert_eq!(db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))?, "ok");
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 2);
-        let counts: (i64, i64, i64) = db.query_row(
-            "SELECT count(*),sum(length(ciphertext)>0),sum(length(nonce)>0) FROM sync_outbox",
-            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        assert_eq!(counts, expected);
-    }
-    Ok(())
-}
-
 fn sample() -> Result<MemoryEntry> {
     let mut value = serde_json::json!({
         "id":"entry-1", "kind":"Context", "tags":["first", "comma,tag"],
@@ -65,7 +35,7 @@ fn complete_plaintext_roundtrip_is_readable_with_stock_sqlite() -> Result<()> {
         [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
     assert_eq!(actual, (entry.content.clone(), "storage-owner".into(), entry.user.clone(),
         "2026-12-03T00:00:00Z".into(),entry.updated_at.clone(),entry.content.chars().take(500).collect()));
-    assert_eq!(db.query_row::<i64,_,_>("PRAGMA user_version", [], |r| r.get(0))?, 2);
+    assert_eq!(db.query_row::<i64,_,_>("PRAGMA user_version", [], |r| r.get(0))?, 3);
     drop(db);
     let reopened = LocalStore::open_plaintext(&path)?;
     assert_eq!(serde_json::to_value(reopened.entry(&entry.id)?.unwrap().0)?, serde_json::to_value(entry)?);
@@ -187,7 +157,7 @@ fn unchanged_save_keeps_version_clean_state_revision_and_snapshot_count() -> Res
 }
 
 #[test]
-fn ordinary_writers_refuse_v2_but_read_only_inspection_remains_available() -> Result<()> {
+fn ordinary_writers_refuse_v3_but_read_only_inspection_remains_available() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("working.db");
     drop(LocalStore::open_plaintext(&path)?);
@@ -199,7 +169,7 @@ fn ordinary_writers_refuse_v2_but_read_only_inspection_remains_available() -> Re
 }
 
 #[test]
-fn v2_reopen_rejects_missing_or_stale_capture_triggers_without_repair() -> Result<()> {
+fn v3_reopen_rejects_missing_or_stale_capture_triggers_without_repair() -> Result<()> {
     let directory = tempfile::tempdir()?;
     for stale in [false, true] {
         let path = directory.path().join(format!("working-{stale}.db"));

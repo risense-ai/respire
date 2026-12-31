@@ -229,7 +229,7 @@ impl LocalStore {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ).with_context(|| format!("failed to open read-only memory db: {}", path.display()))?;
         connection.busy_timeout(timeout)?;
-        let plaintext = schema_version::require_supported(&connection)? == schema_version::PLAINTEXT;
+        let plaintext = schema_version::initialized_plaintext(&connection)?;
         witness::register_witness_functions(&connection)?;
         Ok(Self { connection, plaintext })
     }
@@ -262,16 +262,16 @@ impl LocalStore {
     }
 
     fn put_inner_policy(&self, memory: &StoredMemory, dirty: bool, authoritative: bool) -> Result<bool> {
-        self.put_record_policy(memory, dirty, authoritative, None)
+        self.put_record_policy(memory, dirty, authoritative, None, false)
     }
 
     fn put_record_policy(&self, memory: &StoredMemory, dirty: bool, authoritative: bool,
-        entry: Option<&respire_protocol::MemoryEntry>) -> Result<bool> {
+        entry: Option<&respire_protocol::MemoryEntry>, purged: bool) -> Result<bool> {
         let immediate = self.connection.is_autocommit().then(||
             rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
         self.connection
             .execute_batch("SAVEPOINT memory_with_chunks")?;
-        let result = self.put_memory_and_chunks(memory, dirty, authoritative, entry);
+        let result = self.put_memory_and_chunks(memory, dirty, authoritative, entry, purged);
         if result.is_err() {
             self.connection
                 .execute_batch("ROLLBACK TO memory_with_chunks")?;
@@ -283,7 +283,7 @@ impl LocalStore {
     }
 
     fn put_memory_and_chunks(&self, memory: &StoredMemory, dirty: bool, authoritative: bool,
-        entry: Option<&respire_protocol::MemoryEntry>) -> Result<bool> {
+        entry: Option<&respire_protocol::MemoryEntry>, purged: bool) -> Result<bool> {
         // last-write-wins: same id and existing updated_at is newer → drop this write;
         // a tie (same updated_at) and local dirty=1 → also refuse — unpushed local edits (attach/delete) must not be overwritten by a sync loop
         // (hit 2026-09-08: after batch attach, sync reconcile pulled a same-stamp remote and wiped the unpushed attach).
@@ -309,16 +309,18 @@ impl LocalStore {
         ).optional()?.flatten();
         memory.local_meta.validate()?;
         let (columns, placeholders, updates) = if entry.is_some() {
-            (", content, emotion, supersedes, superseded_by, see_also, extras, payload_user, payload_updated_at, local_version",
-             ",?29,?30,?31,?32,?33,?34,?35,?36,COALESCE((SELECT local_version FROM memories WHERE id=?1),0)+1",
+            (", content, emotion, supersedes, superseded_by, see_also, extras, payload_user, payload_updated_at, local_version, local_purged",
+             ",?29,?30,?31,?32,?33,?34,?35,?36,COALESCE((SELECT local_version FROM memories WHERE id=?1),0)+1,?37",
              ", content=excluded.content, emotion=excluded.emotion, supersedes=excluded.supersedes,
                 superseded_by=excluded.superseded_by, see_also=excluded.see_also, extras=excluded.extras,
                 payload_user=excluded.payload_user, payload_updated_at=excluded.payload_updated_at,
-                local_version=excluded.local_version")
+                local_version=excluded.local_version, local_purged=excluded.local_purged")
         } else { ("", "", "") };
-        let sealed = if entry.is_some() { "memories" } else { "excluded" };
+        let sealed = |column| if entry.is_some() {
+            format!("CASE WHEN excluded.local_purged=1 THEN excluded.{column} ELSE memories.{column} END")
+        } else { format!("excluded.{column}") };
         let changed = if entry.is_some() {
-            format!(" WHERE {}", entries::entry_changed("memories", "excluded"))
+            format!(" WHERE {}", entries::entry_changed("memories", "excluded", true))
         } else { String::new() };
         let sql = format!("INSERT INTO memories
                 (id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
@@ -326,8 +328,8 @@ impl LocalStore {
                  device, modified_by, memory_contract, summary, source_refs, valid_until, review_at, artifact, verification{columns})
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28{placeholders})
              ON CONFLICT(id) DO UPDATE SET
-                user=excluded.user, ciphertext={sealed}.ciphertext, nonce={sealed}.nonce,
-                embedding_enc={sealed}.embedding_enc, updated_at=excluded.updated_at,
+                user=excluded.user, ciphertext={ciphertext}, nonce={nonce},
+                embedding_enc={embedding_enc}, updated_at=excluded.updated_at,
                 deleted=excluded.deleted, kind=excluded.kind, tags=excluded.tags,
                 title=excluded.title, project=excluded.project, computer=excluded.computer,
                 embedding=excluded.embedding, created_at=excluded.created_at,
@@ -336,7 +338,8 @@ impl LocalStore {
                 memory_contract=excluded.memory_contract, summary=excluded.summary, source_refs=excluded.source_refs,
                 valid_until=excluded.valid_until, review_at=excluded.review_at,
                 artifact=excluded.artifact, verification=excluded.verification,
-                recall_count=COALESCE((SELECT recall_count FROM memories WHERE id=excluded.id), excluded.recall_count){updates}{changed}");
+                recall_count=COALESCE((SELECT recall_count FROM memories WHERE id=excluded.id), excluded.recall_count){updates}{changed}",
+                ciphertext=sealed("ciphertext"),nonce=sealed("nonce"),embedding_enc=sealed("embedding_enc"));
         let values = params![
                 memory.id,
                 memory.user,
@@ -370,7 +373,7 @@ impl LocalStore {
         if let Some(entry) = entry {
             let extra = params![entry.content, entry.emotion, entry.supersedes, entry.superseded_by,
                 serde_json::to_string(&entry.see_also)?, serde_json::to_string(&entry.unknown_fields)?,
-                entry.user, entry.updated_at];
+                entry.user, entry.updated_at, purged];
             let mut values = values.to_vec();
             values.extend_from_slice(extra);
             self.connection.execute(&sql, values.as_slice())?;
