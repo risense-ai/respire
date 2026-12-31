@@ -309,10 +309,10 @@ async fn check_sealed_state(root: &Path, beta: &str) -> Result<()> {
         assert_eq!(read()?, renamed);
         for proof in [catalog.join("installation.id"), catalog.join(&beta).join("owner.receipt")] {
             let saved = proof.with_extension("saved");
-            fs::rename(&proof, &saved).unwrap();
+            fs::rename(&proof, &saved).map_err(|_| transport::unavailable())?;
             let listed = ctx.library.list_device_spaces(ctx.ownership);
             let selected = actual();
-            fs::rename(&saved, &proof).unwrap();
+            fs::rename(&saved, &proof).map_err(|_| transport::unavailable())?;
             assert!(listed.is_err());
             assert!(selected.is_err());
             assert_eq!(actual()?.as_deref(), Some(beta.as_str()));
