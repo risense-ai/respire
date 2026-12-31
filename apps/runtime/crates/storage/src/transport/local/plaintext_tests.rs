@@ -91,6 +91,7 @@ fn queue_failure_and_stale_version_roll_back_every_write() -> Result<()> {
     store.meta_set("memory_metadata_v1_enabled", "1")?;
     let mut entry = sample()?;
     store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    store.connection.execute("UPDATE memories SET embedding=X'01020304' WHERE id=?1", [&entry.id])?;
     let revision = store.memory_revision()?;
     let witness = store.witness_verify()?.head;
     store.connection.execute_batch("CREATE TRIGGER fail_queue BEFORE INSERT ON sync_outbox BEGIN SELECT RAISE(ABORT,'queue failure'); END;")?;
@@ -112,6 +113,58 @@ fn queue_failure_and_stale_version_roll_back_every_write() -> Result<()> {
     store.connection.execute_batch("DROP TRIGGER fail_queue;")?;
     assert!(store.put_entry(&entry, "owner", &entry.updated_at, false, Some(0)).unwrap_err().is::<MemorySourceChanged>());
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 1);
+
+    let grouped_edit = |expected| store.write_transaction(|| {
+        assert_eq!(store.put_entry(&new_entry, "owner", &entry.updated_at, false, None)?, 1);
+        store.put_entry(&entry, "owner", &entry.updated_at, false, Some(expected))
+    });
+    let error = grouped_edit(0).unwrap_err();
+    assert!(error.is::<MemorySourceChanged>(), "{error:#}");
+    assert!(store.entry(&new_entry.id)?.is_none());
+    assert_eq!(store.memory_revision()?, revision);
+    assert_eq!(store.witness_verify()?.head, witness);
+    assert_eq!(store.connection.query_row::<i64,_,_>("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))?, 1);
+
+    assert_eq!(grouped_edit(1)?, 2);
+    assert_eq!(store.entry(&new_entry.id)?.unwrap().1, 1);
+    assert_eq!(store.entry(&entry.id)?.unwrap().0.content, entry.content);
+    let versions = store.connection.prepare("SELECT id,local_version FROM sync_outbox ORDER BY seq")?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(versions, [(entry.id.clone(), 1), (new_entry.id, 1), (entry.id.clone(), 2)]);
+    let stored: (String, Vec<u8>) = store.connection.query_row(
+        "SELECT user,embedding FROM memories WHERE id=?1", [&entry.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    assert_eq!(stored, ("owner".into(), vec![1, 2, 3, 4]));
+    Ok(())
+}
+
+#[test]
+fn concurrent_entry_edits_commit_only_one_version() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("working.db");
+    let store = LocalStore::open_plaintext(&path)?;
+    store.meta_set("memory_metadata_v1_enabled", "1")?;
+    let entry = sample()?;
+    let version = store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    let other = LocalStore::open_plaintext(&path)?;
+    let start = std::sync::Barrier::new(2);
+    let edit = |writer: &LocalStore, suffix: &str| {
+        let mut edited = entry.clone();
+        edited.content.push_str(suffix);
+        start.wait();
+        writer.put_entry(&edited, "owner", &edited.updated_at, false, Some(version))
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let worker = scope.spawn(move || edit(&other, "B"));
+        (edit(&store, "A"), worker.join().unwrap())
+    });
+    let winner = match (first, second) {
+        (Ok(2), Err(error)) if error.is::<MemorySourceChanged>() => "A",
+        (Err(error), Ok(2)) if error.is::<MemorySourceChanged>() => "B",
+        results => panic!("unexpected concurrent edits: {results:?}"),
+    };
+    assert_eq!(store.entry(&entry.id)?.unwrap().0.content, format!("{}{winner}", entry.content));
+    assert_eq!(store.connection.query_row::<i64,_,_>("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))?, 2);
     Ok(())
 }
 

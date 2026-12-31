@@ -29,8 +29,8 @@ impl LocalStore {
     /// None requires a new ID; otherwise the exact prior version must still exist.
     pub fn put_entry(&self, entry: &MemoryEntry, owner: &str, sync_stamp: &str,
         deleted: bool, expected_version: Option<i64>) -> Result<i64> {
-        let tx = rusqlite::Transaction::new_unchecked(&self.connection,
-            rusqlite::TransactionBehavior::Immediate)?;
+        let immediate = self.connection.is_autocommit().then(||
+            rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
         let current: Option<i64> = self.connection.query_row(
             "SELECT local_version FROM memories WHERE id=?1", [&entry.id], |row| row.get(0)).optional()?;
         if current != expected_version { return Err(MemorySourceChanged.into()); }
@@ -38,7 +38,7 @@ impl LocalStore {
         self.put_record_policy(&memory, true, true, Some(entry), false)?;
         let version = self.connection.query_row("SELECT local_version FROM memories WHERE id=?1",
             [&entry.id], |row| row.get(0))?;
-        tx.commit()?;
+        if let Some(immediate) = immediate { immediate.commit()?; }
         Ok(version)
     }
 
