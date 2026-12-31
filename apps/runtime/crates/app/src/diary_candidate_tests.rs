@@ -41,6 +41,46 @@ fn selection(model: &str, generation: &str) -> Result<core_sdk::profiles::Select
 }
 
 #[test]
+fn plaintext_diary_candidate_rejects_a_tail_edit_during_prepare() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
+    let provider = core_sdk::search::HashingEmbedder::new(8);
+    let (generation, task) = ("fixture-candidate", "fixture-switch");
+    store.queue_selection(&selection("candidate", generation)?, task)?;
+    let mut entry = source("original", "original diary")?;
+    let save = |entry: &MemoryEntry, version| store.put_entry(entry, "fixture", &entry.updated_at, false, version);
+    save(&entry, None)?;
+    let mut rebuild = |edit| rebuild_candidate_with_progress(
+        &store, generation, task, || Ok(()),
+        |row| store.index_input(row, |_| anyhow::bail!("unexpected decrypt")),
+        |fragment| {
+            if edit {
+                entry.content.push_str(" late");
+                save(&entry, Some(2))?;
+            }
+            provider.prepare(fragment)
+        },
+        |action| action(), |_, _| Ok(()),
+    );
+    rebuild(false)?;
+    assert!(!candidate_needs_rebuild(&store, generation)?);
+    let keys = SessionKeys::from_urk([37; 32])?;
+    let hits = search(&store, &keys, "diary", 5, 4000, false)?;
+    let hit = &hits.items[0];
+    assert_eq!(hit.source_version, "v:1");
+    let read = || read_fragment(&store, &keys, &hit.source_id, &hit.fragment_id, 0, 4000);
+    assert_eq!(read()?.items[0].source_version, hit.source_version);
+    let changed = source("original", "original diary edited")?;
+    save(&changed, Some(1))?;
+    assert!(read().err().context("stale locator accepted")?.is::<FragmentSourceChanged>());
+    assert!(candidate_needs_rebuild(&store, generation)?);
+    assert!(rebuild(true).unwrap_err().to_string().contains("diary source changed"));
+    rebuild(false)?;
+    assert!(!candidate_needs_rebuild(&store, generation)?);
+    Ok(())
+}
+
+#[test]
 fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents() -> Result<()> {
     let isolate = crate::test_lock::Isolate::new()?;
     let library = isolate.path().join("diary.db");
@@ -56,7 +96,7 @@ fn diary_candidate_resumes_fragments_and_catches_up_without_touching_incumbents(
     let opened = Cell::new(0);
     let open = |row: &StoredMemory| {
         opened.set(opened.get() + 1);
-        MemoryEngine::open(&keys, row)
+        store.index_input(row, |row| MemoryEngine::open(&keys, row))
     };
     let incumbent_paths = [cache_path(), candidate_cache_path(&active.generation)?];
     for path in &incumbent_paths {
@@ -289,7 +329,7 @@ fn diary_candidate_streams_progress_without_modifying_existing_caches() -> Resul
             || Ok(()),
             |row| {
                 opened += 1;
-                MemoryEngine::open(&keys, row)
+                store.index_input(row, |row| MemoryEngine::open(&keys, row))
             },
             |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
             |action| action(),
@@ -355,7 +395,7 @@ fn diary_candidate_cancels_before_hashing_remaining_sources() -> Result<()> {
                 Ok(())
             },
             |row| {
-                let entry = MemoryEngine::open(&keys, row)?;
+                let entry = store.index_input(row, |row| MemoryEngine::open(&keys, row))?;
                 decoded.set(decoded.get() + 1);
                 Ok(entry)
             },
@@ -413,7 +453,7 @@ fn diary_candidate_stops_at_rejected_commit() -> Result<()> {
         generation,
         task_id,
         || Ok(()),
-        |row| MemoryEngine::open(&keys, row),
+        |row| store.index_input(row, |row| MemoryEngine::open(&keys, row)),
         |entry| raw_artifact(isolate.path(), provider.prepare(entry)?),
         |action| {
             commits += 1;
@@ -475,7 +515,7 @@ fn diary_candidate_skips_committed_sources_checks_cancellation_and_repairs_corru
             },
             |row| {
                 opened += 1;
-                MemoryEngine::open(&keys, row)
+                store.index_input(row, |row| MemoryEngine::open(&keys, row))
             },
             |entry| {
                 prepared.push(entry.id.clone());

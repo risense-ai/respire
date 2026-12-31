@@ -208,6 +208,15 @@ fn diaries(store: &LocalStore) -> Result<Vec<StoredMemory>> {
         .filter(|m| m.local_importance == "trivial")
         .collect())
 }
+fn open_diary(store: &LocalStore, keys: &SessionKeys, row: &StoredMemory) -> Result<(MemoryEntry, Option<String>)> {
+    store.index_input(row, |row| MemoryEngine::open(keys, row))
+        .with_context(|| format!("cannot decode diary {}", row.id))
+}
+
+fn source_version(store: &LocalStore, row: &StoredMemory) -> Result<String> {
+    Ok(store.diary_index_source(&row.id)?.unwrap_or_else(|| version(row)))
+}
+
 fn version(m: &StoredMemory) -> String {
     #[cfg(test)]
     VERSION_HASHES.with(|count| count.fetch_add(1, Ordering::Relaxed));
@@ -423,21 +432,14 @@ fn check_rebuild_mode(store: &LocalStore, deep_verify: bool) -> Result<bool> {
         let Some(db) = model_cache(&model, true)? else {
             return Ok(!sources.is_empty());
         };
-        cache_needs_rebuild_mode(&db, &sources, || core_sdk::generation_key(&model), deep_verify)
+        cache_needs_rebuild_mode(store, &db, &sources, || core_sdk::generation_key(&model), deep_verify)
     })();
     // Broken or incompatible derived state requests rebuild, never blocks original text.
     Ok(result.unwrap_or(true))
 }
 
-fn cache_needs_rebuild(
-    db: &Connection,
-    sources: &[StoredMemory],
-    generation: impl FnOnce() -> Result<String>,
-) -> Result<bool> {
-    cache_needs_rebuild_mode(db, sources, generation, true)
-}
-
 fn cache_needs_rebuild_mode(
+    store: &LocalStore,
     db: &Connection,
     sources: &[StoredMemory],
     generation: impl FnOnce() -> Result<String>,
@@ -451,10 +453,11 @@ fn cache_needs_rebuild_mode(
         })?;
         rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
     };
-    if cached.len() != sources.len()
-        || sources.iter().any(|source| cached.get(&source.id) != Some(&version(source)))
-    {
-        return Ok(true);
+    if cached.len() != sources.len() { return Ok(true); }
+    for source in sources {
+        if cached.get(&source.id) != Some(&source_version(store, source)?) {
+            return Ok(true);
+        }
     }
     if !deep_verify {
         let rows = {

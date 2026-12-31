@@ -37,9 +37,8 @@ pub fn search(
         "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
     ).ok());
     for source in diaries(store)? {
-        let entry = MemoryEngine::open(keys, &source)
-            .with_context(|| format!("cannot decode diary {}", source.id))?;
-        let revision = version(&source);
+        let (entry, token) = open_diary(store, keys, &source)?;
+        let revision = token.unwrap_or_else(|| version(&source));
         let (lexical_hits, more) = lexical(&entry, &revision, &terms);
         omitted |= more;
         hits.extend(lexical_hits);
@@ -153,8 +152,8 @@ pub fn read_fragment(
         .into_iter()
         .find(|m| m.id == source_id)
         .ok_or(FragmentSourceChanged)?;
-    let entry = MemoryEngine::open(keys, &source)?;
-    let revision = version(&source);
+    let (entry, token) = open_diary(store, keys, &source)?;
+    let revision = token.unwrap_or_else(|| version(&source));
     let mut locator = fragment_id.split('.');
     anyhow::ensure!(
         locator.next() == Some("d1"),
