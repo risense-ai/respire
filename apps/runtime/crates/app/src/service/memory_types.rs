@@ -188,10 +188,16 @@ fn reparent_stored(
             anyhow::bail!("cycle: new parent is a descendant of this entry");
         }
     }
-    crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
-    let stamp = store.edit_stamp(&stored.id)?;
-    let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
-    store.put(&out)?;
+    if store.is_plaintext() {
+        let current = store.read_entry(keys, &stored.id)?.context("missing child")?;
+        crate::metadata_gate::ensure_edit(store, &current.entry)?;
+        anyhow::ensure!(store.set_parent(&stored.id, new_parent)?, "child no longer live");
+    } else {
+        crate::metadata_gate::ensure_write(store, &MemoryEngine::open(keys, stored)?)?;
+        let stamp = store.edit_stamp(&stored.id)?;
+        let out = MemoryEngine::reseal_parent(keys, stored, new_parent, &stamp)?;
+        store.put(&out)?;
+    }
     Ok((stored.id.clone(), new_parent.to_owned()))
 }
 
@@ -205,8 +211,7 @@ pub fn reparent_exact(
     reparent_stored(keys, store, stored, new_parent)
 }
 
-/// Attach (change parent) — reseal ciphertext: payload.parent_id and the plaintext column change together so the two sources cannot drift.
-/// (Hit 2026-09-08: changing only the plaintext column left list/recall reading the old parent from payload; client tree broke, other devices too.)
+/// Update the authoritative parent and keep the legacy encrypted payload in sync.
 pub fn reparent(
     keys: &SessionKeys,
     store: &LocalStore,

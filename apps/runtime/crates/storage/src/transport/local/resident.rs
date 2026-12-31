@@ -62,11 +62,25 @@ impl LocalStore {
     /// The revision, source rows and artifacts come from one WAL read snapshot.
     pub fn retrieval_delta(&self, since: Option<i64>) -> Result<(i64, Vec<StoredMemory>, Vec<String>)> {
         let tx = self.connection.unchecked_transaction()?;
+        let delta = self.read_delta(since)?;
+        tx.commit()?;
+        Ok(delta)
+    }
+
+    /// Capture bodies only for the resident publisher, alongside its source revision.
+    pub fn resident_delta(&self, since: Option<i64>)
+        -> Result<(i64, Vec<StoredMemory>, Vec<String>, Vec<super::LocalEntry>)> {
+        let tx = self.connection.unchecked_transaction()?;
+        let (revision, changed, removed) = self.read_delta(since)?;
+        let bodies = self.live_bodies(changed.iter())?;
+        tx.commit()?;
+        Ok((revision, changed, removed, bodies))
+    }
+
+    fn read_delta(&self, since: Option<i64>) -> Result<(i64, Vec<StoredMemory>, Vec<String>)> {
         let revision = self.retrieval_revision()?;
         let Some(since) = since else {
-            let all = self.all(false)?;
-            tx.commit()?;
-            return Ok((revision, all, Vec::new()));
+            return Ok((revision, self.all(false)?, Vec::new()));
         };
         let ids = self.connection.prepare("SELECT memory_id FROM retrieval_changes WHERE revision>?1")?
             .query_map([since], |row| row.get::<_, String>(0))?
@@ -79,7 +93,6 @@ impl LocalStore {
                 changed.push(memory);
             } else { removed.push(id); }
         }
-        tx.commit()?;
         Ok((revision, changed, removed))
     }
 }

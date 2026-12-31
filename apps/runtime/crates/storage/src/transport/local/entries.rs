@@ -44,7 +44,7 @@ impl LocalStore {
     pub fn save_entry<E: crate::memory::search::Embedder>(&self, keys: &crate::SessionKeys,
         embedder: &E, entry: &MemoryEntry, owner: &str, expected_version: Option<i64>) -> Result<()> {
         if !self.plaintext {
-            let sealed = crate::MemoryEngine::seal(keys, embedder, entry, &entry.user)?;
+            let sealed = crate::MemoryEngine::seal(keys, embedder, entry, owner)?;
             self.put(&sealed)?;
             return Ok(());
         }
@@ -133,13 +133,54 @@ impl LocalStore {
         let mut statement = self.connection.prepare(&sql)?;
         let mut rows = statement.query([id])?;
         let Some(row) = rows.next()? else { return Ok(None) };
+        Self::decode_local_row(row).map(Some)
+    }
+
+    fn decode_local_row(row: &rusqlite::Row<'_>) -> Result<(LocalEntry, Option<bool>)> {
         let record = LocalEntry {
             entry: decode_entry(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?)?,
             version: Some(row.get(2)?),
             owner: row.get(3)?,
             deleted: row.get(4)?,
         };
-        Ok(Some((record, row.get(5)?)))
+        Ok((record, row.get(5)?))
+    }
+
+    /// Resolve selected live bodies in catalog order under the selection's WAL snapshot.
+    pub fn selected_entries(&self, select: impl FnOnce(&Self) -> Result<Vec<StoredMemory>>)
+        -> Result<(Vec<StoredMemory>, Vec<LocalEntry>)> {
+        let _snapshot = self.connection.is_autocommit()
+            .then(|| self.connection.unchecked_transaction()).transpose()?;
+        let selected = select(self)?;
+        let entries = self.live_bodies(selected.iter())?;
+        Ok((selected, entries))
+    }
+
+    pub(super) fn live_bodies<'a>(&self, selected: impl Iterator<Item = &'a StoredMemory> + Clone)
+        -> Result<Vec<LocalEntry>> {
+        // Encrypted catalog rows already carry their complete source.
+        if !self.plaintext { return Ok(Vec::new()); }
+        let ids: Vec<_> = selected.clone().map(|row| &row.id).collect();
+        if ids.is_empty() { return Ok(Vec::new()); }
+        let sql = format!("SELECT {},extras,local_version,user,deleted,local_purged
+            FROM json_each(?1) ids CROSS JOIN memories m ON m.id=ids.value ORDER BY ids.key",
+            catalog::entry_json("m"));
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut rows = statement.query([serde_json::to_string(&ids)?])?;
+        let mut entries = Vec::with_capacity(ids.len());
+        for source in selected {
+            let (record, purged) = Self::decode_local_row(rows.next()?.context("missing selected entry")?)?;
+            anyhow::ensure!(record.entry.id == source.id && record.owner == source.user
+                && !record.deleted && purged == Some(false), MemorySourceChanged);
+            entries.push(record);
+        }
+        Ok(entries)
+    }
+
+    pub fn catalog_rows(&self, include_deleted: bool) -> Result<Vec<StoredMemory>> {
+        let mut statement = self.catalog_statement(include_deleted)?;
+        let rows = statement.query_map([], Self::row_to_memory)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn is_plaintext(&self) -> bool { self.plaintext }
@@ -334,9 +375,7 @@ impl MemoryTransport for LocalStore {
 
     fn all(&self, include_deleted: bool) -> Result<Vec<StoredMemory>> {
         let snapshot = self.connection.is_autocommit().then(|| self.connection.unchecked_transaction()).transpose()?;
-        let mut statement = self.catalog_statement(include_deleted)?;
-        let rows = statement.query_map([], Self::row_to_memory)?;
-        let mut out = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = self.catalog_rows(include_deleted)?;
         self.attach_retrieval_index(&mut out)?;
         if let Some(snapshot) = snapshot { snapshot.commit()?; }
         Ok(out)

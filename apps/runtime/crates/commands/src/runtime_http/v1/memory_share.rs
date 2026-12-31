@@ -144,7 +144,7 @@ async fn get(
     let keys = transport::session_keys(scope.clone()).await?;
     let value = rest_dispatch::submit(scope, Access::Read, move |ctx| {
         reads::with_memory_store(ctx, space, |store, _| {
-            let (payload, encoded) = service::export_subtree_payload_from_store(store, &keys, &root)
+            let (payload, encoded) = service::export_subtree_payload_from_store(store, &keys, &ctx.scope.account, &root)
                 .map_err(share_error)?;
             let prompt = respire_app::share::build_prompt(&payload, &encoded);
             Ok(json!({
@@ -297,7 +297,7 @@ mod tests {
         };
         let sealed = MemoryEngine::seal(&keys, &embedder, &existing, "owner")?;
         assert!(store.put(&sealed)?);
-        let (_, encoded) = service::export_subtree_payload_from_store(&store, &keys, "existing-root")?;
+        let (_, encoded) = service::export_subtree_payload_from_store(&store, &keys, "owner", "existing-root")?;
         let payload = decode_share_payload(&encoded, Some("Custom Root"))?;
 
         let preview = service::share_candidates_from_store(&store, &keys, &payload, embedder.model_name())?;

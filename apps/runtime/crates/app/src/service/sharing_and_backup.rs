@@ -1,79 +1,41 @@
 /// Export a subtree as a share payload (plaintext, for someone else to import).
 ///
 /// Walk order = root then descendants (parent before child), so the payload is self-contained: the importer need not topo-sort.
-/// Skip a bad row (corrupt ciphertext) rather than abort — half a tree is better than none.
-///
-/// Do not load BGE: share export only decrypts, never searches; loading the model for seconds is waste (2026-09-21).
+/// Abort the export if a selected body is missing or corrupt.
 pub fn export_subtree_payload(root_prefix: &str) -> Result<(crate::share::SharePayload, String)> {
-    let keys = auth::load_local_session()
+    let (keys, owner) = auth::load_local_session_with_owner()
         .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
     let store = open_store()?;
-    export_subtree_payload_from_store(&store, &keys, root_prefix)
+    export_subtree_payload_from_store(&store, &keys, owner.as_deref().unwrap_or("local"), root_prefix)
 }
 
 /// Export a subtree from an already-opened store and session keys.
 pub fn export_subtree_payload_from_store(
     store: &LocalStore,
     keys: &crate::memory::SessionKeys,
+    owner: &str,
     root_prefix: &str,
 ) -> Result<(crate::share::SharePayload, String)> {
-    let all = store.all(false)?;
-    let root_id = resolve_prefix(&all, root_prefix)?;
-    let members = subtree_members(&all, &root_id);
-    // Adjacency list + preorder walk (parent before child)
-    let mut children_of: HashMap<&str, Vec<&str>> = HashMap::new();
-    for m in &all {
-        if !m.deleted && !m.local_parent_id.is_empty() {
-            children_of
-                .entry(m.local_parent_id.as_str())
-                .or_default()
-                .push(m.id.as_str());
+    ensure!(!owner.trim().is_empty(), "missing library owner");
+    let (rows, entries) = export_entries(store, keys, |mut all| {
+        all.retain(|row| row.user == owner);
+        let root = resolve_prefix(&all, root_prefix)?;
+        let ids = all.iter().map(|row| row.id.clone()).collect();
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for row in &all {
+            children.entry(&row.local_parent_id).or_default().push(&row.id);
         }
-    }
-    let order = subtree_preorder(&root_id, &members, &children_of);
-    let by_id: HashMap<&str, &crate::memory::model::StoredMemory> =
-        all.iter().map(|m| (m.id.as_str(), m)).collect();
-    let lookup = |id: &str| -> Option<MemoryEntry> {
-        by_id
-            .get(id)
-            .and_then(|s| MemoryEngine::open(&keys, s).ok())
-            .map(|entry| MemoryEntry {
-                metadata: entry.metadata,
-                unknown_fields: entry.unknown_fields,
-                supersedes: entry.supersedes,
-                superseded_by: entry.superseded_by,
-                see_also: entry.see_also,
-                id: entry.id,
-                kind: entry.kind,
-                tags: entry.tags,
-                title: entry.title,
-                content: entry.content,
-                user: entry.user,
-                computer: entry.computer,
-                project: entry.project,
-                created_at: entry.created_at,
-                updated_at: entry.updated_at,
-                emotion: entry.emotion,
-                parent_id: entry.parent_id,
-                importance: entry.importance,
-                device: entry.device,
-                modified_by: entry.modified_by,
-            })
-    };
-    let root_title = by_id
-        .get(root_id.as_str())
-        .map(|m| {
-            if m.local_title.is_empty() {
-                short_id(&m.id)
-            } else {
-                m.local_title.clone()
-            }
-        })
-        .unwrap_or_else(|| short_id(&root_id));
-    let items = crate::share::items_from(&root_id, &order, &lookup, &members);
-    if items.is_empty() {
-        anyhow::bail!("no shareable memories in this subtree ({root_id}) \u{2014} empty subtree or entries cannot be decrypted");
-    }
+        let order = subtree_preorder(&root, &ids, &children);
+        let mut by_id: HashMap<_, _> = all.into_iter().map(|row| (row.id.clone(), row)).collect();
+        order.iter().map(|id| by_id.remove(id).context("missing subtree row")).collect()
+    })?;
+    let root = rows.first().context("missing subtree root")?;
+    let root_title = if root.local_title.is_empty() { short_id(&root.id) } else { root.local_title.clone() };
+    let order: Vec<_> = rows.into_iter().map(|row| row.id).collect();
+    let members = order.iter().cloned().collect();
+    let mut bodies: HashMap<_, _> = entries.into_iter().map(|entry| (entry.id.clone(), entry)).collect();
+    let items = crate::share::items_from(&order[0], &order, |id| bodies.remove(id), &members);
+    ensure!(items.len() == order.len(), "incomplete subtree export");
     let payload = crate::share::SharePayload {
         v: 1,
         kind: "subtree".to_owned(),

@@ -115,6 +115,12 @@ pub fn require_candidates_ready(store: &LocalStore, candidates: &[crate::StoredM
 /// Recall stays available while synchronized sources await background indexing.
 /// Only current, source-checked artifacts may participate in semantic retrieval.
 pub fn recall_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>, usize)> {
+    let (ready, pending) = indexed_candidates(store)?;
+    require_candidates_ready(store, &ready)?;
+    Ok((ready, pending))
+}
+
+fn indexed_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>, usize)> {
     let candidates = store.all(false)?;
     let (ready, pending): (Vec<_>, Vec<_>) = candidates
         .into_iter()
@@ -126,7 +132,6 @@ pub fn recall_candidates(store: &LocalStore) -> Result<(Vec<crate::StoredMemory>
             return Err(IndexPending.into());
         }
     }
-    require_candidates_ready(store, &ready)?;
     Ok((ready, pending_count))
 }
 

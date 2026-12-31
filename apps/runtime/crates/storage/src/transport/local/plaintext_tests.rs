@@ -309,3 +309,33 @@ fn subsequent_plaintext_edit_retains_original_encrypted_provenance() -> Result<(
     assert_eq!(store.connection.query_row::<i64,_,_>("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))?, 2);
     Ok(())
 }
+
+#[test]
+fn cold_resident_and_diary_search_each_batch_live_bodies_once() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir()?;
+    let mut store = LocalStore::open_plaintext(&dir.path().join("batch.db"))?;
+    let mut entry = sample()?;
+    entry.metadata = Default::default();
+    for i in 0..12 {
+        entry.id = format!("batch-{i}");
+        entry.importance = if i < 10 { "trivial" } else { "important" }.into();
+        store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+    }
+    store.connection.trace(Some(|sql| {
+        if sql.contains("FROM json_each(") && sql.contains("CROSS JOIN memories") {
+            READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
+    let (_, rows, _, bodies) = store.resident_delta(None)?;
+    assert_eq!((rows.len(), bodies.len(), READS.swap(0, Ordering::Relaxed)), (12, 12, 1));
+    let (diaries, bodies) = store.diary_search_entries()?;
+    assert_eq!((diaries.len(), bodies.len(), READS.load(Ordering::Relaxed)), (10, 10, 1));
+    for ((row, version), body) in diaries.iter().zip(bodies) {
+        assert_eq!((&row.id, version.as_deref()), (&body.entry.id, Some("v:1")));
+        assert_eq!(body.entry.importance, "trivial");
+        assert_eq!(body.entry.content, entry.content);
+    }
+    Ok(())
+}

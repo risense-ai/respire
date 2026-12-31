@@ -342,3 +342,66 @@ fn production_executor_defers_writes_and_restores_indexing_scope() -> anyhow::Re
         Ok(())
     })
 }
+
+#[test]
+fn nonresident_recall_preserves_authorized_tail_and_checks_owner() -> anyhow::Result<()> {
+    with_isolated_profile(false, |root| {
+        let store = respire_app::transport::local::LocalStore::open_plaintext(&root.join("selected.db"))?;
+        let keys = respire_app::SessionKeys::from_urk([44; 32])?;
+        let embedder = respire_app::memory::search::HashingEmbedder::default();
+        let mut entry: respire_app::MemoryEntry = serde_json::from_value(serde_json::json!({
+            "id":"selected", "kind":"Context", "tags":[], "title":"needle", "content":"old",
+            "user":"author", "computer":"host", "project":"", "created_at":"2026-01-01T00:00:00Z",
+            "updated_at":"2026-01-01T00:00:00Z", "emotion":-1.0, "parent_id":"", "importance":"important"
+        }))?;
+        store.put_entry(&entry, "owner", &entry.updated_at, false, None)?;
+        entry.content = format!("{}needle", "x".repeat(510));
+        store.put_entry(&entry, "owner", &entry.updated_at, false, Some(1))?;
+        let source = respire_app::review::ReviewService::new(&keys, &store, "owner")?.recall_source()?;
+        assert!(source.memories().first().context("missing source")?.local_artifact.is_empty());
+        let original = entry.content.clone();
+        entry.content = format!("{}changed", "x".repeat(510));
+        store.put_entry(&entry, "owner", &entry.updated_at, false, Some(2))?;
+        let query = respire_app::MemoryQuery::new("needle").limit(1);
+        let recall = |rows: &[respire_app::StoredMemory]| crate::recall_select::recall(
+            &keys, &embedder, rows, Some(&source), &query, &store, None, None, None);
+        let (hits, ..) = recall(source.memories())?;
+        assert_eq!(hits.first().context("missing hit")?.entry.content, original);
+        let mut stale = source.memories().to_vec();
+        stale.first_mut().context("missing candidate")?.user = "other".into();
+        assert!(recall(&stale).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn cli_recall_and_skill_pass_share_only_the_session_owners_rows() -> anyhow::Result<()> {
+    with_isolated_session(|_| {
+        let keys = crate::engine::build_session()?;
+        let store = crate::engine::build_local()?;
+        let embedder = respire_app::core_sdk::search::HashingEmbedder::new(1024);
+        let stamp = "2026-10-10T00:00:00Z";
+        for (owner, author) in [("test", "writer"), ("foreign", "test")] {
+            for kind in ["Context", "Skill"] {
+                let entry: respire_app::MemoryEntry = serde_json::from_value(serde_json::json!({
+                    "id":format!("{owner}-{kind}"), "kind":kind, "title":"needle", "tags":[],
+                    "content":"needle procedure", "user":author, "computer":"host", "project":"",
+                    "created_at":stamp, "updated_at":stamp, "emotion":0, "parent_id":"", "importance":"important"
+                }))?;
+                let _defer = respire_app::core_sdk::defer_indexing();
+                store.put_checked(&respire_app::MemoryEngine::seal(&keys, &embedder, &entry, owner)?, None)?;
+            }
+        }
+        for intent in ["fact", "howto"] {
+            let call = capture_run(vec!["--json".into(), "recall".into(), "needle".into(), "--intent".into(), intent.into()]);
+            anyhow::ensure!(call.exit == 0, "{:?}", call.envelope);
+            let hits = call.envelope.details.as_array().context("missing recall results")?;
+            anyhow::ensure!(!hits.is_empty() && hits.iter().all(|hit| hit["entry"]["user"] == "writer"));
+            anyhow::ensure!(call.envelope.summary["lexical_candidates"] == 2);
+            if intent == "howto" {
+                anyhow::ensure!(call.envelope.summary["procedure_pass"] == 1);
+            }
+        }
+        Ok(())
+    })
+}

@@ -36,8 +36,14 @@ pub fn search(
     let mut artifacts = db.as_ref().and_then(|db| db.prepare_cached(
         "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
     ).ok());
-    for (source, _) in store.diary_index_entries()? {
-        let (entry, token) = open_diary(store, keys, &source)?;
+    let (sources, bodies) = store.diary_search_entries()?;
+    let mut bodies = bodies.into_iter();
+    for (source, token) in sources {
+        let entry = if store.is_plaintext() {
+            bodies.next().context("missing diary body")?.entry
+        } else {
+            MemoryEngine::open(keys, &source).with_context(|| format!("cannot decode diary {}", source.id))?
+        };
         let revision = token.unwrap_or_else(|| version(&source));
         let (lexical_hits, more) = lexical(&entry, &revision, &terms);
         omitted |= more;

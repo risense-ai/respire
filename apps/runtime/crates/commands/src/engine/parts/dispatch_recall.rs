@@ -16,16 +16,10 @@
             // Legacy-only title budgets retain their original WP3a bytes.
             let brief_render=brief || (metadata_aware && render_budget.is_some());
             if metadata_aware {recall_select::require_metadata(brief_render,render_min_score)?;}
-            let (candidates,index_pending,resident)=if metadata_aware {
-                let rows:Vec<_>=source.memories().iter().filter(|row|!row.deleted).cloned().collect();
-                let pending=rows.iter().filter(|row|row.local_artifact.is_empty()).count();
-                let lease=respire_app::resident::recall_authorized_lease(&session,&store,&owner,&source)?;
-                (Arc::new(rows),pending,Some(lease))
-            } else {
-                let (rows,pending,lease)=respire_app::resident::recall_catalog(&session,&store)?;
-                (rows,pending,Some(lease))
-            };
-            let _resident_scope=resident.as_ref().map(|lease|lease.enter());
+            let candidates: Vec<_> = source.memories().iter().filter(|row| !row.deleted).cloned().collect();
+            let index_pending = candidates.iter().filter(|row| row.local_artifact.is_empty()).count();
+            let lease = respire_app::resident::recall_authorized_lease(&session, &store, &owner, &source)?;
+            let _resident_scope = lease.enter();
             if index_pending > 0 { rpc::kick_index(); }
             if trace {
                 let preview = &candidates;
@@ -52,7 +46,7 @@
             let (mut ranked, recall_mode, selection_fallback, routing, retrieval, budget) = if metadata_aware {
                 recall_select::recall_metadata(&review,&source,embedder!(),&q,&store,render_budget,render_min_score,&intent,None)?
             } else {
-                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(&session, embedder!(), &candidates, &q, &store, render_budget, render_min_score, core_intent)?;
+                let (ranked,recall_mode,selection_fallback,routing,retrieval,budget)=recall_select::recall(&session, embedder!(), &candidates, Some(&source), &q, &store, render_budget, render_min_score, core_intent)?;
                 (ranked,recall_mode,selection_fallback,routing,retrieval,budget.map(serde_json::to_value).transpose()?)
             };
             // Procedural-memory routing (P1/P2): a how-to question gets a second,
@@ -78,6 +72,7 @@
                     &session,
                     embedder!(),
                     &candidates,
+                    Some(&source),
                     &q_skill,
                     &store,
                     None,

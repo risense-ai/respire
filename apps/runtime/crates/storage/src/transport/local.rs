@@ -494,8 +494,9 @@ impl LocalStore {
         let tx = (self.plaintext && self.connection.is_autocommit()).then(||
             rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)).transpose()?;
         let now = self.edit_stamp(id)?;
+        let payload = if self.plaintext { ", payload_updated_at = ?3" } else { "" };
         let n = self.connection.execute(
-            "UPDATE memories SET parent_id = ?2, updated_at = ?3, dirty = 1 WHERE id = ?1 AND deleted = 0",
+            &format!("UPDATE memories SET parent_id = ?2, updated_at = ?3{payload}, dirty = 1 WHERE id = ?1 AND deleted = 0"),
             params![id, new_parent_id, now],
         )?;
         if self.plaintext && n > 0 {

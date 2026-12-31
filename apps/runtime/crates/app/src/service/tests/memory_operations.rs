@@ -81,6 +81,23 @@
         let mut entry = app.create(&important("original", &body))?;
         assert_eq!(app.show(&entry.id)?.entry.content, body);
         entry.user = "payload-author".into();
+        let legacy = test_app(isolate.path())?;
+        legacy.store.put(&MemoryEngine::seal(&legacy.keys, &legacy.embedder, &entry, "storage-owner")?)?;
+        let check_owner = || -> anyhow::Result<()> {
+            let row = legacy.store.read_entry(&legacy.keys, &entry.id)?.context("missing encrypted row")?;
+            assert_eq!(row.owner, "storage-owner");
+            assert_eq!(row.entry.user, entry.user);
+            assert!(!row.deleted);
+            Ok(())
+        };
+        legacy.update(&entry.id, None, Some("encrypted edit".into()), None, None)?;
+        check_owner()?;
+        assert!(legacy.delete(&entry.id)?);
+        assert_eq!(legacy.restore(&entry.id)?.content, "encrypted edit");
+        check_owner()?;
+        let queued = legacy.store.outgoing()?;
+        assert_eq!(queued.len(), 4);
+        assert!(queued.iter().all(|op| op.blob.user == "storage-owner"));
         entry.unknown_fields.insert("future".into(), serde_json::json!({"nested":[1,null]}));
         assert!(crate::metadata_gate::ensure_write(&app.store, &entry).is_err());
         app.store.put_entry(&entry, "storage-owner", &entry.updated_at, false, Some(1))?;
@@ -98,8 +115,142 @@
              FROM sync_outbox WHERE id=?1", [&entry.id],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))?;
         assert_eq!(captures, (5, 5, 1, 4));
+        let parent = app.create(&important("parent", "parent body"))?;
+        app.attach(&entry.id, &parent.id)?;
+        let attached = app.show(&entry.id)?.entry;
+        assert_eq!(attached.parent_id, parent.id);
+        assert!(attached.updated_at > restored.updated_at);
+        app.store.write_transaction(|| reparent(&app.keys, &app.store, &entry.id, &parent.id))?;
+        app.promote(&entry.id)?;
+        let promoted = app.show(&entry.id)?.entry;
+        assert!(promoted.parent_id.is_empty());
+        assert_eq!(promoted.unknown_fields, entry.unknown_fields);
+        assert_eq!(app.store.entry(&entry.id)?.context("missing child")?.1, 8);
         assert!(app.store.purge_memory_exact(&entry.id)?);
         assert!(app.restore(&entry.id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn plaintext_selection_keeps_order_versions_and_full_bodies() -> anyhow::Result<()> {
+        let isolate = crate::test_lock::Isolate::new()?;
+        let path = isolate.path().join("selected.db");
+        let app = App {
+            keys: SessionKeys::from_urk([7; 32])?,
+            store: LocalStore::open_plaintext(&path)?,
+            embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
+        };
+        let first = app.create(&important("first", &format!("{}tail", "x".repeat(501))))?;
+        let second = app.create(&important("second", "second body"))?;
+        let legacy = test_app(isolate.path())?;
+        for entry in [&first, &second] {
+            legacy.store.save_entry(&legacy.keys, &legacy.embedder, entry, &entry.user, None)?;
+        }
+        let expected = export_json_from_store(&legacy.store, &legacy.keys)?;
+        assert_eq!(export_json_from_store(&app.store, &app.keys)?, expected);
+        for limit in [1, 10] {
+            assert_eq!(serde_json::to_value(app.list(limit)?)?, serde_json::to_value(legacy.list(limit)?)?);
+        }
+        let hits = app.search("second body", 10, None)?;
+        assert!(hits.iter().any(|hit| hit.entry.id == second.id));
+        let mut edited = first.clone();
+        edited.user = "author".into();
+        edited.unknown_fields.insert("future".into(), serde_json::json!([null, {"n":1}]));
+        app.store.put_entry(&edited, "owner", &edited.updated_at, false, Some(1))?;
+        let (_, selected) = app.store.selected_entries(|store| Ok(vec![
+            store.active_memory_exact(&second.id)?.context("second")?,
+            store.active_memory_exact(&first.id)?.context("first")?,
+        ]))?;
+        assert_eq!(selected[0].entry.id, second.id);
+        assert_eq!((&selected[1].owner[..], selected[1].version), ("owner", Some(2)));
+        let exported = app.store.write_transaction(|| export_json_from_store(&app.store, &app.keys))?;
+        let expected = expected.into_iter().map(|item| {
+            if item["id"] == first.id { serde_json::to_value(&edited) } else { Ok(item) }
+        }).collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(exported, expected);
+        let db = rusqlite::Connection::open(&path)?;
+        crate::transport::local::register_witness_functions(&db)?;
+        let mut child = second.clone();
+        child.id = uuid::Uuid::new_v4().to_string();
+        child.parent_id = first.id.clone();
+        app.store.put_entry(&child, "owner", &child.updated_at, false, None)?;
+        let mut foreign = child.clone();
+        foreign.id = uuid::Uuid::new_v4().to_string();
+        foreign.user = "owner".into();
+        app.store.put_entry(&foreign, "other", &child.updated_at, false, None)?;
+        assert!(export_subtree_payload_from_store(&app.store, &app.keys, "owner", &foreign.id).is_err());
+        let (payload, _) = export_subtree_payload_from_store(&app.store, &app.keys, "owner", &first.id)?;
+        assert_eq!(payload.items.iter().map(|item| &item.id).collect::<Vec<_>>(), [&first.id, &child.id]);
+        assert_eq!(payload.items[1].parent_id, first.id);
+        assert_eq!(payload.items[0].content, edited.content);
+        app.store.put_entry(&foreign, "other", &child.updated_at, true, Some(1))?;
+        app.store.put_entry(&child, "owner", &child.updated_at, true, Some(1))?;
+        let source = crate::review::ReviewService::new(&app.keys, &app.store, "owner")?.recall_source()?;
+        assert!(source.snapshots().iter().any(|row| row.id == child.id && row.deleted && row.entry.is_none()));
+        assert!(source.entries().all(|entry| entry.id != child.id));
+        assert!(db.execute("UPDATE core_artifacts SET artifact=123", [])? > 0);
+        assert_eq!(export_json_from_store(&app.store, &app.keys)?, expected);
+        app.store.meta_set("memory_metadata_v1_enabled", "1")?;
+        edited.metadata.memory_contract = 1;
+        edited.metadata.review_at = Some("2020-01-01T00:00:00.000Z".into());
+        app.store.put_entry(&edited, "owner", &edited.updated_at, false, Some(2))?;
+        let prior = app.store.put_entry(&second, "other", &second.updated_at, false, Some(1))?;
+        let review = crate::review::ReviewService::new(&app.keys, &app.store, "owner")?;
+        let other_review = crate::review::ReviewService::new(&app.keys, &app.store, "other")?;
+        assert!(review.recall_source()?.has_metadata());
+        assert!(!other_review.recall_source()?.has_metadata());
+        let now = "2026-01-01T00:00:00.000Z";
+        let revision = app.store.memory_revision()?;
+        let denied = other_review.change(&first.id, &revision, Some(None), None, now);
+        assert!(denied.err().context("accepted foreign target")?.to_string().contains("no authorized"));
+        let rejected = review.change(&first.id, &revision, Some(None), None, now);
+        assert!(rejected.err().context("accepted unknown metadata")?.to_string().contains("unsupported_metadata"));
+        assert_eq!(app.store.memory_revision()?, revision);
+        let preserved = app.store.read_entry(&app.keys, &first.id)?.context("missing opaque entry")?;
+        assert_eq!(preserved.entry.unknown_fields, edited.unknown_fields);
+        db.execute("UPDATE memories SET extras='bad' WHERE id=?1", [&first.id])?;
+        assert!(review.recall_source().is_err());
+        let other_source = other_review.recall_source()?;
+        assert_eq!(other_source.entries().map(|entry| &entry.id).collect::<Vec<_>>(), [&second.id]);
+        assert!(export_subtree_payload_from_store(&app.store, &app.keys, "owner", &first.id).is_err());
+        let (other, _) = export_subtree_payload_from_store(&app.store, &app.keys, "other", &second.id)?;
+        assert_eq!(other.items[0].id, second.id);
+        let (_, entries) = app.store.selected_entries(|store| Ok(vec![
+            store.active_memory_exact(&second.id)?.context("second")?,
+        ]))?;
+        assert_eq!(entries.len(), 1);
+        assert!(export_json_from_store(&app.store, &app.keys).is_err());
+
+        db.execute("UPDATE memories SET source_refs='{}' WHERE id=?1", [&first.id])?;
+        assert!(review.recall_source().is_err());
+        let mut target = second;
+        target.metadata = edited.metadata;
+        let id = &target.id;
+        let version = app.store.put_entry(&target, "other", &target.updated_at, false, Some(prior))?;
+        let before = app.store.memory_revision()?;
+        let change = || other_review.change(id, &before, Some(None), None, now);
+        db.execute_batch("CREATE TRIGGER fail_review_history BEFORE INSERT ON review_history
+            BEGIN SELECT RAISE(ABORT,'simulated history failure'); END;")?;
+        let error = change().err().context("history failure must abort the review")?;
+        assert!(format!("{error:#}").contains("simulated history failure"), "{error:#}");
+        assert_eq!(app.store.memory_revision()?, before);
+        let read = || app.store.read_entry(&app.keys, id)?.context("missing review target");
+        let old = read()?;
+        assert_eq!(old.version, Some(version));
+        assert_eq!(serde_json::to_value(old.entry)?, serde_json::to_value(&target)?);
+        assert!(app.store.review_history(id, 1)?.is_empty());
+        db.execute_batch("DROP TRIGGER fail_review_history")?;
+        change()?;
+        assert!(change().err().context("stale review accepted")?.to_string().contains("review_conflict"));
+        let saved = read()?;
+        assert_eq!(saved.version, Some(version + 1));
+        assert_eq!(saved.owner, "other");
+        assert_eq!(saved.entry.user, target.user);
+        assert_eq!(saved.entry.metadata.review_at, None);
+        let history = app.store.review_history(id, 2)?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].previous_review_at, target.metadata.review_at);
+        assert_eq!(history[0].next_review_at, None);
         Ok(())
     }
 

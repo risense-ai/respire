@@ -7,13 +7,9 @@ use respire_protocol::{Evidence, MemoryEntry, Scope, Verification};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 
 use crate::review_approval::{OpaqueApproval, ReviewAuthority, ReviewBinding};
-use crate::transport::{
-    local::{LocalStore, ReviewHistoryRow},
-    MemoryTransport,
-};
+use crate::transport::local::{LocalStore, ReviewHistoryRow};
 use crate::{MemoryEngine, SessionKeys, StoredMemory};
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -117,12 +113,6 @@ pub struct ReviewService<'a> {
     owner: &'a str,
 }
 
-struct View {
-    revision: String,
-    rows: Vec<StoredMemory>,
-    entries: HashMap<String, MemoryEntry>,
-    snapshots: Vec<crate::core_sdk::Snapshot>,
-    unavailable: Vec<String>,
-}
+type View = AuthorizedRecallSource;
 
 include!("review/review_service.rs");

@@ -175,6 +175,7 @@ fn rank(
                         keys,
                         &embedder,
                         &active_rows,
+                        Some(source),
                         query,
                         store,
                         None,

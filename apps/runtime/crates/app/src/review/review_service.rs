@@ -7,73 +7,13 @@ impl<'a> ReviewService<'a> {
         Ok(Self { keys, store, owner })
     }
 
-    fn view(&self) -> Result<View> {
-        let snapshot = self.store.review_snapshot()?;
-        let rows: Vec<_> = snapshot
-            .memories
-            .into_iter()
-            .filter(|row| row.user == self.owner)
-            .collect();
-        let mut entries = HashMap::new();
-        let mut snapshots = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let entry = MemoryEngine::open(self.keys, row)
-                .with_context(|| format!("decode review snapshot {}", row.id))?;
-            ensure!(
-                row.local_meta == entry.metadata,
-                "invalid_metadata: review projection differs from encrypted payload"
-            );
-            entries.insert(row.id.clone(), entry.clone());
-            let mut snapshot = crate::core_sdk::Snapshot::new(row, Some(entry));
-            // This operation is pure metadata; no semantic artifact/model is needed.
-            snapshot.features = None;
-            snapshots.push(snapshot);
-        }
-        let query = respire_protocol::MemoryQuery::default();
-        let relation: Value = crate::core_sdk::execute(
-            "related_business",
-            json!({
-                "model":self.store.retrieval_model()?,"snapshots":snapshots,"query":query,
-                "ids":[],"pairs":[],"related_settings":{"enabled":false},"all_superseded":true,
-            }),
-        )?;
-        let superseded = relation["superseded"]
-            .as_object()
-            .context("missing authoritative supersession map")?;
-        for snapshot in &mut snapshots {
-            if let Some(entry) = snapshot.entry.as_mut() {
-                entry.superseded_by = superseded
-                    .get(&entry.id)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-            }
-        }
-        Ok(View {
-            revision: snapshot.memory_revision,
-            rows,
-            entries,
-            snapshots,
-            unavailable: snapshot.unavailable_ids,
-        })
-    }
-
-    fn target<'v>(&self, view: &'v View, id: &str) -> Result<(&'v StoredMemory, &'v MemoryEntry)> {
+    fn target(&self, view: &View, id: &str) -> Result<usize> {
         respire_protocol::metadata::validate_full_id(id)?;
-        let row = view
-            .rows
-            .iter()
-            .find(|row| row.id == id && !row.deleted)
+        let index = view.rows.iter().position(|row| row.id == id && !row.deleted)
             .context("evidence_unavailable: no authorized live review target")?;
-        let entry = view
-            .entries
-            .get(id)
-            .context("evidence_unavailable: target body unavailable")?;
-        ensure!(
-            !view.unavailable.iter().any(|value| value == id),
-            "evidence_unavailable: unmaterialized target head"
-        );
-        Ok((row, entry))
+        ensure!(!view.unavailable.iter().any(|value| value == id),
+            "evidence_unavailable: unmaterialized target head");
+        Ok(index)
     }
 
     fn validate(
@@ -155,15 +95,15 @@ impl<'a> ReviewService<'a> {
         Ok(binding)
     }
 
-    fn checks(
+    fn checks<'e>(
         &self,
-        view: &View,
+        entries: impl Iterator<Item = &'e MemoryEntry>,
         replacement: Option<(&str, Value)>,
     ) -> Result<(Vec<Value>, Vec<Value>)> {
         let authority = ReviewAuthority::configured();
         let mut checks = Vec::new();
         let mut errors = Vec::new();
-        for entry in view.entries.values() {
+        for entry in entries {
             if let Some((id, proof)) = &replacement {
                 if entry.id == *id {
                     checks.push(proof.clone());
@@ -220,20 +160,31 @@ impl<'a> ReviewService<'a> {
         scope: &Scope,
         checks: Vec<Value>,
     ) -> Result<Vec<Evaluation>> {
+        let model = self.store.retrieval_model()?;
+        let relation: Value = crate::core_sdk::execute("related_business", json!({
+            "model":model,"snapshots":view.snapshots,"query":respire_protocol::MemoryQuery::default(),
+            "ids":[],"pairs":[],"related_settings":{"enabled":false},"all_superseded":true,
+        }))?;
+        let superseded = relation["superseded"].as_object().context("missing authoritative supersession map")?;
         let request_scope = json!({"project":scope.project.as_ref().filter(|value| value.as_str()!="*"),
             "device":scope.device.as_ref().filter(|value| value.as_str()!="*"),
             "version":scope.version.as_ref().filter(|value| value.as_str()!="*"),"at":now});
-        crate::core_sdk::execute(
-            "memory_evidence_evaluate",
-            json!({"model":self.store.retrieval_model()?,
+        let mut payload = json!({"model":model,
             "snapshots":view.snapshots,"evidence_context":{"now":now,"request_scope":request_scope,
-            "authority_checks":checks,"unavailable_ids":view.unavailable}}),
-        )
+            "authority_checks":checks,"unavailable_ids":view.unavailable}});
+        // Derived supersession belongs only to evaluation, never to the saved entry.
+        for snapshot in payload["snapshots"].as_array_mut().context("missing snapshots")? {
+            if let Some(id) = snapshot["entry"]["id"].as_str() {
+                let next = superseded.get(id).and_then(Value::as_str).unwrap_or_default();
+                snapshot["entry"]["superseded_by"] = json!(next);
+            }
+        }
+        crate::core_sdk::execute("memory_evidence_evaluate", payload)
     }
 
     pub fn due(&self, scope: &Scope, now: &str) -> Result<Value> {
-        let view = self.view()?;
-        let (checks, errors) = self.checks(&view, None)?;
+        let view = self.project_source(true, None)?;
+        let (checks, errors) = self.checks(view.entries(), None)?;
         let evaluations = self.evaluate(&view, now, scope, checks)?;
         let due: Vec<_> = evaluations.into_iter().filter(|item| !item.due_reasons.is_empty())
             .map(|item| json!({"id":item.id,"revision":item.record_revision,"due_reasons":item.due_reasons,"reason_codes":item.reason_codes})).collect();
@@ -242,13 +193,14 @@ impl<'a> ReviewService<'a> {
 
     pub fn prepare(&self, id: &str, input: &ReviewInput, now: &str) -> Result<Value> {
         input.validate_shape()?;
-        let view = self.view()?;
-        let (_, entry) = self.target(&view, id)?;
+        let view = self.project_source(true, None)?;
+        let index = self.target(&view, id)?;
+        let entry = view.snapshots[index].entry.as_ref().context("missing review body")?;
         let binding = self.binding(&view, entry, input, now)?;
         let mut confirm_input = serde_json::to_value(input)?;
         confirm_input["expected_memory_revision"] = json!(binding.expected_memory_revision);
         confirm_input["expected_record_revision"] = json!(binding.record_revision);
-        let (checks, errors) = self.checks(&view, None)?;
+        let (checks, errors) = self.checks(view.entries(), None)?;
         let evaluations = self.evaluate(&view, now, &input.scope, checks)?;
         let authority = ReviewAuthority::configured()
             .map(|authority| authority.handoff())
@@ -264,8 +216,9 @@ impl<'a> ReviewService<'a> {
     }
 
     pub fn draft_input(&self, id: &str) -> Result<ReviewInput> {
-        let view = self.view()?;
-        let (_, entry) = self.target(&view, id)?;
+        let view = self.project_source(true, None)?;
+        let index = self.target(&view, id)?;
+        let entry = view.snapshots[index].entry.as_ref().context("missing review body")?;
         let revision = self.validate(entry, None, None)?.record_revision;
         let mut evidence: Vec<_> = entry
             .metadata
@@ -332,12 +285,12 @@ impl<'a> ReviewService<'a> {
             input.expected_memory_revision.is_some() && input.expected_record_revision.is_some(),
             "invalid_metadata: confirmation requires both expected revisions from prepare"
         );
-        let mut view = self.view()?;
-        let (row, entry) = self.target(&view, id)?;
-        let row = row.clone();
-        let mut updated = entry.clone();
-        let binding = self.binding(&view, &updated, input, now)?;
-        ensure!(updated.metadata.memory_contract == 1, "invalid_metadata: upgrade the record through the ordinary metadata path before confirmation");
+        let mut view = self.project_source(true, Some(id))?;
+        let index = self.target(&view, id)?;
+        let entry = view.snapshots[index].entry.as_ref().context("missing review body")?;
+        let binding = self.binding(&view, entry, input, now)?;
+        ensure!(entry.metadata.memory_contract == 1, "invalid_metadata: upgrade the record through the ordinary metadata path before confirmation");
+        let updated = view.snapshots[index].entry.as_mut().context("missing review body")?;
         let authority = ReviewAuthority::configured()?;
         let trusted = authority.verify_review_approval(&binding, approval)?;
         updated.metadata.verification = Some(Verification {
@@ -351,16 +304,9 @@ impl<'a> ReviewService<'a> {
             unknown_fields: Default::default(),
         });
         updated.metadata.review_at = Self::next_date(input, now)?;
-        self.validate(&updated, Some(Self::claim(input)), None)?;
-        for snapshot in &mut view.snapshots {
-            if snapshot.id == id {
-                if let Some(entry) = snapshot.entry.as_mut() {
-                    entry.metadata = updated.metadata.clone();
-                }
-            }
-        }
+        self.validate(updated, Some(Self::claim(input)), None)?;
         let proof = serde_json::to_value(trusted.user_claim_authority_check())?;
-        let (checks, _) = self.checks(&view, Some((id, proof)))?;
+        let (checks, _) = self.checks(view.entries(), Some((id, proof)))?;
         let evaluation = self.evaluate(&view, now, &input.scope, checks)?;
         let target = evaluation
             .iter()
@@ -374,9 +320,8 @@ impl<'a> ReviewService<'a> {
         trusted.commit_once(|_| {
             authority.ensure_current()?;
             self.commit(
-                &view,
-                &row,
-                &updated,
+                view,
+                index,
                 "confirm",
                 None,
                 now,
@@ -387,22 +332,19 @@ impl<'a> ReviewService<'a> {
 
     fn commit(
         &self,
-        view: &View,
-        previous: &StoredMemory,
-        entry: &MemoryEntry,
+        mut view: View,
+        index: usize,
         action: &str,
         reason: Option<String>,
         now: &str,
         revision: &str,
     ) -> Result<Value> {
         self.writable()?;
-        crate::metadata_gate::ensure_write(self.store, entry)?;
-        let mut updated = entry.clone();
-        updated.updated_at = self.store.edit_stamp(&entry.id)?;
-        updated.modified_by = self.owner.to_owned();
-        let _deferred = crate::core_sdk::defer_indexing();
-        let embedder = crate::memory::bge::BgeEmbedder::load_model(&self.store.retrieval_model()?)?;
-        let sealed = MemoryEngine::seal(self.keys, &embedder, &updated, self.owner)?;
+        let previous = &view.rows[index];
+        let entry = view.snapshots[index].entry.as_mut().context("missing review body")?;
+        crate::metadata_gate::ensure_edit(self.store, entry)?;
+        entry.updated_at = self.store.edit_stamp(&entry.id)?;
+        entry.modified_by = self.owner.to_owned();
         let encode =
             |value: &Option<Verification>| value.as_ref().map(serde_json::to_string).transpose();
         let actor = if action == "confirm" {
@@ -430,35 +372,30 @@ impl<'a> ReviewService<'a> {
             next_review_at: entry.metadata.review_at.clone(),
             reason,
         };
-        self.store
-            .commit_review(&view.revision, &sealed, &history)?;
+        let version = if let Some(version) = view.target_version {
+            Some(self.store.commit_review_entry(&view.revision, entry, self.owner, version, &history)?)
+        } else {
+            let sealed = MemoryEngine::seal_for_indexing(self.keys, entry, self.owner)?;
+            self.store.commit_review(&view.revision, &sealed, &history)?;
+            None
+        };
         let verify = || -> Result<Value> {
             crate::resident::clear()?;
             crate::service::notify_index();
-            let readback = self
-                .store
-                .all(true)?
-                .into_iter()
-                .find(|row| row.id == entry.id)
+            let saved = self.store.read_entry(self.keys, &entry.id)?
                 .context("review read-back missing target")?;
-            let reopened = MemoryEngine::open(self.keys, &readback)?;
-            ensure!(
-                reopened.metadata == updated.metadata,
-                "review read-back metadata mismatch"
-            );
-            let rows = self.store.review_history(&entry.id, 1)?;
-            let saved_history = rows.first().context("review read-back missing history")?;
-            ensure!(
-                saved_history.action == action
-                    && saved_history.next_verification == history.next_verification
-                    && saved_history.next_review_at == history.next_review_at
-                    && saved_history.record_revision == revision,
-                "review read-back history mismatch"
-            );
+            let reopened = saved.entry;
+            ensure!(!saved.deleted && saved.owner == self.owner && saved.version == version
+                && serde_json::to_vec(&reopened)? == serde_json::to_vec(&entry)?,
+                "review read-back target mismatch");
+            let mut saved_history = self.store.review_history(&entry.id, 1)?.pop()
+                .context("review read-back missing history")?;
+            let seq = saved_history.seq.take().context("review read-back missing sequence")?;
+            ensure!(saved_history == history, "review read-back history mismatch");
             crate::service::notify_autosync();
             Ok(
                 json!({"saved":true,"id":entry.id,"record_revision":revision,"memory_revision":self.store.memory_revision()?,
-            "verification":reopened.metadata.verification,"review_at":reopened.metadata.review_at,"history_seq":saved_history.seq}),
+            "verification":reopened.metadata.verification,"review_at":reopened.metadata.review_at,"history_seq":seq}),
             )
         };
         verify().map_err(|error| ReviewCommittedError(error).into())
@@ -473,14 +410,14 @@ impl<'a> ReviewService<'a> {
         now: &str,
     ) -> Result<Value> {
         self.writable()?;
-        let view = self.view()?;
+        let mut view = self.project_source(true, Some(id))?;
         ensure!(
             view.revision == expected,
             "review_conflict: library revision changed"
         );
-        let (row, entry) = self.target(&view, id)?;
-        let mut updated = entry.clone();
-        let validation = self.validate(entry, None, None)?;
+        let index = self.target(&view, id)?;
+        let updated = view.snapshots[index].entry.as_mut().context("missing review body")?;
+        let validation = self.validate(updated, None, None)?;
         let action;
         if let Some(date) = review_at {
             if let Some(value) = &date {
@@ -500,7 +437,7 @@ impl<'a> ReviewService<'a> {
             let reason = reason
                 .filter(|value| !value.trim().is_empty())
                 .context("invalid_metadata: revoke requires reason")?;
-            if let Some(verification) = &entry.metadata.verification {
+            if let Some(verification) = &updated.metadata.verification {
                 ReviewAuthority::configured()?.revoke(
                     &OpaqueApproval {
                         event_id: verification.confirmed_by.event_id.clone(),
@@ -516,9 +453,8 @@ impl<'a> ReviewService<'a> {
             "invalid_metadata: review writes require a contract 1 record"
         );
         self.commit(
-            &view,
-            row,
-            &updated,
+            view,
+            index,
             action,
             reason.map(str::to_owned),
             now,
@@ -527,7 +463,7 @@ impl<'a> ReviewService<'a> {
     }
 
     pub fn history(&self, id: &str, limit: usize) -> Result<Value> {
-        let view = self.view()?;
+        let view = self.project_source(true, None)?;
         respire_protocol::metadata::validate_full_id(id)?;
         ensure!(
             view.rows.iter().any(|row| row.id == id),

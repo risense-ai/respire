@@ -210,7 +210,7 @@
         assert_eq!(store.review_history("id-2", 20)?.len(), 2);
         let (_, delta, _) = store.retrieval_delta(None)?;
         assert!(delta.iter().any(|row| row.id == "id-2" && row.local_meta == reviewed.local_meta));
-        let snapshot = store.review_snapshot()?;
+        let snapshot = store.recall_snapshot(&reviewed.user)?.0;
         assert_eq!(snapshot.memory_revision, store.memory_revision()?);
         assert!(snapshot.memories.iter().any(|row| row.id == "id-1" && row.deleted));
         assert!(snapshot.unavailable_ids.is_empty());
@@ -218,18 +218,18 @@
         store.connection.execute(
             "INSERT INTO sync_remote_heads(id,rev,wire) VALUES('id-2',1,?1)", [&head],
         )?;
-        assert!(store.review_snapshot()?.unavailable_ids.is_empty());
+        assert!(store.recall_snapshot(&reviewed.user)?.0.unavailable_ids.is_empty());
         let mut pending = reviewed.clone();
         pending.ciphertext = "unmaterialized head".into();
         store.connection.execute(
             "UPDATE sync_remote_heads SET wire=?1 WHERE id='id-2'",
             [serde_json::to_string(&pending)?],
         )?;
-        assert_eq!(store.review_snapshot()?.unavailable_ids, vec!["id-2"]);
+        assert_eq!(store.recall_snapshot(&reviewed.user)?.0.unavailable_ids, vec!["id-2"]);
         store.connection.execute("INSERT INTO sync_base(id,rev) VALUES('id-2',1)", [])?;
-        assert!(store.review_snapshot()?.unavailable_ids.is_empty());
+        assert!(store.recall_snapshot(&reviewed.user)?.0.unavailable_ids.is_empty());
         store.connection.execute("UPDATE sync_remote_heads SET decode_error='unavailable key' WHERE id='id-2'", [])?;
-        assert_eq!(store.review_snapshot()?.unavailable_ids, vec!["id-2"]);
+        assert_eq!(store.recall_snapshot(&reviewed.user)?.0.unavailable_ids, vec!["id-2"]);
         Ok(())
     }
 

@@ -67,19 +67,21 @@ pub fn recall<E: respire_app::memory::search::Embedder>(
     keys: &respire_app::memory::SessionKeys,
     embedder: &E,
     candidates: &[respire_app::StoredMemory],
+    source: Option<&respire_app::review::AuthorizedRecallSource>,
     query: &respire_app::MemoryQuery,
     store: &respire_app::transport::local::LocalStore,
     render_budget: Option<RenderBudget>,
     render_min_score: Option<f32>,
     intent: Option<&str>,
 ) -> Result<(Vec<RecalledWithContext>, String, Option<String>, respire_app::memory::model::RecallRouting, Value, Option<RenderBudgetReceipt>)> {
-    recall_with_mode(keys, embedder, candidates, query, store, render_budget, render_min_score, intent, "fast")
+    recall_with_mode(keys, embedder, candidates, source, query, store, render_budget, render_min_score, intent, "fast")
 }
 
 pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
     keys: &respire_app::memory::SessionKeys,
     embedder: &E,
     candidates: &[respire_app::StoredMemory],
+    source: Option<&respire_app::review::AuthorizedRecallSource>,
     query: &respire_app::MemoryQuery,
     store: &respire_app::transport::local::LocalStore,
     render_budget: Option<RenderBudget>,
@@ -88,9 +90,21 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
     _mode: &str,
 ) -> Result<(Vec<RecalledWithContext>, String, Option<String>, respire_app::memory::model::RecallRouting, Value, Option<RenderBudgetReceipt>)> {
     let mode = "fast";
+    let decoded;
+    let snapshots: Vec<_> = if store.is_plaintext() && !respire_app::core_sdk::resident_scope_active() {
+        let source = source.context("missing authorized recall snapshot")?;
+        let live = source.memories().iter().filter(|row| !row.deleted);
+        anyhow::ensure!(live.map(|row| (&row.id, &row.user, row.deleted))
+            .eq(candidates.iter().map(|row| (&row.id, &row.user, row.deleted))),
+            respire_app::transport::local::MemorySourceChanged);
+        source.snapshots().iter().filter(|snapshot| !snapshot.deleted).collect()
+    } else {
+        decoded = respire_app::memory::engine::snapshots(keys, candidates)?;
+        decoded.iter().collect()
+    };
     let superseded = if render_budget.is_some() {
         let metadata: respire_app::memory::model::RelatedResult = respire_app::core_sdk::execute("related_business", json!({
-            "model": embedder.model_name(), "snapshots": respire_app::memory::engine::snapshots(keys, candidates)?,
+            "model": embedder.model_name(), "snapshots": snapshots,
             "query": query, "ids": [], "pairs": [],
             "related_settings": {"enabled": false}, "all_superseded": true,
         }))?;
@@ -99,19 +113,24 @@ pub fn recall_with_mode<E: respire_app::memory::search::Embedder>(
     let render_budget = render_budget.map(|mut budget| -> Result<RenderBudget> {
         // Resident catalogs deliberately discard ciphertext; load only authorized source records.
         let authorized: std::collections::HashSet<&str> = candidates.iter().map(|memory| memory.id.as_str()).collect();
-        let records = store.all(false)?;
+        let legacy;
+        let records = if store.is_plaintext() { candidates } else {
+            legacy = store.all(false)?;
+            &legacy
+        };
         budget.items = records.iter().filter(|memory| authorized.contains(memory.id.as_str())).map(|memory| {
-            let entry = respire_app::memory::engine::MemoryEngine::open(keys, memory)
-                .context("decrypt title for render budget")?;
-            let title = if entry.title.is_empty() { "(untitled)" } else { &entry.title };
-            let state = if superseded.contains_key(&entry.id) { " \u{2192}superseded" } else { "" };
-            Ok(RenderItem { id: entry.id.clone(), representation: RecallRepresentation::Title,
-                rendered_text: format!("- {title}\u{ff08}{}\u{ff09}{state}", entry.id) })
+            let title = if store.is_plaintext() { memory.local_title.clone() } else {
+                respire_app::MemoryEngine::open(keys, memory).context("decrypt title for render budget")?.title
+            };
+            let title = if title.is_empty() { "(untitled)" } else { &title };
+            let state = if superseded.contains_key(&memory.id) { " \u{2192}superseded" } else { "" };
+            Ok(RenderItem { id: memory.id.clone(), representation: RecallRepresentation::Title,
+                rendered_text: format!("- {title}\u{ff08}{}\u{ff09}{state}", memory.id) })
         }).collect::<Result<Vec<_>>>()?;
         Ok(budget)
     }).transpose()?;
     let mut payload = json!({
-        "model": embedder.model_name(), "snapshots": respire_app::memory::engine::snapshots(keys, candidates)?,
+        "model": embedder.model_name(), "snapshots": snapshots,
         "query": query, "mode": mode,
         "query_settings": respire_app::feedback::query_settings(store, query, candidates)?,
         "provider": null,

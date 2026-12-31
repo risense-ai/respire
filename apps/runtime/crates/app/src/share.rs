@@ -299,11 +299,11 @@ After `{prefix}` is gzip-compressed JSON (base64). It holds this subtree's plain
 
 /// Subtree entries → payload items (given walk order; a parent outside the subtree is emptied so no orphans).
 ///
-/// `lookup` fetches a plaintext entry by id (caller decrypts); a miss is skipped (a bad ciphertext row must not block share).
+/// The exporter verifies that every selected ID produced a share item.
 pub fn items_from(
     root_id: &str,
     order: &[String],
-    lookup: &dyn Fn(&str) -> Option<crate::memory::model::MemoryEntry>,
+    mut lookup: impl FnMut(&str) -> Option<crate::memory::model::MemoryEntry>,
     members: &std::collections::HashSet<String>,
 ) -> Vec<ShareItem> {
     let mut out = Vec::with_capacity(order.len());

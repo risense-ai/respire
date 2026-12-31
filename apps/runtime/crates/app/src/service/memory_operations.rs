@@ -28,10 +28,24 @@ impl App {
 
     /// List using Core's combined-score order; CLI list uses metadata ordering.
     pub fn list(&self, limit: usize) -> Result<Vec<MemoryEntry>> {
-        let candidates = self.store.all(false)?;
-        require_candidates_ready(&self.store, &candidates)?;
+        let (_, snapshots) = self.query_snapshots(|store| store.all(false))?;
         let q = MemoryQuery::default().limit(limit);
-        MemoryEngine::recall_local(&self.keys, &self.embedder, &candidates, &q)
+        crate::core_sdk::query(&self.embedder, &snapshots, &q, "plain")
+    }
+
+    fn query_snapshots(&self, select: impl FnOnce(&LocalStore) -> Result<Vec<crate::StoredMemory>>)
+        -> Result<(Vec<crate::StoredMemory>, Vec<crate::core_sdk::Snapshot>)> {
+        if !self.store.is_plaintext() || crate::core_sdk::resident_scope_active() {
+            let rows = select(&self.store)?;
+            require_candidates_ready(&self.store, &rows)?;
+            let snapshots = crate::memory::engine::snapshots(&self.keys, &rows)?;
+            return Ok((rows, snapshots));
+        }
+        let (rows, entries) = self.store.selected_entries(select)?;
+        let snapshots = rows.iter().zip(entries).map(|(row, record)|
+            crate::core_sdk::Snapshot::new(row, Some(record.entry))).collect();
+        require_candidates_ready(&self.store, &rows)?;
+        Ok((rows, snapshots))
     }
 
     /// Semantic search (with score; a hit bumps heat, same as CLI recall).
@@ -45,9 +59,9 @@ impl App {
         if let Some(k) = kind {
             q = q.of_kind(k);
         }
-        let (candidates, _) = recall_candidates(&self.store)?;
+        let (candidates, snapshots) = self.query_snapshots(|store| Ok(indexed_candidates(store)?.0))?;
         let ranked:Vec<(f32,MemoryEntry)>=crate::core_sdk::execute("query",serde_json::json!({
-            "model":self.embedder.model_name(),"snapshots":crate::memory::engine::snapshots(&self.keys,&candidates)?,
+            "model":self.embedder.model_name(),"snapshots":snapshots,
             "query":q,"mode":"scored","query_settings":crate::feedback::query_settings(&self.store,&q,&candidates)?
         }))?;
         for (score, e) in &ranked {

@@ -43,6 +43,15 @@ impl LocalStore {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Keep trivial eligibility, version tokens and full bodies in one read snapshot.
+    pub fn diary_search_entries(&self) -> Result<(Vec<(crate::StoredMemory, Option<String>)>, Vec<super::LocalEntry>)> {
+        let tx = self.connection.unchecked_transaction()?;
+        let sources = self.diary_index_entries()?;
+        let bodies = self.live_bodies(sources.iter().map(|(row, _)| row))?;
+        tx.commit()?;
+        Ok((sources, bodies))
+    }
+
     pub fn diary_index_source(&self, id: &str) -> Result<Option<String>> {
         if !self.plaintext { return Ok(None); }
         let sql = format!("SELECT {} FROM memories m WHERE id=?1 AND deleted=0 AND importance='trivial'", self.index_source());

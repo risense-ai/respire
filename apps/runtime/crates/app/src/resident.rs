@@ -96,11 +96,15 @@ pub fn recall_catalog(keys: &SessionKeys, store: &LocalStore)
         return Ok((Arc::clone(&cache.memories), cache.pending, Arc::clone(&cache.lease)));
     }
     let matching = matching.filter(|cache| cache.revision <= revision);
-    let (revision, mut delta, removed) = store.retrieval_delta(matching.map(|cache| cache.revision))?;
+    let (revision, mut delta, removed, bodies) = store.resident_delta(matching.map(|cache| cache.revision))?;
+    let mut bodies = bodies.into_iter();
     let mut snapshots = Vec::with_capacity(delta.len());
     for memory in &mut delta {
-        let (entry, _) = store.index_input(memory, |row| MemoryEngine::open(keys, row))
-            .context("read changed resident entry")?;
+        let entry = if store.is_plaintext() {
+            bodies.next().context("missing resident body")?.entry
+        } else {
+            MemoryEngine::open(keys, memory).context("read changed resident entry")?
+        };
         snapshots.push(respire_core_sdk::Snapshot::new(memory, Some(entry)));
         // Catalog metadata suffices after Core has received the authorized body.
         // Clear would retain the encrypted-body allocation in the long-lived cache.
@@ -108,7 +112,7 @@ pub fn recall_catalog(keys: &SessionKeys, store: &LocalStore)
         memory.nonce = String::new();
         memory.embedding_enc = String::new();
     }
-    // Plaintext bodies are read after the delta snapshot. Reject a mixed view before Core sees it.
+    // Reject a refresh overtaken by another writer before publishing to Core.
     let model = store.retrieval_model()?;
     anyhow::ensure!(store.retrieval_revision()? == revision && store.active_generation_key()? == generation,
         "resident sources changed during refresh");

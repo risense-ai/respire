@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::{LocalStore, MemoryTransport};
+use super::{catalog, LocalStore};
 
 #[derive(Debug, Clone)]
 pub struct ReviewSnapshot {
@@ -12,11 +12,14 @@ pub struct ReviewSnapshot {
 }
 
 impl LocalStore {
-    /// Includes tombstones so Core can distinguish a deleted source from a live one.
-    pub fn review_snapshot(&self) -> Result<ReviewSnapshot> {
+    /// Select the owner's rows before reading live bodies in the same transaction.
+    pub fn recall_snapshot(&self, owner: &str) -> Result<(ReviewSnapshot, Vec<super::LocalEntry>)> {
         let transaction = self.connection.unchecked_transaction()?;
         let memory_revision = self.memory_revision()?;
-        let memories = self.all(true)?;
+        let mut statement = self.connection.prepare(&format!("{} WHERE user=?1", catalog::MEMORY_SELECT))?;
+        let mut memories = statement.query_map([owner], Self::row_to_memory)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.attach_retrieval_index(&mut memories)?;
+        let entries = self.live_bodies(memories.iter().filter(|row| !row.deleted))?;
         let unavailable_ids = {
             let mut statement = self.connection.prepare(
                 "SELECT h.id FROM sync_remote_heads h LEFT JOIN sync_base b ON b.id=h.id
@@ -36,6 +39,6 @@ impl LocalStore {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         transaction.commit()?;
-        Ok(ReviewSnapshot { memory_revision, memories, unavailable_ids })
+        Ok((ReviewSnapshot { memory_revision, memories, unavailable_ids }, entries))
     }
 }

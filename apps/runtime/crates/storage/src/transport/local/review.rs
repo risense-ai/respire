@@ -29,25 +29,46 @@ impl LocalStore {
         memory: &crate::StoredMemory,
         history: &ReviewHistoryRow,
     ) -> Result<()> {
+        anyhow::ensure!(!self.plaintext && !memory.deleted, "review target is unavailable");
+        self.commit_review_with(expected_memory_revision, &memory.id, &memory.user, &memory.local_meta, history, |old| {
+            anyhow::ensure!(memory.ciphertext != old, "review requires a newly sealed payload");
+            anyhow::ensure!(self.put_inner(memory, true)?, "review_conflict: target write was rejected");
+            Ok(())
+        })
+    }
+
+    pub fn commit_review_entry(&self, revision: &str, entry: &crate::MemoryEntry, owner: &str,
+        version: i64, history: &ReviewHistoryRow) -> Result<i64> {
+        anyhow::ensure!(self.plaintext, "review requires a plaintext library");
+        self.commit_review_with(revision, &entry.id, owner, &entry.metadata, history, |_| {
+            let saved = self.put_entry(entry, owner, &entry.updated_at, false, Some(version))?;
+            anyhow::ensure!(saved > version, "review_conflict: target write was rejected");
+            Ok(saved)
+        })
+    }
+
+    fn commit_review_with<T>(&self, expected_memory_revision: &str, id: &str, owner: &str,
+        meta: &respire_protocol::MemoryMeta, history: &ReviewHistoryRow,
+        write: impl FnOnce(String) -> Result<T>) -> Result<T> {
         use respire_protocol::metadata::{validate_revision, validate_timestamp};
         use respire_protocol::Verification;
 
         self.write_transaction(|| {
             anyhow::ensure!(self.memory_metadata_v1_enabled()?, "memory_metadata_v1_disabled");
             anyhow::ensure!(self.memory_revision()? == expected_memory_revision, "review_conflict");
-            anyhow::ensure!(history.entry_id == memory.id && history.seq.is_none(), "invalid review history target");
+            anyhow::ensure!(history.entry_id == id && history.seq.is_none(), "invalid review history target");
             validate_revision(&history.record_revision)?;
             validate_timestamp(&history.happened_at)?;
-            memory.local_meta.validate()?;
-            anyhow::ensure!(memory.local_meta.memory_contract == 1, "review requires memory contract 1");
+            meta.validate()?;
+            anyhow::ensure!(meta.memory_contract == 1, "review requires memory contract 1");
             let actor: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&history.actor)?;
 
             let (old_verification, old_review_at, old_ciphertext, old_owner, deleted):
                 (Option<String>, Option<String>, String, String, bool) = self.connection.query_row(
                 "SELECT verification,review_at,ciphertext,user,deleted FROM memories WHERE id=?1",
-                [&memory.id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+                [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
             )?;
-            anyhow::ensure!(!deleted && !memory.deleted && old_owner == memory.user, "review target is unavailable");
+            anyhow::ensure!(!deleted && old_owner == owner, "review target is unavailable");
             let old_verification = old_verification.as_deref()
                 .map(serde_json::from_str::<Verification>).transpose()?;
             let previous_verification = history.previous_verification.as_deref()
@@ -59,8 +80,8 @@ impl LocalStore {
                 "review_conflict: previous review state changed"
             );
             anyhow::ensure!(
-                next_verification == memory.local_meta.verification
-                    && history.next_review_at == memory.local_meta.review_at,
+                next_verification == meta.verification
+                    && history.next_review_at == meta.review_at,
                 "review history does not match the saved projection"
             );
             match history.action.as_str() {
@@ -96,8 +117,7 @@ impl LocalStore {
                     "review action requires the owner_client actor"
                 );
             }
-            anyhow::ensure!(memory.ciphertext != old_ciphertext, "review requires a newly sealed payload");
-            anyhow::ensure!(self.put_inner(memory, true)?, "review_conflict: target write was rejected");
+            let saved = write(old_ciphertext)?;
             self.connection.execute(
                 "INSERT INTO review_history(entry_id,record_revision,action,actor,happened_at,
                  previous_verification,next_verification,previous_review_at,next_review_at,reason)
@@ -106,7 +126,7 @@ impl LocalStore {
                     history.previous_verification,history.next_verification,
                     history.previous_review_at,history.next_review_at,history.reason],
             )?;
-            Ok(())
+            Ok(saved)
         })
     }
 
