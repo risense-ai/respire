@@ -215,13 +215,29 @@ fn deleted_versions_and_unsealed_history_restore_as_new_plaintext_edits() -> Res
     let source = entry("entry","recover this version")?;
     store.put_entry(&source,"owner",STAMP,false,None)?;
     let op: String = store.connection.query_row("SELECT op_id FROM sync_outbox",[],|r|r.get(0))?;
-    store.put_entry(&source,"owner",STAMP,true,Some(1))?;
+    let mut deleted = source.clone();
+    deleted.content = "different current tombstone body".into();
+    store.put_entry(&deleted,"owner",STAMP,true,Some(1))?;
+    let before = store.sync_counts()?;
+    let history = store.sync_history(Some("entry"))?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["entry"], serde_json::to_value(&deleted)?);
+    assert_eq!(history[1]["entry"], serde_json::to_value(&source)?);
+    assert!(history.iter().all(|row| row.get("decode_error").is_none()));
+    assert_eq!(store.sync_counts()?, before);
     assert_eq!(store.restore_sync_version(&keys,Some(&op),None,None)?,"entry");
     let outgoing = store.outgoing_through(i64::MAX,Some(&keys))?;
     assert_eq!(outgoing.len(),3);
     assert!(outgoing[1].blob.deleted);
     assert!(!outgoing[2].blob.deleted);
     assert_eq!(MemoryEngine::open(&keys,&outgoing[2].blob)?.content,source.content);
+    let sealed = store.sync_history(Some("entry"))?;
+    assert!(sealed.iter().all(|row| row.get("entry").is_none()));
+    for row in sealed {
+        let blob: StoredMemory = serde_json::from_value(row["blob"].clone())?;
+        let expected = if blob.deleted { &deleted } else { &source };
+        assert_eq!(MemoryEngine::open(&keys, &blob)?.content, expected.content);
+    }
     assert_eq!(store.entry("entry")?.unwrap().1,3);
     let mut tomb = StoredMemory::new_pending("empty-tomb".into(),"owner".into());
     tomb.updated_at = STAMP.into();

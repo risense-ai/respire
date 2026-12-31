@@ -25,10 +25,12 @@
                 history.extend(local_operations);
             }
             for row in &mut history {
-                let b: respire_app::StoredMemory = serde_json::from_value(row["blob"].clone())?;
-                match MemoryEngine::open(&session, &b) {
-                    Ok(entry) => row["entry"] = serde_json::to_value(entry)?,
-                    Err(e) => row["decode_error"] = serde_json::json!(e.to_string()),
+                if row.get("entry").is_none() && row.get("decode_error").is_none() {
+                    let b: respire_app::StoredMemory = serde_json::from_value(row["blob"].clone())?;
+                    match MemoryEngine::open(&session, &b) {
+                        Ok(entry) => row["entry"] = serde_json::to_value(entry)?,
+                        Err(e) => row["decode_error"] = serde_json::json!(e.to_string()),
+                    }
                 }
                 if let Some(obj) = row.as_object_mut() {
                     obj.remove("blob");
