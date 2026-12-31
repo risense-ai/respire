@@ -3,6 +3,36 @@
 use super::*;
 use crate::transport::MemoryTransport;
 
+#[test]
+fn frozen_v2_images_keep_original_queue_versions() -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    for (encoded, digest, expected) in [
+        (include_str!("../../../../../../../test-cases/fixtures/db/local-v2-unsealed-purge.db.gz.b64"),
+            "5892549fa3dbc3da4d0d38bc33e205d00f187ed8cd74138473819c2fef31cb21", (3, 0, 0)),
+        (include_str!("../../../../../../../test-cases/fixtures/db/local-v2-sealed-history.db.gz.b64"),
+            "903a6f8695ee3dd3a82ffdfb1b46b5ecc5accd98d8c6a65975ed6bce35dd67be", (4, 3, 3)),
+    ] {
+        let compressed = STANDARD.decode(encoded.lines().collect::<String>())?;
+        let mut image = Vec::new();
+        flate2::read::GzDecoder::new(&compressed[..]).read_to_end(&mut image)?;
+        assert_eq!(hex::encode(Sha256::digest(&image)), digest);
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("copy.db");
+        std::fs::write(&path, image)?;
+        let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert_eq!(db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))?, "ok");
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 2);
+        let counts: (i64, i64, i64) = db.query_row(
+            "SELECT count(*),sum(length(ciphertext)>0),sum(length(nonce)>0) FROM sync_outbox",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        assert_eq!(counts, expected);
+    }
+    Ok(())
+}
+
 fn sample() -> Result<MemoryEntry> {
     let mut value = serde_json::json!({
         "id":"entry-1", "kind":"Context", "tags":["first", "comma,tag"],

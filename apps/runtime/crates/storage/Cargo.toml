@@ -26,6 +26,7 @@ same-file = "1.0.6"
 
 [dev-dependencies]
 base64.workspace = true
+flate2 = "1.1"
 respire_spawn = { path = "../../spawn", features = ["test-private-space-root"] }
 tempfile = "3.15"
 
