@@ -1,12 +1,35 @@
 # Delivery and acceptance
 
-Preview delivery order: #456 / #463 → #454 / #461 → #455 / #462 → #457. Issue and test numbers are stable references.
+Preview only. #461 is retired. Start each change from current Preview (reset baseline 257198f1). #469 → storage and business slices (#454) → verified activation (#454 + #456) → offline identity and consent (#455) → real clients (#457). Keep #462 frozen as reference.
 
-Each PR must build and pass its own real entry tests on its actual Preview base, with independent file review, exact-head bot PASS, resolved discussions and applicable CI. Recheck the merge result. Joint evidence supplements these gates. Live 5.1–5.5 block merging #461 and closing #456. Full keyless 3.1 blocks merging #462 and closing #454. These checks do not block earlier PRs. No acceptance case is waived.
+Run 5.1–5.5 on the activation candidate before merging it. Repeat on Preview before closing #456. Prepare isolated original-login profiles and matching backups in parallel. Run full keyless 3.1 on the identity candidate before merging it, then on Preview before closing #454. Neither candidate depends on its own merge. Require 4.1–4.3 before closing #455. Only independent acceptance counts.
+
+Each slice must build and preserve current behavior on its own base. Keep live legacy startup until the complete reader and writer can switch together. If a slice requires a second implementation or breaks existing profiles, split out the shared primitive first and defer the switch. No temporary flags, duplicate writers, ranking changes, cloud changes or wire changes. Use real entry points and preserve prior assertions. Record the failing case, affected files, reused code, deletions, rollback, production/test/docs deltas and actual head. Aim for 5–15 files and ≤200 production additions per PR. Re-audit above 300, stop and re-scope above 500 or 2,500 cumulative. Existing stage estimates remain cumulative. Require independent review, exact-head robot PASS, resolved threads and CI. Retest after merging.
+
+P1 exit requires #469 merged and retested on Preview. Require v3 on fresh and converted stores, explicit purge intent on rows and queued versions, preserved ambiguous history through ACK, refusal of unsafe restore/send, unchanged wire and rollback. Reconcile its +256/−121 production and +141/−34 test delta before further edits.
+
+P2–P5 are preparation checks. Exercise P2 on the real detached writer. For P3–P5 run existing encrypted entry points as controls. Merge only independently useful shared operations with real callers and equivalent behavior. If none qualify, keep the comparison as evidence and skip the PR. Defer every incompatible caller switch, live plaintext assertion and zero-body-crypto acceptance to P6. Before P6 list each root, child, restore and recovery caller, its lock, reused converter, removed code and measured delta. Stop for redesign if the atomic switch would require a giant PR.
+
+P6 and P7 must each prove that unbound or unconfirmed local edits cannot be uploaded by manual or background sync. Before P7 merges run A → logout → offline edit → B, cancellation, wrong target and cold restart. Inspect outgoing requests and pending rows. Require zero unauthorized pushes. P8 alone enables affirmative import. Recheck both refusal and approval on its head.
+
+Budget checkpoint from 58f03bf9 to 257198f1 by file: Runtime production/manifests including inline tests +738/−131, dedicated Runtime tests +1,483/−1, docs +304, fixture script +106 and encoded images +381. Total +3,012/−132. Original test, docs and overall addition targets are already exceeded. Keep them as historical estimates. Reuse existing tests and justify every additional case by a demonstrated gap. Reconcile net and cumulative totals before each PR. Slice estimates cover remaining work only. P6 requires the caller inventory before an estimate is accepted.
+
+| Slice | Reuse and scope | Acceptance and audit | Production additions (estimate) |
+|---|---|---|---|
+| P1 · #469 | Classify v2 deletion history in bounded sequence order. Finish each read before updating that batch in the migration transaction. | Cross multiple batches, verify every sequence, ambiguous rows, sealed bytes, restart and rollback. Audit the active cursor lifetime and queue order. | ≤30 additional after scope review |
+| P2 · Local rows | Reuse entry, decode_entry, entry_projection and put_entry. Preserve row owner, version and index data. Reuse the existing transaction boundary. | Race stale writes and roll back a failed second edit. Check single and grouped writes, one outbox version per edit, no nested BEGIN or duplicate row model. | 50–90 |
+| P3 · CRUD | Trace memory_operations and command callers. Pin existing CRUD output before replacing local seal/open in P6. | Create, read, edit, delete, restore and purge via real callers. Verify full Unicode, metadata, stale edits, authorization and unchanged output. Audit owner versus author. | 40–70 |
+| P4a · Relations | Reuse store_related and merge. Check the indexing result against the stored artifact. | Verify reciprocal edges, parent changes, index_state and transaction rollback. Audit redundant body reads and metadata checks. | 25–45 |
+| P4b · Other writes | Reuse diary, review and import/export transactions. Inventory ciphertext comparisons for version checks at P6. | Exercise concurrent append, review, import rollback and round trip. Audit clocks, pending history and duplicate logic. Split independently testable callers if needed. | 35–55 |
+| P5 · Retrieval | Keep catalog selection, index policy and existing Core ordering. Read selected bodies only. | Compare same-model ties, top-k, tail edits after character 500 and cold reload. Trace rows visited. Verify zero ordinary body crypto at P6. Reject post-sorting or full rebuild workarounds. | 30–45 |
+| P6 · Activation with #454 | Publish the verified copy under the existing lock for root, child and restore. Activate compatible callers together. | Require 5.1–5.5 on isolated authenticated v0/v1 profiles and v2 copies. Verify original manifests, first write, failures, rollback and post-write protection. Audit WAL, backup, fields and pending ciphertext independently. | pending inventory |
+| P7 · Offline identity | Reuse profile ownership, legacy claim discovery and credential custody. Remove ordinary local session requirements. | Run 3.1 and 4.1 through Runtime, CLI and Client2. Reopen old and new spaces after logout. Audit all three #462 ownership findings and preserve access checks. | 100–200 |
+| P8 · Consent | Bind only the verified target after explicit approval. Replay necessary behavior from the 17-file candidate against the new base. | Run 4.2–4.3 with A/B/A, refusal, automatic and manual sync, wrong target and restart. Assert zero unauthorized uploads, stable identity, original data and encrypted approved transfer. Audit recovery if target UUID changes. | 80–180 |
+| P9 · Qualification | Run 6.1–6.3 on merged binaries. Update only proven help or documentation gaps. | Check real released old/new clients both ways, stock SQLite and Agent reads, backup recovery, three platforms and performance versus main. Route defects to their owners. | 0 by default |
 
 #452 and #453 were accepted on Preview via #459 and #460. Checklists define repeatable tests. Project #6 tracks acceptance.
 
-Before resuming product changes, classify each changed file against 58f03bf9 and its PR base as keep, delete, restore or refactor. Link the reproducer and explain why the prior flow cannot be reused. Reconcile all three PRs and the local integration SHA. Review production, test and documentation deltas separately.
+Before resuming product changes, classify each changed file against 58f03bf9 and its PR base as keep, delete, restore or refactor. Link the reproducer and explain why the prior flow cannot be reused. Compare the actual Preview base and head. Treat joint results as regression leads only. Review production, test and documentation deltas separately.
 
 ## Shared review rules
 
@@ -48,9 +71,9 @@ A late receipt can clear a newer edit. Resealing after a lost reply can change t
 
 Versioned v1 databases currently fail the old == 0 upgrade guard. Backup schema digests can also reject old archives. Convert one verified copy using the shared reader and writer.
 
-**Allowed scope** — Runtime storage migration, schema, catalog and backup primitives, original snapshot/manifest verification and isolated tests. Activation belongs to #461. Limit sync edits to shared predicates and separation of schema from business backfill.
+**Allowed scope** — Runtime storage migration, schema, catalog and backup primitives, original snapshot/manifest verification and isolated tests. Activation belongs to P6. Limit sync edits to shared predicates and separation of schema from business backfill.
 
-**Converter gate · #463** — Provide one authenticated detached-copy converter on current Preview. Keep live startup, restore publication and business writes on their existing paths. Move activation hunks and post-cutover assertions together to #461. Use the baseline legacy row decoder and shared field projection. Compile without #461 or #462.
+**Converter gate · #463** — Provide one authenticated detached-copy converter on current Preview. Keep live startup, restore publication and business writes on their existing paths. Move activation hunks and post-cutover assertions together to P6. Use the baseline legacy row decoder and shared field projection. Compile independently of P6–P8.
 
 - [ ] Compare populated v0/v1, committed WAL, archives and pending chains before and after detached conversion. Verify original manifests first. Reject unsupported shape, ambiguous queue heads, bad keys and corrupt rows without writing the original. Replay the original ACK and restart. Verify the baseline still opens and writes its original format.
 - [ ] Audit every trigger and column, preservation of unknowns, and query plans for bounded batches. Retain the original missing-dirty/queue negative case. Remove duplicate mappings or inferred edits.
@@ -73,7 +96,7 @@ Local edits, review checks and recall currently depend on ciphertext or keys. Sw
 
 **Allowed scope** — Runtime business callers and existing storage projections, plus the single startup, child-space and restore activation boundary transferred from #463. Preserve existing authorization, retrieval policy and Core behavior.
 
-**Cutover gate · #461** — After #463, activate the converter under existing ownership and credentials for root, existing device databases, new spaces, snapshot and archive restore. Keep legacy claim/state discovery usable until #462. Reuse one locked backup, validation and publication path. Test each reader and writer on the resulting format before rollout.
+**Cutover gate · P6** — After #463, activate the converter under existing ownership and credentials for root, existing device databases, new spaces, snapshot and archive restore. Keep legacy claim/state discovery usable through P7. Reuse one locked backup, validation and publication path. Test each reader and writer on the resulting format before rollout.
 
 **Scope reset after independent review of d7e57977 and the local delta**
 
@@ -94,13 +117,13 @@ Local edits, review checks and recall currently depend on ciphertext or keys. Sw
 
 ## 4. [Decouple local spaces from cloud sign-in](https://github.com/risense-ai/respire/issues/455)
 
-**Ownership boundary** — Start from the accepted #461 tree. Reuse its reader, writer and upgrade path. Remove remaining local session requirements only here. Verify existing owners, bound restart and logout without introducing alternate identities, another converter or retrieval changes.
+**Ownership boundary** — Start from the verified P6 tree. Reuse its reader, writer and upgrade path. Remove remaining local session requirements only here. Verify existing owners, bound restart and logout without introducing alternate identities, another converter or retrieval changes.
 
 A plaintext database can still be inaccessible if space discovery or App::open requires a vault. Make local identity stable across restarts and account changes.
 
 **Allowed scope** — Runtime library and profile ownership, existing space claim/state, login publication, affected local operations, CLI and Client2 lifecycle. Reuse credential custody, authorization checks and database conversion.
 
-**Identity gate · #462** — After #461, separate local readiness from verified cloud credentials. Use the existing profile and authorization paths. Migrate sealed space claims and selection state with original credentials before publishing new identity records. Reuse the database opener from #461.
+**Identity gate · P7–P8** — After P6, separate local readiness from verified cloud credentials. Use the existing profile and authorization paths. Migrate sealed space claims and selection state with original credentials before publishing new identity records. Reuse the database opener from P6.
 
 - [ ] Compare space IDs, names, selection, ownership and grants before and after migration, interruption and retry. Missing proof must surface a recoverable error. Never silently present an empty space list.
 - [ ] Trace local UUID, verified cloud account, persisted owner and author separately through split/deepen, login, invites, import, sync and logout. Reject a union of identities as authorization. Verify explicit binding with pre-existing edits and retries, preserving authors, operation chain and sealed bytes. Test account A → logout → offline writes → restart → account B with zero cross-account access or uploads.
@@ -122,7 +145,7 @@ Verify the complete user journey on the combined Preview tree. Limit changes to 
 
 **Allowed scope** — Client2 UI, CLI help, field/backup/upgrade instructions and existing integration suites only. Return defects to the owning stage. If evidence alone completes this stage, record it in the issue without an empty PR.
 
-**Release evidence gate** — After all three changes land on Preview, replay the original failing cases against final binaries. Compare pinned main and Preview on identical inputs. Verify SQLite readability, legacy space inventory, ordered search and recall, first binding, logout, account changes, backup recovery and real old/new clients in both directions. Record missing platform or model evidence as open. Return regressions to their owning issue.
+**Release evidence gate** — After P1–P8 land on Preview, replay the original failing cases against final binaries. Compare pinned main and Preview on identical inputs. Verify SQLite readability, legacy space inventory, ordered search and recall, first binding, logout, account changes, backup recovery and real old/new clients in both directions. Record missing platform or model evidence as open. Return regressions to their owning issue.
 
 **Production estimate** — +80–180 / −100–250 lines.
 
