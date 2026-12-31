@@ -73,13 +73,13 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
+    let mut sources = store.diary_index_entries()?;
     let Some(db) = cache_at(&path, true)? else {
         return Ok(!sources.is_empty());
     };
     // Background indexing owns the active cache and does not update candidate checkpoints.
     if active_generation(store)? == generation {
-        return cache_needs_rebuild_mode(store, &db, &sources, || Ok(generation.to_owned()), true);
+        return cache_needs_rebuild_mode(&db, sources, || Ok(generation.to_owned()), true);
     }
     if sources.is_empty() {
         let has_rows = db.query_row(
@@ -103,8 +103,8 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
     if manifest.sources.len() != sources.len() || recorded.len() != sources.len() {
         return Ok(true);
     }
-    for source in &sources {
-        let current = source_version(store, source)?;
+    for (source, token) in &mut sources {
+        let current = token.take().unwrap_or_else(|| version(source));
         if recorded.get(&source.id) != Some(&current)
             || manifest.sources.get(&source.id).is_none_or(|expected| expected.source != current)
         {
@@ -140,7 +140,7 @@ pub fn candidate_needs_rebuild(store: &LocalStore, generation: &str) -> Result<b
         return Ok(true);
     }
     let mut all_artifacts = Vec::new();
-    for source in &sources {
+    for (source, _) in &sources {
         let expected = &manifest.sources[&source.id];
         let artifacts = artifacts_by_source.remove(&source.id).unwrap_or_default();
         if expected.count != artifacts.len()
@@ -177,7 +177,7 @@ pub fn rebuild_candidate_with_progress(
     let path = store
         .backup_target()?
         .with_file_name(candidate_filename(generation));
-    let sources = store.active_diary_entries(None, |_| String::new())?;
+    let sources = store.diary_index_entries()?;
     let mut commit_checkpoint = |action: &mut dyn FnMut() -> Result<()>| {
         commit(&mut || checkpoint(store, task_id, generation, &mut *action))
     };
@@ -193,7 +193,7 @@ pub fn rebuild_candidate_with_progress(
     progress(0, initial_total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
-    for source in sources {
+    for (source, revision_token) in sources {
         check()?;
         live_sources.insert(source.id.clone());
         let recorded: Option<String> = db
@@ -214,7 +214,7 @@ pub fn rebuild_candidate_with_progress(
             })?;
             rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
         };
-        let current_version = source_version(store, &source)?;
+        let current_version = revision_token.unwrap_or_else(|| version(&source));
         if let Some(expected) = manifest.sources.get(&source.id) {
             if recorded.as_ref() == Some(&expected.source)
                 && current_version == expected.source

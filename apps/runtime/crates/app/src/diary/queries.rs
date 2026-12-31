@@ -36,7 +36,7 @@ pub fn search(
     let mut artifacts = db.as_ref().and_then(|db| db.prepare_cached(
         "SELECT artifact FROM diary_artifacts WHERE id=?1 AND generation=?2",
     ).ok());
-    for source in diaries(store)? {
+    for (source, _) in store.diary_index_entries()? {
         let (entry, token) = open_diary(store, keys, &source)?;
         let revision = token.unwrap_or_else(|| version(&source));
         let (lexical_hits, more) = lexical(&entry, &revision, &terms);
@@ -148,9 +148,9 @@ pub fn read_fragment(
     max_chars: usize,
 ) -> Result<FragmentResult> {
     anyhow::ensure!(neighbors <= 1, "neighbors must be 0 or 1");
-    let source = diaries(store)?
+    let (source, _) = store.diary_index_entries()?
         .into_iter()
-        .find(|m| m.id == source_id)
+        .find(|(m, _)| m.id == source_id)
         .ok_or(FragmentSourceChanged)?;
     let (entry, token) = open_diary(store, keys, &source)?;
     let revision = token.unwrap_or_else(|| version(&source));

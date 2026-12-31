@@ -2,7 +2,9 @@
 //! Only derived opaque Core artifacts are persisted; original encrypted records stay intact.
 use crate::core_sdk::{self, search::Embedder, Snapshot};
 use crate::transport::local::LocalStore;
-use crate::{MemoryEngine, MemoryEntry, MemoryQuery, MemoryTransport, SessionKeys, StoredMemory};
+#[cfg(test)]
+use crate::MemoryTransport;
+use crate::{MemoryEngine, MemoryEntry, MemoryQuery, SessionKeys, StoredMemory};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -201,20 +203,9 @@ fn writable_cache(path: &std::path::Path) -> Result<Connection> {
     }
 }
 
-fn diaries(store: &LocalStore) -> Result<Vec<StoredMemory>> {
-    Ok(store
-        .all(false)?
-        .into_iter()
-        .filter(|m| m.local_importance == "trivial")
-        .collect())
-}
 fn open_diary(store: &LocalStore, keys: &SessionKeys, row: &StoredMemory) -> Result<(MemoryEntry, Option<String>)> {
     store.index_input(row, |row| MemoryEngine::open(keys, row))
         .with_context(|| format!("cannot decode diary {}", row.id))
-}
-
-fn source_version(store: &LocalStore, row: &StoredMemory) -> Result<String> {
-    Ok(store.diary_index_source(&row.id)?.unwrap_or_else(|| version(row)))
 }
 
 fn version(m: &StoredMemory) -> String {
@@ -426,22 +417,21 @@ pub fn needs_rebuild(store: &LocalStore) -> Result<bool> {
 }
 
 fn check_rebuild_mode(store: &LocalStore, deep_verify: bool) -> Result<bool> {
-    let sources = diaries(store)?;
+    let sources = store.diary_index_entries()?;
     let result = (|| -> Result<bool> {
         let model = core_sdk::profiles::current()?.map(|s| s.model).unwrap_or(store.retrieval_model()?);
         let Some(db) = model_cache(&model, true)? else {
             return Ok(!sources.is_empty());
         };
-        cache_needs_rebuild_mode(store, &db, &sources, || core_sdk::generation_key(&model), deep_verify)
+        cache_needs_rebuild_mode(&db, sources, || core_sdk::generation_key(&model), deep_verify)
     })();
     // Broken or incompatible derived state requests rebuild, never blocks original text.
     Ok(result.unwrap_or(true))
 }
 
 fn cache_needs_rebuild_mode(
-    store: &LocalStore,
     db: &Connection,
-    sources: &[StoredMemory],
+    sources: Vec<(StoredMemory, Option<String>)>,
     generation: impl FnOnce() -> Result<String>,
     deep_verify: bool,
 ) -> Result<bool> {
@@ -454,8 +444,8 @@ fn cache_needs_rebuild_mode(
         rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
     };
     if cached.len() != sources.len() { return Ok(true); }
-    for source in sources {
-        if cached.get(&source.id) != Some(&source_version(store, source)?) {
+    for (source, token) in sources {
+        if cached.get(&source.id) != Some(&token.unwrap_or_else(|| version(&source))) {
             return Ok(true);
         }
     }

@@ -2,6 +2,59 @@ use super::*;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn plaintext_diary_candidate_rejects_a_tail_edit_during_prepare() -> Result<()> {
+    let isolate = crate::test_lock::Isolate::new()?;
+    let store = LocalStore::open_plaintext(&isolate.path().join("diary.db"))?;
+    let provider = core_sdk::search::HashingEmbedder::new(8);
+    let (generation, task) = ("fixture-candidate", "fixture-switch");
+    let mut candidate = crate::embedding::default_selection()?;
+    candidate.generation = generation.into();
+    store.queue_selection(&candidate, task)?;
+    let source = |text: &str| make_diary_entry("original", text.into(), "2026-10-27T09:00:00Z");
+    let mut entry = source("original diary");
+    let save = |entry: &MemoryEntry, version| store.put_entry(entry, "fixture", &entry.updated_at, false, version);
+    save(&entry, None)?;
+    let mut rebuild = |edit| rebuild_candidate_with_progress(
+        &store, generation, task, || Ok(()),
+        |row| store.index_input(row, |_| anyhow::bail!("unexpected decrypt")),
+        |fragment| {
+            if edit {
+                entry.content.push_str(" late");
+                save(&entry, Some(2))?;
+            }
+            provider.prepare(fragment)
+        },
+        |action| action(), |_, _| Ok(()),
+    );
+    rebuild(false)?;
+    assert!(!candidate_needs_rebuild(&store, generation)?);
+    let keys = SessionKeys::from_urk([37; 32])?;
+    let hits = search(&store, &keys, "diary", 5, 4000, false)?;
+    let hit = &hits.items[0];
+    assert_eq!(hit.source_version, "v:1");
+    let read = || read_fragment(&store, &keys, &hit.source_id, &hit.fragment_id, 0, 4000);
+    assert_eq!(read()?.items[0].source_version, hit.source_version);
+    let changed = source("original diary edited");
+    save(&changed, Some(1))?;
+    assert!(read().err().context("stale locator accepted")?.is::<FragmentSourceChanged>());
+    assert!(candidate_needs_rebuild(&store, generation)?);
+    assert!(rebuild(true).unwrap_err().to_string().contains("diary source changed"));
+    rebuild(false)?;
+    assert!(!candidate_needs_rebuild(&store, generation)?);
+    // Interleave a writer between catalog enumeration and the body read.
+    let stale = store.diary_index_entries()?.remove(0).0;
+    let mut promoted = source("private promoted body");
+    promoted.importance = "important".into();
+    save(&promoted, Some(3))?;
+    assert!(open_diary(&store, &keys, &stale).is_err());
+    save(&changed, Some(4))?;
+    let stale = store.diary_index_entries()?.remove(0).0;
+    store.put_entry(&changed, "fixture", &changed.updated_at, true, Some(5))?;
+    assert!(open_diary(&store, &keys, &stale).is_err());
+    Ok(())
+}
+
 struct CountingEmbedder {
     inner: core_sdk::search::HashingEmbedder,
     prepares: AtomicUsize,

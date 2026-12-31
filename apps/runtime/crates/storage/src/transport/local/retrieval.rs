@@ -32,6 +32,17 @@ impl LocalStore {
             SELECT id,?2,{0},?4 FROM memories m WHERE id=?1 AND {0}=?3 AND deleted=0", self.index_source())
     }
 
+    /// Read diary eligibility and version in one scan without loading plaintext bodies.
+    pub fn diary_index_entries(&self) -> Result<Vec<(crate::StoredMemory, Option<String>)>> {
+        let token = if self.plaintext { self.index_source() } else { "NULL" };
+        let columns = super::catalog::MEMORY_COLUMNS;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {columns}, {token} AS diary_version FROM memories m
+             WHERE deleted=0 AND importance='trivial' ORDER BY created_at DESC, id"))?;
+        let rows = statement.query_map([], |row| Ok((Self::row_to_memory(row)?, row.get("diary_version")?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn diary_index_source(&self, id: &str) -> Result<Option<String>> {
         if !self.plaintext { return Ok(None); }
         let sql = format!("SELECT {} FROM memories m WHERE id=?1 AND deleted=0 AND importance='trivial'", self.index_source());
@@ -43,8 +54,15 @@ impl LocalStore {
         decrypt: impl FnOnce(&crate::StoredMemory) -> Result<crate::MemoryEntry>,
     ) -> Result<(crate::MemoryEntry, Option<String>)> {
         if !self.plaintext { return Ok((decrypt(row)?, None)); }
-        let (entry, version) = self.entry(&row.id)?.ok_or(super::MemorySourceChanged)?;
-        Ok((entry, Some(format!("v:{version}"))))
+        // A diary may be promoted or deleted after enumeration. Qualify the body and token together.
+        let diary = if row.local_importance == "trivial" { " AND deleted=0 AND importance='trivial'" } else { "" };
+        let sql = format!("SELECT {},extras,{} FROM memories m WHERE id=?1{diary}",
+            super::catalog::entry_json("m"), self.index_source());
+        let mut statement = self.connection.prepare_cached(&sql)?;
+        let mut rows = statement.query([&row.id])?;
+        let current = rows.next()?.ok_or(super::MemorySourceChanged)?;
+        let entry = super::entries::decode_entry(current.get_ref(0)?.as_str()?, current.get_ref(1)?.as_str()?)?;
+        Ok((entry, Some(current.get(2)?)))
     }
 
     /// Read an exact live source and its current-generation artifact together.
