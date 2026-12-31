@@ -53,6 +53,17 @@ fn offline_edits_capture_immutable_versions_and_relationship_delete_changes() ->
     for expected in [None, Some(1), Some(2)] {
         entry.content.push_str("\ntail edit");
         store.put_entry(&entry, "owner", "2026-12-03T00:00:00Z", false, expected)?;
+        let generation = store.active_generation_key()?;
+        if let Some(old) = expected {
+            assert_eq!(store.entry(&entry.id)?.unwrap().0.content, entry.content);
+            assert!(!store.set_artifact(&entry.id, &[9], &format!("v:{old}"))?);
+            assert!(store.active_indexed_memory_exact(&entry.id, &generation)?.unwrap().local_artifact.is_empty(),
+                "tail edit returned stale artifact");
+            assert_eq!(store.pending_candidate_counts(&generation)?, (0, 1));
+        }
+        let version = expected.unwrap_or(0) + 1;
+        assert!(store.set_artifact(&entry.id, &[1, 2], &format!("v:{version}"))?);
+        assert_eq!(store.active_indexed_memory_exact(&entry.id, &generation)?.unwrap().local_artifact, [1, 2]);
     }
     let snapshots = store.connection.prepare("SELECT op_id,parent_op_id,local_version,entry,extras FROM sync_outbox ORDER BY seq")?
         .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?
@@ -76,6 +87,8 @@ fn offline_edits_capture_immutable_versions_and_relationship_delete_changes() ->
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 3);
     assert!(store.set_parent(&entry.id, "new-root")?);
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 4);
+    assert_eq!(store.all(false)?[0].local_artifact, [1, 2]);
+    assert!(!store.set_artifact(&entry.id, &[9], "v:3")?);
     assert!(store.forget(&entry.id)?);
     assert_eq!(store.entry(&entry.id)?.unwrap().1, 5);
     assert_eq!(store.connection.query_row::<i64,_,_>("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))?, 5);

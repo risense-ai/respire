@@ -75,15 +75,7 @@ impl LocalStore {
         let mut changed = Vec::new();
         let mut removed = Vec::new();
         for id in ids {
-            let memory = self.connection.query_row(
-                "SELECT id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,
-                 kind,tags,title,project,computer,embedding,created_at,parent_id,content_head,recall_count,importance,device,modified_by,
-                 memory_contract,summary,source_refs,valid_until,review_at,COALESCE(artifact,'null'),COALESCE(verification,'null')
-                 FROM memories WHERE id=?1 AND deleted=0", [&id], Self::row_to_memory).optional()?;
-            if let Some(mut memory) = memory {
-                memory.local_artifact = self.connection.query_row(
-                    "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
-                    params![memory.id,generation,memory.ciphertext], |row| row.get(0)).optional()?.unwrap_or_default();
+            if let Some(memory) = self.active_indexed_memory_exact(&id, &generation)? {
                 changed.push(memory);
             } else { removed.push(id); }
         }

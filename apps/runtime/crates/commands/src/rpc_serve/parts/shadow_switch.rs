@@ -96,7 +96,7 @@ pub(crate) fn run_shadow_switch(
     task_id: &str,
     target: &Selection,
     check: impl Fn() -> Result<()>,
-    decode: impl Fn(&StoredMemory) -> Result<MemoryEntry>,
+    decode: impl Fn(&StoredMemory) -> Result<(MemoryEntry, Option<String>)>,
     progress: impl Fn(&str, u64, Option<u64>) -> Result<()>,
     commit: impl Fn(bool, &mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<Value> {
@@ -206,7 +206,7 @@ pub(crate) fn run_shadow_switch(
                     &target.generation,
                     task_id,
                     check,
-                    decode_scoped,
+                    &decode_scoped,
                     |entry| worker.prepare(entry, check),
                     |action| switch_store_fence(&check, || commit(false, action)),
                     |done, total| report("switch-diary", done as u64, total.map(|n| n as u64)),
@@ -359,15 +359,15 @@ fn retained_candidate_result(
 fn prepare_batch(
     worker: &mut CandidateWorker,
     rows: &[StoredMemory],
-    decode: &impl Fn(&StoredMemory) -> Result<MemoryEntry>,
+    decode: &impl Fn(&StoredMemory) -> Result<(MemoryEntry, Option<String>)>,
     check: &impl Fn() -> Result<()>,
     mut on_item: impl FnMut(usize) -> Result<()>,
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<Vec<(Option<String>, Vec<u8>)>> {
     let mut artifacts = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
         check()?;
-        let entry = decode(row)?;
-        artifacts.push(worker.prepare(&entry, check)?.artifact);
+        let (entry, source) = decode(row)?;
+        artifacts.push((source, worker.prepare(&entry, check)?.artifact));
         on_item(index + 1)?;
     }
     Ok(artifacts)
@@ -378,14 +378,14 @@ fn checkpoint_batch(
     target: &Selection,
     task_id: &str,
     rows: &[StoredMemory],
-    artifacts: &[Vec<u8>],
+    artifacts: &[(Option<String>, Vec<u8>)],
 ) -> Result<()> {
     let batch = rows
         .iter()
         .zip(artifacts)
-        .map(|(row, opaque)| ModelSwitchArtifact {
+        .map(|(row, (source, opaque))| ModelSwitchArtifact {
             id: &row.id,
-            ciphertext: &row.ciphertext,
+            source: source.as_deref().unwrap_or(&row.ciphertext),
             opaque,
         })
         .collect::<Vec<_>>();

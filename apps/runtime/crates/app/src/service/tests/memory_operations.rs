@@ -69,6 +69,41 @@
     }
 
     #[test]
+    fn plaintext_crud_preserves_owner_author_and_one_capture_per_edit() -> anyhow::Result<()> {
+        let isolate = crate::test_lock::Isolate::new()?;
+        let path = isolate.path().join("working.db");
+        let app = App {
+            keys: crate::memory::SessionKeys::from_urk([7; 32])?,
+            store: LocalStore::open_plaintext(&path)?,
+            embedder: Box::new(crate::memory::search::HashingEmbedder::default()),
+        };
+        let body = "\u{8bb0}\u{5fc6}\n".repeat(200);
+        let mut entry = app.create(&important("original", &body))?;
+        assert_eq!(app.show(&entry.id)?.entry.content, body);
+        entry.user = "payload-author".into();
+        entry.unknown_fields.insert("future".into(), serde_json::json!({"nested":[1,null]}));
+        assert!(crate::metadata_gate::ensure_write(&app.store, &entry).is_err());
+        app.store.put_entry(&entry, "storage-owner", &entry.updated_at, false, Some(1))?;
+        let revised = format!("{body}new tail");
+        app.update(&entry.id[..8], None, Some(revised.clone()), None, None)?;
+        assert!(app.delete(&entry.id)?);
+        assert!(app.show(&entry.id).is_err());
+        let restored = app.restore(&entry.id)?;
+        assert_eq!(restored.content, revised);
+        assert_eq!(restored.user, entry.user);
+        assert_eq!(restored.unknown_fields, entry.unknown_fields);
+        let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let captures = db.query_row(
+            "SELECT count(*),count(DISTINCT local_version),sum(deleted),sum(user='storage-owner')
+             FROM sync_outbox WHERE id=?1", [&entry.id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)))?;
+        assert_eq!(captures, (5, 5, 1, 4));
+        assert!(app.store.purge_memory_exact(&entry.id)?);
+        assert!(app.restore(&entry.id).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn app_crud_tree_attach_promote() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let app = test_app(dir.path())?;

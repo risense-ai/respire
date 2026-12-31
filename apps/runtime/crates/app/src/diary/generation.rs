@@ -7,7 +7,7 @@ pub fn clear_if_empty(
     let revision = store
         .meta_get("memory_revision_v1")?
         .context("memory snapshot token unavailable")?;
-    if !diaries(store)?.is_empty() {
+    if !store.diary_index_entries()?.is_empty() {
         return Ok(false);
     }
     let path = model_cache_path(&store.retrieval_model()?)?;
@@ -79,7 +79,7 @@ fn rebuild_inner<E: Embedder>(
     let revision = store
         .meta_get("memory_revision_v1")?
         .context("memory snapshot token unavailable")?;
-    let sources = diaries(store)?;
+    let sources = store.diary_index_entries()?;
     let path = model_cache_path(provider.model_name())?;
     let mut db = None;
     check()?;
@@ -93,10 +93,10 @@ fn rebuild_inner<E: Embedder>(
     progress(0, initial_total)?;
     let mut completed = 0;
     let mut live_sources = HashSet::new();
-    for source in sources {
+    for (source, revision_token) in sources {
         check()?;
         live_sources.insert(source.id.clone());
-        let current_version = version(&source);
+        let current_version = revision_token.unwrap_or_else(|| version(&source));
         if !verify_unchanged {
             if let Some(cached_count) =
                 cached_source_fragment_count(&db, &source.id, &current_version, &generation)?
@@ -111,8 +111,8 @@ fn rebuild_inner<E: Embedder>(
         }
         #[cfg(test)]
         REBUILD_DECODES.with(|count| count.fetch_add(1, Ordering::Relaxed));
-        let entry = MemoryEngine::open(keys, &source)
-            .with_context(|| format!("cannot decode diary {}", source.id))?;
+        let (entry, token) = open_diary(store, keys, &source)?;
+        anyhow::ensure!(token.is_none_or(|value| value == current_version), "diary source changed while indexing; retry");
         let cached = {
             let mut stmt = db.prepare(
                 "SELECT id,artifact FROM diary_artifacts WHERE source_id=?1 AND generation=?2",

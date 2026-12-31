@@ -148,7 +148,7 @@ impl PendingSwitch {
                 &self.task_id,
                 target,
                 check,
-                |row| with_authority(scope, |library| library.open_model_switch_row(row)),
+                |row| with_authority(scope, |library| store.index_input(row, |row| library.open_model_switch_row(row))),
                 progress,
                 commit,
             )
