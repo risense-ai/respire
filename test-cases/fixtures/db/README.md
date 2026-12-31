@@ -1,5 +1,18 @@
 # Frozen SQLite 1.x schema witness
 
+## Synthetic plaintext v2 writer images
+
+`local-v2-unsealed-purge.db.gz.b64` and `local-v2-sealed-history.db.gz.b64` were written by
+the actual LocalStore at `d7e579772315bbc9552e4d2cdf2f9b84adea3c5d`, before clear-state
+or format3 changes. They are closed, WAL-free snapshots of the same synthetic
+library: create/soft-delete/purge, then seal those three operations and recreate
+the body. The fixture-only URK is `[17; 32]`; no user library or credential was used.
+Decode Base64 and decompress gzip before opening a disposable copy. The original SQLite image SHA-256 values are respectively
+`5892549fa3dbc3da4d0d38bc33e205d00f187ed8cd74138473819c2fef31cb21` and
+`903a6f8695ee3dd3a82ffdfb1b46b5ecc5accd98d8c6a65975ed6bce35dd67be`.
+These images qualify old storage-writer compatibility, not released-client
+interoperability or original-credential startup. Tests always convert copies.
+
 `respire-1x-synthetic.db` is a SQLite online backup of the empty library
 initialized by the published Windows Runtime `v1.0.21-dev.17` in a disposable,
 empty profile. No real installation, account, or user data was read.
