@@ -161,9 +161,14 @@ pub(super) fn control_login(ownership: &AuthOwnership, id: &str, key: &str,
             }
         }
     };
-    if let Some(confirmed) = input.merge_local {
-        progress(&mut journal, index)?.confirm_merge(&prepared.directory, confirmed)?;
-        save_journal(&mut journal)?;
+    // A retry can omit the decision after it was saved but before the first snapshot.
+    let login = progress(&mut journal, index)?;
+    if let Some(confirmed) = input.merge_local.or(login.merge_local) {
+        let first_decision = login.merge_local.is_none();
+        login.confirm_merge(&prepared.directory, confirmed)?;
+        if first_decision {
+            save_journal(&mut journal)?;
+        }
     }
     let prepared_is_source = prepared.directory.try_exists()?
         && prepared.directory.canonicalize()? == ownership.profile;

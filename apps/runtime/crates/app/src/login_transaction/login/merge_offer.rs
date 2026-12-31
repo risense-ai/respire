@@ -44,7 +44,8 @@ mod tests {
         let check = |key| verify_login_merge_offer(&ownership, &identity, &id, key);
         assert!(check("fixture-key").is_err());
         save_authorization(&mut journal, index, json!({"user":"fixture","token":"synthetic-unused"}))?;
-        progress(&mut journal, index)?.offer_merge(&root.join("target"))?;
+        let target = login_directory("http://127.0.0.1", "fixture")?;
+        progress(&mut journal, index)?.offer_merge(&target)?;
         require_inputs(&mut journal, index, &["merge_local"])?;
         let before = std::fs::read(recovery_path())?;
         check("fixture-key")?;
@@ -88,6 +89,33 @@ mod tests {
             assert!(check("fixture-key").is_err(), "accepted {case}");
             assert_eq!(std::fs::read(recovery_path())?, before_check, "changed recovery for {case}");
         }
+
+        // Persist approval through the real continuation, then retry without a decision.
+        let mut journal: Journal = serde_json::from_slice(&before)?;
+        let (code, _, salt, wrapped, nonce) = crate::auth::new_vault_v4()?;
+        journal.operations[index].account.as_mut().context("missing account")?.vault = Some(json!({
+            "version":4, "kdf_salt":salt, "wrapped_urk":wrapped, "urk_nonce":nonce
+        }));
+        save_journal(&mut journal)?;
+        let mut params: HostAuthLoginParams = serde_json::from_value(json!({
+            "schema_version":1, "binding":{"installation_root":root, "profile":root, "launch_id":id},
+            "identity":identity, "addr":"http://127.0.0.1", "user":"fixture",
+            "authorization":{"kind":"browser", "token":"synthetic-unused"}, "super_password":code,
+            "continuation":{"offer_local_merge":true, "merge_local":true},
+            "material":{"keyring_account":format!("login-{}", uuid::Uuid::new_v4().simple()), "keyring_backend":"native"}
+        }))?;
+        let retry = |params: &HostAuthLoginParams| {
+            crate::login_transaction::control_login(&ownership, &id, "fixture-key", params)
+                .err().context("import proceeded without a source session")
+        };
+        assert_eq!(retry(&params)?.to_string(), "original import source session missing");
+        let approved = std::fs::read(recovery_path())?;
+        params.continuation.as_mut().context("missing continuation")?.merge_local = None;
+        assert_eq!(retry(&params)?.to_string(), "original import source session missing");
+        std::fs::create_dir_all(&target)?;
+        assert_ne!(login_directory("http://127.0.0.1", "fixture")?, target);
+        assert_eq!(retry(&params)?.to_string(), "local merge confirmation has no admitted offer for this destination");
+        assert_eq!(std::fs::read(recovery_path())?, approved);
         Ok(())
     }
 }
