@@ -12,12 +12,13 @@ impl LocalStore {
         let mut db = Connection::open_with_flags(path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
         let version = schema_version::require_supported(&db)?;
-        if version == schema_version::PLAINTEXT {
-            return entries::validate_plaintext_schema(&db);
-        }
         witness::register_witness_functions(&db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if version == schema_version::PLAINTEXT {
+            entries::validate_plaintext_schema(&tx)?;
+            return Self::commit_conversion(tx, keys);
+        }
         schema::validate_existing_memory_schema(&tx)?;
         startup_schema::validate_legacy_replacements(&tx)?;
         ensure!(tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memories'")?.exists([])?,
@@ -93,10 +94,50 @@ impl LocalStore {
         entries::install_plaintext_triggers(&tx)?;
         tx.pragma_update(None, "user_version", schema_version::PLAINTEXT)?;
         entries::validate_plaintext_schema(&tx)?;
+        Self::commit_conversion(tx, keys)
+    }
+
+    /// Consume the saved version, even if the current memory has changed or disappeared.
+    pub fn take_receipt_entry(receipt: &mut serde_json::Value,
+        open: impl FnOnce(&StoredMemory) -> Result<MemoryEntry>) -> Result<MemoryEntry> {
+        let fields = receipt.as_object_mut().context("invalid memory receipt")?;
+        let snapshot = fields.remove("snapshot").context("missing receipt snapshot")?;
+        let Some(parent) = fields.remove("parent_id") else {
+            return Ok(serde_json::from_value(snapshot)?);
+        };
+        let mut stored: StoredMemory = serde_json::from_value(snapshot)?;
+        stored.local_parent_id = serde_json::from_value(parent)?;
+        open(&stored)
+    }
+
+    fn commit_conversion(tx: rusqlite::Transaction<'_>, keys: &SessionKeys) -> Result<()> {
+        convert_receipts(&tx, keys)?;
         let check: String = tx.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         ensure!(check == "ok", "converted library failed SQLite quick_check");
         tx.commit()?;
         Ok(())
+    }
+}
+
+fn convert_receipts(db: &Connection, keys: &SessionKeys) -> Result<()> {
+    let mut after = String::new();
+    loop {
+        let batch = db.prepare("SELECT key,value FROM meta WHERE key GLOB 'v1_memory_receipt_*'
+            AND key>?1 ORDER BY key LIMIT 256")?.query_map([&after], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if batch.is_empty() { return Ok(()); }
+        for (key, raw) in &batch {
+            let mut receipt: serde_json::Value = serde_json::from_str(raw)
+                .with_context(|| format!("invalid historical receipt {key}"))?;
+            let legacy = receipt.get("parent_id").is_some();
+            let entry = LocalStore::take_receipt_entry(&mut receipt, |stored| MemoryEngine::open(keys, stored))
+                .with_context(|| format!("invalid historical receipt {key}"))?;
+            if !legacy { continue; }
+            receipt["snapshot"] = serde_json::to_value(entry)?;
+            db.execute("UPDATE meta SET value=?2 WHERE key=?1", params![key, serde_json::to_string(&receipt)?])?;
+        }
+        after = batch.last().context("receipt batch is empty")?.0.clone();
     }
 }
 
