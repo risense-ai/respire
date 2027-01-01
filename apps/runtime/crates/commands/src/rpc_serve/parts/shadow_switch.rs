@@ -385,7 +385,7 @@ fn checkpoint_batch(
         .zip(artifacts)
         .map(|(row, opaque)| ModelSwitchArtifact {
             id: &row.id,
-            ciphertext: &row.ciphertext,
+            ciphertext: row.source_token(),
             opaque,
         })
         .collect::<Vec<_>>();

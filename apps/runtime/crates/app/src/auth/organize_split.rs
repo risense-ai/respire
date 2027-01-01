@@ -29,7 +29,7 @@ impl RuntimeLibrary<'_> {
                     row.user == owner
                         && row.local_importance != "trivial"
                         && row.updated_at == source.updated_at
-                        && row.ciphertext == source.ciphertext
+                        && row.source_token() == source.source_token()
                         && row.nonce == source.nonce
                 })
                 .ok_or(MemorySourceChanged)?;

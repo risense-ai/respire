@@ -22,7 +22,11 @@
         let db = Connection::open(&path)?;
         crate::transport::local::register_witness_functions(&db)?;
         for column in columns {
-            db.execute_batch(&format!("ALTER TABLE memories ADD COLUMN {column} TEXT"))?;
+            if *column == "superseded_by" {
+                db.execute_batch("DROP TRIGGER IF EXISTS memory_revision_superseded_by_update;")?;
+            } else {
+                db.execute_batch(&format!("ALTER TABLE memories ADD COLUMN {column} TEXT"))?;
+            }
         }
         if let Some(column) = preinstalled {
             anyhow::ensure!(columns.contains(&column), "preinstalled trigger column missing");
@@ -301,7 +305,7 @@
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
         };
-        assert_eq!(marker(&live)?, 1);
+        assert_eq!(marker(&live)?, 2);
         let bundle = create(&root, "account", "repaired-v1", &keys)?;
         let portable = root.join("snapshots").join(format!("{}.db", bundle.id));
         let original_bundle = fs::read(&portable)?;
@@ -325,8 +329,8 @@
         assert!(ensure_no_incomplete_restore(&root).is_ok());
         let receipt = restore_locked(&root, "account", &keys, &bundle.id, &ownership)?;
         complete_restore(&root, &receipt)?;
-        assert_eq!(marker(&live)?, 1);
-        assert_eq!(marker(&portable)?, 1);
+        assert_eq!(marker(&live)?, 2);
+        assert_eq!(marker(&portable)?, 2);
         assert_eq!(fs::read(&portable)?, original_bundle);
         let head = crate::transport::local::witness_checkpoint_file(&live)?
             .context("restored witness missing")?;

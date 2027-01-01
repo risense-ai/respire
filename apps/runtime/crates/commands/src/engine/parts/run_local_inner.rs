@@ -323,7 +323,7 @@ pub fn run_local_inner(args: Cli) -> Result<()> {
                     serde_json::json!({"before":original_entry,"after":entry}))?;
                 if reusable { new_stored.local_artifact = stored.local_artifact.clone(); }
             }
-            anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_checked(&new_stored, Some(&stored.ciphertext)))?, "memory was not saved");
+            anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_checked(&new_stored, Some(stored.source_token())))?, "memory was not saved");
             // Adoption: an update is adoption - if a query in the last 10 minutes hit this entry, record it in query_log
             let _ = store.mark_adopted(&stored.id);
             let hint = note_write_maintenance();

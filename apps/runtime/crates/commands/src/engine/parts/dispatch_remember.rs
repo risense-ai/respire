@@ -83,7 +83,7 @@
                         e.modified_by = respire_app::service::device_tag();
                         let metadata_receipt = metadata::prepare(&session, &store, &e)?;
                         let stored = MemoryEngine::seal(&session, embedder!(), &e, &main.user)?;
-                        anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_diary_checked(&stored, &main.ciphertext, &tracks[1..]))?, "diary was not saved");
+                        anyhow::ensure!(commit_prepared_write(short_write, write_generation, || store.put_diary_checked(&stored, main.source_token(), &tracks[1..]))?, "diary was not saved");
                         crate::hooks::record(
                             crate::hooks::HookEvent::PostRemember,
                             crate::hooks::remember_done_payload(&stored.id, &e.title, &e.importance),

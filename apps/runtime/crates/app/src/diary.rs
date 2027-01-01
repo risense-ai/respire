@@ -211,7 +211,7 @@ fn diaries(store: &LocalStore) -> Result<Vec<StoredMemory>> {
 fn version(m: &StoredMemory) -> String {
     #[cfg(test)]
     VERSION_HASHES.with(|count| count.fetch_add(1, Ordering::Relaxed));
-    digest(&format!("{}:{}", m.nonce, m.ciphertext))
+    digest(&format!("{}:{}", m.nonce, m.source_token()))
 }
 
 #[cfg(test)]

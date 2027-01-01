@@ -102,9 +102,14 @@ pub fn recall_catalog(keys: &SessionKeys, store: &LocalStore)
         snapshots.push(respire_core_sdk::Snapshot::new(memory, Some(entry)));
         // Catalog metadata suffices after Core has received the authorized body.
         // Clear would retain the encrypted-body allocation in the long-lived cache.
-        memory.ciphertext = String::new();
+        if memory.local_plain.source_token.is_empty() && !memory.ciphertext.is_empty() {
+            memory.local_plain.source_token = std::mem::take(&mut memory.ciphertext);
+        } else {
+            memory.ciphertext = String::new();
+        }
         memory.nonce = String::new();
         memory.embedding_enc = String::new();
+        memory.local_plain.content = String::new();
     }
     let lease = respire_core_sdk::ResidentLease::publish(uuid::Uuid::new_v4().to_string(),
         matching.map(|cache| cache.lease.as_ref()), &store.retrieval_model()?, &snapshots, &removed)?;

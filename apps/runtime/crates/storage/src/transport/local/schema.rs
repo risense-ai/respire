@@ -271,6 +271,7 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
             connection.execute_batch(&format!("ALTER TABLE memories ADD COLUMN {name} {declaration}"))?;
         }
     }
+    let pre_existing_cols = cols;
     let cols: Vec<String> = connection.prepare("PRAGMA table_info(memories)")?
         .query_map([], |row| row.get(1))?.collect::<rusqlite::Result<_>>()?;
     for name in ["memory_revision_update", "witness_source_update_v1"] {
@@ -447,7 +448,9 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
                      UPDATE meta SET value=lower(hex(randomblob(16))) WHERE key='memory_revision_v1';
                  END;"
             ))?;
-            installed_legacy_revision_trigger = true;
+            if pre_existing_cols.iter().any(|existing| existing == column) {
+                installed_legacy_revision_trigger = true;
+            }
         }
     }
     if installed_legacy_revision_trigger {

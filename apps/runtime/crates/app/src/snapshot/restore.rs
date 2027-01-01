@@ -102,8 +102,14 @@ fn restore_operation_with_hook(
     crate::metadata_gate::ensure_restore_allowed(&live, &source)?;
     verify_key(&source, &selected, keys)?;
     let mut temporary = prepare_restore_copy(root, &source, &selected, keys, &legacy_columns)?;
-    if !schemas_match && selected.sqlite_user_version < 2 {
-        crate::transport::local::upgrade_verified_restore_stage(&temporary.path, keys)?;
+    let live_version: i64 = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        .pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if !schemas_match && selected.sqlite_user_version < 2 && live_version == 2 {
+        let staged = Connection::open_with_flags(
+            &temporary.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        staged.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA user_version=2;")?;
     }
     // Historical portable v0 snapshots may predate the known additive
     // fields. Restore only if that exact detached normalization reaches

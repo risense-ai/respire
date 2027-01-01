@@ -409,7 +409,7 @@ async fn update(
                         &keys,
                         store,
                         &entry,
-                        Some(&previous.ciphertext),
+                        Some(previous.source_token()),
                         || admit_device_write(ctx, admission),
                     )?;
                     let item = memory_fields::item(&entry)?;

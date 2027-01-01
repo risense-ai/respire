@@ -43,7 +43,7 @@ impl RuntimeLibrary<'_> {
         let mut entry = crate::MemoryEngine::open(self.0, &current)?;
         edit(&mut entry);
         entry.updated_at = store.edit_stamp(id)?;
-        self.commit_memory_if(store, &entry, &current.user, Some(&current.ciphertext), admit)?;
+        self.commit_memory_if(store, &entry, &current.user, Some(current.source_token()), admit)?;
         Ok(Some(entry))
     }
 
@@ -104,7 +104,7 @@ impl RuntimeLibrary<'_> {
         crate::metadata_gate::ensure_sources(self.0, store, entry)?;
         let sealed = crate::MemoryEngine::seal_for_indexing(self.0, entry, &previous.user)?;
         anyhow::ensure!(admit(), "diary commit was not admitted");
-        anyhow::ensure!(store.put_diary_checked(&sealed, &previous.ciphertext, duplicates)?,
+        anyhow::ensure!(store.put_diary_checked(&sealed, previous.source_token(), duplicates)?,
             "diary write was not committed");
         Ok(())
     }

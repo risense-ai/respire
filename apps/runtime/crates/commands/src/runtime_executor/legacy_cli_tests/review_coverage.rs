@@ -413,6 +413,7 @@ fn review_due_decode_failure_is_not_an_empty_success() -> Result<()> {
             .context("decode fixture row")?;
         row.updated_at = "2099-01-01T00:00:00.000Z".to_owned();
         row.ciphertext = "invalid-fixture-ciphertext".to_owned();
+        row.local_plain = Default::default();
         assert!(store.put(&row)?);
         let before = store.memory_revision()?;
         let failed = command(&["review", "--due"], 1)?;

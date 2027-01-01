@@ -92,7 +92,7 @@ async fn restore(
             let Some(stored) = store.memory_exact(&id).map_err(write_failure)? else {
                 return Err(missing_memory());
             };
-            if stored.deleted && stored.ciphertext.is_empty() {
+            if stored.is_purged() {
                 return Err(missing_memory());
             }
             if !stored.deleted {

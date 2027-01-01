@@ -508,6 +508,14 @@ pub(super) fn replay(
     admission: &rest_dispatch::Admission,
     receipt: Value,
 ) -> V1Result<Value> {
+    if let Some(saved) = receipt.get("item").filter(|v| v.is_object()) {
+        let mut item = saved.clone();
+        item["operation_id"] = receipt["operation_id"].clone();
+        if !super::admit_device_write(ctx, admission) {
+            return Err(transport::unavailable());
+        }
+        return Ok(item);
+    }
     let mut snapshot: respire_app::StoredMemory =
         serde_json::from_value(receipt["snapshot"].clone())
             .map_err(|_| transport::unavailable())?;

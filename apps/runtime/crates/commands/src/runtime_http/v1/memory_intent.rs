@@ -142,7 +142,7 @@ impl WriteIntent {
         let receipt = json!({"operation_id": self.id, "idempotency_key": self.key,
             "fingerprint": self.fingerprint, "outcome": "committed", "memory_id": entry["id"],
             "record_revision": entry["evidence"]["record_revision"], "committed_at": respire_app::review::now(),
-            "parent_id":snapshot.local_parent_id, "snapshot": snapshot});
+            "parent_id":snapshot.local_parent_id, "snapshot": snapshot, "item": entry});
         store.meta_set(&self.receipt_key(), &serde_json::to_string(&receipt)?)?;
         if let Some(key) = &self.key {
             store.meta_set(

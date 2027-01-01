@@ -239,7 +239,7 @@ pub(in crate::runtime_http::v1) fn commit(
     anyhow::ensure!(
         match (previous, current.as_ref()) {
             (None, None) => true,
-            (Some(expected), Some(row)) => row.ciphertext == expected,
+            (Some(expected), Some(row)) => row.source_token() == expected,
             _ => false,
         },
         respire_app::transport::local::MemorySourceChanged
@@ -277,7 +277,7 @@ pub(in crate::runtime_http::v1) fn commit_diary(
         let current = store.active_memory_exact(&duplicate.id)?;
         let matches = current
             .as_ref()
-            .is_some_and(|row| row.ciphertext == duplicate.ciphertext);
+            .is_some_and(|row| row.source_token() == duplicate.source_token());
         anyhow::ensure!(matches, respire_app::transport::local::MemorySourceChanged);
     }
     commit(keys, store, entry, previous, admit)?;

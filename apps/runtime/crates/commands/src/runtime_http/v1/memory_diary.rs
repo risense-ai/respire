@@ -69,7 +69,7 @@ pub(super) fn prepare_create_diary(
             *entry = existing;
             let duplicates = tracks[1..].iter().map(|row| (*row).clone()).collect();
             return Ok(DiaryPlan {
-                previous: Some(main.ciphertext.clone()),
+                previous: Some(main.source_token().to_owned()),
                 duplicates,
             });
         }
@@ -166,6 +166,7 @@ mod tests {
         let mut stale_dup = legacy_stored.clone();
         stale_dup.id = track_id.clone();
         stale_dup.ciphertext = "stale-ciphertext".to_owned();
+        stale_dup.local_plain.source_token = "stale-ciphertext".to_owned();
         let mut conflict_entry = test_entry("alice", "Other", "body", "trivial");
         let err = store
             .write_transaction(|| {

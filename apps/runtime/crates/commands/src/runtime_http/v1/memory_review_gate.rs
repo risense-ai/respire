@@ -65,7 +65,7 @@ pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 pub(in crate::runtime_http::v1) fn memory_revision_token(row: &StoredMemory) -> String {
-    sha256_hex(row.ciphertext.as_bytes())
+    sha256_hex(row.source_token().as_bytes())
 }
 
 pub(in crate::runtime_http::v1) fn entry_record_revision(

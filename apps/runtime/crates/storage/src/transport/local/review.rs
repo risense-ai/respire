@@ -42,9 +42,9 @@ impl LocalStore {
             anyhow::ensure!(memory.local_meta.memory_contract == 1, "review requires memory contract 1");
             let actor: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&history.actor)?;
 
-            let (old_verification, old_review_at, old_ciphertext, old_owner, deleted):
+            let (old_verification, old_review_at, old_source, old_owner, deleted):
                 (Option<String>, Option<String>, String, String, bool) = self.connection.query_row(
-                "SELECT verification,review_at,ciphertext,user,deleted FROM memories WHERE id=?1",
+                "SELECT verification,review_at,COALESCE(NULLIF(source_token,''),ciphertext),user,deleted FROM memories WHERE id=?1",
                 [&memory.id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
             )?;
             anyhow::ensure!(!deleted && !memory.deleted && old_owner == memory.user, "review target is unavailable");
@@ -96,7 +96,7 @@ impl LocalStore {
                     "review action requires the owner_client actor"
                 );
             }
-            anyhow::ensure!(memory.ciphertext != old_ciphertext, "review requires a newly sealed payload");
+            anyhow::ensure!(memory.source_token() != old_source, "review requires a newly sealed payload");
             anyhow::ensure!(self.put_inner(memory, true)?, "review_conflict: target write was rejected");
             self.connection.execute(
                 "INSERT INTO review_history(entry_id,record_revision,action,actor,happened_at,

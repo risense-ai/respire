@@ -131,6 +131,14 @@
         }
         assert_eq!(serde_json::to_value(app.store.all(true)?)?, before);
         // A cryptographic failure is still a runtime error, not malformed command input.
+        let (legacy_nonce, legacy_ciphertext) = app.keys.encrypt_content("{}")?;
+        let raw_db = rusqlite::Connection::open(dir.path().join("t.db"))?;
+        crate::transport::local::register_witness_functions(&raw_db)?;
+        raw_db.execute(
+            "UPDATE memories SET ciphertext=?1, nonce=?2, source_token='' WHERE id=?3",
+            rusqlite::params![legacy_ciphertext, legacy_nonce, child.id],
+        )?;
+        drop(raw_db);
         let wrong = App { keys: crate::memory::SessionKeys::from_urk([9; 32])?, store: app.store, embedder: app.embedder };
         let error = wrong.restore(&child.id).err().ok_or_else(|| anyhow!("wrong key was accepted"))?;
         assert!(error.downcast_ref::<crate::input_error::InputError>().is_none());

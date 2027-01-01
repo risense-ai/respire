@@ -52,7 +52,7 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
         (&original.ciphertext, &original.nonce, &original.embedding_enc));
     let mut newer = seal_pending(&keys, "one", "after", &store.edit_stamp("one")?)?;
     newer.embedding_enc = legacy_embedding(&keys, 0.75)?;
-    store.put_checked(&newer, Some(&original.ciphertext))?;
+    store.put_checked(&newer, Some(original.source_token()))?;
     let (refreshed, _, new_lease) = recall_catalog(&keys, &store)?;
     assert_eq!(refreshed[0].ciphertext.capacity(), 0);
     assert_eq!(refreshed[0].nonce.capacity(), 0);
@@ -118,7 +118,7 @@ fn concurrent_reader_survives_refresh_and_clear_with_full_body() -> Result<()> {
         });
         ready_rx.recv_timeout(std::time::Duration::from_secs(5))?;
         let newer = seal_pending(&keys, "threaded", "after", &store.edit_stamp("threaded")?)?;
-        store.put_checked(&newer, Some(&original.ciphertext))?;
+        store.put_checked(&newer, Some(original.source_token()))?;
         let (_, _, fresh) = recall_catalog(&keys, &store)?;
         assert_eq!(recall(&fresh)?.first().context("fresh reader empty")?.title, "after");
         phase_tx.send(())?;
