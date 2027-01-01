@@ -28,7 +28,7 @@ impl LocalStore {
         let Some(mut memory) = self.active_memory_exact(id)? else { return Ok(None); };
         memory.local_artifact = self.connection.query_row(
             "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
-            params![id, generation, memory.ciphertext], |row| row.get(0),
+            params![id, generation, memory.source_token()], |row| row.get(0),
         ).optional()?.unwrap_or_default();
         Ok(Some(memory))
     }
@@ -49,7 +49,7 @@ impl LocalStore {
             if let Some(&index) = positions.get(id) {
                 let memory = &mut out[index];
                 // SQL checks the database source; also protect an earlier snapshot.
-                if memory.ciphertext == source {
+                if memory.source_token() == source {
                     memory.local_artifact = artifact.to_vec();
                 }
             }
@@ -61,8 +61,8 @@ impl LocalStore {
     ) -> Result<()> {
         let mut stmt = self.connection.prepare(
             "SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a
-             JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source
-             WHERE a.model=?1 AND m.deleted=0",
+             JOIN memories m ON m.id=a.memory_id AND COALESCE(NULLIF(m.source_token,''), m.ciphertext)=a.source
+             WHERE a.model=?1 AND m.deleted=0 AND m.purged=0",
         )?;
         let mut rows = stmt.query(params![self.active_generation_key()?])?;
         while let Some(row) = rows.next()? {
@@ -98,14 +98,14 @@ impl LocalStore {
         let result = (|| -> Result<()> {
             self.connection.execute(
                 "DELETE FROM core_artifacts WHERE memory_id=?1 AND (source<>?2 OR ?3=1)
-                 AND EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND m.ciphertext=?2 AND m.deleted=?3)",
-                params![memory.id, memory.ciphertext, memory.deleted as i64],
+                 AND EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND COALESCE(NULLIF(m.source_token,''), m.ciphertext)=?2 AND m.deleted=?3)",
+                params![memory.id, memory.source_token(), memory.deleted as i64],
             )?;
             if let Some(generation) = generation.filter(|_| !memory.deleted && !memory.local_artifact.is_empty()) {
                 self.connection.execute(
                     "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
-                     SELECT id,?2,ciphertext,?4 FROM memories WHERE id=?1 AND ciphertext=?3 AND deleted=0",
-                    params![memory.id, generation, memory.ciphertext, memory.local_artifact],
+                     SELECT id,?2,COALESCE(NULLIF(source_token,''), ciphertext),?4 FROM memories WHERE id=?1 AND COALESCE(NULLIF(source_token,''), ciphertext)=?3 AND deleted=0 AND purged=0",
+                    params![memory.id, generation, memory.source_token(), memory.local_artifact],
                 )?;
             }
             Ok(())
@@ -139,9 +139,9 @@ impl LocalStore {
             "SELECT count(*), count(CASE WHEN m.importance = 'trivial' THEN 1 END),
                     count(CASE WHEN EXISTS (
                         SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id
-                        AND a.model=?1 AND a.source=m.ciphertext
+                        AND a.model=?1 AND a.source=COALESCE(NULLIF(m.source_token,''), m.ciphertext)
                     ) THEN 1 END), max(m.updated_at)
-             FROM memories m WHERE m.deleted=0",
+             FROM memories m WHERE m.deleted=0 AND m.purged=0",
             [generation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?)
@@ -153,8 +153,8 @@ impl LocalStore {
 
     pub(super) fn index_missing_in_generation(&self, generation: &str) -> Result<bool> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.deleted=0 AND NOT EXISTS
-             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext))",
+            "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.deleted=0 AND m.purged=0 AND NOT EXISTS
+             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=COALESCE(NULLIF(m.source_token,''), m.ciphertext)))",
             params![generation], |row| row.get(0))?)
     }
 
@@ -164,7 +164,7 @@ impl LocalStore {
 
     fn index_pending_by<Key: AsRef<str>>(&self, resolve: impl Fn() -> Result<Key>) -> Result<bool> {
         if self.index_missing_in_generation(resolve()?.as_ref())? { return Ok(true); }
-        let mut statement = self.connection.prepare("SELECT a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source WHERE a.model=?1 AND m.deleted=0")?;
+        let mut statement = self.connection.prepare("SELECT a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND COALESCE(NULLIF(m.source_token,''), m.ciphertext)=a.source WHERE a.model=?1 AND m.deleted=0 AND m.purged=0")?;
         let artifacts = statement.query_map([resolve()?.as_ref()], |row| row.get::<_, Vec<u8>>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(!respire_core_sdk::index_ready(&artifacts)?)
     }
@@ -249,9 +249,9 @@ impl LocalStore {
             let mut statement = self.connection.prepare(
                 "SELECT id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,
                  kind,tags,title,project,computer,embedding,created_at,parent_id,content_head,recall_count,importance,device,modified_by,
-                 memory_contract,summary,source_refs,valid_until,review_at,COALESCE(artifact,'null'),COALESCE(verification,'null')
-                 FROM memories m WHERE deleted=0 AND NOT EXISTS
-                 (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext)
+                 memory_contract,summary,source_refs,valid_until,review_at,COALESCE(artifact,'null'),COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
+                 FROM memories m WHERE deleted=0 AND purged=0 AND NOT EXISTS
+                 (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=COALESCE(NULLIF(m.source_token,''), m.ciphertext))
                  ORDER BY dirty DESC,updated_at DESC")?;
             let rows = statement.query_map([resolve()?.as_ref()], Self::row_to_memory)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -270,7 +270,7 @@ impl LocalStore {
             let artifact = self.connection.prepare_cached(
                 "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
             )?.query_row(
-                params![stored.id, generation.as_ref(), stored.ciphertext], |r| r.get::<_, Vec<u8>>(0),
+                params![stored.id, generation.as_ref(), stored.source_token()], |r| r.get::<_, Vec<u8>>(0),
             ).optional()?;
             if let Some(artifact) = artifact {
                 if respire_core_sdk::index_ready(&[artifact])? { continue; }
@@ -293,8 +293,8 @@ impl LocalStore {
         progress(candidates.len(), candidates.len())?;
         let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         let missing: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS
-             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=m.ciphertext)",
+            "SELECT COUNT(*) FROM memories m WHERE deleted=0 AND purged=0 AND NOT EXISTS
+             (SELECT 1 FROM core_artifacts r WHERE r.memory_id=m.id AND r.model=?1 AND r.source=COALESCE(NULLIF(m.source_token,''), m.ciphertext))",
             params![resolve()?.as_ref()], |r| r.get(0))?;
         if missing != 0 {
             return Err(IndexSourceChanged { pending: missing }.into());
@@ -357,7 +357,7 @@ impl LocalStore {
         let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         let revision: String = tx.query_row("SELECT value FROM meta WHERE key='memory_revision_v1'", [], |r| r.get(0))?;
         anyhow::ensure!(revision == source_revision, "library sources changed before model activation; resume the switch");
-        let missing: i64 = tx.query_row("SELECT COUNT(*) FROM memories m WHERE deleted=0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id AND a.model=?1 AND a.source=m.ciphertext)",[&selection.generation],|row|row.get(0))?;
+        let missing: i64 = tx.query_row("SELECT COUNT(*) FROM memories m WHERE deleted=0 AND purged=0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=m.id AND a.model=?1 AND a.source=COALESCE(NULLIF(m.source_token,''), m.ciphertext))",[&selection.generation],|row|row.get(0))?;
         anyhow::ensure!(missing == 0,"candidate main index is incomplete");
         write_active_selection(&tx, selection, &serde_json::to_string(selection)?)?;
         tx.commit()?;
@@ -425,7 +425,7 @@ mod copy_tests {
         let mut actual = all.clone();
         let mut expected = all.clone();
         for memory in actual.iter_mut().chain(expected.iter_mut()) { memory.local_artifact.clear(); }
-        let mut statement = store.connection.prepare("SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND m.ciphertext=a.source WHERE a.model=?1 AND m.deleted=0")?;
+        let mut statement = store.connection.prepare("SELECT a.memory_id,a.source,a.artifact FROM core_artifacts a JOIN memories m ON m.id=a.memory_id AND COALESCE(NULLIF(m.source_token,''), m.ciphertext)=a.source WHERE a.model=?1 AND m.deleted=0 AND m.purged=0")?;
         let artifacts = statement.query_map([generation_key("m3")?], |row| {
             Ok(((row.get::<_, String>(0)?, row.get::<_, String>(1)?), row.get::<_, Vec<u8>>(2)?))
         })?.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;

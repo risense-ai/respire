@@ -56,7 +56,7 @@ fn all_steps(db: &Connection) -> Result<()> {
 
 /// Derive expected shape from the actual initialization DDL; historical
 /// extra columns, tables and indexes are permitted and left untouched.
-fn requires_repair(db: &Connection) -> Result<bool> {
+fn requires_repair(db: &Connection, baseline_v1: bool) -> Result<bool> {
     static SHAPE: OnceLock<Shape> = OnceLock::new();
     if SHAPE.get().is_none() {
         let reference = Connection::open_in_memory()?;
@@ -66,9 +66,21 @@ fn requires_repair(db: &Connection) -> Result<bool> {
     }
     let expected = SHAPE.get().context("could not derive migration catalog")?;
     let current = catalog(db)?;
-    if !expected.objects.is_subset(&current.objects)
-        || expected
-            .columns
+    let mut objects = expected.objects.clone();
+    let mut columns = expected.columns.clone();
+    if baseline_v1 {
+        for column in [
+            "content", "emotion", "supersedes", "superseded_by", "see_also",
+            "extra_fields", "author", "purged", "source_token",
+        ] {
+            columns[0].remove(column);
+        }
+        if !current.columns[0].contains("superseded_by") {
+            objects.remove(&("trigger".into(), "memory_revision_superseded_by_update".into()));
+        }
+    }
+    if !objects.is_subset(&current.objects)
+        || columns
             .iter()
             .zip(&current.columns)
             .any(|(expected, current)| !expected.is_subset(current))
@@ -76,6 +88,15 @@ fn requires_repair(db: &Connection) -> Result<bool> {
         || !schema::metadata_insert_trigger_current(db)?
     {
         return Ok(true);
+    }
+    if !baseline_v1 {
+        for name in ["memory_revision_update", "witness_source_update_v1"] {
+            let sql: String = db.query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+                [name], |row| row.get(0),
+            )?;
+            if !sql.contains("source_token") { return Ok(true); }
+        }
     }
     if !db
         .prepare("SELECT 1 FROM retrieval_revision WHERE singleton=1")?
@@ -115,12 +136,11 @@ pub(super) fn open(
         .prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?
         .exists([])?;
     schema::validate_existing_memory_schema(&tx)?;
-    if old < schema_version::CURRENT || !existing || requires_repair(&tx)? {
+    if old < schema_version::CURRENT || !existing || requires_repair(&tx, false)? {
         if existing {
-            // The first guarded repair can migrate v0 only. Do not invent a
-            // second transition on a damaged already-versioned database.
+            // v1 must retain its complete baseline before additive v2 repair.
             ensure!(
-                old == 0,
+                old == 0 || (old == 1 && !requires_repair(&tx, true)?),
                 "versioned local memory database requires verified restore"
             );
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -168,8 +188,8 @@ pub(super) fn validate_detached(mut db: Connection) -> Result<()> {
     witness::register_witness_functions(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     schema::validate_existing_memory_schema(&tx)?;
-    if requires_repair(&tx)? {
-        ensure!(approved == 0, "versioned detached database requires verified restore");
+    if requires_repair(&tx, false)? {
+        ensure!(approved == 0 || (approved == 1 && !requires_repair(&tx, true)?), "versioned detached database requires verified restore");
         all_steps(&tx)?;
     }
     let check: String = tx.query_row("PRAGMA quick_check", [], |row| row.get(0))?;

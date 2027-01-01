@@ -14,7 +14,7 @@ impl LocalStore {
         self.connection
             .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![full_id])?;
         let n = self.connection.execute(
-            "UPDATE memories SET deleted = CASE WHEN ?3 THEN 1 ELSE deleted END, ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='', kind='', recall_count=0, dirty=1, updated_at=?2 WHERE id=?1",
+            "UPDATE memories SET deleted = CASE WHEN ?3 THEN 1 ELSE deleted END, purged=1, source_token='v2:' || lower(hex(randomblob(16))), content='', emotion=-1.0, supersedes='', superseded_by='', see_also='[]', extra_fields='{}', author='', ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='', kind='', recall_count=0, dirty=1, updated_at=?2 WHERE id=?1",
             params![full_id, stamp, set_deleted],
         )?;
         Ok(n > 0)
@@ -25,7 +25,7 @@ impl LocalStore {
         self.connection
             .execute("DELETE FROM core_artifacts WHERE memory_id=?1", params![id])?;
         self.connection.execute(
-            "UPDATE memories SET ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='' WHERE id=?1",
+            "UPDATE memories SET purged=1, source_token='v2:' || lower(hex(randomblob(16))), content='', emotion=-1.0, supersedes='', superseded_by='', see_also='[]', extra_fields='{}', author='', ciphertext='', nonce='', embedding_enc='', embedding=NULL, title='', content_head='', tags='', project='', computer='' WHERE id=?1",
             params![id],
         )?;
         Ok(())
@@ -37,10 +37,10 @@ impl LocalStore {
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
         let ids: Vec<String> = {
             let mut stmt = self.connection.prepare(
-                "SELECT id FROM memories WHERE deleted=1 AND ciphertext<>'' AND updated_at < ?1",
+                "SELECT id FROM memories WHERE deleted=1 AND purged=0 AND (ciphertext<>'' OR source_token<>'') AND updated_at < ?1",
             )?;
             let rows = stmt.query_map(params![cutoff], |row| row.get::<_, String>(0))?;
-            rows.filter_map(|r| r.ok()).collect()
+            rows.collect::<rusqlite::Result<_>>()?
         };
         for id in &ids {
             self.purge_content(id)?;
@@ -76,7 +76,7 @@ impl MemoryTransport for LocalStore {
         let stamp = self.edit_stamp(id)?;
         // Prefix match: exact id first, else unique prefix (ambiguous → leave and report)
         let n = self.connection.execute(
-            "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1 WHERE id = ?1 AND deleted = 0",
+            "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1, source_token = CASE WHEN ciphertext <> '' AND source_token = '' THEN '' ELSE 'v2:' || lower(hex(randomblob(16))) END WHERE id = ?1 AND deleted = 0",
             params![id, stamp],
         )?;
         if n > 0 {
@@ -95,7 +95,7 @@ impl MemoryTransport for LocalStore {
         if hits.len() == 1 {
             let stamp = self.edit_stamp(&hits[0])?;
             let n = self.connection.execute(
-                "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1 WHERE id = ?1",
+                "UPDATE memories SET deleted = 1, updated_at = ?2, dirty = 1, source_token = CASE WHEN ciphertext <> '' AND source_token = '' THEN '' ELSE 'v2:' || lower(hex(randomblob(16))) END WHERE id = ?1",
                 params![hits[0], stamp],
             )?;
             return Ok(n > 0);

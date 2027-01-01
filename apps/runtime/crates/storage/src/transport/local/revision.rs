@@ -117,6 +117,9 @@ mod tests {
         ] {
             let legacy = Connection::open_in_memory()?;
             migrate(&legacy)?;
+            if legacy_columns.contains(&"superseded_by") {
+                legacy.execute_batch("DROP TRIGGER IF EXISTS memory_revision_superseded_by_update; ALTER TABLE memories DROP COLUMN superseded_by;")?;
+            }
             legacy.execute(
                 "INSERT INTO memories(id,ciphertext,nonce) VALUES('old','sealed','nonce')",
                 [],
@@ -198,7 +201,8 @@ mod tests {
                 [],
                 |row| row.get(0),
             )?;
-            assert_eq!(count, legacy_columns.len() as i64);
+            let expected_triggers = if legacy_columns.contains(&"when_to_use") { 2 } else { 1 };
+            assert_eq!(count, expected_triggers);
             for column in legacy_columns {
                 let before = read_revision(&legacy)?;
                 legacy.execute(

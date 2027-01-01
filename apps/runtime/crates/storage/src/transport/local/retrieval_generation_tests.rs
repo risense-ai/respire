@@ -176,7 +176,7 @@ fn candidate_checkpoint_cannot_publish_over_replaced_source() -> Result<()> {
         [&target_key],
         |row| row.get(0),
     )?;
-    assert_eq!(actual_source, changed.ciphertext);
+    assert_eq!(actual_source, changed.source_token());
     Ok(())
 }
 
@@ -191,7 +191,7 @@ fn candidate_cancellation_still_precedes_the_row_artifact_decode_error() -> Resu
     let target_key = profiles::generation_key_for_profile(&target)?;
     store.connection.execute(
         "INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES (?1,?2,?3,'invalid SQLite type')",
-        params![memory.id, target_key, memory.ciphertext],
+        params![memory.id, target_key, memory.source_token()],
     )?;
     let embedder = fixture(&target);
     let mut row_checkpoints = 0;
@@ -242,7 +242,7 @@ fn candidate_observes_newly_published_artifact_after_progress_checkpoint() -> Re
                 if row_checkpoints == 2 {
                     writer.connection.execute(
                         "INSERT INTO core_artifacts(memory_id,model,source,artifact) VALUES (?1,?2,?3,?4)",
-                        params![memory.id, target_key, memory.ciphertext, prepared.artifact],
+                        params![memory.id, target_key, memory.source_token(), prepared.artifact],
                     )?;
                 }
             }

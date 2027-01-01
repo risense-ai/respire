@@ -1,7 +1,7 @@
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 
-pub(super) const CURRENT: i64 = 1;
+pub(super) const CURRENT: i64 = 2;
 
 pub(super) fn require_supported(connection: &Connection) -> Result<i64> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;

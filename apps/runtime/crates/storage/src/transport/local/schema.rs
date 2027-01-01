@@ -137,7 +137,23 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
             recall_count INTEGER NOT NULL DEFAULT 0,
             importance TEXT NOT NULL DEFAULT 'normal',
             device TEXT NOT NULL DEFAULT '',
-            modified_by TEXT NOT NULL DEFAULT ''
+            modified_by TEXT NOT NULL DEFAULT '',
+            memory_contract INTEGER NOT NULL DEFAULT 0,
+            summary TEXT,
+            source_refs TEXT NOT NULL DEFAULT '[]',
+            valid_until TEXT,
+            review_at TEXT,
+            artifact TEXT,
+            verification TEXT,
+            content TEXT NOT NULL DEFAULT '',
+            emotion REAL NOT NULL DEFAULT -1.0,
+            supersedes TEXT NOT NULL DEFAULT '',
+            superseded_by TEXT NOT NULL DEFAULT '',
+            see_also TEXT NOT NULL DEFAULT '[]',
+            extra_fields TEXT NOT NULL DEFAULT '{}',
+            author TEXT NOT NULL DEFAULT '',
+            purged INTEGER NOT NULL DEFAULT 0,
+            source_token TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_memories_updated ON memories(updated_at);
         CREATE TABLE IF NOT EXISTS memory_chunks (
@@ -238,6 +254,32 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
             connection.execute_batch(&format!(
                 "ALTER TABLE memories ADD COLUMN {name} {declaration}"
             ))?;
+        }
+    }
+    for (name, declaration) in [
+        ("content", "TEXT NOT NULL DEFAULT ''"),
+        ("emotion", "REAL NOT NULL DEFAULT -1.0"),
+        ("supersedes", "TEXT NOT NULL DEFAULT ''"),
+        ("superseded_by", "TEXT NOT NULL DEFAULT ''"),
+        ("see_also", "TEXT NOT NULL DEFAULT '[]'"),
+        ("extra_fields", "TEXT NOT NULL DEFAULT '{}'"),
+        ("author", "TEXT NOT NULL DEFAULT ''"),
+        ("purged", "INTEGER NOT NULL DEFAULT 0"),
+        ("source_token", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !cols.iter().any(|column| column == name) {
+            connection.execute_batch(&format!("ALTER TABLE memories ADD COLUMN {name} {declaration}"))?;
+        }
+    }
+    let cols: Vec<String> = connection.prepare("PRAGMA table_info(memories)")?
+        .query_map([], |row| row.get(1))?.collect::<rusqlite::Result<_>>()?;
+    for name in ["memory_revision_update", "witness_source_update_v1"] {
+        let sql: Option<String> = connection.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1",
+            [name], |row| row.get(0),
+        ).optional()?;
+        if sql.is_some_and(|sql| !sql.contains("source_token")) {
+            connection.execute_batch(&format!("DROP TRIGGER {name}"))?;
         }
     }
     connection.execute_batch(

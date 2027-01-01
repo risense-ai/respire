@@ -28,7 +28,7 @@ fn backups(root: &Path) -> Result<Vec<std::path::PathBuf>> {
         .into_iter()
         .filter(|path| {
             path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("golden.db.bak-pre-v1-"))
+                .is_some_and(|name| name.to_string_lossy().starts_with(&format!("golden.db.bak-pre-v{}-", schema_version::CURRENT)))
         })
         .collect())
 }
@@ -212,5 +212,82 @@ fn failed_legacy_ddl_keeps_original_schema_and_version() -> Result<()> {
     );
     assert_eq!(schema_version::require_supported(&db)?, 0);
     assert_eq!(backups(&root)?.len(), 1);
+    Ok(())
+}
+
+fn downgrade_to_v1(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "DROP TRIGGER memory_revision_update;
+         DROP TRIGGER witness_source_update_v1;
+         DROP TRIGGER memory_revision_superseded_by_update;
+         CREATE TRIGGER memory_revision_update AFTER UPDATE ON memories
+         WHEN OLD.ciphertext IS NOT NEW.ciphertext
+         BEGIN UPDATE meta SET value=lower(hex(randomblob(16))) WHERE key='memory_revision_v1'; END;
+         CREATE TRIGGER witness_source_update_v1 AFTER UPDATE ON memories
+         WHEN OLD.ciphertext IS NOT NEW.ciphertext BEGIN SELECT 1; END;",
+    )?;
+    for column in [
+        "content", "emotion", "supersedes", "superseded_by", "see_also",
+        "extra_fields", "author", "purged", "source_token",
+    ] {
+        db.execute_batch(&format!("ALTER TABLE memories DROP COLUMN {column}"))?;
+    }
+    db.pragma_update(None, "user_version", 1)?;
+    Ok(())
+}
+
+#[test]
+fn v1_additive_upgrade_preserves_ciphertext_and_upgrades_source_triggers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = root(&dir)?;
+    let path = root.join("golden.db");
+    let store = LocalStore::open(&path)?;
+    downgrade_to_v1(&store.connection)?;
+    store.connection.execute(
+        "INSERT INTO memories(id,ciphertext,nonce,updated_at) VALUES('legacy','sealed','nonce','2026-01-01')", [],
+    )?;
+    let outbox = rows(&store.connection, "SELECT * FROM sync_outbox")?;
+    drop(store);
+    for _ in 0..2 {
+        let store = LocalStore::open(&path)?;
+        assert_eq!(schema_version::require_supported(&store.connection)?, 2);
+        assert_eq!(rows(&store.connection, "SELECT * FROM sync_outbox")?, outbox);
+        let memory = store.all(false)?.remove(0);
+        assert_eq!(memory.ciphertext, "sealed");
+        assert_eq!(memory.nonce, "nonce");
+        assert!(!memory.local_plain.has_plaintext);
+        assert!(memory.local_plain.source_token.is_empty());
+        assert_eq!(memory.source_token(), "sealed");
+        for name in ["memory_revision_update", "witness_source_update_v1"] {
+            let sql: String = store.connection.query_row(
+                "SELECT sql FROM sqlite_schema WHERE name=?1", [name], |row| row.get(0),
+            )?;
+            assert!(sql.contains("source_token"));
+        }
+    }
+    assert_eq!(backups(&root)?.len(), 1);
+    let backup = Connection::open_with_flags(&backups(&root)?[0], OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    assert_eq!(schema_version::require_supported(&backup)?, 1);
+    Ok(())
+}
+
+#[test]
+fn corrupted_versioned_databases_still_require_verified_restore() -> Result<()> {
+    for version in [1, 2] {
+        let dir = tempfile::tempdir()?;
+        let root = root(&dir)?;
+        let path = root.join("golden.db");
+        let store = LocalStore::open(&path)?;
+        if version == 1 { downgrade_to_v1(&store.connection)?; }
+        store.connection.execute_batch("DROP TABLE review_history")?;
+        let shape = rows(&store.connection, "SELECT type,name,sql FROM sqlite_schema ORDER BY name")?;
+        drop(store);
+        let error = LocalStore::open(&path).err().context("corrupt schema was accepted")?;
+        assert!(error.to_string().contains("requires verified restore"));
+        let db = Connection::open(&path)?;
+        assert_eq!(schema_version::require_supported(&db)?, version);
+        assert_eq!(rows(&db, "SELECT type,name,sql FROM sqlite_schema ORDER BY name")?, shape);
+        assert!(backups(&root)?.is_empty());
+    }
     Ok(())
 }

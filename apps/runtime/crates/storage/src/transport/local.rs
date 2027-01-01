@@ -280,16 +280,17 @@ impl LocalStore {
         // Preserve legacy derived bytes only for an unchanged encrypted source.
         // New writers never provide or persist raw Core features.
         let emb_blob = self.connection.query_row(
-            "SELECT embedding FROM memories WHERE id=?1 AND ciphertext=?2",
-            params![memory.id, memory.ciphertext], |row| row.get::<_, Option<Vec<u8>>>(0),
+            "SELECT embedding FROM memories WHERE id=?1 AND COALESCE(NULLIF(source_token,''), ciphertext)=?2",
+            params![memory.id, memory.source_token()], |row| row.get::<_, Option<Vec<u8>>>(0),
         ).optional()?.flatten();
         memory.local_meta.validate()?;
         self.connection.execute(
             "INSERT INTO memories
                 (id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
                  kind, tags, title, project, computer, embedding, created_at, dirty, parent_id, content_head, recall_count, importance,
-                 device, modified_by, memory_contract, summary, source_refs, valid_until, review_at, artifact, verification)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)
+                 device, modified_by, memory_contract, summary, source_refs, valid_until, review_at, artifact, verification,
+                 content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)
              ON CONFLICT(id) DO UPDATE SET
                 user=excluded.user, ciphertext=excluded.ciphertext, nonce=excluded.nonce,
                 embedding_enc=excluded.embedding_enc, updated_at=excluded.updated_at,
@@ -301,6 +302,10 @@ impl LocalStore {
                 memory_contract=excluded.memory_contract, summary=excluded.summary, source_refs=excluded.source_refs,
                 valid_until=excluded.valid_until, review_at=excluded.review_at,
                 artifact=excluded.artifact, verification=excluded.verification,
+                content=excluded.content, emotion=excluded.emotion, supersedes=excluded.supersedes,
+                superseded_by=excluded.superseded_by, see_also=excluded.see_also,
+                extra_fields=excluded.extra_fields, author=excluded.author, purged=excluded.purged,
+                source_token=excluded.source_token,
                 recall_count=COALESCE((SELECT recall_count FROM memories WHERE id=excluded.id), excluded.recall_count)",
             params![
                 memory.id,
@@ -331,6 +336,15 @@ impl LocalStore {
                 memory.local_meta.review_at,
                 memory.local_meta.artifact.as_ref().map(serde_json::to_string).transpose()?,
                 memory.local_meta.verification.as_ref().map(serde_json::to_string).transpose()?,
+                memory.local_plain.content,
+                memory.local_plain.emotion,
+                memory.local_plain.supersedes,
+                memory.local_plain.superseded_by,
+                serde_json::to_string(&memory.local_plain.see_also)?,
+                serde_json::to_string(&memory.local_plain.unknown_fields)?,
+                if memory.local_plain.author.is_empty() { &memory.user } else { &memory.local_plain.author },
+                memory.is_purged() as i64,
+                if memory.local_plain.has_plaintext { memory.source_token() } else { "" },
             ],
         )?;
         self.store_artifact(memory)?;
@@ -392,7 +406,7 @@ impl LocalStore {
         let mut statement = self.connection.prepare(
             "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
                  kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
+                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
              FROM memories WHERE dirty = 1",
         )?;
         let rows = statement.query_map([], Self::row_to_memory)?;
@@ -406,8 +420,8 @@ impl LocalStore {
         let mut statement = self.connection.prepare(
             "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
                  kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
-             FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source=memories.ciphertext AND a.model=?1)",
+                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
+             FROM memories WHERE deleted = 0 AND NOT EXISTS (SELECT 1 FROM core_artifacts a WHERE a.memory_id=memories.id AND a.source=COALESCE(NULLIF(memories.source_token,''), memories.ciphertext) AND a.model=?1)",
         )?;
         let rows = statement.query_map([self.active_generation_key()?], Self::row_to_memory)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -429,7 +443,7 @@ impl LocalStore {
         let mut statement = self.connection.prepare(
             "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
                  kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
+                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
              FROM memories WHERE parent_id = ?1 AND deleted = 0 ORDER BY recall_count DESC, updated_at",
         )?;
         let rows = statement.query_map(params![parent_id], Self::row_to_memory)?;
@@ -442,7 +456,7 @@ impl LocalStore {
         let mut statement = self.connection.prepare(
             "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
                  kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
+                 memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
              FROM memories WHERE parent_id = '' AND deleted = 0 ORDER BY recall_count DESC, updated_at",
         )?;
         let rows = statement.query_map([], Self::row_to_memory)?;
@@ -456,7 +470,7 @@ impl LocalStore {
     pub fn set_parent(&self, id: &str, new_parent_id: &str) -> Result<bool> {
         let now = self.edit_stamp(id)?;
         let n = self.connection.execute(
-            "UPDATE memories SET parent_id = ?2, updated_at = ?3, dirty = 1 WHERE id = ?1 AND deleted = 0",
+            "UPDATE memories SET parent_id = ?2, updated_at = ?3, dirty = 1, source_token = CASE WHEN ciphertext <> '' AND source_token = '' THEN '' ELSE 'v2:' || lower(hex(randomblob(16))) END WHERE id = ?1 AND deleted = 0",
             params![id, new_parent_id, now],
         )?;
         Ok(n > 0)
@@ -516,3 +530,7 @@ mod lww_tie_tests;
 #[cfg(test)]
 #[path = "local/skill_run_tests.rs"]
 mod skill_run_tests;
+
+#[cfg(test)]
+#[path = "local/plaintext_schema_tests.rs"]
+mod plaintext_schema_tests;

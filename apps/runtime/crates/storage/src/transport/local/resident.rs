@@ -26,7 +26,7 @@ impl LocalStore {
     }
 
     fn put_checked_inner(&self, memory: &StoredMemory, expected_source: Option<&str>) -> Result<bool> {
-        let current = self.connection.query_row("SELECT ciphertext,deleted FROM memories WHERE id=?1",
+        let current = self.connection.query_row("SELECT COALESCE(NULLIF(source_token,''), ciphertext),(deleted<>0 OR purged<>0) FROM memories WHERE id=?1",
             [&memory.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))).optional()?;
         let matches = match (expected_source, current.as_ref()) {
             (Some(expected), Some((current, false))) => expected == current,
@@ -41,8 +41,8 @@ impl LocalStore {
         let tx = rusqlite::Transaction::new_unchecked(&self.connection, rusqlite::TransactionBehavior::Immediate)?;
         for duplicate in duplicates {
             let unchanged: bool = self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND ciphertext=?2 AND deleted=0)",
-                params![duplicate.id, duplicate.ciphertext], |row| row.get(0))?;
+                "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND COALESCE(NULLIF(source_token,''), ciphertext)=?2 AND deleted=0 AND purged=0)",
+                params![duplicate.id, duplicate.source_token()], |row| row.get(0))?;
             if !unchanged { return Err(MemorySourceChanged.into()); }
         }
         let written = self.put_checked_inner(memory, Some(expected_source))?;
@@ -78,12 +78,12 @@ impl LocalStore {
             let memory = self.connection.query_row(
                 "SELECT id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,
                  kind,tags,title,project,computer,embedding,created_at,parent_id,content_head,recall_count,importance,device,modified_by,
-                 memory_contract,summary,source_refs,valid_until,review_at,COALESCE(artifact,'null'),COALESCE(verification,'null')
-                 FROM memories WHERE id=?1 AND deleted=0", [&id], Self::row_to_memory).optional()?;
+                 memory_contract,summary,source_refs,valid_until,review_at,COALESCE(artifact,'null'),COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
+                 FROM memories WHERE id=?1 AND deleted=0 AND purged=0", [&id], Self::row_to_memory).optional()?;
             if let Some(mut memory) = memory {
                 memory.local_artifact = self.connection.query_row(
                     "SELECT artifact FROM core_artifacts WHERE memory_id=?1 AND model=?2 AND source=?3",
-                    params![memory.id,generation,memory.ciphertext], |row| row.get(0)).optional()?.unwrap_or_default();
+                    params![memory.id,generation,memory.source_token()], |row| row.get(0)).optional()?.unwrap_or_default();
                 changed.push(memory);
             } else { removed.push(id); }
         }

@@ -9,7 +9,7 @@ use crate::memory::model::StoredMemory;
 
 pub(super) const MEMORY_SELECT: &str = "SELECT id, user, ciphertext, nonce, embedding_enc, updated_at, deleted,
     kind, tags, title, project, computer, embedding, created_at, parent_id, content_head, recall_count, importance, device, modified_by,
-    memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null')
+    memory_contract, summary, source_refs, valid_until, review_at, COALESCE(artifact,'null'), COALESCE(verification,'null'), content, emotion, supersedes, superseded_by, see_also, extra_fields, author, purged, source_token
     FROM memories";
 
 struct CheckedText;
@@ -42,6 +42,7 @@ struct MemoryColumns<Text> {
     device: Option<Text>,
     modified_by: Option<Text>,
     metadata: respire_protocol::MemoryMeta,
+    plaintext: respire_protocol::LocalPlaintext,
 }
 
 impl<Text: FromSql> MemoryColumns<Text> {
@@ -66,6 +67,15 @@ impl<Text: FromSql> MemoryColumns<Text> {
             importance: row.get(17).ok(),
             device: row.get(18).ok(),
             modified_by: row.get(19).ok(),
+            plaintext: respire_protocol::LocalPlaintext {
+                has_plaintext: row.get::<_, i64>(34)? == 0
+                    && (!row.get::<_, String>(35)?.is_empty() || row.get::<_, String>(2)?.is_empty()),
+                content: row.get(27)?, emotion: row.get(28)?,
+                supersedes: row.get(29)?, superseded_by: row.get(30)?,
+                see_also: json_column(row, 31)?, unknown_fields: json_column(row, 32)?,
+                author: row.get(33)?, purged: row.get::<_, i64>(34)? != 0,
+                source_token: row.get(35)?,
+            },
             metadata: respire_protocol::MemoryMeta {
                 memory_contract: row.get(20)?,
                 summary: row.get(21)?,
@@ -105,7 +115,7 @@ impl From<MemoryColumns<String>> for StoredMemory {
             local_chunks: Vec::new(),
             local_artifact: Vec::new(),
             local_meta: row.metadata,
-            local_plain: Default::default(),
+            local_plain: row.plaintext,
         }
     }
 }

@@ -44,6 +44,24 @@ pub fn register_witness_functions(connection: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
+    // Payload order: edges, kind/tags/title/content, author, location, stamps,
+    // emotion, parent, importance, devices, metadata JSON, extension JSON.
+    connection.create_scalar_function("rsrs_outbox_payload_v2", 19, flags, |context| {
+        let json_error = |error: serde_json::Error|
+            rusqlite::Error::UserFunctionError(Box::new(error));
+        let payload = respire_protocol::PayloadV2 {
+            supersedes: context.get(0)?, superseded_by: context.get(1)?,
+            see_also: serde_json::from_str(&context.get::<String>(2)?).map_err(json_error)?,
+            kind: context.get(3)?, tags: context.get(4)?, title: context.get(5)?,
+            content: context.get(6)?, user: context.get(7)?, computer: context.get(8)?,
+            project: context.get(9)?, created_at: context.get(10)?, updated_at: context.get(11)?,
+            emotion: context.get(12)?, parent_id: context.get(13)?, importance: context.get(14)?,
+            device: context.get(15)?, modified_by: context.get(16)?,
+            metadata: serde_json::from_str(&context.get::<String>(17)?).map_err(json_error)?,
+            unknown_fields: serde_json::from_str(&context.get::<String>(18)?).map_err(json_error)?,
+        };
+        serde_json::to_string(&payload).map_err(json_error)
+    })?;
     connection.create_scalar_function("rsrs_witness_source_v1", 18, flags, |context| {
         let fields = (0..18)
             .map(|index| context.get::<Option<String>>(index))

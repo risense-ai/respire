@@ -14,7 +14,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS memory_revision_update AFTER UPDATE ON memories
 WHEN OLD.id IS NOT NEW.id
   OR OLD.user IS NOT NEW.user
-  OR OLD.ciphertext IS NOT NEW.ciphertext
+  OR OLD.source_token IS NOT NEW.source_token OR OLD.purged IS NOT NEW.purged OR OLD.content IS NOT NEW.content OR OLD.ciphertext IS NOT NEW.ciphertext
   OR OLD.nonce IS NOT NEW.nonce
   OR OLD.updated_at IS NOT NEW.updated_at
   OR OLD.deleted IS NOT NEW.deleted
@@ -30,6 +30,9 @@ WHEN OLD.id IS NOT NEW.id
   OR OLD.device IS NOT NEW.device
   OR OLD.modified_by IS NOT NEW.modified_by
 BEGIN
+    DELETE FROM core_artifacts WHERE memory_id IN (OLD.id, NEW.id)
+      AND (OLD.source_token IS NOT NEW.source_token OR OLD.purged IS NOT NEW.purged
+        OR OLD.content IS NOT NEW.content);
     UPDATE meta SET value = lower(hex(randomblob(16))) WHERE key = 'memory_revision_v1';
 END;
 
