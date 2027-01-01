@@ -213,7 +213,10 @@ pub fn sync_with_access(
         pull_pages(remote, control, &cap.epoch, snapshot, &mut stats)?;
         let mut had_outgoing = false;
         loop {
-            let items = control.local(move |local| local.store.outgoing_through(boundary))?;
+            let items = control.local(move |local| {
+                local.store.seal_outgoing_through(local.keys, boundary)?;
+                local.store.outgoing_through(boundary)
+            })?;
             if items.is_empty() {
                 break;
             }
@@ -321,7 +324,10 @@ pub fn sync_with_access(
         })?;
         let mut sent = false;
         loop {
-            let items = control.local(move |local| local.store.outgoing_through(boundary))?;
+            let items = control.local(move |local| {
+                local.store.seal_outgoing_through(local.keys, boundary)?;
+                local.store.outgoing_through(boundary)
+            })?;
             if items.is_empty() {
                 break;
             }

@@ -220,11 +220,20 @@ fn downgrade_to_v1(db: &Connection) -> Result<()> {
         "DROP TRIGGER memory_revision_update;
          DROP TRIGGER witness_source_update_v1;
          DROP TRIGGER memory_revision_superseded_by_update;
+         DROP TRIGGER sync_capture_insert;
+         DROP TRIGGER sync_capture_update;
          CREATE TRIGGER memory_revision_update AFTER UPDATE ON memories
          WHEN OLD.ciphertext IS NOT NEW.ciphertext
          BEGIN UPDATE meta SET value=lower(hex(randomblob(16))) WHERE key='memory_revision_v1'; END;
          CREATE TRIGGER witness_source_update_v1 AFTER UPDATE ON memories
-         WHEN OLD.ciphertext IS NOT NEW.ciphertext BEGIN SELECT 1; END;",
+         WHEN OLD.ciphertext IS NOT NEW.ciphertext BEGIN SELECT 1; END;
+         CREATE TRIGGER sync_capture_insert AFTER INSERT ON memories WHEN NEW.dirty=1
+         BEGIN INSERT INTO sync_outbox(op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted)
+         VALUES(lower(hex(randomblob(16))),NEW.id,(SELECT rev FROM sync_base WHERE id=NEW.id),NULL,NEW.user,NEW.ciphertext,NEW.nonce,'',NEW.updated_at,NEW.deleted); END;
+         CREATE TRIGGER sync_capture_update AFTER UPDATE ON memories
+         WHEN NEW.dirty=1 AND (NEW.ciphertext<>OLD.ciphertext OR NEW.nonce<>OLD.nonce OR NEW.updated_at<>OLD.updated_at OR NEW.deleted<>OLD.deleted)
+         BEGIN INSERT INTO sync_outbox(op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted)
+         VALUES(lower(hex(randomblob(16))),NEW.id,(SELECT rev FROM sync_base WHERE id=NEW.id),NULL,NEW.user,NEW.ciphertext,NEW.nonce,'',NEW.updated_at,NEW.deleted); END;",
     )?;
     for column in [
         "content", "emotion", "supersedes", "superseded_by", "see_also",

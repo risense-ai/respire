@@ -274,42 +274,26 @@ impl MemoryEngine {
         stamp: &str,
         content: Option<&str>,
     ) -> Result<()> {
-        if stored.local_plain.has_plaintext {
-            let payload = stored.to_payload_v2();
-            validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
-            if let Some(content) = content { stored.local_plain.content = content.to_owned(); }
-            stored.updated_at = stamp.to_owned();
-            stored.deleted = false;
-            stored.ciphertext.clear();
-            stored.nonce.clear();
-            stored.embedding_enc.clear();
-            stored.local_embedding = None;
-            stored.local_chunks.clear();
-            stored.local_artifact.clear();
-            return hydrate_local(keys, stored);
+        if !stored.local_plain.has_plaintext {
+            hydrate_local(keys, stored)?;
         }
-        let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let typed: PayloadV2 = serde_json::from_str(&plaintext).context("payload parse failed")?;
-        validate_metadata(&typed.kind, &typed.metadata, &typed.unknown_fields)?;
-        let mut payload: serde_json::Value = serde_json::from_str(&plaintext)?;
-        let object = payload
-            .as_object_mut()
-            .ok_or_else(|| anyhow::anyhow!("invalid encrypted payload"))?;
-        object.insert("updated_at".into(), serde_json::json!(stamp));
+        let payload = stored.to_payload_v2();
+        validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
         if let Some(content) = content {
-            object.insert("content".into(), serde_json::json!(content));
+            stored.local_plain.content = content.to_owned();
         }
-        let (nonce, ciphertext) =
-            keys.encrypt_content(&serde_json::to_string(&payload)?)?;
-        stored.nonce = nonce;
-        stored.ciphertext = ciphertext;
         stored.updated_at = stamp.to_owned();
         stored.deleted = false;
+        stored.local_plain.purged = false;
+        stored.ciphertext.clear();
+        stored.nonce.clear();
         stored.embedding_enc.clear();
         stored.local_embedding = None;
         stored.local_chunks.clear();
         stored.local_artifact.clear();
-        hydrate_local(keys, stored)
+        stored.local_content_head = stored.local_plain.content.chars().take(500).collect();
+        stored.local_plain.source_token = fresh_source_token();
+        Ok(())
     }
 
     /// Change only relationships and retain the existing derived index.

@@ -11,12 +11,15 @@
             "user":"u","computer":"test","project":"sync","created_at":"2026-09-19T00:00:00.001Z",
             "updated_at":"2026-09-19T00:00:00.001Z","emotion":-1.0,"parent_id":""
         }))?;
-        let stored = crate::MemoryEngine::seal(
+        let mut stored = crate::MemoryEngine::seal(
             &keys,
             &crate::memory::search::HashingEmbedder::default(),
             &entry,
             "u",
         )?;
+        (stored.nonce, stored.ciphertext) =
+            keys.encrypt_content(&serde_json::to_string(&stored.to_payload_v2())?)?;
+        stored.local_plain = Default::default();
         s.begin_sync_epoch("e")?;
         s.apply_page(&keys, &page(1, stored), false)?;
         s.maintain_sync_storage()?;

@@ -32,12 +32,15 @@ impl LocalStore {
             "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
             AND (m.ciphertext<>?2 OR m.nonce<>?3 OR m.updated_at<>?4)
             AND (EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.state='conflict_saved'
-                AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce AND o.updated_at=m.updated_at AND o.deleted=m.deleted
+                AND (o.source_token=COALESCE(NULLIF(m.source_token,''),m.ciphertext)
+                    OR (m.source_token='' AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce))
+                AND o.updated_at=m.updated_at AND o.deleted=m.deleted
                 AND NOT EXISTS(SELECT 1 FROM sync_inbox i JOIN sync_resolutions r ON r.epoch=i.epoch AND r.conflict_rev=i.rev
                     WHERE i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch') AND i.op_id=o.op_id))
             OR EXISTS(SELECT 1 FROM sync_inbox i WHERE i.epoch=(SELECT value FROM meta WHERE key='sync_v2_epoch')
                 AND i.id=m.id AND i.status IN ('conflict_saved','legacy_rejected') AND json_valid(i.wire)
-                AND json_extract(i.wire,'$.ciphertext')=m.ciphertext AND json_extract(i.wire,'$.nonce')=m.nonce
+                AND ((m.ciphertext<>'' AND json_extract(i.wire,'$.ciphertext')=m.ciphertext AND json_extract(i.wire,'$.nonce')=m.nonce)
+                    OR m.ciphertext='')
                 AND json_extract(i.wire,'$.updated_at')=m.updated_at AND json_extract(i.wire,'$.deleted')=m.deleted
                 AND NOT EXISTS(SELECT 1 FROM sync_resolutions r WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev))))",
             params![incoming.id, incoming.ciphertext, incoming.nonce, incoming.updated_at], |r| r.get(0),
@@ -74,7 +77,46 @@ impl LocalStore {
             }
         }
         connection.execute_batch(include_str!("sync_revision_schema.sql"))?;
+        Self::initialize_outbox_schema(connection)?;
         Self::backfill_sync_heads(connection)
+    }
+
+    fn initialize_outbox_schema(connection: &rusqlite::Connection) -> Result<()> {
+        let columns = connection.prepare("PRAGMA table_info(sync_outbox)")?
+            .query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (name, declaration) in [
+            ("payload_json", "TEXT NOT NULL DEFAULT ''"),
+            ("purged", "INTEGER NOT NULL DEFAULT 0"),
+            ("source_token", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !columns.iter().any(|column| column == name) {
+                connection.execute_batch(&format!("ALTER TABLE sync_outbox ADD COLUMN {name} {declaration}"))?;
+            }
+        }
+        for name in ["sync_capture_insert", "sync_capture_update"] {
+            let outdated: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name=?1 AND instr(sql,'payload_json')=0)",
+                [name], |r| r.get(0))?;
+            if outdated { connection.execute_batch(&format!("DROP TRIGGER {name}"))?; }
+        }
+        connection.execute_batch(include_str!("sync_schema.sql"))?;
+        // Capture upgrades only after additive repair, before the first pull.
+        connection.execute("INSERT INTO sync_outbox
+            (op_id,id,base_rev,user,ciphertext,nonce,updated_at,deleted,payload_json,purged,source_token)
+            SELECT lower(hex(randomblob(16))),m.id,NULL,m.user,m.ciphertext,m.nonce,m.updated_at,m.deleted,
+            CASE WHEN m.purged=1 OR (m.ciphertext<>'' AND m.source_token='') THEN ''
+            ELSE rsrs_outbox_payload_v2(m.supersedes,m.superseded_by,m.see_also,m.kind,m.tags,m.title,m.content,
+                CASE WHEN m.author='' THEN m.user ELSE m.author END,m.computer,m.project,m.created_at,m.updated_at,
+                m.emotion,m.parent_id,m.importance,m.device,m.modified_by,
+                json_object('memory_contract',m.memory_contract,'summary',m.summary,'source_refs',json(m.source_refs),
+                    'valid_until',m.valid_until,'review_at',m.review_at,'artifact',json(COALESCE(m.artifact,'null')),
+                    'verification',json(COALESCE(m.verification,'null'))),m.extra_fields) END,
+            m.purged,COALESCE(NULLIF(m.source_token,''),m.ciphertext)
+            FROM memories m WHERE m.dirty=1 AND NOT EXISTS (
+                SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.updated_at=m.updated_at AND o.deleted=m.deleted
+                AND o.state='pending' AND (o.source_token=COALESCE(NULLIF(m.source_token,''),m.ciphertext)
+                    OR (o.ciphertext=m.ciphertext AND o.nonce=m.nonce AND m.source_token='')))", [])?;
+        Ok(())
     }
 
     pub(super) fn backfill_sync_heads(connection: &rusqlite::Connection) -> Result<()> {
@@ -103,8 +145,10 @@ impl LocalStore {
                     OR (o.state='conflict_saved' AND EXISTS(
                         SELECT 1 FROM sync_inbox i WHERE i.op_id=o.op_id))
                     OR (o.state='legacy' AND EXISTS(
-                        SELECT 1 FROM memories m WHERE m.id=o.id AND m.ciphertext=o.ciphertext
-                        AND m.nonce=o.nonce AND m.updated_at=o.updated_at AND m.deleted=o.deleted)))
+                        SELECT 1 FROM memories m WHERE m.id=o.id
+                        AND (o.source_token=COALESCE(NULLIF(m.source_token,''),m.ciphertext)
+                            OR (m.source_token='' AND m.ciphertext=o.ciphertext AND m.nonce=o.nonce))
+                        AND m.updated_at=o.updated_at AND m.deleted=o.deleted)))
                 AND NOT EXISTS(SELECT 1 FROM sync_outbox c
                     WHERE c.state='pending' AND c.parent_op_id=o.op_id)
                 AND NOT EXISTS(SELECT 1 FROM sync_resolution_outbox r WHERE r.restore_op_id=o.op_id)
@@ -190,6 +234,24 @@ impl LocalStore {
             [],
             |r| r.get(0),
         )?)
+    }
+
+    /// Persist encryption once; retries retain the same operation and wire bytes.
+    pub fn seal_outgoing_through(&self, keys: &SessionKeys, boundary: i64) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let rows = self.connection.prepare(
+            "SELECT seq,payload_json FROM sync_outbox WHERE state='pending' AND seq<=?1
+                AND ciphertext='' AND purged=0 AND payload_json<>'' ORDER BY seq LIMIT ?2")?
+            .query_map(params![boundary, PUSH_ITEMS as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (seq, payload) in rows {
+            let (nonce, ciphertext) = keys.encrypt_content(&payload)?;
+            self.connection.execute(
+                "UPDATE sync_outbox SET ciphertext=?1,nonce=?2 WHERE seq=?3 AND ciphertext=''",
+                params![ciphertext, nonce, seq])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn outgoing_through(&self, boundary: i64) -> Result<Vec<Operation>> {
@@ -283,8 +345,11 @@ impl LocalStore {
                 "UPDATE sync_outbox SET state=?2 WHERE op_id=?1 AND state='pending'",
                 params![op.op_id, if legacy { "legacy" } else { r.status.as_str() }],
             )?;
-            self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1 AND ciphertext=?2 AND nonce=?3 AND updated_at=?4 AND deleted=?5",
-                params![op.blob.id,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,i64::from(op.blob.deleted)])?;
+            self.connection.execute("UPDATE memories SET dirty=0 WHERE id=?1 AND updated_at=?4 AND deleted=?5
+                AND ((?2 <> '' AND ciphertext=?2 AND nonce=?3) OR (ciphertext=''
+                    AND COALESCE(NULLIF(source_token,''),'') = COALESCE(
+                        (SELECT NULLIF(source_token,'') FROM sync_outbox WHERE op_id=?6),'__none__')))",
+                params![op.blob.id,op.blob.ciphertext,op.blob.nonce,op.blob.updated_at,i64::from(op.blob.deleted),op.op_id])?;
             if r.status == "applied" {
                 applied += 1;
             }
@@ -400,7 +465,10 @@ impl LocalStore {
                 continue;
             }
             let mut b: StoredMemory = serde_json::from_str(&wire)?;
-            let unchanged:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND ciphertext=?2 AND updated_at=?3 AND deleted=?4)",
+            let unchanged:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM memories m WHERE id=?1 AND updated_at=?3 AND deleted=?4
+                AND (ciphertext=?2 OR EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.ciphertext=?2
+                    AND o.updated_at=m.updated_at AND o.deleted=m.deleted
+                    AND o.source_token=COALESCE(NULLIF(m.source_token,''),m.ciphertext))))",
                 params![b.id,b.ciphertext,b.updated_at,i64::from(b.deleted)],|r|r.get(0))?;
             if !unchanged {
                 b.embedding_enc.clear();
@@ -479,8 +547,8 @@ impl LocalStore {
             "UPDATE sync_outbox SET state=?1 WHERE state='pending'",
             [&archived],
         )?;
-        self.connection.execute("INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,embedding_enc,updated_at,deleted)
-            SELECT lower(hex(randomblob(16))),id,user,ciphertext,nonce,embedding_enc,updated_at,deleted
+        self.connection.execute("INSERT INTO sync_outbox(op_id,id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,payload_json,purged,source_token)
+            SELECT lower(hex(randomblob(16))),id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,payload_json,purged,source_token
             FROM sync_outbox WHERE state=?1 ORDER BY seq",[&archived])?;
         self.connection.execute("UPDATE sync_outbox AS c SET parent_op_id=(SELECT p.op_id FROM sync_outbox p WHERE p.state='pending' AND p.id=c.id AND p.seq<c.seq ORDER BY p.seq DESC LIMIT 1) WHERE c.state='pending'",[])?;
         Ok(())
@@ -492,3 +560,7 @@ mod history;
 #[cfg(test)]
 #[path = "sync/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sync/plaintext_tests.rs"]
+mod plaintext_tests;

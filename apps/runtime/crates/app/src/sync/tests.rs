@@ -280,6 +280,9 @@
         Ok(())
     }
 
+    #[path = "plaintext_tests.rs"]
+    mod plaintext_tests;
+
     struct FlakyBatchRemote<'a> {
         cloud: &'a LocalStore,
         calls: std::cell::Cell<usize>,

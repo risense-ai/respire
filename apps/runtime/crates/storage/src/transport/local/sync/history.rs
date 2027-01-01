@@ -1,6 +1,59 @@
 use super::*;
 
 impl LocalStore {
+    /// Hydrate a retained offline snapshot without requiring encryption keys.
+    pub(in super::super) fn hydrate_outbox_snapshot(&self, op: &str, b: &mut StoredMemory) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let snapshot: Option<(String, String)> = self.connection.query_row(
+            "SELECT payload_json,source_token FROM sync_outbox WHERE op_id=?1 AND id=?2
+                AND payload_json<>'' AND purged=0",
+            params![op, b.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let Some((json, source_token)) = snapshot else { return Ok(()); };
+        let p: respire_protocol::PayloadV2 = serde_json::from_str(&json)?;
+        b.local_kind = p.kind;
+        b.local_tags = p.tags;
+        b.local_title = p.title;
+        b.local_computer = p.computer;
+        b.local_project = p.project;
+        b.local_created_at = p.created_at;
+        b.local_parent_id = p.parent_id;
+        b.local_importance = p.importance;
+        b.local_device = p.device;
+        b.local_modified_by = p.modified_by;
+        b.local_meta = p.metadata;
+        b.local_plain = respire_protocol::LocalPlaintext {
+            has_plaintext: true, content: p.content, emotion: p.emotion,
+            supersedes: p.supersedes, superseded_by: p.superseded_by, see_also: p.see_also,
+            unknown_fields: p.unknown_fields, author: p.user, source_token, purged: false,
+        };
+        b.local_content_head = b.local_plain.content.chars().take(500).collect();
+        Ok(())
+    }
+
+    /// Seal pending plaintext outbox rows for one record when vault keys are available.
+    pub(in super::super) fn seal_pending_for_id(&self, keys: &SessionKeys, id: &str) -> Result<()> {
+        if !keys.has_vault() {
+            return Ok(());
+        }
+        let rows = self
+            .connection
+            .prepare(
+                "SELECT seq,payload_json FROM sync_outbox
+                WHERE id=?1 AND state='pending' AND ciphertext='' AND purged=0 AND payload_json<>''
+                ORDER BY seq",
+            )?
+            .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (seq, payload) in rows {
+            let (nonce, ciphertext) = keys.encrypt_content(&payload)?;
+            self.connection.execute(
+                "UPDATE sync_outbox SET ciphertext=?1,nonce=?2 WHERE seq=?3 AND ciphertext=''",
+                params![ciphertext, nonce, seq],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Read recoverable encrypted versions without moving either sync cursor.
     pub fn sync_history(&self, id: Option<&str>) -> Result<Vec<serde_json::Value>> {
         // Paused/read-only libraries intentionally keep their old schema until normal service resumes.
@@ -99,6 +152,9 @@ impl LocalStore {
         };
         let mut b: StoredMemory = serde_json::from_str(&wire)?;
         if b.ciphertext.is_empty() {
+            if let Some(op) = op_id { self.hydrate_outbox_snapshot(op, &mut b)?; }
+        }
+        if b.ciphertext.is_empty() && !b.local_plain.has_plaintext {
             bail!("this version has no restorable content");
         }
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
@@ -115,6 +171,7 @@ impl LocalStore {
                 AND ((?1 IS NOT NULL AND op_id=?1) OR (epoch=?2 AND rev=?3))",
             params![op_id, epoch, rev],
         )?;
+        self.seal_pending_for_id(keys, &b.id)?;
         tx.commit()?;
         Ok(b.id)
     }

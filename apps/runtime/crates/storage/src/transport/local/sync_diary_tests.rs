@@ -50,11 +50,14 @@ fn fixture() -> Result<Fixture> {
     }))?;
     store.begin_sync_epoch("e")?;
     store.meta_set("sync_v2_resolution_support", "1")?;
+    let mut initial = MemoryEngine::seal(&keys, &provider, &entry, "synthetic-account")?;
+    (initial.nonce, initial.ciphertext) = keys.encrypt_content(&serde_json::to_string(&initial.to_payload_v2())?)?;
+    initial.local_plain = Default::default();
     store.apply_page(
         &keys,
         &page(
             1,
-            MemoryEngine::seal(&keys, &provider, &entry, "synthetic-account")?,
+            initial,
             "applied",
             None,
         ),
@@ -68,13 +71,16 @@ fn fixture() -> Result<Fixture> {
     let appended = MemoryEngine::seal(&keys, &provider, &entry, "synthetic-account")?;
     assert!(store.put(&appended)?);
     assert_eq!(visible(&store, &keys)?.content, entry.content);
+    store.seal_outgoing_through(&keys, i64::MAX)?;
     let outgoing = store.outgoing()?;
     let mut remote = entry.clone();
     remote.content =
         "\u{3010}09:00\u{3011}synthetic common event\n\u{3010}09:09\u{3011}synthetic independent remote event".into();
     remote.updated_at = "2026-10-27T09:09:00.000Z".into();
     remote.modified_by = "device-a".into();
-    let head = MemoryEngine::seal(&keys, &provider, &remote, "synthetic-account")?;
+    let mut head = MemoryEngine::seal(&keys, &provider, &remote, "synthetic-account")?;
+    (head.nonce, head.ciphertext) = keys.encrypt_content(&serde_json::to_string(&head.to_payload_v2())?)?;
+    head.local_plain = Default::default();
     store.apply_page(&keys, &page(2, head.clone(), "applied", None), false)?;
     store.acknowledge(
         &outgoing,
@@ -92,7 +98,7 @@ fn fixture() -> Result<Fixture> {
         &keys,
         &page(
             3,
-            appended,
+            outgoing[0].blob.clone(),
             "conflict_saved",
             Some(outgoing[0].op_id.clone()),
         ),
@@ -293,6 +299,10 @@ fn a_remote_deletion_or_promotion_retains_its_existing_semantics() -> Result<()>
             &remote,
             "synthetic-account",
         )?;
+        (head.nonce, head.ciphertext) = f
+            .keys
+            .encrypt_content(&serde_json::to_string(&head.to_payload_v2())?)?;
+        head.local_plain = Default::default();
         head.deleted = deleted;
         f.store
             .apply_page(&f.keys, &page(4, head, "applied", None), false)?;

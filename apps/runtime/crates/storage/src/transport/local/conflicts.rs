@@ -6,6 +6,16 @@ use anyhow::{bail, Result};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
 impl LocalStore {
+    fn conflict_candidate(&self, epoch: &str, rev: i64, wire: &str) -> Result<StoredMemory> {
+        let mut candidate: StoredMemory = serde_json::from_str(wire)?;
+        if candidate.ciphertext.is_empty() {
+            let op: Option<String> = self.connection.query_row(
+                "SELECT op_id FROM sync_inbox WHERE epoch=?1 AND rev=?2", params![epoch,rev], |r| r.get(0))?;
+            if let Some(op) = op { self.hydrate_outbox_snapshot(&op, &mut candidate)?; }
+        }
+        Ok(candidate)
+    }
+
     fn conflict_head(&self, epoch: &str, id: &str) -> Result<Option<(i64, StoredMemory)>> {
         let row=self.connection.query_row("SELECT h.rev,h.wire FROM sync_remote_heads h WHERE h.id=?2 AND h.wire<>'' AND ?1=(SELECT value FROM meta WHERE key='sync_v2_epoch')",
             params![epoch,id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
@@ -45,7 +55,7 @@ impl LocalStore {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let next = rows.last().map(|row| row.0);
         for (rev, status, wire) in rows {
-            let candidate: StoredMemory = serde_json::from_str(&wire)?;
+            let candidate = self.conflict_candidate(&epoch, rev, &wire)?;
             let head = self.conflict_head(&epoch, &candidate.id)?;
             let (head_rev, kind, reason) = match head {
                 None => (0, "needs_review", "head_not_available"),
@@ -248,7 +258,7 @@ impl LocalStore {
             return Ok(());
         }
         let wire:String=self.connection.query_row("SELECT wire FROM sync_inbox WHERE epoch=?1 AND rev=?2 AND status IN ('conflict_saved','legacy_rejected')",params![epoch,rev],|r|r.get(0))?;
-        let candidate: StoredMemory = serde_json::from_str(&wire)?;
+        let candidate = self.conflict_candidate(epoch, rev, &wire)?;
         // A retry for the same candidate against the reviewed head reuses the immutable op. A
         // server rejection must not mint a new op_id either, or repeated calls keep piling up
         // conflict_saved history.
@@ -341,7 +351,7 @@ impl LocalStore {
                 candidate
             };
             let deleted = selected.deleted && action == "take_incoming";
-            if selected.ciphertext.is_empty() {
+            if selected.ciphertext.is_empty() && !selected.local_plain.has_plaintext {
                 if !deleted {
                     bail!("this version has no mergeable content");
                 }
@@ -353,6 +363,7 @@ impl LocalStore {
             if !self.put_inner(&selected, true)? {
                 bail!("resolution version was not written");
             }
+            self.seal_pending_for_id(keys, &selected.id)?;
             self.track_restoration(epoch, rev, &selected.id, action)?;
             if recovery || preserved_diary {
                 // Only the new, unexposed resolution operation may use the
@@ -455,7 +466,7 @@ impl LocalStore {
         };
         let mut result = Vec::new();
         for (scope, rev, id, status, wire, kind, reason, processed, queued) in rows {
-            let candidate: StoredMemory = serde_json::from_str(&wire)?;
+            let candidate = self.conflict_candidate(&scope, rev, &wire)?;
             let head = if scope == epoch {
                 self.conflict_head(&scope, &id)?
             } else {

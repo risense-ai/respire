@@ -6,12 +6,15 @@
             "title":"record","content":content,"user":"u","computer":"test","project":"sync",
             "created_at":"2026-09-19T00:00:00.000Z","updated_at":stamp,"emotion":-1.0,"parent_id":""}),
         )?;
-        crate::MemoryEngine::seal(
+        let mut stored = crate::MemoryEngine::seal(
             keys,
             &crate::memory::search::HashingEmbedder::default(),
             &entry,
             "u",
-        )
+        )?;
+        (stored.nonce, stored.ciphertext) = keys.encrypt_content(&serde_json::to_string(&stored.to_payload_v2())?)?;
+        stored.local_plain = Default::default();
+        Ok(stored)
     }
 
     fn fixture() -> Result<(tempfile::TempDir, LocalStore, SessionKeys)> {

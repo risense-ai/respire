@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
     embedding_enc TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
     deleted INTEGER NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '',
+    purged INTEGER NOT NULL DEFAULT 0,
+    source_token TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE INDEX IF NOT EXISTS sync_outbox_pending ON sync_outbox(state,seq);
@@ -54,22 +57,37 @@ CREATE INDEX IF NOT EXISTS sync_inbox_operation ON sync_inbox(op_id);
 -- Every local save and its immutable outgoing version share the SQLite statement.
 CREATE TRIGGER IF NOT EXISTS sync_capture_insert AFTER INSERT ON memories WHEN NEW.dirty=1
 BEGIN
- INSERT INTO sync_outbox (op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted)
+ INSERT INTO sync_outbox (op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,payload_json,purged,source_token)
  VALUES (lower(hex(randomblob(16))),NEW.id,(SELECT rev FROM sync_base WHERE id=NEW.id),
  (SELECT op_id FROM sync_outbox WHERE id=NEW.id AND state='pending' ORDER BY seq DESC LIMIT 1),
- NEW.user,NEW.ciphertext,NEW.nonce,'',NEW.updated_at,NEW.deleted);
+ NEW.user,CASE WHEN NEW.purged = 0 AND (NEW.ciphertext = '' OR NEW.source_token <> '') THEN '' ELSE NEW.ciphertext END,
+ CASE WHEN NEW.purged = 0 AND (NEW.ciphertext = '' OR NEW.source_token <> '') THEN '' ELSE NEW.nonce END,'',NEW.updated_at,NEW.deleted,
+ CASE WHEN NEW.purged = 1 OR (NEW.ciphertext <> '' AND NEW.source_token = '') THEN ''
+ ELSE rsrs_outbox_payload_v2(NEW.supersedes, NEW.superseded_by, NEW.see_also, NEW.kind,
+ NEW.tags, NEW.title, NEW.content, CASE WHEN NEW.author='' THEN NEW.user ELSE NEW.author END,
+ NEW.computer, NEW.project, NEW.created_at, NEW.updated_at, NEW.emotion, NEW.parent_id,
+ NEW.importance, NEW.device, NEW.modified_by,
+ json_object('memory_contract', NEW.memory_contract, 'summary', NEW.summary,
+ 'source_refs', json(NEW.source_refs), 'valid_until', NEW.valid_until, 'review_at', NEW.review_at,
+ 'artifact', json(COALESCE(NEW.artifact,'null')), 'verification', json(COALESCE(NEW.verification,'null'))),
+ NEW.extra_fields) END, NEW.purged, COALESCE(NULLIF(NEW.source_token,''), NEW.ciphertext));
 END;
 CREATE TRIGGER IF NOT EXISTS sync_capture_update AFTER UPDATE ON memories
-WHEN NEW.dirty=1 AND (NEW.ciphertext<>OLD.ciphertext OR NEW.nonce<>OLD.nonce OR NEW.updated_at<>OLD.updated_at OR NEW.deleted<>OLD.deleted)
+WHEN NEW.dirty=1 AND (COALESCE(NULLIF(NEW.source_token,''), NEW.ciphertext) IS NOT COALESCE(NULLIF(OLD.source_token,''), OLD.ciphertext)
+ OR NEW.nonce<>OLD.nonce OR NEW.updated_at<>OLD.updated_at OR NEW.deleted<>OLD.deleted OR NEW.purged<>OLD.purged)
 BEGIN
- INSERT INTO sync_outbox (op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted)
+ INSERT INTO sync_outbox (op_id,id,base_rev,parent_op_id,user,ciphertext,nonce,embedding_enc,updated_at,deleted,payload_json,purged,source_token)
  VALUES (lower(hex(randomblob(16))),NEW.id,(SELECT rev FROM sync_base WHERE id=NEW.id),
  (SELECT op_id FROM sync_outbox WHERE id=NEW.id AND state='pending' ORDER BY seq DESC LIMIT 1),
- NEW.user,NEW.ciphertext,NEW.nonce,'',NEW.updated_at,NEW.deleted);
+ NEW.user,CASE WHEN NEW.purged = 0 AND (NEW.ciphertext = '' OR NEW.source_token <> '') THEN '' ELSE NEW.ciphertext END,
+ CASE WHEN NEW.purged = 0 AND (NEW.ciphertext = '' OR NEW.source_token <> '') THEN '' ELSE NEW.nonce END,'',NEW.updated_at,NEW.deleted,
+ CASE WHEN NEW.purged = 1 OR (NEW.ciphertext <> '' AND NEW.source_token = '') THEN ''
+ ELSE rsrs_outbox_payload_v2(NEW.supersedes, NEW.superseded_by, NEW.see_also, NEW.kind,
+ NEW.tags, NEW.title, NEW.content, CASE WHEN NEW.author='' THEN NEW.user ELSE NEW.author END,
+ NEW.computer, NEW.project, NEW.created_at, NEW.updated_at, NEW.emotion, NEW.parent_id,
+ NEW.importance, NEW.device, NEW.modified_by,
+ json_object('memory_contract', NEW.memory_contract, 'summary', NEW.summary,
+ 'source_refs', json(NEW.source_refs), 'valid_until', NEW.valid_until, 'review_at', NEW.review_at,
+ 'artifact', json(COALESCE(NEW.artifact,'null')), 'verification', json(COALESCE(NEW.verification,'null'))),
+ NEW.extra_fields) END, NEW.purged, COALESCE(NULLIF(NEW.source_token,''), NEW.ciphertext));
 END;
--- Upgrade capture must happen before the first network pull.
-INSERT INTO sync_outbox (op_id,id,base_rev,user,ciphertext,nonce,updated_at,deleted)
-SELECT lower(hex(randomblob(16))),m.id,NULL,m.user,m.ciphertext,m.nonce,m.updated_at,m.deleted
-FROM memories m WHERE m.dirty=1 AND NOT EXISTS (
- SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce
- AND o.updated_at=m.updated_at AND o.deleted=m.deleted AND o.state='pending');
