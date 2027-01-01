@@ -517,6 +517,28 @@ fn migrated_m4_compaction_preserves_live_generations_and_sync_ack() -> Result<()
 }
 
 #[test]
+fn compaction_prunes_stale_ciphertext_artifact_after_newer_edit() -> Result<()> {
+    let (_temporary, _path, store) = fixture()?;
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO memories(id,source_token,ciphertext,purged) VALUES
+            ('edited','v2:newer-edit','old-ct',0), ('purged','','discard',1);",
+    )?;
+    db.execute("INSERT INTO core_artifacts VALUES('edited',?1,'old-ct',X'01')",
+        [store.active_generation_key()?])?;
+
+    let stats = store.compact_plaintext_storage()?;
+    assert_eq!(stats.scrubbed_memories, 2);
+    assert_eq!(stats.pruned_artifacts, 1);
+    assert!(rows(db, "SELECT source FROM core_artifacts WHERE memory_id='edited'")?.is_empty());
+    assert_eq!(rows(db, "SELECT source_token,ciphertext FROM memories ORDER BY id")?, vec![
+        vec![Value::Text("v2:newer-edit".into()), Value::Text(String::new())],
+        vec![Value::Text(String::new()), Value::Text(String::new())],
+    ]);
+    Ok(())
+}
+
+#[test]
 fn compaction_failure_rolls_back_scrub_prune_and_triggers() -> Result<()> {
     let (_temporary, _path, store) = fixture()?;
     store.connection.execute_batch("INSERT INTO memories(id,source_token,ciphertext) VALUES('plain','v2:ready','redundant');

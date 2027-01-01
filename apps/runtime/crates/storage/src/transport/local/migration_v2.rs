@@ -35,19 +35,21 @@ impl LocalStore {
         )?)
     }
 
+    fn ensure_pre_v2_backup(&self) -> Result<()> {
+        if let Some(path) = self.database_path() {
+            if path.try_exists()? {
+                backup_if_missing(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn migrate_legacy_ciphertext(&self, keys: &crate::SessionKeys) -> Result<usize> {
         if !self.has_unmigrated_ciphertext()? {
             return Ok(0);
         }
         require_vault(keys)?;
-        let file: String = self.connection.query_row(
-            "SELECT file FROM pragma_database_list WHERE name='main'",
-            [],
-            |row| row.get(0),
-        )?;
-        if !file.is_empty() && Path::new(&file).try_exists()? {
-            backup_if_missing(Path::new(&file))?;
-        }
+        self.ensure_pre_v2_backup()?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let count = backfill(&tx, keys)?;
         quick_check(&tx)?;
@@ -72,9 +74,7 @@ impl LocalStore {
         let mut stats = CompactionStats::default();
         if !needs_scrub && !needs_prune && !vacuum_pending { return Ok(stats); }
         if needs_scrub || needs_prune {
-            if let Some(path) = self.database_path() {
-                if path.try_exists()? { backup_if_missing(&path)?; }
-            }
+            self.ensure_pre_v2_backup()?;
             let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
             let mut triggers = suspend_triggers(&tx, UPDATE_TRIGGERS)?;
             triggers.extend(suspend_triggers(&tx, &["retrieval_artifact_delete"])?);
@@ -88,12 +88,9 @@ impl LocalStore {
                 stats.scrubbed_memories += tx.execute(
                     "UPDATE memories SET ciphertext='',nonce='',embedding_enc='',embedding=NULL,
                         source_token=?1 WHERE id=?2", params![token, id])?;
-                let nonce = (!nonce.is_empty()).then_some(nonce.as_str());
-                if token != old || old == ciphertext {
+                if !old.is_empty() && (token != old || old == ciphertext) {
+                    let nonce = (old == ciphertext && !nonce.is_empty()).then_some(nonce.as_str());
                     remap_source(&tx, &id, &old, nonce, &token, has_outbox)?;
-                }
-                if !ciphertext.is_empty() && ciphertext != old {
-                    remap_source(&tx, &id, &ciphertext, nonce, &token, has_outbox)?;
                 }
             }
             stats.pruned_artifacts = tx.execute(&format!(
@@ -109,31 +106,10 @@ impl LocalStore {
         }
         if self.connection.is_autocommit()
             && self.meta_get("plaintext_compaction_vacuum_pending")?.as_deref() == Some("1") {
-            self.connection.busy_timeout(std::time::Duration::from_millis(250))?;
-            let mut vacuumed = false;
-            let compact = (|| -> rusqlite::Result<bool> {
-                let busy: i64 = self.connection.query_row(
-                    "PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-                if busy != 0 { return Ok(false); }
-                let free: i64 = self.connection.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-                let page_size: i64 = self.connection.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-                if free * page_size >= 256 * 1024 {
-                    self.connection.execute_batch("VACUUM")?;
-                    vacuumed = true;
-                }
-                let busy: i64 = self.connection.query_row(
-                    "PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-                Ok(busy == 0)
-            })();
-            self.connection.busy_timeout(std::time::Duration::from_secs(30))?;
+            let (completed, vacuumed) = self.checkpoint_and_vacuum(Some(256 * 1024))?;
             stats.vacuumed = vacuumed;
-            match compact {
-                Ok(true) => self.meta_set("plaintext_compaction_vacuum_pending", "0")?,
-                Ok(false) => {},
-                Err(rusqlite::Error::SqliteFailure(error, _)) if matches!(error.code,
-                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                    | rusqlite::ErrorCode::DiskFull | rusqlite::ErrorCode::SystemIoFailure) => {},
-                Err(error) => return Err(error.into()),
+            if completed {
+                self.meta_set("plaintext_compaction_vacuum_pending", "0")?;
             }
         }
         Ok(stats)

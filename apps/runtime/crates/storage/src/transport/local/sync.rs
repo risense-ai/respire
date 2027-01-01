@@ -199,6 +199,16 @@ impl LocalStore {
         }
         // A reader can arrive between VACUUM and its checkpoint; retry truncation even with no free pages.
         self.meta_set("sync_storage_checkpoint_pending", "1")?;
+        let (completed, _) = self.checkpoint_and_vacuum(vacuum.then_some(0))?;
+        if completed {
+            if pending_plain { self.meta_set("plaintext_compaction_vacuum_pending", "0")?; }
+            self.meta_set("sync_storage_checkpoint_pending", "0")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn checkpoint_and_vacuum(&self, min_free_bytes: Option<i64>) -> Result<(bool, bool)> {
+        let mut vacuumed = false;
         self.connection.busy_timeout(std::time::Duration::from_millis(250))?;
         let compact = (|| -> rusqlite::Result<bool> {
             let busy: i64 = self.connection.query_row(
@@ -206,8 +216,13 @@ impl LocalStore {
             if busy != 0 {
                 return Ok(false);
             }
-            if vacuum {
-                self.connection.execute_batch("VACUUM")?;
+            if let Some(threshold) = min_free_bytes {
+                let free: i64 = self.connection.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+                let page_size: i64 = self.connection.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+                if free * page_size >= threshold {
+                    self.connection.execute_batch("VACUUM")?;
+                    vacuumed = true;
+                }
             }
             let busy: i64 = self.connection.query_row(
                 "PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
@@ -215,17 +230,13 @@ impl LocalStore {
         })();
         self.connection.busy_timeout(std::time::Duration::from_secs(30))?;
         match compact {
-            Ok(true) => {
-                if pending_plain { self.meta_set("plaintext_compaction_vacuum_pending", "0")?; }
-                self.meta_set("sync_storage_checkpoint_pending", "0")
-            },
-            Ok(false) => Ok(()),
+            Ok(completed) => Ok((completed, vacuumed)),
             Err(rusqlite::Error::SqliteFailure(error, _))
-                if matches!(error.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => Ok(()),
+                if matches!(error.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => Ok((false, vacuumed)),
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if matches!(error.code, rusqlite::ErrorCode::DiskFull | rusqlite::ErrorCode::SystemIoFailure) => {
                     eprintln!("automatic SQLite compaction deferred: {error}");
-                    Ok(())
+                    Ok((false, vacuumed))
                 }
             Err(error) => Err(anyhow::anyhow!(error).context(
                 "automatic SQLite compaction failed; current memories and pending operations are retained"
