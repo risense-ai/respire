@@ -94,18 +94,23 @@ impl LocalStore {
 
     fn store_artifact_in_generation(&self, memory: &crate::StoredMemory, generation: Option<&str>) -> Result<()> {
         // The source guard also protects a newer artifact from an older prepared snapshot.
+        let token = if memory.local_plain.has_plaintext {
+            crate::compact_source_token(memory.source_token())
+        } else {
+            memory.source_token().to_owned()
+        };
         self.connection.execute_batch("SAVEPOINT core_artifact_publish")?;
         let result = (|| -> Result<()> {
             self.connection.execute(
                 "DELETE FROM core_artifacts WHERE memory_id=?1 AND (source<>?2 OR ?3=1)
                  AND EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND COALESCE(NULLIF(m.source_token,''), m.ciphertext)=?2 AND m.deleted=?3)",
-                params![memory.id, memory.source_token(), memory.deleted as i64],
+                params![memory.id, &token, memory.deleted as i64],
             )?;
             if let Some(generation) = generation.filter(|_| !memory.deleted && !memory.local_artifact.is_empty()) {
                 self.connection.execute(
                     "INSERT OR REPLACE INTO core_artifacts(memory_id,model,source,artifact)
                      SELECT id,?2,COALESCE(NULLIF(source_token,''), ciphertext),?4 FROM memories WHERE id=?1 AND COALESCE(NULLIF(source_token,''), ciphertext)=?3 AND deleted=0 AND purged=0",
-                    params![memory.id, generation, memory.source_token(), memory.local_artifact],
+                    params![memory.id, generation, &token, memory.local_artifact],
                 )?;
             }
             Ok(())

@@ -30,7 +30,7 @@ impl LocalStore {
         }
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND m.deleted=0 AND m.importance='trivial'
-            AND (m.ciphertext<>?2 OR m.nonce<>?3 OR m.updated_at<>?4)
+            AND (m.updated_at<>?4 OR (m.ciphertext<>?2 AND m.source_token<>?5) OR (m.ciphertext<>'' AND m.nonce<>?3))
             AND (EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.state='conflict_saved'
                 AND (o.source_token=COALESCE(NULLIF(m.source_token,''),m.ciphertext)
                     OR (m.source_token='' AND o.ciphertext=m.ciphertext AND o.nonce=m.nonce))
@@ -43,7 +43,7 @@ impl LocalStore {
                     OR m.ciphertext='')
                 AND json_extract(i.wire,'$.updated_at')=m.updated_at AND json_extract(i.wire,'$.deleted')=m.deleted
                 AND NOT EXISTS(SELECT 1 FROM sync_resolutions r WHERE r.epoch=i.epoch AND r.conflict_rev=i.rev))))",
-            params![incoming.id, incoming.ciphertext, incoming.nonce, incoming.updated_at], |r| r.get(0),
+            params![incoming.id, incoming.ciphertext, incoming.nonce, incoming.updated_at, crate::compact_source_token(&incoming.ciphertext)], |r| r.get(0),
         )?)
     }
 
@@ -190,9 +190,11 @@ impl LocalStore {
         let pages: i64 = self.connection.query_row("PRAGMA page_count", [], |r| r.get(0))?;
         let free: i64 = self.connection.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
         let page_size: i64 = self.connection.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        let vacuum = free * page_size >= 16 * 1024 * 1024 && free * 4 >= pages;
+        let pending_plain = self.meta_get("plaintext_compaction_vacuum_pending")?.as_deref() == Some("1");
+        let vacuum = (free * page_size >= 16 * 1024 * 1024 && free * 4 >= pages)
+            || (pending_plain && free * page_size >= 256 * 1024);
         let checkpoint_pending = self.meta_get("sync_storage_checkpoint_pending")?.as_deref() == Some("1");
-        if !vacuum && !checkpoint_pending {
+        if !vacuum && !checkpoint_pending && !pending_plain {
             return Ok(());
         }
         // A reader can arrive between VACUUM and its checkpoint; retry truncation even with no free pages.
@@ -213,7 +215,10 @@ impl LocalStore {
         })();
         self.connection.busy_timeout(std::time::Duration::from_secs(30))?;
         match compact {
-            Ok(true) => self.meta_set("sync_storage_checkpoint_pending", "0"),
+            Ok(true) => {
+                if pending_plain { self.meta_set("plaintext_compaction_vacuum_pending", "0")?; }
+                self.meta_set("sync_storage_checkpoint_pending", "0")
+            },
             Ok(false) => Ok(()),
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if matches!(error.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => Ok(()),
@@ -466,10 +471,10 @@ impl LocalStore {
             }
             let mut b: StoredMemory = serde_json::from_str(&wire)?;
             let unchanged:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM memories m WHERE id=?1 AND updated_at=?3 AND deleted=?4
-                AND (ciphertext=?2 OR EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.ciphertext=?2
+                AND (ciphertext=?2 OR source_token=?5 OR EXISTS(SELECT 1 FROM sync_outbox o WHERE o.id=m.id AND o.ciphertext=?2
                     AND o.updated_at=m.updated_at AND o.deleted=m.deleted
                     AND o.source_token=COALESCE(NULLIF(m.source_token,''),m.ciphertext))))",
-                params![b.id,b.ciphertext,b.updated_at,i64::from(b.deleted)],|r|r.get(0))?;
+                params![b.id,b.ciphertext,b.updated_at,i64::from(b.deleted),crate::compact_source_token(&b.ciphertext)],|r|r.get(0))?;
             if !unchanged {
                 b.embedding_enc.clear();
                 if !(b.deleted && b.ciphertext.is_empty()) {

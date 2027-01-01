@@ -162,7 +162,9 @@ fn resolution_comparison_and_hydration() -> Result<()> {
         &serde_json::to_string(&stored.to_payload_v2())?)?;
     let ciphertext = legacy.ciphertext.clone();
     hydrate_local(&vault, &mut legacy)?;
-    assert_eq!(legacy.source_token(), ciphertext);
+    assert_eq!(legacy.source_token(), compact_source_token(&ciphertext));
+    assert!(legacy.source_token().starts_with("v2:"));
+    assert_eq!(legacy.source_token().len(), 35);
     assert_eq!(legacy.local_plain.content, original.content);
     assert_eq!(legacy.local_plain.author, original.user);
     assert!(MemoryEngine::equivalent_versions(&local, &stored, &legacy)?);

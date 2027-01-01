@@ -24,7 +24,7 @@ mod feedback;
 pub use feedback::{FeedbackCounts, QueryFeedbackInputError};
 mod schema_version;
 mod migration_v2;
-pub use migration_v2::upgrade_verified_restore_stage;
+pub use migration_v2::{upgrade_verified_restore_stage, CompactionStats};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod migration_backup;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -281,10 +281,11 @@ impl LocalStore {
         }
         // Preserve legacy derived bytes only for an unchanged encrypted source.
         // New writers never provide or persist raw Core features.
-        let emb_blob = self.connection.query_row(
+        let plain = memory.local_plain.has_plaintext;
+        let emb_blob = if plain { None } else { self.connection.query_row(
             "SELECT embedding FROM memories WHERE id=?1 AND COALESCE(NULLIF(source_token,''), ciphertext)=?2",
             params![memory.id, memory.source_token()], |row| row.get::<_, Option<Vec<u8>>>(0),
-        ).optional()?.flatten();
+        ).optional()?.flatten() };
         memory.local_meta.validate()?;
         self.connection.execute(
             "INSERT INTO memories
@@ -312,9 +313,9 @@ impl LocalStore {
             params![
                 memory.id,
                 memory.user,
-                memory.ciphertext,
-                memory.nonce,
-                memory.embedding_enc,
+                if plain { "" } else { &memory.ciphertext },
+                if plain { "" } else { &memory.nonce },
+                if plain { "" } else { &memory.embedding_enc },
                 memory.updated_at,
                 memory.deleted as i64,
                 memory.local_kind,
@@ -346,7 +347,7 @@ impl LocalStore {
                 serde_json::to_string(&memory.local_plain.unknown_fields)?,
                 if memory.local_plain.author.is_empty() { &memory.user } else { &memory.local_plain.author },
                 memory.is_purged() as i64,
-                if memory.local_plain.has_plaintext { memory.source_token() } else { "" },
+                if plain { crate::compact_source_token(memory.source_token()) } else { String::new() },
             ],
         )?;
         self.store_artifact(memory)?;

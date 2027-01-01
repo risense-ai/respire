@@ -1,5 +1,15 @@
 //! Local source and compatible ciphertext orchestration. Keys never cross the Core ABI.
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+/// Bound local revision identities without retaining encrypted payload bytes.
+pub fn compact_source_token(source: &str) -> String {
+    if source.is_empty() || (source.starts_with("v2:") && source.len() <= 67) {
+        return source.to_owned();
+    }
+    let digest = Sha256::digest(format!("rsrs:source_token:v2:{source}").as_bytes());
+    format!("v2:{}", hex::encode(&digest[..16]))
+}
 use super::{crypto, model::{Kind, LocalPlaintext, MemoryEntry, MemoryQuery, PayloadV2, StoredMemory}};
 use respire_core_sdk::search::Embedder;
 pub use respire_core_sdk::RecalledWithContext;
@@ -485,7 +495,7 @@ pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()
         see_also: payload.see_also, unknown_fields: payload.unknown_fields,
         author: payload.user, purged: false,
         source_token: if stored.ciphertext.is_empty() { fresh_source_token() }
-            else { stored.ciphertext.clone() },
+            else { compact_source_token(&stored.ciphertext) },
     };
     Ok(())
 }

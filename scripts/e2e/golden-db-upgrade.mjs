@@ -172,9 +172,11 @@ export async function verifyGoldenDbUpgrade(runtimeBinary) {
       await run1.runtime.stop();
     }
     inspectDatabase(path, 2, db => {
-      const memory = db.prepare('SELECT content, ciphertext, length(source_token) AS tokenSize FROM memories WHERE id = ?');
+      const memory = db.prepare('SELECT content, ciphertext, source_token, length(source_token) AS tokenSize FROM memories WHERE id = ?');
       const seed = memory.get(SEED_ID);
-      assert.ok(seed?.tokenSize > 0);
+      assert.equal(seed?.ciphertext, '', 'Migrated seed must clear legacy ciphertext column');
+      assert.equal(seed?.tokenSize, 35, 'Migrated seed must compact source_token to v2:<32hex>');
+      assert.ok(seed.source_token.startsWith('v2:'), 'Migrated seed source_token must use v2: prefix');
       assert.ok(seed.content.includes(SEED_TEXT), 'Expected decrypted seed content in SQLite');
       const written = memory.get(created.id);
       assert.equal(written?.ciphertext, '');

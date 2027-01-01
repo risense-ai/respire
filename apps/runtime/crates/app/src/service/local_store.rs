@@ -39,6 +39,7 @@ pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalSto
             "legacy encrypted library requires credentials to unlock and upgrade")));
     }
     store.clear_pending_selection(None)?;
+    store.compact_plaintext_storage()?;
     if let Some(id)=expected.as_ref() {
         store.verify_sqlite_integrity()?;
         anyhow::ensure!(store.snapshot_quarantine_id()?.as_ref()==Some(id),"opened library does not match the restored snapshot transaction");

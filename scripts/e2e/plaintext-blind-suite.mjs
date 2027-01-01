@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createCipheriv, createHash, hkdfSync, randomBytes, randomUUID} from 'node:crypto';
-import {copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -55,6 +55,8 @@ function plaintext(device, entries) {
     }
     const {pending_unmigrated} = db.prepare("SELECT count(*) AS pending_unmigrated FROM memories WHERE ciphertext<>'' AND source_token='' AND purged=0").get();
     assert.equal(pending_unmigrated, 0);
+    const {uncompacted} = db.prepare("SELECT count(*) AS uncompacted FROM memories WHERE (source_token<>'' OR purged<>0) AND (ciphertext<>'' OR nonce<>'' OR embedding_enc<>'' OR embedding IS NOT NULL OR length(source_token)>67 OR (source_token<>'' AND substr(source_token,1,3)<>'v2:'))").get();
+    assert.equal(uncompacted, 0, 'Migrated/plaintext rows must have scrubbed legacy columns and compact v2 source_token');
   });
 }
 function binding(device) {
@@ -341,15 +343,56 @@ async function upgrade(ctx) {
   const entries = [await remember(d, 'upgrade-cloud-one'), await remember(d, longBody)];
   await sync(d);
   entries.push(await remember(d, 'upgrade-pending-local-one'), await remember(d, 'upgrade-pending-local-two'));
+  await poll(() => sqlite(d, db => db.prepare('SELECT count(*) AS n FROM core_artifacts').get().n >= 4), 'old upgrade index');
   sqlite(d, db => {
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
     assert(db.prepare("SELECT count(*) AS n FROM sync_outbox WHERE state='pending' AND user='local'").get().n >= 2,
       'Dirty fixture must have two pending user=local outbox rows');
   });
   await d.runtime.stop();
+  const dbPath = join(d.env.RSRS_DATA_DIR, 'rsrs.db');
+  let activeModel;
+  const activeHashes = new Map();
+  {
+    const db = new DatabaseSync(dbPath);
+    try {
+      const rows = db.prepare('SELECT memory_id, model, artifact FROM core_artifacts ORDER BY memory_id').all();
+      assert.equal(rows.length, 4);
+      activeModel = rows[0].model;
+      for (const row of rows) {
+        assert.equal(row.model, activeModel);
+        activeHashes.set(row.memory_id, createHash('sha256').update(row.artifact).digest('hex'));
+      }
+      const retiredBlob = Buffer.alloc(32768, 7);
+      const insertRetired = db.prepare("INSERT INTO core_artifacts(memory_id, model, source, artifact) VALUES(?, 'retired-legacy-generation-v0', 'old-source', ?)");
+      for (let i = 0; i < 120; i++) insertRetired.run(`retired-${i}`, retiredBlob);
+      const witnessTrigger = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='witness_source_update_v1'").get();
+      if (witnessTrigger?.sql) db.exec('DROP TRIGGER witness_source_update_v1');
+      db.prepare("UPDATE memories SET embedding=X'01020304'").run();
+      if (witnessTrigger?.sql) db.exec(witnessTrigger.sql);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      db.close();
+    }
+  }
+  const sizeBefore = (await stat(dbPath)).size;
   await start(d, newRuntimeBin);
   assert((await readdir(d.env.RSRS_DATA_DIR)).some(name => name.startsWith('rsrs.db.bak-pre-v2-')));
   plaintext(d, entries);
+  sqlite(d, db => {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM core_artifacts WHERE model='retired-legacy-generation-v0'").get().n, 0,
+      'Retired core_artifacts generation must be pruned');
+    const kept = db.prepare('SELECT memory_id, model, source, artifact FROM core_artifacts ORDER BY memory_id').all();
+    assert.equal(kept.length, 4, 'All active-model vectors must be retained');
+    for (const row of kept) {
+      assert.equal(row.model, activeModel);
+      assert.match(row.source, /^v2:[0-9a-f]{32}$/, 'Compacted artifact source must be short v2 token');
+      assert.equal(createHash('sha256').update(row.artifact).digest('hex'), activeHashes.get(row.memory_id),
+        'Vector artifact bytes must be preserved with zero recomputation');
+    }
+  });
+  const sizeAfter = (await stat(dbPath)).size;
+  assert(sizeAfter < sizeBefore * 0.5, `Expected VACUUM compaction: before=${sizeBefore}, after=${sizeAfter}`);
   for (const entry of entries) assert.equal((await show(d, entry.id)).content, entry.content);
   cloud.resetSniffer();
   await sync(d); binding(d);

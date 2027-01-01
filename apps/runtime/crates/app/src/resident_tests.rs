@@ -37,7 +37,7 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
     original.embedding_enc = legacy_embedding(&keys, 0.25)?;
     store.put_checked(&original, None)?;
     let persisted = store.all(true)?.into_iter().find(|row| row.id == "one").context("seed row missing")?;
-    assert!(!persisted.embedding_enc.is_empty() && persisted.embedding_enc.capacity() > 0);
+    assert!(persisted.ciphertext.is_empty() && persisted.nonce.is_empty() && persisted.embedding_enc.is_empty());
     let (first, pending, old_lease) = recall_catalog(&keys, &store)?;
     assert_eq!(pending, 1);
     assert!(first[0].ciphertext.is_empty());
@@ -48,8 +48,7 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
     assert!(Arc::ptr_eq(&first, &same));
     assert!(Arc::ptr_eq(&old_lease, &same_lease));
     let saved = store.all(true)?.into_iter().find(|row| row.id == "one").context("persisted row missing")?;
-    assert_eq!((&saved.ciphertext, &saved.nonce, &saved.embedding_enc),
-        (&original.ciphertext, &original.nonce, &original.embedding_enc));
+    assert!(saved.ciphertext.is_empty() && saved.nonce.is_empty() && saved.embedding_enc.is_empty());
     let mut newer = seal_pending(&keys, "one", "after", &store.edit_stamp("one")?)?;
     newer.embedding_enc = legacy_embedding(&keys, 0.75)?;
     store.put_checked(&newer, Some(original.source_token()))?;
@@ -58,8 +57,7 @@ fn unchanged_catalog_reuses_arcs_and_old_readers_survive_updates_and_deletes() -
     assert_eq!(refreshed[0].nonce.capacity(), 0);
     assert_eq!(refreshed[0].embedding_enc.capacity(), 0);
     let saved = store.all(true)?.into_iter().find(|row| row.id == "one").context("updated row missing")?;
-    assert_eq!((&saved.ciphertext, &saved.nonce, &saved.embedding_enc),
-        (&newer.ciphertext, &newer.nonce, &newer.embedding_enc));
+    assert!(saved.ciphertext.is_empty() && saved.nonce.is_empty() && saved.embedding_enc.is_empty());
     std::thread::scope(|scope| -> Result<()> {
         let readers = (0..4).map(|_| scope.spawn(|| -> Result<()> {
             assert_eq!(recall(&old_lease)?.first().context("old concurrent reader empty")?.title, "before");

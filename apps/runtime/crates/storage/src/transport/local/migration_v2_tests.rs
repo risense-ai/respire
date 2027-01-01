@@ -140,7 +140,7 @@ fn local_only_requires_credentials_without_mutations_or_backup() -> Result<()> {
     let changes = store.connection.total_changes();
     assert!(store.has_unmigrated_ciphertext()?);
     assert_eq!(
-        store.migrate_legacy_ciphertext(&SessionKeys::local_only()).unwrap_err().to_string(),
+        store.migrate_legacy_ciphertext(&SessionKeys::local_only()).err().context("expected credential error")?.to_string(),
         "legacy encrypted library requires credentials to unlock and upgrade"
     );
     assert_eq!(complete(&store.connection)?, before);
@@ -178,7 +178,7 @@ fn valid_key_backfills_all_fields_preserves_authority_and_is_idempotent() -> Res
     let before = protected(&store.connection)?;
     let original_rows = rows(&store.connection, "SELECT * FROM memories ORDER BY id")?;
     assert_eq!(store.migrate_legacy_ciphertext(&keys)?, 3);
-    assert_eq!(protected(&store.connection)?, before);
+    assert_eq!(protected(&store.connection)?, scrubbed_snapshot(before));
     assert!(!store.has_unmigrated_ciphertext()?);
     for (id, contract) in [("clean", 0), ("dirty", 1), ("tombstone", 1)] {
         let memory = store.memory_exact(id)?.context("migrated row")?;
@@ -192,7 +192,11 @@ fn valid_key_backfills_all_fields_preserves_authority_and_is_idempotent() -> Res
         assert_eq!(memory.local_content_head.chars().count(), 500);
         assert!(memory.local_plain.content.chars().count() > 500);
         assert_eq!(memory.local_plain.author, expected.user);
-        assert_eq!(memory.local_plain.source_token, memory.ciphertext);
+        assert!(memory.ciphertext.is_empty());
+        assert!(memory.nonce.is_empty());
+        assert!(memory.embedding_enc.is_empty());
+        assert!(memory.local_plain.source_token.starts_with("v2:"));
+        assert_eq!(memory.local_plain.source_token.len(), 35);
         assert!(memory.local_plain.has_plaintext);
     }
     assert_eq!(
@@ -301,7 +305,7 @@ fn detached_upgrade_sets_version_without_backup_and_preserves_ledger() -> Result
     drop(store);
     upgrade_verified_restore_stage(&path, &keys)?;
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    assert_eq!(protected(&db)?, before);
+    assert_eq!(protected(&db)?, scrubbed_snapshot(before));
     assert_eq!(schema_version::require_supported(&db)?, schema_version::CURRENT);
     assert_eq!(db.query_row::<String, _, _>("PRAGMA journal_mode", [], |r| r.get(0))?, "delete");
     assert_eq!(
@@ -375,7 +379,7 @@ fn in_memory_library_backfills_without_a_filesystem_backup() -> Result<()> {
     insert(&store, &keys, "legacy", &p, true, false)?;
     let before = protected(&store.connection)?;
     assert_eq!(store.migrate_legacy_ciphertext(&keys)?, 1);
-    assert_eq!(protected(&store.connection)?, before);
+    assert_eq!(protected(&store.connection)?, scrubbed_snapshot(before));
     assert_eq!(store.memory_exact("legacy")?.context("migrated row")?.local_kind, p.kind);
     Ok(())
 }
@@ -393,8 +397,156 @@ fn failed_quick_check_rolls_back_backfill_and_gate() -> Result<()> {
          PRAGMA ignore_check_constraints=OFF;",
     )?;
     let before = complete(&store.connection)?;
-    let error = store.migrate_legacy_ciphertext(&keys).unwrap_err();
+    let error = store.migrate_legacy_ciphertext(&keys).err().context("expected integrity error")?;
     assert!(error.to_string().contains("quick_check"));
     assert_eq!(complete(&store.connection)?, before);
+    Ok(())
+}
+
+// Only local redundant bytes and matching revision identities may change.
+fn scrubbed_snapshot(mut snapshot: Vec<Vec<Vec<Value>>>) -> Vec<Vec<Vec<Value>>> {
+    for row in &mut snapshot[0] {
+        for col in [2, 3, 4] { row[col] = Value::Text(String::new()); }
+    }
+    for row in &mut snapshot[1] {
+        if let Value::Text(source) = &row[13] { row[13] = Value::Text(crate::compact_source_token(source)); }
+    }
+    for row in &mut snapshot[3] {
+        if let Value::Text(source) = &row[2] { row[2] = Value::Text(crate::compact_source_token(source)); }
+    }
+    snapshot
+}
+
+#[test]
+fn migrated_m4_compaction_preserves_live_generations_and_sync_ack() -> Result<()> {
+    use crate::transport::protocol::Receipt;
+    use respire_core_sdk::profiles::{Selection, ACTIVE_SELECTION_KEY};
+    let (_temporary, path, store) = fixture()?;
+    let active: Selection = serde_json::from_value(serde_json::json!({
+        "model": "m4", "backend": "fixture", "engine": "cpu", "generation": "m4",
+        "profile": {
+            "id": "m4",
+            "embedding": {
+                "model_id": "fixture/m4", "revision": "rev1",
+                "dimensions": 768, "max_tokens": 512,
+                "pooling": "mean", "normalize": true,
+                "query_prefix": "", "document_prefix": ""
+            }
+        },
+        "backend_profile": {
+            "id": "fixture", "backend": "host_transport",
+            "provider": "fixture", "protocol": "openai_embeddings"
+        }
+    }))?;
+    store.meta_set(ACTIVE_SELECTION_KEY, &serde_json::to_string(&active)?)?;
+    let active_gen = store.active_generation_key()?;
+    let mut pending = active.clone();
+    pending.generation = "pending-m4".into();
+    store.queue_selection(&pending, "fixture-build")?;
+    let keys = SessionKeys::from_urk([31; 32])?;
+    for (id, dirty, deleted) in [("live", true, false), ("deleted", false, true),
+        ("stale", false, false), ("purged", false, false)] {
+        insert(&store, &keys, id, &payload(1)?, dirty, deleted)?;
+    }
+    // Reproduce an already-migrated database with legacy payload and vector copies.
+    let tx = Transaction::new_unchecked(&store.connection, TransactionBehavior::Immediate)?;
+    let mut triggers = suspend_triggers(&tx, UPDATE_TRIGGERS)?;
+    triggers.extend(suspend_triggers(&tx, &["retrieval_artifact_delete"])?);
+    tx.execute("UPDATE memories SET source_token=ciphertext,content='preserved plaintext',
+        embedding=zeroblob(524288),purged=(id='purged')", [])?;
+    tx.execute("DELETE FROM core_artifacts", [])?;
+    for model in [&active_gen, &pending.generation, &"retired-m3".to_owned(), &"retired-m4".to_owned()] {
+        tx.execute("INSERT INTO core_artifacts SELECT id,?1,source_token,zeroblob(524288)
+            FROM memories WHERE id='live'", [model])?;
+    }
+    tx.execute("INSERT INTO core_artifacts SELECT id,?1,source_token,X'0102'
+        FROM memories WHERE id IN ('deleted','purged')", [&active_gen])?;
+    tx.execute("INSERT INTO core_artifacts VALUES('orphan',?1,'v2:missing',X'03')", [&active_gen])?;
+    tx.execute("INSERT INTO core_artifacts VALUES('stale',?1,'v2:stale',X'04')", [&active_gen])?;
+    // A pending candidate can be incomplete; its stale sources are retained until activation.
+    tx.execute("INSERT INTO core_artifacts VALUES('stale',?1,'v2:stale',X'05')", [&pending.generation])?;
+    for sql in triggers { tx.execute_batch(&sql)?; }
+    tx.commit()?;
+    assert!(!store.has_unmigrated_ciphertext()?);
+    store.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let size_before = std::fs::metadata(&path)?.len();
+    let before = protected(&store.connection)?;
+    let content = rows(&store.connection, "SELECT id,content,updated_at,dirty,deleted,purged FROM memories ORDER BY id")?;
+    let revision = store.memory_revision()?;
+    let retrieval = store.retrieval_revision()?;
+    let stats = store.compact_plaintext_storage()?;
+    assert_eq!(stats.scrubbed_memories, 4);
+    assert_eq!(stats.pruned_artifacts, 6);
+    assert!(stats.vacuumed);
+    assert!(std::fs::metadata(&path)?.len() + 1024 * 1024 < size_before);
+    assert_eq!(store.memory_revision()?, revision);
+    assert_eq!(store.retrieval_revision()?, retrieval);
+    assert_eq!(rows(&store.connection, "SELECT id,content,updated_at,dirty,deleted,purged FROM memories ORDER BY id")?, content);
+    let after = protected(&store.connection)?;
+    let expected = scrubbed_snapshot(before.clone());
+    for index in [0, 1, 2, 4] { assert_eq!(after[index], expected[index]); }
+    assert_eq!(rows(&store.connection, "SELECT id FROM memories WHERE ciphertext<>'' OR nonce<>'' OR embedding_enc<>'' OR embedding IS NOT NULL")?, Vec::<Vec<Value>>::new());
+    assert_eq!(after[3].len(), 3);
+    let token = store.memory_exact("live")?.context("live memory")?.source_token().to_owned();
+    assert_eq!(token.len(), 35);
+    for model in [&active_gen, &pending.generation] {
+        let source: String = store.connection.query_row("SELECT source FROM core_artifacts WHERE memory_id='live' AND model=?1", [model], |r| r.get(0))?;
+        assert_eq!(source, token);
+    }
+    let images = backups(&path)?;
+    assert_eq!(images.len(), 1);
+    let backup = Connection::open_with_flags(&images[0], OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    assert_eq!(protected(&backup)?, before);
+    drop(backup);
+    let compacted = complete(&store.connection)?;
+    let changes = store.connection.total_changes();
+    assert_eq!(store.compact_plaintext_storage()?, CompactionStats::default());
+    assert_eq!(store.connection.total_changes(), changes);
+    assert_eq!(complete(&store.connection)?, compacted);
+    assert_eq!(backups(&path)?, images);
+    let sent = store.outgoing_through(store.outgoing_boundary()?)?;
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].blob.ciphertext.is_empty());
+    assert!(!sent[0].blob.nonce.is_empty());
+    let receipts = [Receipt { op_id: sent[0].op_id.clone(), status: "applied".into(), stored_rev: 1, head_rev: 1 }];
+    assert_eq!(store.acknowledge(&sent, &receipts, false)?, 1);
+    assert_eq!(store.connection.query_row::<i64, _, _>("SELECT dirty FROM memories WHERE id='live'", [], |r| r.get(0))?, 0);
+    assert!(store.witness_verify()?.intact);
+    quick_check(&store.connection)?;
+    Ok(())
+}
+
+#[test]
+fn compaction_failure_rolls_back_scrub_prune_and_triggers() -> Result<()> {
+    let (_temporary, _path, store) = fixture()?;
+    store.connection.execute_batch("INSERT INTO memories(id,source_token,ciphertext) VALUES('plain','v2:ready','redundant');
+        CREATE TRIGGER reject_scrub BEFORE UPDATE OF ciphertext ON memories
+        BEGIN SELECT RAISE(ABORT,'synthetic scrub failure'); END;")?;
+    let before = complete(&store.connection)?;
+    assert!(store.compact_plaintext_storage().is_err());
+    assert_eq!(complete(&store.connection)?, before);
+    Ok(())
+}
+
+#[test]
+fn legacy_empty_outbox_token_acknowledges_without_requeue_on_reopen() -> Result<()> {
+    use crate::transport::protocol::Receipt;
+    let (_temporary, path, store) = fixture()?;
+    let keys = SessionKeys::from_urk([32; 32])?;
+    insert(&store, &keys, "legacy", &payload(1)?, true, false)?;
+    store.connection.execute("UPDATE sync_outbox SET source_token='' WHERE id='legacy'", [])?;
+    let sent = store.outgoing_through(store.outgoing_boundary()?)?;
+    assert_eq!(sent.len(), 1);
+    let wire = rows(&store.connection, "SELECT op_id,ciphertext,nonce FROM sync_outbox ORDER BY seq")?;
+    assert_eq!(store.migrate_legacy_ciphertext(&keys)?, 1);
+    assert_eq!(rows(&store.connection, "SELECT op_id,ciphertext,nonce FROM sync_outbox ORDER BY seq")?, wire);
+    let receipt = Receipt { op_id: sent[0].op_id.clone(), status: "applied".into(), stored_rev: 1, head_rev: 1 };
+    assert_eq!(store.acknowledge(&sent, &[receipt], false)?, 1);
+    assert_eq!(store.connection.query_row::<i64, _, _>("SELECT dirty FROM memories WHERE id='legacy'", [], |r| r.get(0))?, 0);
+    drop(store);
+    let reopened = LocalStore::open(&path)?;
+    assert_eq!(reopened.connection.query_row::<i64, _, _>("SELECT dirty FROM memories WHERE id='legacy'", [], |r| r.get(0))?, 0);
+    assert!(reopened.outgoing_through(reopened.outgoing_boundary()?)?.is_empty());
+    assert_eq!(reopened.connection.query_row::<i64, _, _>("SELECT count(*) FROM sync_outbox WHERE id='legacy' AND state='pending'", [], |r| r.get(0))?, 0);
     Ok(())
 }

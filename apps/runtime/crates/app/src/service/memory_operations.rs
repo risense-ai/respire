@@ -10,6 +10,7 @@ impl App {
             return Err(anyhow::Error::new(crate::auth::SessionCredentialRequired(
                 "legacy encrypted library requires credentials to unlock and upgrade")));
         }
+        store.compact_plaintext_storage()?;
         let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
         notify_index();
         Ok(Self {
