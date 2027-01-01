@@ -102,6 +102,30 @@ jobs:
           node scripts/e2e/compiled-verdict.mjs "$log" || verdict_status=$?
           if (( runner_status )); then exit "$runner_status"; fi
           exit "$verdict_status"
+      - name: Run plaintext multi-device and full-API blind acceptance
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/baseline-main"
+          trap 'git worktree remove --force "$baseline"' EXIT
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          git worktree add --detach "$baseline" refs/remotes/origin/main
+          git -C "$baseline" rev-parse HEAD
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export ORT_LIB_PATH="$RUNNER_TEMP/e2e-ort"
+            export ORT_SKIP_DOWNLOAD=1 ORT_PREFER_DYNAMIC_LINK=1
+            export RUSTFLAGS="-C target-feature=-crt-static -C embed-bitcode=no -C link-arg=-Wl,-rpath,$ORT_LIB_PATH"
+          fi
+          cargo +1.95.0 build --locked --manifest-path "$baseline/apps/runtime/Cargo.toml" --target "$TARGET" --target-dir "$RUNNER_TEMP/baseline-target" --bin rsrs-runtime
+          runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/runtime/target/$TARGET/debug/rsrs-runtime$EXE")
+          baseline_runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "$RUNNER_TEMP/baseline-target/$TARGET/debug/rsrs-runtime$EXE")
+          cli=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/cli/target/$TARGET/debug/rsrs$EXE")
+          node --check scripts/e2e/loopback-sync-cloud.mjs
+          node --check scripts/e2e/plaintext-blind-suite.mjs
+          node scripts/e2e/plaintext-blind-suite.mjs "$runtime" "$baseline_runtime" "$cli"
       - name: Run Client2 host real-Runtime E2E
         working-directory: apps/client2
         shell: bash

@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {copyFile, mkdir, mkdtemp, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {prepareModernReady, unlockModernReady} from '../../test-cases/modern-ready.mjs';
@@ -19,7 +20,10 @@ import {
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GOLDEN_DB = join(REPO_ROOT, 'test-cases', 'fixtures', 'db', 'comprehensive-synthetic.db');
 
-async function startAndVerify(binary, root, env, synthetic, token) {
+const SEED_ID = '00000000-0000-4000-8000-000000000001';
+const SEED_TEXT = 'Frozen synthetic historical format sample.';
+
+function launchRuntime(binary, root, env) {
   const port = Number(env.RSRS_RPC_PORT);
   const base = `http://127.0.0.1:${port}`;
   const runtime = ownedProcess(
@@ -27,7 +31,11 @@ async function startAndVerify(binary, root, env, synthetic, token) {
     ['serve', '--host', '127.0.0.1', '--port', String(port), '--data-dir', env.RSRS_DATA_DIR],
     {cwd: root, env, stdio: ['ignore', 'pipe', 'pipe']},
   );
-  const diagnostics = startupDiagnostics(runtime.child);
+  return {runtime, base, diagnostics: startupDiagnostics(runtime.child)};
+}
+
+async function startAndVerify(binary, root, env, synthetic, token) {
+  const {runtime, base, diagnostics} = launchRuntime(binary, root, env);
   try {
     const unlockedInstance = await unlockModernReady(
       base,
@@ -75,20 +83,76 @@ async function listBackups(dataDir) {
   return entries.filter(name => /^rsrs\.db\.bak-pre-/.test(name));
 }
 
-export async function verifyGoldenDbUpgrade(runtimeBinary) {
-  await assertBinary(runtimeBinary, 'Runtime');
+async function withGoldenDb(urk, verify) {
   const root = await mkdtemp(join(tmpdir(), 'respire-golden-db-'));
   await withCleanup(async () => {
     const token = `e2e-${randomUUID()}`;
     const port1 = await loopbackPort();
     const env = isolatedEnv(root, port1, token);
     await mkdir(env.RSRS_DATA_DIR);
-    const synthetic = await prepareModernReady(root, env, token, {deviceLocal: true});
-    await copyFile(GOLDEN_DB, join(env.RSRS_DATA_DIR, 'rsrs.db'));
+    const synthetic = await prepareModernReady(root, env, token, {deviceLocal: true, urk});
+    const path = join(env.RSRS_DATA_DIR, 'rsrs.db');
+    await copyFile(GOLDEN_DB, path);
+    await verify({root, env, synthetic, token, path});
+  }, async () => {
+    await rm(root, {
+      recursive: true,
+      force: true,
+      maxRetries: process.platform === 'win32' ? 3 : 0,
+      retryDelay: 100,
+    });
+  });
+}
 
+function inspectDatabase(path, version, verify) {
+  const db = new DatabaseSync(path, {readOnly: true});
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, version);
+    verify(db);
+  } finally {
+    db.close();
+  }
+}
+
+async function readMemory(base, token, id) {
+  const response = await fetch(`${base}/v1/memories/${encodeURIComponent(id)}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+    headers: {authorization: `Bearer ${token}`, accept: 'application/json', connection: 'close'},
+  });
+  assert.equal(response.status, 200, `Expected GET /v1/memories/${id} to succeed`);
+  return response.json();
+}
+
+export async function verifyGoldenDbUpgrade(runtimeBinary) {
+  await assertBinary(runtimeBinary, 'Runtime');
+  await withGoldenDb(Buffer.alloc(32, 99), async ({root, env, synthetic, token, path}) => {
+    const {runtime, base} = launchRuntime(runtimeBinary, root, env);
+    try {
+      await assert.rejects(
+        unlockModernReady(base, runtime.child.pid, env.RSRS_DATA_DIR, synthetic, token, () => runtime.assertRunning()),
+        {message: /^(Synthetic setup HTTP request failed at \/api\/runtime\/unlock|Synthetic host unlock did not open the store)$/},
+      );
+    } finally {
+      await runtime.stop();
+    }
+    inspectDatabase(path, 2, db => {
+      const seed = db.prepare('SELECT length(ciphertext) AS size, source_token, content, deleted FROM memories WHERE id = ?').get(SEED_ID);
+      assert.ok(seed?.size > 0, 'Wrong key must preserve the encrypted seed');
+      assert.equal(seed.source_token, '', 'Wrong key must not stamp source_token');
+      assert.equal(seed.content, '', 'Wrong key must not populate plaintext content');
+      assert.equal(seed.deleted, 0);
+    });
+    const backupsOnWrongKey = await listBackups(env.RSRS_DATA_DIR);
+    assert.ok(backupsOnWrongKey.length >= 1, 'Expected pre-DDL upgrade backup before schema expansion');
+  });
+
+  await withGoldenDb(Buffer.alloc(32, 42), async ({root, env, synthetic, token, path}) => {
     let created;
     const run1 = await startAndVerify(runtimeBinary, root, env, synthetic, token);
     try {
+      const seed = await readMemory(run1.base, token, SEED_ID);
+      assert.ok(seed.content.includes(SEED_TEXT), 'Expected decrypted seed content via HTTP');
       const createdRes = await fetch(`${run1.base}/v1/memories`, {
         method: 'POST',
         redirect: 'error',
@@ -107,6 +171,15 @@ export async function verifyGoldenDbUpgrade(runtimeBinary) {
     } finally {
       await run1.runtime.stop();
     }
+    inspectDatabase(path, 2, db => {
+      const memory = db.prepare('SELECT content, ciphertext, length(source_token) AS tokenSize FROM memories WHERE id = ?');
+      const seed = memory.get(SEED_ID);
+      assert.ok(seed?.tokenSize > 0);
+      assert.ok(seed.content.includes(SEED_TEXT), 'Expected decrypted seed content in SQLite');
+      const written = memory.get(created.id);
+      assert.equal(written?.ciphertext, '');
+      assert.ok(written.tokenSize > 0);
+    });
     await rm(join(env.RSRS_DATA_DIR, 'runtime', 'endpoint.json'), {force: true});
     const backupsAfterUpgrade = await listBackups(env.RSRS_DATA_DIR);
     assert.ok(backupsAfterUpgrade.length >= 1, 'Expected pre-DDL upgrade backup file in data dir');
@@ -115,13 +188,7 @@ export async function verifyGoldenDbUpgrade(runtimeBinary) {
     const env2 = {...env, RSRS_RPC_PORT: String(port2)};
     const run2 = await startAndVerify(runtimeBinary, root, env2, synthetic, token);
     try {
-      const readRes = await fetch(`${run2.base}/v1/memories/${encodeURIComponent(created.id)}`, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-        headers: {authorization: `Bearer ${token}`, accept: 'application/json', connection: 'close'},
-      });
-      assert.equal(readRes.status, 200, 'Expected post-upgrade memory persisted across restart');
-      const readBack = await readRes.json();
+      const readBack = await readMemory(run2.base, token, created.id);
       assert.equal(readBack?.content, 'golden-db-post-upgrade-memory');
     } finally {
       await run2.runtime.stop();
@@ -134,12 +201,5 @@ export async function verifyGoldenDbUpgrade(runtimeBinary) {
       backupsAfterUpgrade.sort(),
       'Clean restart must not create duplicate upgrade backups',
     );
-  }, async () => {
-    await rm(root, {
-      recursive: true,
-      force: true,
-      maxRetries: process.platform === 'win32' ? 3 : 0,
-      retryDelay: 100,
-    });
   });
 }
