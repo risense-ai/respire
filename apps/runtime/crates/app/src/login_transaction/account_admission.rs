@@ -230,6 +230,24 @@ pub fn control_register(ownership: &AuthOwnership, operation_id: &str, key: &str
         std::fs::create_dir(&directory)?;
     }
     private_write(&directory.join("session.json"), &serde_json::to_vec_pretty(&session)?)?;
+    if use_source && crate::service::database_path(&directory)?.is_file() {
+        let path = crate::service::database_path(&directory)?;
+        drop(crate::transport::local::LocalStore::open(&path)?);
+        let mut database = rusqlite::Connection::open_with_flags(&path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        database.busy_timeout(std::time::Duration::from_secs(30))?;
+        crate::transport::local::register_witness_functions(&database)?;
+        let transaction = database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute("UPDATE memories SET author = CASE WHEN author = '' THEN
+            CASE WHEN user = '' THEN 'local' ELSE user END ELSE author END, user = ?1
+            WHERE user IN ('', 'local')", [user])?;
+        transaction.execute("UPDATE sync_outbox SET user = ?1
+            WHERE state = 'pending' AND user IN ('', 'local')", [user])?;
+        transaction.commit()?;
+        drop(database);
+        let store = crate::transport::local::LocalStore::open(&path)?;
+        crate::sync::binding::write_sync_binding(&store, addr, user, &keys)?;
+    }
     crate::service::set_data_dir(&directory.to_string_lossy())?;
     journal.operations[index].phase = AuthPhase::AwaitingVerification;
     save_journal(&mut journal)?;

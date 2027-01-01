@@ -85,6 +85,13 @@ pub fn database_path(root: &Path) -> Result<PathBuf> {
 /// tests and the login flow both read this committed snapshot; the client module
 /// re-exports the call through `crate::service::local_snapshot`.
 pub fn local_snapshot(source_secret: Option<&str>) -> Result<String> {
+    if !crate::auth::session_file()?.try_exists()? {
+        // The session loader applies profile_allows_keyless_local before granting access.
+        let keys = crate::auth::load_local_session()?;
+        anyhow::ensure!(!keys.has_vault(), crate::auth::SessionCredentialRequired(
+            "source profile requires authenticated session credentials"));
+        return local_snapshot_with_keys(&SessionKeys::local_only());
+    }
     let session = crate::auth::read_session_json()?;
     let user = session["user"].as_str().unwrap_or("local");
     let alias = session["keyring_account"].as_str().unwrap_or(user);
@@ -109,16 +116,12 @@ pub fn local_snapshot_with_keys(keys: &crate::memory::SessionKeys) -> Result<Str
     let directory = crate::service::data_dir();
     let path = crate::service::database_path(&directory)?;
     anyhow::ensure!(path.is_file(), "selected source has no local library; nothing was migrated");
-    let database = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut statement = database.prepare("SELECT id,ciphertext,nonce,COALESCE(parent_id,'') FROM memories WHERE COALESCE(deleted,0)=0 ORDER BY id")?;
-    let mut rows = statement.query([])?;
+    let store = LocalStore::open_read_only(&path)?;
+    let mut rows = store.all(false)?;
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
     let mut entries = Vec::new();
-    while let Some(row) = rows.next()? {
-        let mut stored = crate::memory::model::StoredMemory::new_pending(row.get(0)?, String::new());
-        stored.ciphertext = row.get(1)?;
-        stored.nonce = row.get(2)?;
-        stored.local_parent_id = row.get(3)?;
-        entries.push(crate::memory::MemoryEngine::open(&keys, &stored)
+    for stored in rows {
+        entries.push(crate::memory::MemoryEngine::open(keys, &stored)
             .context("source record cannot be decrypted; original library was preserved")?);
     }
     Ok(serde_json::to_string(&entries)?)

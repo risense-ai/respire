@@ -16,6 +16,8 @@ use crate::transport::local::LocalStore;
 use crate::transport::remote::RemoteTransport;
 use crate::transport::MemoryTransport;
 
+pub(crate) mod binding;
+
 /// Sync stats.
 #[derive(Debug, Clone, Default)]
 pub struct SyncStats {
@@ -388,6 +390,7 @@ pub fn sync_with_access(
 }
 
 fn check_local(local: SyncLocal<'_>) -> Result<()> {
+    binding::ensure_sync_binding(local.store, local.keys)?;
     local.store.ensure_snapshot_sync_allowed()?;
     crate::metadata_gate::ensure_sync_allowed(local.store)?;
     local.store.maintain_sync_storage()

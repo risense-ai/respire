@@ -140,6 +140,29 @@ of erasure from snapshots or SSD history (`retirement_rechecks_journals_and_slot
 Lifecycle sweeps warn about skipped entries and continue; direct slot access
 remains fail-closed. Preserve these distinct failure policies.
 
+## Plaintext local libraries and sync binding
+
+SQLite `user_version = 2` adds plaintext content, author, metadata, and related
+columns without dropping legacy ciphertext, nonces, or synchronization state.
+The local `source_token` identifies a plaintext revision for indexing and sync
+acknowledgements; plaintext fields and source tokens never enter wire payloads.
+Verified vault keys enable opportunistic legacy migration with the existing
+backup and transaction guarantees. Snapshot export decodes both plaintext v2
+and legacy encrypted rows through the shared memory decoder.
+
+A fresh main profile without a session, encrypted rows, or prior sync state may
+start offline with keyless local access. Account profiles and unmigrated
+encrypted libraries still require credentials. Keyless access never permits sync.
+
+Before network access, `sync_binding_v1` binds the library to its account,
+normalized server address, and a domain-separated URK fingerprint. Identity or
+key mismatches fail closed. An unbound library with local rows requires explicit
+registration or a confirmed login merge before account sync; registration
+reattributes local rows while preserving their author and writes the binding.
+Isolated stores read active session identity only when their on-disk parent
+matches the canonical active profile directory. See the focused
+[binding tests](../../apps/runtime/crates/app/src/sync/binding.rs).
+
 ## Local verification
 
 Run from the repository root; native custody and Golden tests need the platform
