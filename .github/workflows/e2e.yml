@@ -123,6 +123,11 @@ jobs:
           runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/runtime/target/$TARGET/debug/rsrs-runtime$EXE")
           baseline_runtime=$(node -p 'require("fs").realpathSync(process.argv[1])' "$RUNNER_TEMP/baseline-target/$TARGET/debug/rsrs-runtime$EXE")
           cli=$(node -p 'require("fs").realpathSync(process.argv[1])' "apps/cli/target/$TARGET/debug/rsrs$EXE")
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            scratch=$(mktemp -d "$RUNNER_TEMP/blind-e2e.XXXXXXXX")
+            TMPDIR=$(cd "$scratch" && pwd -P)
+            export TMPDIR
+          fi
           node --check scripts/e2e/loopback-sync-cloud.mjs
           node --check scripts/e2e/plaintext-blind-suite.mjs
           node scripts/e2e/plaintext-blind-suite.mjs "$runtime" "$baseline_runtime" "$cli"

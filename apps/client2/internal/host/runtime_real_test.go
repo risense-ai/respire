@@ -316,8 +316,8 @@ func TestRealRuntimeColdLaunch(t *testing.T) {
 		t.Fatalf("exact live endpoint completion: %+v, %v", receipt, err)
 	}
 	requireStartupReaped(t, guard)
-	if health.StoreReady {
-		t.Fatal("accountless startup unexpectedly unlocked a store")
+	if !health.StoreReady || health.CredentialState != "available" {
+		t.Fatalf("accountless cold launch must start ready in keyless plaintext mode: %+v", health)
 	}
 	// Invalid payloads exercise authentication without unlocking a store.
 	token, err := m.runtimeUnlockToken()
