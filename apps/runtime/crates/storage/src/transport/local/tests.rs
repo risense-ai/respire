@@ -30,6 +30,7 @@
             local_artifact: Vec::new(),
             local_modified_by: "test-dev".to_owned(),
             local_meta: Default::default(),
+            local_plain: Default::default(),
         }
     }
 

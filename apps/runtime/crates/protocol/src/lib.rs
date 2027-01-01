@@ -322,12 +322,37 @@ fn default_emotion() -> f32 {
     -1.0
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalPlaintext {
+    pub has_plaintext: bool,
+    pub content: String,
+    pub emotion: f32,
+    pub supersedes: String,
+    pub superseded_by: String,
+    pub see_also: Vec<String>,
+    pub unknown_fields: ExtraFields,
+    pub author: String,
+    pub purged: bool,
+    pub source_token: String,
+}
+impl Default for LocalPlaintext {
+    fn default() -> Self {
+        Self {
+            has_plaintext: false, content: String::new(), emotion: -1.0,
+            supersedes: String::new(), superseded_by: String::new(), see_also: Vec::new(),
+            unknown_fields: ExtraFields::default(), author: String::new(),
+            purged: false, source_token: String::new(),
+        }
+    }
+}
 /// Server/sync form (local-first dumb-store contract).
 ///
 /// Plaintext index fields are `#[serde(skip)]` — stripped on serialize (upload),
 /// kept only by LocalStore for local search; the server never sees them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMemory {
+    #[serde(skip)]
+    pub local_plain: LocalPlaintext,
     pub id: String,            // uuid v4 (client-generated, no multi-device clash)
     pub user: String,          // plaintext owner (server per-user routing)
     pub ciphertext: String,    // AES-GCM(payload JSON) hex
@@ -380,6 +405,31 @@ pub struct StoredMemory {
 }
 
 impl StoredMemory {
+    pub fn source_token(&self) -> &str {
+        if self.local_plain.source_token.is_empty() { &self.ciphertext }
+        else { &self.local_plain.source_token }
+    }
+    pub fn is_purged(&self) -> bool {
+        self.deleted && (self.local_plain.purged
+            || (!self.local_plain.has_plaintext && self.ciphertext.is_empty()))
+    }
+    pub fn to_payload_v2(&self) -> PayloadV2 {
+        PayloadV2 {
+            supersedes: self.local_plain.supersedes.clone(),
+            superseded_by: self.local_plain.superseded_by.clone(),
+            see_also: self.local_plain.see_also.clone(),
+            kind: self.local_kind.clone(), tags: self.local_tags.clone(),
+            title: self.local_title.clone(), content: self.local_plain.content.clone(),
+            user: if self.local_plain.author.is_empty() { self.user.clone() }
+                else { self.local_plain.author.clone() },
+            computer: self.local_computer.clone(), project: self.local_project.clone(),
+            created_at: self.local_created_at.clone(), updated_at: self.updated_at.clone(),
+            emotion: self.local_plain.emotion, parent_id: self.local_parent_id.clone(),
+            importance: self.local_importance.clone(), device: self.local_device.clone(),
+            modified_by: self.local_modified_by.clone(), metadata: self.local_meta.clone(),
+            unknown_fields: self.local_plain.unknown_fields.clone(),
+        }
+    }
     pub fn new_pending(id: String, user: String) -> Self {
         Self {
             id,
@@ -405,6 +455,7 @@ impl StoredMemory {
             local_chunks: Vec::new(),
             local_artifact: Vec::new(),
             local_meta: MemoryMeta::default(),
+            local_plain: LocalPlaintext::default(),
         }
     }
 }

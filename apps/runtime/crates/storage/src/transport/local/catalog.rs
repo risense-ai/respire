@@ -105,6 +105,7 @@ impl From<MemoryColumns<String>> for StoredMemory {
             local_chunks: Vec::new(),
             local_artifact: Vec::new(),
             local_meta: row.metadata,
+            local_plain: Default::default(),
         }
     }
 }

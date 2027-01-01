@@ -1,6 +1,6 @@
-//! Public ciphertext orchestration. Account keys never cross the Core ABI.
+//! Local source and compatible ciphertext orchestration. Keys never cross the Core ABI.
 use anyhow::{Context, Result};
-use super::{crypto, model::{Kind, MemoryEntry, MemoryQuery, PayloadV2, StoredMemory}};
+use super::{crypto, model::{Kind, LocalPlaintext, MemoryEntry, MemoryQuery, PayloadV2, StoredMemory}};
 use respire_core_sdk::search::Embedder;
 pub use respire_core_sdk::RecalledWithContext;
 
@@ -14,11 +14,20 @@ pub struct SessionKeys {
     legacy_data_key: [u8; 32],
     rsrs_data_key: [u8; 32],
     write_rsrs: bool,
+    has_vault: bool,
     /// Embedding encryption key (derived from URK, domain-separated; local plaintext copy is for search)
     _embedding_key: [u8; 32],
 }
 
 impl SessionKeys {
+    pub fn local_only() -> Self {
+        Self { urk: [0; 32], data_key: [0; 32], legacy_data_key: [0; 32],
+            rsrs_data_key: [0; 32], write_rsrs: true, has_vault: false,
+            _embedding_key: [0; 32] }
+    }
+
+    pub fn has_vault(&self) -> bool { self.has_vault }
+
     /// Build session keys from URK.
     pub fn from_urk(urk: [u8; 32]) -> Result<Self> {
         Self::from_namespace(urk, true)
@@ -41,16 +50,19 @@ impl SessionKeys {
             legacy_data_key,
             rsrs_data_key,
             write_rsrs,
+            has_vault: true,
             _embedding_key: embedding_key,
         })
     }
 
     pub fn encrypt_content(&self, plaintext: &str) -> Result<(String, String)> {
+        anyhow::ensure!(self.has_vault, "vault keys are required for content encryption");
         let (nonce, ciphertext) = crypto::encrypt_item(&self.data_key, plaintext)?;
         Ok((nonce, if self.write_rsrs { format!("{}{ciphertext}", crypto::RSRS_PREFIX) } else { ciphertext }))
     }
 
     pub fn decrypt_content(&self, ciphertext: &str, nonce: &str) -> Result<String> {
+        anyhow::ensure!(self.has_vault, "vault keys are required for content decryption");
         if let Some(value) = ciphertext.strip_prefix(crypto::RSRS_PREFIX) {
             return crypto::decrypt_item(&self.rsrs_data_key, value, nonce);
         }
@@ -60,6 +72,7 @@ impl SessionKeys {
 
     /// Re-encrypt the optional older vector payload without recomputing a model.
     pub fn migrate_embedding(&self, value: &str) -> Result<String> {
+        anyhow::ensure!(self.has_vault, "vault keys are required for embedding migration");
         if value.is_empty() { return Ok(String::new()); }
         let current = value.strip_prefix(crypto::RSRS_PREFIX);
         let (nonce, ciphertext) = current.unwrap_or(value).split_once(':')
@@ -136,8 +149,14 @@ impl SessionKeys {
     }
 }
 
-/// Memory engine — plaintext ↔ ciphertext orchestration.
+/// Memory engine for local plaintext and legacy encrypted sources.
 pub struct MemoryEngine;
+
+pub fn fresh_source_token() -> String { format!("v2:{}", crypto::random_hex(16)) }
+
+#[cfg(test)]
+#[path = "plaintext_tests.rs"]
+mod plaintext_tests;
 
 
 impl MemoryEngine {
@@ -153,48 +172,23 @@ impl MemoryEngine {
         Self::seal_with(keys, entry, user, || Ok(embedder.prepare(entry)?.artifact))
     }
 
-    /// Commit the encrypted source before the resident index worker prepares its artifact.
+    /// Commit the local source before the resident index worker prepares its artifact.
     pub fn seal_for_indexing(keys: &SessionKeys, entry: &MemoryEntry, user: &str) -> Result<StoredMemory> {
         Self::seal_with(keys, entry, user, || Ok(Vec::new()))
     }
 
     fn seal_with(
-        keys: &SessionKeys,
+        _keys: &SessionKeys,
         entry: &MemoryEntry,
         user: &str,
         artifact: impl FnOnce() -> Result<Vec<u8>>,
     ) -> Result<StoredMemory> {
         validate_metadata(entry.kind.as_str(), &entry.metadata, &entry.unknown_fields)?;
-        // v2 payload: metadata and content encrypted as a whole (including parent_id — the causal parent travels with ciphertext so the tree restores across devices)
-        let payload = PayloadV2 {
-            supersedes: entry.supersedes.clone(),
-            superseded_by: entry.superseded_by.clone(),
-            see_also: entry.see_also.clone(),
-            kind: entry.kind.as_str().to_owned(),
-            tags: entry.tags.join(","),
-            title: entry.title.clone(),
-            content: entry.content.clone(),
-            user: entry.user.clone(),
-            computer: entry.computer.clone(),
-            project: entry.project.clone(),
-            created_at: entry.created_at.clone(),
-            updated_at: entry.updated_at.clone(),
-            emotion: entry.emotion,
-            parent_id: entry.parent_id.clone(),
-            importance: entry.importance.clone(),
-            device: entry.device.clone(),
-            modified_by: entry.modified_by.clone(),
-            metadata: entry.metadata.clone(),
-            unknown_fields: entry.unknown_fields.clone(),
-        };
-        let payload_json = serde_json::to_string(&payload).context("payload serialize failed")?;
-        let (nonce, ciphertext) = keys.encrypt_content(&payload_json)?;
-
         Ok(StoredMemory {
             id: entry.id.clone(),
             user: user.to_owned(),
-            ciphertext,
-            nonce,
+            ciphertext: String::new(),
+            nonce: String::new(),
             embedding_enc: String::new(),
             updated_at: entry.updated_at.clone(),
             deleted: false,
@@ -214,10 +208,21 @@ impl MemoryEngine {
             local_chunks: Vec::new(),
             local_artifact: artifact()?,
             local_meta: entry.metadata.clone(),
+            local_plain: LocalPlaintext {
+                has_plaintext: true, content: entry.content.clone(), emotion: entry.emotion,
+                supersedes: entry.supersedes.clone(), superseded_by: entry.superseded_by.clone(),
+                see_also: entry.see_also.clone(), unknown_fields: entry.unknown_fields.clone(),
+                author: entry.user.clone(), purged: false, source_token: fresh_source_token(),
+            },
         })
     }
 
     pub fn payload_parent(keys: &SessionKeys, stored: &StoredMemory) -> Result<String> {
+        if stored.local_plain.has_plaintext {
+            let payload = stored.to_payload_v2();
+            payload_kind(&payload.kind, payload.metadata.memory_contract)?;
+            return Ok(payload.parent_id);
+        }
         let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let payload: PayloadV2 =
             serde_json::from_str(&payload_json).context("payload parse failed")?;
@@ -240,15 +245,20 @@ impl MemoryEngine {
         if left.id != right.id || left.deleted != right.deleted {
             return Ok(false);
         }
-        if left.ciphertext == right.ciphertext && left.nonce == right.nonce {
+        if !left.local_plain.has_plaintext && !right.local_plain.has_plaintext
+            && left.ciphertext == right.ciphertext && left.nonce == right.nonce {
             return Ok(true);
         }
-        if left.ciphertext.is_empty() || right.ciphertext.is_empty() {
+        if (!left.local_plain.has_plaintext && left.ciphertext.is_empty())
+            || (!right.local_plain.has_plaintext && right.ciphertext.is_empty()) {
             return Ok(false);
         }
         let normalize = |b: &StoredMemory| -> Result<serde_json::Value> {
-            let text = keys.decrypt_content(&b.ciphertext, &b.nonce)?;
-            let mut payload: serde_json::Value = serde_json::from_str(&text)?;
+            let mut payload: serde_json::Value = if b.local_plain.has_plaintext {
+                serde_json::to_value(b.to_payload_v2())?
+            } else {
+                serde_json::from_str(&keys.decrypt_content(&b.ciphertext, &b.nonce)?)?
+            };
             let object = payload
                 .as_object_mut()
                 .ok_or_else(|| anyhow::anyhow!("invalid encrypted payload"))?;
@@ -264,6 +274,20 @@ impl MemoryEngine {
         stamp: &str,
         content: Option<&str>,
     ) -> Result<()> {
+        if stored.local_plain.has_plaintext {
+            let payload = stored.to_payload_v2();
+            validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
+            if let Some(content) = content { stored.local_plain.content = content.to_owned(); }
+            stored.updated_at = stamp.to_owned();
+            stored.deleted = false;
+            stored.ciphertext.clear();
+            stored.nonce.clear();
+            stored.embedding_enc.clear();
+            stored.local_embedding = None;
+            stored.local_chunks.clear();
+            stored.local_artifact.clear();
+            return hydrate_local(keys, stored);
+        }
         let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
         let typed: PayloadV2 = serde_json::from_str(&plaintext).context("payload parse failed")?;
         validate_metadata(&typed.kind, &typed.metadata, &typed.unknown_fields)?;
@@ -288,11 +312,13 @@ impl MemoryEngine {
         hydrate_local(keys, stored)
     }
 
-    /// Change only encrypted relationships and retain the existing derived index.
+    /// Change only relationships and retain the existing derived index.
     pub fn reseal_edges(keys: &SessionKeys, stored: &StoredMemory, stamp: &str,
         edit: impl FnOnce(&mut PayloadV2)) -> Result<StoredMemory> {
-        let plaintext = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let mut payload: PayloadV2 = serde_json::from_str(&plaintext).context("payload parse failed")?;
+        let mut payload: PayloadV2 = if stored.local_plain.has_plaintext { stored.to_payload_v2() } else {
+            serde_json::from_str(&keys.decrypt_content(&stored.ciphertext, &stored.nonce)?)
+                .context("payload parse failed")?
+        };
         validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
         let mut expected = payload.clone();
         edit(&mut payload);
@@ -303,6 +329,18 @@ impl MemoryEngine {
         anyhow::ensure!(serde_json::to_value(&payload)? == serde_json::to_value(&expected)?,
             "relationship edit must not change embedding source metadata");
         payload.updated_at = stamp.to_owned();
+        if stored.local_plain.has_plaintext {
+            let mut result = stored.clone();
+            result.local_plain.supersedes = payload.supersedes;
+            result.local_plain.superseded_by = payload.superseded_by;
+            result.local_plain.see_also = payload.see_also;
+            result.local_modified_by = payload.modified_by;
+            result.updated_at = stamp.to_owned();
+            result.local_plain.source_token = fresh_source_token();
+            result.ciphertext.clear();
+            result.nonce.clear();
+            return Ok(result);
+        }
         let (nonce,ciphertext) = keys.encrypt_content(&serde_json::to_string(&payload)?)?;
         let mut result = stored.clone();
         result.nonce = nonce;
@@ -319,12 +357,22 @@ impl MemoryEngine {
         new_parent: &str,
         updated_at: &str,
     ) -> Result<StoredMemory> {
-        let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let mut payload: PayloadV2 =
-            serde_json::from_str(&payload_json).context("payload parse failed")?;
+        let mut payload: PayloadV2 = if stored.local_plain.has_plaintext { stored.to_payload_v2() } else {
+            serde_json::from_str(&keys.decrypt_content(&stored.ciphertext, &stored.nonce)?)
+                .context("payload parse failed")?
+        };
         validate_metadata(&payload.kind, &payload.metadata, &payload.unknown_fields)?;
         payload.parent_id = new_parent.to_owned();
         payload.updated_at = updated_at.to_owned();
+        if stored.local_plain.has_plaintext {
+            let mut out = stored.clone();
+            out.updated_at = updated_at.to_owned();
+            out.local_parent_id = new_parent.to_owned();
+            out.local_plain.source_token = fresh_source_token();
+            out.ciphertext.clear();
+            out.nonce.clear();
+            return Ok(out);
+        }
         let payload_json = serde_json::to_string(&payload)?;
         let (nonce, ciphertext) = keys.encrypt_content(&payload_json)?;
         let mut out = stored.clone();
@@ -337,9 +385,10 @@ impl MemoryEngine {
     }
 
     pub fn open(keys: &SessionKeys, stored: &StoredMemory) -> Result<MemoryEntry> {
-        let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-        let payload: PayloadV2 =
-            serde_json::from_str(&payload_json).context("payload parse failed")?;
+        let payload: PayloadV2 = if stored.local_plain.has_plaintext { stored.to_payload_v2() } else {
+            serde_json::from_str(&keys.decrypt_content(&stored.ciphertext, &stored.nonce)?)
+                .context("payload parse failed")?
+        };
         Ok(MemoryEntry {
             supersedes: payload.supersedes,
             superseded_by: payload.superseded_by,
@@ -428,8 +477,10 @@ fn payload_kind(value: &str, memory_contract: u8) -> Result<Kind> {
 }
 
 pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()> {
-    let payload_json = keys.decrypt_content(&stored.ciphertext, &stored.nonce)?;
-    let payload: PayloadV2 = serde_json::from_str(&payload_json).context("payload parse failed")?;
+    let payload: PayloadV2 = if stored.local_plain.has_plaintext { stored.to_payload_v2() } else {
+        serde_json::from_str(&keys.decrypt_content(&stored.ciphertext, &stored.nonce)?)
+            .context("payload parse failed")?
+    };
     payload_kind(&payload.kind, payload.metadata.memory_contract)?;
     stored.local_kind = payload.kind;
     stored.local_tags = payload.tags;
@@ -444,6 +495,14 @@ pub fn hydrate_local(keys: &SessionKeys, stored: &mut StoredMemory) -> Result<()
     stored.local_device = payload.device;
     stored.local_modified_by = payload.modified_by;
     stored.local_meta = payload.metadata;
+    stored.local_plain = LocalPlaintext {
+        has_plaintext: true, content: payload.content, emotion: payload.emotion,
+        supersedes: payload.supersedes, superseded_by: payload.superseded_by,
+        see_also: payload.see_also, unknown_fields: payload.unknown_fields,
+        author: payload.user, purged: false,
+        source_token: if stored.ciphertext.is_empty() { fresh_source_token() }
+            else { stored.ciphertext.clone() },
+    };
     Ok(())
 }
 
