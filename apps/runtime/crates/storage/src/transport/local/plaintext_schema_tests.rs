@@ -12,7 +12,7 @@ fn plaintext(id: &str) -> StoredMemory {
         supersedes: "previous".into(),
         superseded_by: "next".into(),
         see_also: vec!["related".into()],
-        unknown_fields: serde_json::from_value(serde_json::json!({"extension": {"value": 42}})).unwrap(),
+        unknown_fields: serde_json::from_value(serde_json::json!({"extension": {"value": 42}})).unwrap_or_default(),
         source_token: "v2:initial".into(),
         ..Default::default()
     };
@@ -95,7 +95,7 @@ fn soft_delete_retains_plaintext_and_purge_clears_it() -> Result<()> {
         let memory = plaintext(id);
         store.put(&memory)?;
         assert!(store.forget(id)?);
-        let deleted = store.all(true)?.into_iter().find(|row| row.id == id).unwrap();
+        let deleted = store.all(true)?.into_iter().find(|row| row.id == id).context("missing soft-deleted row")?;
         assert!(deleted.deleted && !deleted.local_plain.purged);
         assert!(deleted.local_plain.has_plaintext);
         assert_eq!(deleted.local_plain.content, memory.local_plain.content);
@@ -109,7 +109,7 @@ fn soft_delete_retains_plaintext_and_purge_clears_it() -> Result<()> {
                 assert_eq!(store.auto_purge_old(1)?, 0);
             }
         }
-        let purged = store.all(true)?.into_iter().find(|row| row.id == id).unwrap();
+        let purged = store.all(true)?.into_iter().find(|row| row.id == id).context("missing purged row")?;
         assert!(purged.deleted && purged.local_plain.purged);
         assert!(!purged.local_plain.has_plaintext);
         assert_ne!(purged.source_token(), deleted.source_token());
@@ -165,7 +165,7 @@ fn source_joins_support_legacy_fallback_and_plaintext_parent_changes() -> Result
             "INSERT INTO core_artifacts VALUES(?1,?2,?3,X'0102')",
             params![id, generation, source],
         )?;
-        let loaded = store.active_indexed_memory_exact(id, &generation)?.unwrap();
+        let loaded = store.active_indexed_memory_exact(id, &generation)?.context("missing active indexed memory")?;
         assert_eq!(loaded.local_artifact, [1, 2]);
     }
     assert_eq!(store.light_status_counts(&generation)?.2, 2);
@@ -173,7 +173,7 @@ fn source_joins_support_legacy_fallback_and_plaintext_parent_changes() -> Result
     assert!(store.fetch_pending_candidate_batch(&generation, 10)?.is_empty());
     assert!(store.all(false)?.iter().all(|row| row.local_artifact == [1, 2]));
     assert!(store.set_parent("plain", "parent")?);
-    let changed = store.memory_exact("plain")?.unwrap();
+    let changed = store.memory_exact("plain")?.context("missing reparented memory")?;
     assert_ne!(changed.source_token(), memory.source_token());
     assert_eq!(store.light_status_counts(&generation)?.2, 1);
     assert_eq!(store.missing_embedding()?.len(), 1);
