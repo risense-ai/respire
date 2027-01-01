@@ -23,6 +23,8 @@ pub use catalog::ActiveTreeCatalog;
 mod feedback;
 pub use feedback::{FeedbackCounts, QueryFeedbackInputError};
 mod schema_version;
+mod migration_v2;
+pub use migration_v2::upgrade_verified_restore_stage;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod migration_backup;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

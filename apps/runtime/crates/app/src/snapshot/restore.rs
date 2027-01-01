@@ -102,6 +102,9 @@ fn restore_operation_with_hook(
     crate::metadata_gate::ensure_restore_allowed(&live, &source)?;
     verify_key(&source, &selected, keys)?;
     let mut temporary = prepare_restore_copy(root, &source, &selected, keys, &legacy_columns)?;
+    if !schemas_match && selected.sqlite_user_version < 2 {
+        crate::transport::local::upgrade_verified_restore_stage(&temporary.path, keys)?;
+    }
     // Historical portable v0 snapshots may predate the known additive
     // fields. Restore only if that exact detached normalization reaches
     // the existing live shape; arbitrary changes still fail before backups.
