@@ -107,7 +107,9 @@
     #[test]
     fn local_session_owner_and_keys_share_one_snapshot() -> Result<()> {
         let _iso = crate::test_lock::Isolate::new()?;
-        assert!(load_local_session_with_owner().is_err());
+        let (local_keys, local_owner) = load_local_session_with_owner()?;
+        assert!(!local_keys.has_vault());
+        assert_eq!(local_owner.as_deref(), Some("local"));
         let salt = crypto::random_hex(16);
         let kek = crypto::derive_super_kek("synthetic-super", &salt)?;
         let first_urk = [11; 32];

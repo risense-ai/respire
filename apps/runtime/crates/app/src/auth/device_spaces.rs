@@ -119,7 +119,7 @@ impl RuntimeLibrary<'_> {
             );
             drop(store);
             let claim = Claim {
-                version: 1,
+                version: if self.0.has_vault() { 1 } else { 2 },
                 installation: Uuid::from_bytes(owned_installation).to_string(),
                 profile: self.2.to_owned(),
                 account: self.1.to_owned(),
@@ -128,12 +128,15 @@ impl RuntimeLibrary<'_> {
             };
             let bytes = serde_json::to_vec(&claim)?;
             ensure!(bytes.len() <= LIMIT, "device local space metadata is oversized");
-            let key = crypto::derive_subkey(&self.0.urk, DOMAIN)?;
-            let (nonce, sealed) = crypto::encrypt_bytes(&key, &bytes)?;
+            let receipt = if self.0.has_vault() {
+                let key = crypto::derive_subkey(&self.0.urk, DOMAIN)?;
+                let (nonce, sealed) = crypto::encrypt_bytes(&key, &bytes)?;
+                serde_json::to_vec(&[nonce, sealed])?
+            } else { bytes };
             // Windows requires staged SQLite children to be closed before the
             // native directory move. The serving profile and Vault stay fenced.
             drop(child_lock);
-            let published = child.publish(&serde_json::to_vec(&[nonce, sealed])?, || {
+            let published = child.publish(&receipt, || {
                 if confirm_current() && admit() {
                     Ok(())
                 } else {
@@ -240,7 +243,7 @@ impl RuntimeLibrary<'_> {
         key: &[u8; 32],
         id: Uuid,
     ) -> Option<DeviceSpace> {
-        verify_device_space_claim(receipt, installation, key, self.2, self.1, id)
+        verify_device_space_claim(receipt, installation, key, self.2, self.1, id, self.0.has_vault())
     }
 }
 
@@ -270,7 +273,7 @@ pub(super) fn with_device_space_reader<T>(
     let candidate = id.simple().to_string();
     area.with_library_receipt(
         &candidate,
-        |receipt| verify_device_space_claim(receipt, installation, &key, profile, account, id).is_some(),
+        |receipt| verify_device_space_claim(receipt, installation, &key, profile, account, id, keys.has_vault()).is_some(),
         |path| {
             if !current() {
                 return Err(DeviceSpaceAuthorityChanged.into());
@@ -295,21 +298,20 @@ fn verify_device_space_claim(
     profile: &Path,
     account: &str,
     id: Uuid,
+    has_vault: bool,
 ) -> Option<DeviceSpace> {
-    let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(receipt).ok()?;
-    if nonce.len() != 24 || sealed.len() > 2 * (LIMIT + 16) {
-        return None;
-    }
-    let Ok(bytes) = crypto::decrypt_bytes(key, &sealed, &nonce) else {
-        return None;
+    let (claim, version) = if receipt.first() == Some(&b'{') {
+        if receipt.len() > LIMIT { return None; }
+        (serde_json::from_slice::<Claim>(receipt).ok()?, 2)
+    } else {
+        if !has_vault { return None; }
+        let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(receipt).ok()?;
+        if nonce.len() != 24 || sealed.len() > 2 * (LIMIT + 16) { return None; }
+        let bytes = crypto::decrypt_bytes(key, &sealed, &nonce).ok()?;
+        if bytes.len() > LIMIT { return None; }
+        (serde_json::from_slice::<Claim>(&bytes).ok()?, 1)
     };
-    if bytes.len() > LIMIT {
-        return None;
-    }
-    let Ok(claim) = serde_json::from_slice::<Claim>(&bytes) else {
-        return None;
-    };
-    (claim.version == 1
+    (claim.version == version
         && claim.installation == Uuid::from_bytes(installation).to_string()
         && claim.profile == profile
         && claim.account == account

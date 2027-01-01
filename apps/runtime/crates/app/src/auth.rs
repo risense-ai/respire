@@ -108,6 +108,15 @@ pub fn load_local_session_with_owner() -> Result<(SessionKeys, Option<String>)> 
             SessionCredentialRequired("runtime_locked: supply private key material from the CLI or Client2")))?;
         return Ok((supplied.keys, supplied.owner));
     }
+    if !session_file()?.exists() {
+        let profile = crate::service::data_dir();
+        if (profile.exists() && runtime_library::profile_allows_keyless_local(&profile.canonicalize()?)?)
+            || (!profile.exists() && profile == crate::service::main_data_dir()) {
+            return Ok((SessionKeys::local_only(), Some("local".into())));
+        }
+        return Err(anyhow::Error::new(SessionCredentialRequired(
+            "legacy encrypted library requires credentials to unlock and upgrade")));
+    }
     let data = read_session_json()?;
     unlock_local_session_snapshot(&data)
 }
@@ -203,7 +212,7 @@ pub fn with_runtime_session_owner<T>(
 }
 
 fn current_runtime_session(session: &RuntimeSession, profile: &std::path::Path) -> Result<bool> {
-    Ok(session.profile == profile
+    Ok(session.session != "keyless-local-v2" && session.profile == profile
         && crate::service::data_dir().canonicalize()? == profile
         && session.session == session_digest(&read_session_json()?)?)
 }
@@ -215,6 +224,7 @@ mod deepen;
 pub use deepen::PlannedOutline;
 #[path = "auth/runtime_library.rs"]
 mod runtime_library;
+pub use runtime_library::verified_vault_keys;
 pub use runtime_library::{open_runtime_model_switch_row, with_runtime_library, ModelSwitchVault, RuntimeLibrary};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use runtime_library::{valid_device_space_name, DeviceSpaceAuthorityChanged, DeviceSpacePatch, DeviceSpaceRetirement};

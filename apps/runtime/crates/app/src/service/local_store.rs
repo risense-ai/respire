@@ -31,6 +31,13 @@ pub fn open_runtime_store(ownership:&crate::lock::LibraryLock)->Result<(LocalSto
     let expected=crate::snapshot::runtime_bootstrap_target(&root)?;
     respire_core_sdk::set_index_root(&root)?;
     let store=open_or_initialize_models(&database_path(&root)?)?;
+    if let Ok(Some(keys)) = crate::auth::verified_vault_keys(&root) {
+        store.migrate_legacy_ciphertext(&keys)?;
+    }
+    if store.has_unmigrated_ciphertext()? {
+        return Err(anyhow::Error::new(crate::auth::SessionCredentialRequired(
+            "legacy encrypted library requires credentials to unlock and upgrade")));
+    }
     store.clear_pending_selection(None)?;
     if let Some(id)=expected.as_ref() {
         store.verify_sqlite_integrity()?;

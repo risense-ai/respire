@@ -1,4 +1,4 @@
-//! Vault-sealed compound metadata and REST-only active selection.
+//! Profile-scoped compound metadata and REST-only active selection.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -49,28 +49,45 @@ impl RuntimeLibrary<'_> {
         scope.update(key);
         scope.update(serde_json::to_vec(&(&installation, self.1, self.2))?);
         let slot = hex::encode(&scope.finalize()[..16]);
-        let state = match area.state_record(&slot)? {
+        let plain_scope = serde_json::to_vec(&(
+            "rsrs:device-local-space-state:plain:v2", &installation, self.1, self.2,
+        ))?;
+        let plain_slot = hex::encode(&Sha256::digest(plain_scope)[..16]);
+        let slot = if self.0.has_vault() { slot } else { plain_slot.clone() };
+        let record = match area.state_record(&slot)? {
+            None if self.0.has_vault() => area.state_record(&plain_slot)?,
+            record => record,
+        };
+        let mut version = if self.0.has_vault() { 1 } else { 2 };
+        let mut state = match record {
             None => ScopedState {
-                version: 1, installation: installation.clone(), owner: self.1.to_owned(), profile: self.2.to_owned(),
+                version, installation: installation.clone(), owner: self.1.to_owned(), profile: self.2.to_owned(),
                 active: None, names: BTreeMap::new(),
             },
             Some(record) => {
-                let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(&record)?;
-                ensure!(nonce.len() == 24 && sealed.len() <= 2 * (STATE_LIMIT + 16),
-                    "invalid private local space state shape");
-                let bytes = crypto::decrypt_bytes(&key, &sealed, &nonce)?;
+                let bytes = if record.first() == Some(&b'{') {
+                    version = 2;
+                    record
+                } else {
+                    ensure!(self.0.has_vault(), "local space state requires vault credentials");
+                    let [nonce, sealed] = serde_json::from_slice::<[String; 2]>(&record)?;
+                    ensure!(nonce.len() == 24 && sealed.len() <= 2 * (STATE_LIMIT + 16),
+                        "invalid private local space state shape");
+                    crypto::decrypt_bytes(&key, &sealed, &nonce)?
+                };
                 ensure!(bytes.len() <= STATE_LIMIT, "local space state exceeded limits");
                 serde_json::from_slice::<ScopedState>(&bytes)?
             }
         };
         ensure!(
-            state.version == 1 && state.installation == installation
+            state.version == version && state.installation == installation
                 && state.owner == self.1 && state.profile == self.2
                 && state.names.len() <= CATALOG_LIMIT
                 && state.names.iter().all(|(id, name)| id_from_path(id).is_some() && valid_device_space_name(name))
                 && state.active.as_deref().is_none_or(|id| id_from_path(id).is_some()),
             "private local space state was not authorized for the serving Vault",
         );
+        state.version = if self.0.has_vault() { 1 } else { 2 };
         Ok(((slot, key), state))
     }
 
@@ -182,8 +199,11 @@ impl RuntimeLibrary<'_> {
         ensure!(state.names.len() <= CATALOG_LIMIT, "too many local space names");
         let bytes = serde_json::to_vec(state)?;
         ensure!(bytes.len() <= STATE_LIMIT, "local space state exceeded limits");
-        let (nonce, sealed) = crypto::encrypt_bytes(key, &bytes)?;
-        let published = area.replace_state_record(slot, &serde_json::to_vec(&[nonce, sealed])?, || {
+        let record = if state.version == 2 { bytes } else {
+            let (nonce, sealed) = crypto::encrypt_bytes(key, &bytes)?;
+            serde_json::to_vec(&[nonce, sealed])?
+        };
+        let published = area.replace_state_record(slot, &record, || {
             if admit() {
                 Ok(())
             } else {

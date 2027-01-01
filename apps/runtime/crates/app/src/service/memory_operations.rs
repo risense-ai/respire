@@ -4,6 +4,12 @@ impl App {
         let keys = auth::load_local_session()
             .map_err(|e| anyhow!("session not unlocked ({e}) \u{2014} register/login or keygen first"))?;
         let store = open_store()?;
+        if keys.has_vault() {
+            store.migrate_legacy_ciphertext(&keys)?;
+        } else if store.has_unmigrated_ciphertext()? {
+            return Err(anyhow::Error::new(crate::auth::SessionCredentialRequired(
+                "legacy encrypted library requires credentials to unlock and upgrade")));
+        }
         let embedder = BgeEmbedder::load_model(&store.retrieval_model()?)?;
         notify_index();
         Ok(Self {
