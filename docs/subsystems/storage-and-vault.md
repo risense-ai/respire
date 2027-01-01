@@ -154,11 +154,13 @@ A fresh main profile without a session, encrypted rows, or prior sync state may
 start offline with keyless local access. Account profiles and unmigrated
 encrypted libraries still require credentials. Keyless access never permits sync.
 
-Before network access, `sync_binding_v1` binds the library to its account,
-normalized server address, and a domain-separated URK fingerprint. Identity or
-key mismatches fail closed. An unbound library with local rows requires explicit
-registration or a confirmed login merge before account sync; registration
-reattributes local rows while preserving their author and writes the binding.
+On first authenticated sync, Runtime records `(addr, user, urk_fingerprint)`
+in `sync_binding_v1` before network access. It normalizes the server address
+and uses a domain-separated URK fingerprint. Subsequent syncs fill in missing
+identity fields and fail closed on account, server, or vault mismatch.
+Profile directory isolation and the explicit `merge_local` option govern
+offline-to-account separation. Pending local rows in an upgraded account
+library do not prevent binding.
 Isolated stores read active session identity only when their on-disk parent
 matches the canonical active profile directory. See the focused
 [binding tests](../../apps/runtime/crates/app/src/sync/binding.rs).

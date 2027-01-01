@@ -331,8 +331,6 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     if !login.imports_local() || login.import.is_some() && login.sync.is_some()
         || record.phase != AuthPhase::AwaitingVerification { return Ok(()); }
     let target = record.account.as_ref().and_then(|account| account.target.as_ref()).context("import target missing")?.clone();
-    let account = record.account.as_ref().context("import account missing")?;
-    let (account_addr, account_user) = (account.addr.clone(), account.user.clone());
     let target_identity = target.canonicalize()?;
     ensure!(crate::service::data_dir().canonicalize()? == target_identity, "import selection changed");
     let _target_lock = if target_identity == ownership.root || target_identity == ownership.profile { None }
@@ -356,8 +354,6 @@ pub(super) fn resume_import(ownership: &AuthOwnership, journal: &mut Journal, in
     crate::service::ensure_writable()?;
     let _deferred = crate::core_sdk::defer_indexing();
     let target_app = crate::service::App::open()?;
-    crate::sync::binding::write_sync_binding(
-        &target_app.store, &account_addr, &account_user, &target_app.keys)?;
     // Inspect all epochs/states, not only the currently sendable outbox batch.
     let database = rusqlite::Connection::open_with_flags(crate::service::database_path(&target)?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;

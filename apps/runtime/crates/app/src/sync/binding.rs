@@ -1,6 +1,5 @@
 use super::{LocalStore, SessionKeys};
 use anyhow::{ensure, Context, Result};
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -47,10 +46,7 @@ pub(super) fn ensure_sync_binding(store: &LocalStore, keys: &SessionKeys) -> Res
             Err(error) => return Err(error.into()),
         }
     }
-    let database = rusqlite::Connection::open_with_flags(path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-    let stored: Option<String> = database.query_row(
-        "SELECT value FROM meta WHERE key = 'sync_binding_v1'", [], |row| row.get(0)).optional()?;
+    let stored = store.meta_get("sync_binding_v1")?;
     if let Some(stored) = stored {
         let binding: Binding = serde_json::from_str(&stored)?;
         ensure!(binding.urk_fingerprint == urk_fingerprint, "sync vault does not match the local library binding");
@@ -59,19 +55,10 @@ pub(super) fn ensure_sync_binding(store: &LocalStore, keys: &SessionKeys) -> Res
         let bound_addr = normalized_addr(&binding.addr);
         ensure!(bound_addr.is_empty() || addr.is_empty() || bound_addr == addr,
             "sync server does not match the local library binding");
+        if (binding.user.is_empty() && !user.is_empty()) || (bound_addr.is_empty() && !addr.is_empty()) {
+            write_sync_binding(store, &addr, &user, keys)?;
+        }
         return Ok(());
-    }
-    if !user.is_empty() && user != "local" {
-        let unconfirmed: bool = database.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories WHERE user IN ('', 'local'))
-             OR EXISTS(SELECT 1 FROM sync_outbox WHERE state = 'pending' AND user IN ('', 'local'))",
-            [], |row| row.get(0))?;
-        ensure!(!unconfirmed, "unconfirmed local library requires explicit register or login merge before sync");
-    }
-    if !user.is_empty() {
-        let foreign: bool = database.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories WHERE user NOT IN ('', ?1))", [&user], |row| row.get(0))?;
-        ensure!(!foreign, "local library contains records belonging to another account");
     }
     write_sync_binding(store, &addr, &user, keys)
 }
@@ -120,20 +107,34 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn unconfirmed_local_rows_and_pending_outbox_are_refused() -> Result<()> {
+    fn upgraded_account_library_with_local_pending_rows_binds_and_syncs() -> Result<()> {
         let _isolate = crate::test_lock::Isolate::new()?;
-        let path = crate::service::data_dir().join("rsrs.db");
-        let store = LocalStore::open(&path)?;
-        session("https://example.test", "alice")?;
-        let mut row = crate::sync::test_blob("offline");
-        row.user = "local".into();
-        store.put(&row)?;
+        let store = LocalStore::open(&crate::service::data_dir().join("rsrs.db"))?;
         let keys = SessionKeys::from_urk([41; 32])?;
-        refused(&store, &keys, "unconfirmed local library");
-        let db = rusqlite::Connection::open(&path)?;
-        crate::transport::local::register_witness_functions(&db)?;
-        db.execute("DELETE FROM memories", [])?;
-        refused(&store, &keys, "unconfirmed local library");
+        session("https://example.test/Api", "asura")?;
+        let embedder = crate::memory::search::HashingEmbedder::default();
+        for user in ["asura", "local"] {
+            let entry = serde_json::from_value(serde_json::json!({
+                "id": user, "kind": "Context", "tags": [], "title": user,
+                "content": "upgraded account content", "user": user, "computer": "test",
+                "project": "test", "created_at": "2026-09-02T00:00:00Z",
+                "updated_at": "2026-09-02T00:00:00Z", "emotion": -1.0, "parent_id": ""
+            }))?;
+            store.put(&crate::memory::MemoryEngine::seal(&keys, &embedder, &entry, user)?)?;
+        }
+        assert!(store.outgoing()?.iter().any(|op| op.blob.user == "local"));
+        assert!(store.meta_get("sync_binding_v1")?.is_none());
+        let remote = Remote::default();
+        crate::sync::sync_all(&keys, &store, &remote)?;
+        assert!(remote.pushes.get() >= 1);
+        assert!(store.meta_get("sync_binding_v1")?.is_some());
+
+        session("https://example.test/Api", "bob")?;
+        refused(&store, &keys, "sync account");
+        session("https://other.test/Api", "asura")?;
+        refused(&store, &keys, "sync server");
+        session("https://example.test/Api", "asura")?;
+        refused(&store, &SessionKeys::from_urk([42; 32])?, "sync vault");
         Ok(())
     }
     #[test]
