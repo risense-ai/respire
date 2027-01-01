@@ -387,6 +387,7 @@ async function parity(ctx) {
     const diary = await api(d, '/v1/diary', {method: 'POST', body: {date: '2026-12-29', content: 'blind parity diary'}});
     ids.set(diary.id, 9);
     const status = await api(d, '/v1/status/light'); assert.equal(status.local_total, 10);
+    await poll(() => sqlite(d, db => db.prepare('SELECT count(*) AS n FROM core_artifacts').get().n >= 10), 'full parity index');
     const page = await list(d); assert.equal(page.items.length, 10);
     const records = [];
     for (const row of page.items) {
